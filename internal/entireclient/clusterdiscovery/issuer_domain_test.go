@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 )
 
@@ -95,7 +95,7 @@ func TestResolve_ForeignIssuerIsRefused(t *testing.T) {
 	configDir := t.TempDir()
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod",
-		Contexts:       []*contexts.Context{{Name: "prod", CoreURL: "https://foo.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"}},
+		Contexts:       []*contexts.Context{{Name: "prod", CoreURL: "https://foo.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"}},
 	}))
 
 	_, err := ResolveContextForCluster(t.Context(), configDir, t.TempDir(), "git.evil.com", hostPinningClient(t, srv), t.Logf)
@@ -137,7 +137,7 @@ func TestResolve_PoisonedCacheIsRefusedOnRead(t *testing.T) {
 	configDir := t.TempDir()
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "prod",
-		Contexts:       []*contexts.Context{{Name: "prod", CoreURL: "https://foo.auth.entire.io", Handle: "paul", KeychainService: "kc:prod"}},
+		Contexts:       []*contexts.Context{{Name: "prod", CoreURL: "https://foo.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"}},
 	}))
 
 	// deadPinningClient: any fetch fails, so a refusal proves the cached entry

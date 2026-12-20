@@ -174,7 +174,15 @@ func (s *ManualCommitStrategy) listAllSessionStates(ctx context.Context) ([]*Ses
 func isOrphanedSessionState(state *SessionState) bool {
 	return isEndedWithoutContent(state) &&
 		!HasTokenUsageData(state.CheckpointTokenUsage) && !HasTokenUsageData(state.SubagentTokensBaseline) && !state.TokenLedger.HasPending() &&
-		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0
+		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0 &&
+		!sessionIntentEndUnsent(state)
+}
+
+// sessionIntentEndUnsent reports an end entire-api still has to hear for an
+// intent it may hold. A later session start resends it from this state, so the
+// state is kept; StaleSessionThreshold still bounds how long.
+func sessionIntentEndUnsent(state *SessionState) bool {
+	return state.SessionIntent != nil && state.SessionIntent.EndedDue() && state.SessionIntent.MayBeSent()
 }
 
 // isEndedWithoutContent reports a finalized session that was never condensed
@@ -919,14 +927,6 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 		worktreeIncarnation = ""
 	}
 
-	// Capture untracked files at session start so checkpoint bookkeeping can tell
-	// them apart from files the session created
-	untrackedFiles, err := collectUntrackedFiles(ctx)
-	if err != nil {
-		// Non-fatal: continue even if we can't collect untracked files
-		untrackedFiles = nil
-	}
-
 	// Generate TurnID for the first turn
 	turnID, err := id.Generate()
 	if err != nil {
@@ -936,21 +936,20 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 	now := time.Now()
 	headHash := head.Hash().String()
 	state := &SessionState{
-		SessionID:             sessionID,
-		CLIVersion:            versioninfo.Version,
-		BaseCommit:            headHash,
-		WorktreePath:          worktreePath,
-		WorktreeID:            worktreeID,
-		WorktreeIncarnation:   worktreeIncarnation,
-		StartedAt:             now,
-		LastInteractionTime:   &now,
-		TurnID:                turnID.String(),
-		StepCount:             0,
-		UntrackedFilesAtStart: untrackedFiles,
-		AgentType:             agentType,
-		ModelName:             model,
-		TranscriptPath:        transcriptPath,
-		LastPrompt:            truncatePromptForStorage(userPrompt),
+		SessionID:           sessionID,
+		CLIVersion:          versioninfo.Version,
+		BaseCommit:          headHash,
+		WorktreePath:        worktreePath,
+		WorktreeID:          worktreeID,
+		WorktreeIncarnation: worktreeIncarnation,
+		StartedAt:           now,
+		LastInteractionTime: &now,
+		TurnID:              turnID.String(),
+		StepCount:           0,
+		AgentType:           agentType,
+		ModelName:           model,
+		TranscriptPath:      transcriptPath,
+		LastPrompt:          truncatePromptForStorage(userPrompt),
 	}
 	state.TokenLedger = newTokenLedger(ctx, agentType, sessionID, transcriptPath)
 	if agentType == agent.AgentTypeCodex {
@@ -1005,9 +1004,6 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			}
 			if userPrompt != "" {
 				state.LastPrompt = truncatePromptForStorage(userPrompt)
-			}
-			if state.UntrackedFilesAtStart == nil {
-				state.UntrackedFilesAtStart = untrackedFiles
 			}
 
 			// This is a repair, not an authoritative SessionStart inventory.

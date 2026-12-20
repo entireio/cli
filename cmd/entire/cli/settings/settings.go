@@ -141,6 +141,13 @@ type EntireSettings struct {
 	// resolveSessionIntent.
 	sessionIntentOff bool
 	sessionIntentBy  string
+	// overlapCheckOn and overlapCheckBy are the overlap check answer and the
+	// layer that decided it. See resolveOverlapCheck.
+	overlapCheckOn bool
+	overlapCheckBy string
+	// overlapCheckMaxSessions is the resolved overlap_check_max_sessions;
+	// see resolveOverlapCheckMaxSessions. Zero outside a merged load.
+	overlapCheckMaxSessions int
 
 	// Enabled indicates whether Entire is active. When false, CLI commands
 	// show a disabled message and hooks exit silently. Defaults to true.
@@ -277,6 +284,18 @@ type EntireSettings struct {
 	// the strict loader (DisallowUnknownFields) still accepts a
 	// "session_intent" key in settings files, as LocalDev and Investigate are.
 	SessionIntent json.RawMessage `json:"session_intent,omitempty"`
+
+	// OverlapCheck holds only what this settings file says about
+	// overlap_check, so that a file carrying the key still loads. A
+	// repository's files may turn the check off, never on; the answer is
+	// IsOverlapCheckEnabled. Saves write each file's own stored value, never
+	// this field (see fileOwnedEntries).
+	OverlapCheck *bool `json:"overlap_check,omitempty"`
+
+	// OverlapCheckMaxSessions holds only what this settings file says about
+	// overlap_check_max_sessions. A repository's files may lower the count,
+	// never raise it; the answer is OverlapCheckMaxSessionsValue.
+	OverlapCheckMaxSessions int `json:"overlap_check_max_sessions,omitempty"`
 
 	// SummaryTimeoutSeconds is an optional hard deadline (in seconds) for
 	// `entire explain --generate` summary generation. Zero or negative means
@@ -848,6 +867,8 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		return nil, fmt.Errorf("reading settings file: %w", err)
 	}
 	projectDisablesSessionIntent := settings.DisableSessionIntent
+	projectOverlapCheck := settings.OverlapCheck
+	projectOverlapCheckMax := settings.OverlapCheckMaxSessions
 
 	var preferences *ClonePreferences
 	if preferencesFileAbs != "" {
@@ -937,6 +958,12 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		}
 	}
 	if err := resolveSessionIntent(settings, projectDisablesSessionIntent, overlay, repoMatches, localData); err != nil {
+		return nil, err
+	}
+	if err := resolveOverlapCheck(ctx, settings, projectOverlapCheck, overlay, repoMatches, localData, repoRoot); err != nil {
+		return nil, err
+	}
+	if err := resolveOverlapCheckMaxSessions(settings, projectOverlapCheckMax, overlay, repoPrefs, localData); err != nil {
 		return nil, err
 	}
 	if (rule.Source == RuleExact || rule.Source == RuleFolder) && !*rule.Enabled && !settings.Enabled {
@@ -1037,6 +1064,12 @@ func loadRaw(ctx context.Context, file, label string) (path string, raw map[stri
 	}
 	raw = map[string]json.RawMessage{}
 	if err := json.Unmarshal(data, &raw); err != nil {
+		return path, nil, true, fmt.Errorf("parsing %s settings: %w", label, err)
+	}
+	// Callers write this map back. Decoding keeps only the last of a repeated
+	// overlap_check, so without this a write of any other key could turn a
+	// false the reader honors into a lone true.
+	if err := keepOverlapCheckOff(data, raw); err != nil {
 		return path, nil, true, fmt.Errorf("parsing %s settings: %w", label, err)
 	}
 	return path, raw, true, nil
@@ -1317,6 +1350,13 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	}
 	if settings.DisableSessionIntent, _, err = sessionIntentOptOut(raw); err != nil {
 		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	overlapOn, overlapSet, err := overlapCheckChoice(data)
+	if err != nil {
+		return nil, fmt.Errorf("parsing settings file: %w", err)
+	}
+	if overlapSet {
+		settings.OverlapCheck = &overlapOn
 	}
 
 	// Validate commit_linking if set
@@ -2470,26 +2510,156 @@ func CheckpointRemoteLocalClaimRejection(ctx context.Context) string {
 // Expects a structured object: {"provider": "github", "repo": "org/repo"}.
 // Returns nil if not configured, wrong type, or missing required fields.
 func (s *EntireSettings) GetCheckpointRemote() *CheckpointRemoteConfig {
-	if s.StrategyOptions == nil {
-		return nil
+	config, _ := s.parseCheckpointRemote()
+	return config
+}
+
+// parseCheckpointRemote is the one reader of strategy_options.checkpoint_remote:
+// the usable config, or why the entry present is unusable. Absent or null is
+// (nil, "").
+// GetCheckpointRemote and MalformedCheckpointRemote are both built on it, so
+// the reason status gives can never disagree with what the reader rejected.
+//
+// The reason quotes the repo value as written; callers rendering it to a
+// terminal must sanitize it, since it may be repository-controlled.
+func (s *EntireSettings) parseCheckpointRemote() (*CheckpointRemoteConfig, string) {
+	if s == nil || s.StrategyOptions == nil {
+		return nil, ""
 	}
 	val, ok := s.StrategyOptions["checkpoint_remote"]
-	if !ok {
-		return nil
+	// A JSON null names no store, so it is not a malformed one: in a
+	// developer's own layer it is how they unset the project's store for their
+	// clone (the merge copies the null over the committed value), and
+	// withholding it would keep their checkpoints local. Pushes fall back for
+	// it as on main. HasCheckpointRemoteKey still counts it as present.
+	if !ok || val == nil {
+		return nil, ""
 	}
 	m, ok := val.(map[string]any)
 	if !ok {
-		return nil
+		return nil, "checkpoint_remote is not an object"
 	}
-	provider, providerOK := m["provider"].(string)
-	repo, repoOK := m["repo"].(string)
-	if !providerOK || !repoOK || provider == "" || repo == "" {
-		return nil
+	provider, _ := m["provider"].(string) //nolint:errcheck // a non-string reads as missing
+	repo, _ := m["repo"].(string)         //nolint:errcheck // a non-string reads as missing
+	switch {
+	case provider == "":
+		return nil, "checkpoint_remote has no provider"
+	case repo == "":
+		return nil, "checkpoint_remote has no repo"
 	}
-	if !strings.Contains(repo, "/") {
-		return nil
+	// Surrounding whitespace is a typo, not a different repository: trimmed,
+	// so it does not read as unconfigured and send checkpoints elsewhere.
+	trimmed := strings.TrimSpace(repo)
+	if !ValidCheckpointRepo(trimmed) {
+		return nil, fmt.Sprintf("checkpoint_remote repo %q is not a valid owner/name path", repo)
 	}
-	return &CheckpointRemoteConfig{Provider: provider, Repo: repo}
+	return &CheckpointRemoteConfig{Provider: provider, Repo: trimmed}, ""
+}
+
+// ValidCheckpointRepo reports whether repo is a checkpoint_remote repo path the
+// checkpoint URL can be built from: at least two slash-separated segments
+// (owner/name, or GitLab's group/subgroup/project), each non-empty, neither "."
+// nor "..", and made only of [A-Za-z0-9._-].
+//
+// The value usually comes from the committed .entire/settings.json, and the
+// first segment is the owner the ownership check compares against the
+// repository's remotes, while the whole value is pasted into a git URL. Both
+// must name the same repository. An empty owner ("/attacker/loot") gives the
+// check nothing to compare, and a dot segment ("myorg/../attacker/loot") passes
+// it as myorg while git normalizes the HTTPS URL to attacker/loot. The
+// character allowlist also keeps out query strings, fragments and
+// percent-escapes ("a%2fb/c") that a URL would reinterpret.
+func ValidCheckpointRepo(repo string) bool {
+	segments := strings.Split(repo, "/")
+	if len(segments) < 2 {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+		for i := range len(segment) {
+			if !isCheckpointRepoByte(segment[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isCheckpointRepoByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	default:
+		return c == '.' || c == '_' || c == '-'
+	}
+}
+
+// MalformedCheckpointRemote describes a checkpoint_remote entry that is present
+// but that GetCheckpointRemote rejects, or returns "" when the entry is absent
+// or usable. HasCheckpointRemoteKey callers cannot tell such an entry from a
+// deliberate choice, so `entire status`, `entire enable` and pre-push use this
+// to say the setting is being ignored and why. The repo value is quoted as
+// written: callers rendering it to a terminal must sanitize it.
+func (s *EntireSettings) MalformedCheckpointRemote() string {
+	_, reason := s.parseCheckpointRemote()
+	return reason
+}
+
+// OwnCheckpointRemoteSource names the developer-owned file the checkpoint_remote
+// in effect came from: ".entire/settings.local.json" when a local file not
+// proven tracked sets it, "the user settings file" when this repository's
+// user-tier entry supplied it, or "" when it came from the committed settings,
+// a "local" file still in HEAD but not the index, or is absent. (A local file
+// in the index never reaches here: the loader drops that layer.)
+//
+// It answers by provenance, not by parsing, so it covers a malformed entry
+// too. That is what it is for: a destination the developer wrote and mistyped
+// must not fall back to the push remote (possibly a public code repository)
+// the way a malformed committed entry does. The committed case keeps falling
+// back, since withholding there would let any repository switch off
+// checkpoint sync for everyone who clones it.
+//
+// The user tier counts only while the value in effect is still the one it
+// wrote; a higher layer that overrides it with another value is not vouched
+// for by it.
+func (s *EntireSettings) OwnCheckpointRemoteSource(ctx context.Context) string {
+	if s == nil || !s.HasCheckpointRemoteKey() {
+		return ""
+	}
+	if checkpointRemoteInLocalFileNotProvenTracked(ctx) {
+		return ".entire/settings.local.json"
+	}
+	if s.userCheckpointRemote == nil {
+		return ""
+	}
+	m, ok := s.StrategyOptions["checkpoint_remote"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	provider, _ := m["provider"].(string) //nolint:errcheck // a non-string is not what the user tier wrote
+	repo, _ := m["repo"].(string)         //nolint:errcheck // a non-string is not what the user tier wrote
+	if provider != s.userCheckpointRemote.Provider || repo != s.userCheckpointRemote.Repo {
+		return ""
+	}
+	return "the user settings file"
+}
+
+// checkpointRemoteInLocalFileNotProvenTracked reports whether the local file
+// sets checkpoint_remote and is not proven tracked in the index or HEAD.
+//
+// Deliberately looser than CheckpointRemoteIsLocalOnly, which also refuses an
+// unverifiable file: that predicate grants trust to a store, so doubt must
+// deny it. This one decides whether a malformed entry is withheld, the safe
+// direction, so doubt counts as the developer's, as the loader does when it
+// keeps an unverifiable local layer.
+func checkpointRemoteInLocalFileNotProvenTracked(ctx context.Context) bool {
+	path, raw, exists, err := LoadLocalRaw(ctx)
+	if err != nil || !exists || !rawHasKey(raw, "strategy_options", "checkpoint_remote") {
+		return false
+	}
+	return classifyLocalSettingsDeep(ctx, path) != localTracked
 }
 
 // SetCheckpointPushRemoteLocal records an explicit clone-local checkpoint push
@@ -2688,18 +2858,23 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
-	stored := storedSessionIntent(filePathAbs)
-	if len(stored) > 0 || settings.DisableSessionIntent {
-		// Write the file's own value, never the struct's: after a merged
-		// Load the struct holds the local file's value over the project's,
-		// so a local false would delete the team's opt-out and a local true
-		// would be copied into the committed file. A stored false also turns
-		// intent on over a user-wide opt-out, and omitempty would drop it.
+	stored, err := storedFileOwnedEntries(filePathAbs)
+	if err != nil {
+		return err
+	}
+	if len(stored) > 0 || settings.DisableSessionIntent || settings.OverlapCheck != nil {
+		// Write the file's own values, never the struct's: after a merged
+		// Load the struct holds the local file's disable_session_intent over
+		// the project's, so a local false would delete the team's opt-out
+		// and a local true would be copied into the committed file, and
+		// OverlapCheck holds the project file's value. A stored false also
+		// turns intent on over a user-wide opt-out, and omitempty would drop
+		// it.
 		raw := map[string]json.RawMessage{}
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("marshaling settings: %w", err)
 		}
-		DeleteSessionIntentKeys(raw)
+		deleteFileOwnedKeys(raw)
 		maps.Copy(raw, stored)
 		return saveRawOrdered(ctx, filePathAbs, "settings", raw, topLevelKeyOrder(data))
 	}
@@ -2711,39 +2886,71 @@ func saveToFile(ctx context.Context, settings *EntireSettings, filePath string) 
 	return nil
 }
 
-// storedSessionIntent returns every disable_session_intent key the settings
-// file at path stores, in any case, with its value as written. An unreadable
-// or absent file stores none.
-func storedSessionIntent(path string) map[string]json.RawMessage {
+// fileOwnedKeys are the settings whose value in a repository file only that
+// file decides: no typed writer changes them, and the struct's value may come
+// from another layer.
+var fileOwnedKeys = []string{UserPreferenceDisableSessionIntent, UserPreferenceOverlapCheck}
+
+// storedFileOwnedEntries returns every file-owned key the settings file at
+// path stores, in any case, with its value as written, except that every
+// spelling of overlap_check is false when any occurrence of it is. An absent
+// file stores none. A file that exists but cannot be read or parsed is an
+// error: rewriting it would drop the keys it stores.
+func storedFileOwnedEntries(path string) (map[string]json.RawMessage, error) {
 	data, err := readConfined(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil //nolint:nilnil // an absent file stores no keys
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("reading settings file %s before saving (fix or remove it, then try again): %w", path, err)
 	}
 	var raw map[string]json.RawMessage
-	if json.Unmarshal(data, &raw) != nil {
-		return nil
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing settings file %s before saving (fix or remove it, then try again): %w", path, err)
 	}
-	return sessionIntentEntries(raw)
+	found := fileOwnedEntries(raw)
+	on, set, err := overlapCheckChoice(data)
+	if err != nil {
+		return nil, fmt.Errorf("parsing settings file %s before saving: %w", path, err)
+	}
+	if set && !on {
+		for key := range found {
+			if strings.EqualFold(key, UserPreferenceOverlapCheck) {
+				found[key] = json.RawMessage("false")
+			}
+		}
+	}
+	return found, nil
 }
 
-// sessionIntentEntries returns raw's disable_session_intent keys in any case:
-// the settings decoder matches field names case-insensitively, so each of
-// them is read as the setting.
-func sessionIntentEntries(raw map[string]json.RawMessage) map[string]json.RawMessage {
+// fileOwnedEntries returns raw's file-owned keys in any case: the settings
+// decoder matches field names case-insensitively, so each of them is read as
+// the setting.
+func fileOwnedEntries(raw map[string]json.RawMessage) map[string]json.RawMessage {
 	found := map[string]json.RawMessage{}
 	for key, value := range raw {
-		if strings.EqualFold(key, UserPreferenceDisableSessionIntent) {
-			found[key] = value
+		for _, owned := range fileOwnedKeys {
+			if strings.EqualFold(key, owned) {
+				found[key] = value
+			}
 		}
 	}
 	return found
 }
 
-// DeleteSessionIntentKeys removes disable_session_intent from raw in every
-// case the settings decoder would read.
-func DeleteSessionIntentKeys(raw map[string]json.RawMessage) {
-	for key := range sessionIntentEntries(raw) {
-		delete(raw, key)
+func deleteFileOwnedKeys(raw map[string]json.RawMessage) {
+	for _, key := range fileOwnedKeys {
+		DeleteKeyInAnyCase(raw, key)
+	}
+}
+
+// DeleteKeyInAnyCase removes key from raw in every case the settings decoder
+// would read.
+func DeleteKeyInAnyCase(raw map[string]json.RawMessage, key string) {
+	for k := range raw {
+		if strings.EqualFold(k, key) {
+			delete(raw, k)
+		}
 	}
 }
 
@@ -2778,13 +2985,15 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	if _, had := existing["enabled"]; !had {
 		delete(raw, "enabled")
 	}
-	// A stored false turns session intent on over a user-wide opt-out, and
-	// omitempty would drop it. No typed writer changes this key, so the file
-	// keeps every spelling of it as written.
-	if stored := sessionIntentEntries(existing); len(stored) > 0 {
-		DeleteSessionIntentKeys(raw)
-		maps.Copy(raw, stored)
+	// A stored false turns session intent on over a user-wide opt-out, or
+	// the overlap check off, and omitempty would drop it. No typed writer
+	// changes these keys, so the file keeps every spelling as written.
+	stored, err := storedFileOwnedEntries(path)
+	if err != nil {
+		return err
 	}
+	deleteFileOwnedKeys(raw)
+	maps.Copy(raw, stored)
 	var order []string
 	if exists {
 		if prev, readErr := readConfined(path); readErr == nil {

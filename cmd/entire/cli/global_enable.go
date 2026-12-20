@@ -333,8 +333,7 @@ func recordGlobalTelemetryChoice(cmd *cobra.Command, yes bool) error {
 		return nil
 	}
 	if yes || !interactive.CanPromptInteractively() {
-		fmt.Fprintf(w, "Telemetry was not asked about; set preferences.%s in %s to choose for every repo.\n",
-			settings.UserPreferenceTelemetry, usersettings.Path())
+		printTelemetryNotAsked(w)
 		return nil
 	}
 	var choice EntireSettings
@@ -347,6 +346,13 @@ func recordGlobalTelemetryChoice(cmd *cobra.Command, yes bool) error {
 	}
 	printUserPreferenceSaved(w, path)
 	return nil
+}
+
+// printTelemetryNotAsked tells a person whose --yes skipped the telemetry
+// question where to answer it for themselves.
+func printTelemetryNotAsked(w io.Writer) {
+	fmt.Fprintf(w, "Telemetry was not asked about; set preferences.%s in %s to choose for every repo.\n",
+		settings.UserPreferenceTelemetry, usersettings.Path())
 }
 
 // promptGlobalTelemetry is `entire enable`'s telemetry question; a variable

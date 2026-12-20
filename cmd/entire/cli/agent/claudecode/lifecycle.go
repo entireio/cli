@@ -190,22 +190,25 @@ func (c *ClaudeCodeAgent) parseSubagentStart(stdin io.Reader) (*agent.Event, err
 	}, nil
 }
 
-// parseSessionIntent reads a Bash call's PostToolUse for a session intent
-// echo. A call made inside a subagent carries agent_id; its echo is the
-// subagent's, not the session's, so it publishes nothing.
+// parseSessionIntent reads a tool call's PostToolUse. Every call shows the
+// session is still running, so each yields a ToolUse event; a session intent
+// echo in the session's own Bash also carries the intent. A call made inside a
+// subagent carries agent_id; its echo is the subagent's, not the session's, so
+// it states no intent, but the call still counts as the session's activity.
 func (c *ClaudeCodeAgent) parseSessionIntent(stdin io.Reader) (*agent.Event, error) {
-	raw, err := agent.ReadAndParseHookInput[postToolHookInputRaw](stdin)
+	raw, err := agent.ReadAndParseHookInput[sessionIntentHookInputRaw](stdin)
 	if err != nil {
 		return nil, err
 	}
-	if raw.ToolName != bashToolName || raw.AgentID != "" {
-		return nil, nil //nolint:nilnil // not the session's own shell call
+	event := agent.ToolActivity(raw.SessionID)
+	if raw.ToolName == bashToolName && raw.AgentID == "" {
+		if command, ok := agent.ShellCommandWithSessionIntent(raw.ToolInput); ok {
+			event = agent.SessionIntentOrActivity(raw.SessionID, command)
+		}
 	}
-	command, ok := agent.ShellCommandWithSessionIntent(raw.ToolInput)
-	if !ok {
-		return nil, nil //nolint:nilnil // no intent in this call
-	}
-	return agent.SessionIntentToolUse(raw.SessionID, command), nil
+	// The dispatcher tells a hook Cursor forwards apart by its transcript path.
+	event.SessionRef = raw.TranscriptPath
+	return event, nil
 }
 
 func (c *ClaudeCodeAgent) parseSubagentEnd(stdin io.Reader) (*agent.Event, error) {

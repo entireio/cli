@@ -1057,3 +1057,75 @@ func TestStatFilesWithin_StopsAtBudget(t *testing.T) {
 	_, complete = statFilesWithin(missingRoot, files, time.Minute, statWorktreeFile)
 	require.True(t, complete)
 }
+
+// captureAndLoadPrePromptState captures the pre-prompt state for a Claude
+// session with transcriptRef and loads it back.
+func captureAndLoadPrePromptState(t *testing.T, sessionID, transcriptRef string) *PrePromptState {
+	t.Helper()
+	require.NoError(t, CapturePrePromptState(context.Background(), claudecode.NewClaudeCodeAgent(), sessionID, transcriptRef))
+	state, err := LoadPrePromptState(context.Background(), sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	return state
+}
+
+// Turn end may read the turn's transcript lines only when the turn start
+// really read where they begin: offset 0 alone means both "empty" and
+// "unknown". A transcript that does not exist yet is a first turn, known to
+// start at 0.
+func TestCapturePrePromptState_TranscriptPositionKnown(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir is process-global.
+	setupStopTestRepo(t)
+	dir := t.TempDir()
+	transcriptPath := filepath.Join(dir, "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcriptPath, []byte("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n"), 0o600))
+
+	read := captureAndLoadPrePromptState(t, "2026-12-17-position-read", transcriptPath)
+	require.True(t, read.TranscriptPositionKnown)
+	require.Equal(t, 2, read.TranscriptOffset)
+
+	firstTurn := captureAndLoadPrePromptState(t, "2026-12-17-position-first-turn", filepath.Join(dir, "not-yet-written.jsonl"))
+	require.True(t, firstTurn.TranscriptPositionKnown, "a transcript not written yet starts at 0")
+	require.Zero(t, firstTurn.TranscriptOffset)
+
+	noRef := captureAndLoadPrePromptState(t, "2026-12-17-position-no-ref", "")
+	require.False(t, noRef.TranscriptPositionKnown, "without a transcript path the position is unknown")
+
+	// A directory opens but cannot be read as a file.
+	unreadable := captureAndLoadPrePromptState(t, "2026-12-17-position-unreadable", dir)
+	require.False(t, unreadable.TranscriptPositionKnown, "a failed read leaves the position unknown")
+}
+
+// Turn end records an intent only if sharing was on when the turn started, so
+// an echo made before the user turned sharing on is never sent.
+func TestCapturePrePromptState_SessionIntentOn(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir is process-global.
+	setupStopTestRepo(t)
+
+	writeSessionIntentSetting(t, true)
+	require.True(t, captureAndLoadPrePromptState(t, "2026-12-17-intent-on", "").SessionIntentOn)
+
+	writeSessionIntentSetting(t, false)
+	require.False(t, captureAndLoadPrePromptState(t, "2026-12-17-intent-off", "").SessionIntentOn)
+
+	require.NoError(t, os.WriteFile(EntireSettingsFile, []byte(`{"enabled": false}`), 0o644))
+	require.False(t, captureAndLoadPrePromptState(t, "2026-12-17-intent-disabled", "").SessionIntentOn,
+		"Entire disabled shares nothing")
+}
+
+// A state file written before these fields existed reads as unknown and off,
+// so turn end records nothing from it.
+func TestLoadPrePromptState_OldFileHasNoTurnIntentEvidence(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir is process-global.
+	setupStopTestRepo(t)
+	const sessionID = "2026-12-17-old-pre-prompt"
+	require.NoError(t, os.MkdirAll(paths.EntireTmpDir, 0o755))
+	require.NoError(t, os.WriteFile(prePromptStateFile(context.Background(), sessionID),
+		[]byte(`{"session_id":"`+sessionID+`","timestamp":"2026-12-17T10:00:00Z","untracked_files":[],"transcript_offset":4}`), 0o600))
+
+	state, err := LoadPrePromptState(context.Background(), sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.False(t, state.TranscriptPositionKnown)
+	require.False(t, state.SessionIntentOn)
+}

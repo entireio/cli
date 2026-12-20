@@ -82,6 +82,10 @@ type TestEnv struct {
 	// pass ENTIRE_CHECKPOINT_TOKEN, GIT_SSL_CAINFO, and similar per-test env.
 	ExtraEnv []string
 
+	// DetachedPIDDir is where hooks' detached children record their PIDs once
+	// trackDetachedChildren has run; empty otherwise.
+	DetachedPIDDir string
+
 	// CheckpointStore, when set (via ForEachBackend), selects the checkpoint
 	// storage backend for every spawned CLI/hook by injecting
 	// ENTIRE_CHECKPOINTS_PRIMARY into their environment. Empty means the CLI

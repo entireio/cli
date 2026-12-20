@@ -294,7 +294,7 @@ type FetchOptions struct {
 	// Ignored when zero or when Shallow is set. FullRefDepth is the value to use.
 	Depth     int
 	Dir       string   // working directory (empty = CWD)
-	ExtraArgs []string // additional flags before remote (e.g., "--no-write-fetch-head")
+	ExtraArgs []string // additional flags before remote
 	// AbortStalled kills a fetch that goes stallAbortIdle without git printing
 	// anything, for callers whose transfer can legitimately take longer than a
 	// fixed per-fetch deadline. It requests --progress so git reports the
@@ -310,7 +310,7 @@ type FetchOptions struct {
 // resolve the name to a URL (to avoid persisting promisor settings) should call
 // ResolveFetchTarget first and pass the resolved target as opts.Remote.
 func Fetch(ctx context.Context, opts FetchOptions) ([]byte, error) {
-	args := []string{"fetch", "--no-auto-gc"}
+	args := []string{"fetch", "--no-auto-gc", "--no-write-fetch-head"}
 	if opts.NoTags {
 		args = append(args, "--no-tags")
 	}

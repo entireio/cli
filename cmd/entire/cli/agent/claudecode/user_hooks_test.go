@@ -286,17 +286,50 @@ func TestProjectHookSupersedesVerb_LaunchDirectory(t *testing.T) {
 	}
 }
 
+// In a main checkout the launch directory's legacy local file is the root
+// file itself, so it is listed once: the two roots are compared by identity,
+// since a checkout reached through a symlink has git name its root by the
+// resolved path while the common directory keeps the path the process used.
+func TestProjectSettingsLocations_MainCheckoutThroughSymlink(t *testing.T) {
+	// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	t.Chdir(link)
+	t.Setenv("CLAUDE_PROJECT_DIR", link)
+	ctx := context.Background()
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rels []string
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, false) {
+		rels = append(rels, loc.rel)
+	}
+	want := []string{claudeLocalSettingsRel, ".claude/" + ClaudeSettingsFileName}
+	if !slices.Equal(rels, want) {
+		t.Errorf("projectSettingsLocations() rels = %q, want %q", rels, want)
+	}
+}
+
 // In a linked worktree Claude Code reads settings.local.json at the main
-// checkout's root, not the worktree's, so a hook there covers the session and
-// one left only in the worktree's own .claude does not.
+// checkout's root, so a hook there covers the session. The worktree's own
+// file counts only when the session was launched there, since Claude Code
+// still reads a legacy file in the starting directory; with the launch
+// directory unknown it does not.
 func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 	older := "entire hooks claude-code user-prompt-submit"
 	for name, tc := range map[string]struct {
-		inMain bool
-		want   bool
+		inMain         bool
+		launchedAtRoot bool
+		want           bool
 	}{
-		"local file at the main checkout root": {true, true},
-		"local file only in the worktree":      {false, false},
+		"local file at the main checkout root":                  {true, false, true},
+		"local file only in the worktree":                       {false, false, false},
+		"local file only in the worktree, launched at its root": {false, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -309,6 +342,9 @@ func TestProjectHookSupersedesVerb_LinkedWorktreeLocalFile(t *testing.T) {
 			wt := filepath.Join(t.TempDir(), "wt")
 			testutil.RunGit(t, main, "worktree", "add", "-q", wt)
 			t.Chdir(wt)
+			if tc.launchedAtRoot {
+				t.Setenv("CLAUDE_PROJECT_DIR", wt)
+			}
 			dir := filepath.Join(wt, ".claude")
 			if tc.inMain {
 				dir = filepath.Join(main, ".claude")
@@ -582,5 +618,167 @@ func TestUserHooks_PinnedInstallRemovesABareSetBesideIt(t *testing.T) {
 	}
 	if got := userEntireCommands(t, userDir); strings.Join(got, "\n") != strings.Join(pinned, "\n") {
 		t.Errorf("the bare set was not removed:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// User-level hooks an older CLI wrote with the session-intent hook limited to
+// Bash echo calls are outdated, and the next ensure moves it to the match-all
+// matcher without leaving a second copy.
+func TestUserHooks_BashEchoSessionIntentIsMigrated(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	ctx := context.Background()
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(userDir, ClaudeSettingsFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings ClaudeSettings
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	var intentCmd string
+	for i, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == "" {
+			intentCmd = m.Hooks[0].Command
+			settings.Hooks.PostToolUse[i].Matcher = "Bash"
+			settings.Hooks.PostToolUse[i].Hooks[0].If = "Bash(echo *)"
+		}
+	}
+	if !strings.Contains(intentCmd, HookNameSessionIntent) {
+		t.Fatalf("no user-level session-intent hook under the match-all matcher: %+v", settings.Hooks.PostToolUse)
+	}
+	writeUserClaudeHooks(t, path, settings.Hooks)
+
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksOutdated {
+		t.Errorf("Bash echo session-intent hook: state = %v, want outdated", state)
+	}
+	if _, err := ag.EnsureUserHooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, m := range settings.Hooks.PostToolUse {
+		for _, h := range m.Hooks {
+			if h.Command == intentCmd {
+				found++
+				if m.Matcher != "" || h.If != "" {
+					t.Errorf("session-intent hook left under matcher %q with if %q", m.Matcher, h.If)
+				}
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d user-level session-intent hooks, want 1", found)
+	}
+	if state := ag.InspectUserHooks(ctx).State; state != agent.UserHooksCurrent {
+		t.Errorf("after ensure: state = %v, want current", state)
+	}
+}
+
+func writeUserClaudeHooks(t *testing.T, path string, hooks ClaudeHooks) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["hooks"], err = json.Marshal(hooks); err != nil {
+		t.Fatal(err)
+	}
+	if data, err = json.Marshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A project config an older CLI wrote runs the session-intent hook only for
+// Bash echo calls. The user-level copy, which runs on every tool call, must
+// then keep recording tool-call activity rather than step aside; it steps
+// aside once the project entry covers every tool. Status likewise does not
+// report the old project config as taking over.
+func TestProjectHookSupersedesVerb_SessionIntentNeedsEveryTool(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if !ag.ProjectHookSupersedesVerb(context.Background(), HookNameSessionIntent) {
+		t.Fatal("a current project install must take over session-intent")
+	}
+
+	settings := readClaudeSettings(t, repo)
+	for i, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == "" {
+			settings.Hooks.PostToolUse[i].Matcher = "Bash"
+			settings.Hooks.PostToolUse[i].Hooks[0].If = "Bash(echo *)"
+		}
+	}
+	writeClaudeHooks(t, repo, settings.Hooks)
+
+	if ag.ProjectHookSupersedesVerb(context.Background(), HookNameSessionIntent) {
+		t.Error("an echo-only project session-intent hook must not take over every tool call")
+	}
+	if !ag.ProjectHookSupersedesVerb(context.Background(), HookNamePostTask) {
+		t.Error("post-task is still covered by the project install")
+	}
+	if ag.ProjectHooksSupersede(context.Background()) {
+		t.Error("ProjectHooksSupersede() = true while the user-level session-intent hook still runs")
+	}
+}
+
+// Only the session-intent command on every tool call covers it: another
+// Entire hook under a match-all matcher neither satisfies the required-hook
+// check nor makes the user-level session-intent hook step aside.
+func TestSessionIntentCoverage_NeedsTheSessionIntentCommand(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	repo := t.TempDir()
+	testutil.InitRepo(t, repo)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	ag := &ClaudeCodeAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	settings := readClaudeSettings(t, repo)
+	postTask := agent.WrapProductionSilentHookCommand("entire hooks claude-code " + HookNamePostTask)
+	for i, m := range settings.Hooks.PostToolUse {
+		if m.Matcher == "" {
+			settings.Hooks.PostToolUse[i].Hooks[0].Command = postTask
+		}
+	}
+	writeClaudeHooks(t, repo, settings.Hooks)
+
+	if ag.ProjectHookSupersedesVerb(context.Background(), HookNameSessionIntent) {
+		t.Error("a match-all post-task hook must not take over session-intent")
+	}
+	loaded, err := loadClaudeSettings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !missingRequiredHooks(loaded) {
+		t.Error("a match-all post-task hook must not count as the session-intent hook")
 	}
 }

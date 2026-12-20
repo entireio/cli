@@ -66,14 +66,21 @@ func (s *AcceptInvitationInputBodyAdditional) init() AcceptInvitationInputBodyAd
 }
 
 type AcceptInvitationOK struct {
-	Membership      Membership `json:"membership"`
-	OrgId           string     `json:"orgId"`
-	OrgName         string     `json:"orgName"`
+	Membership      OptMembership           `json:"membership"`
+	OrgId           string                  `json:"orgId"`
+	OrgName         string                  `json:"orgName"`
+	ProjectId       OptString               `json:"projectId"`
+	ProjectName     OptString               `json:"projectName"`
+	Reference       OptInvitationReference  `json:"reference"`
+	RepoId          OptString               `json:"repoId"`
+	RepoName        OptString               `json:"repoName"`
+	Role            AcceptInvitationOKRole  `json:"role"`
+	Scope           AcceptInvitationOKScope `json:"scope"`
 	AdditionalProps AcceptInvitationOKAdditional
 }
 
 // GetMembership returns the value of Membership.
-func (s *AcceptInvitationOK) GetMembership() Membership {
+func (s *AcceptInvitationOK) GetMembership() OptMembership {
 	return s.Membership
 }
 
@@ -87,13 +94,48 @@ func (s *AcceptInvitationOK) GetOrgName() string {
 	return s.OrgName
 }
 
+// GetProjectId returns the value of ProjectId.
+func (s *AcceptInvitationOK) GetProjectId() OptString {
+	return s.ProjectId
+}
+
+// GetProjectName returns the value of ProjectName.
+func (s *AcceptInvitationOK) GetProjectName() OptString {
+	return s.ProjectName
+}
+
+// GetReference returns the value of Reference.
+func (s *AcceptInvitationOK) GetReference() OptInvitationReference {
+	return s.Reference
+}
+
+// GetRepoId returns the value of RepoId.
+func (s *AcceptInvitationOK) GetRepoId() OptString {
+	return s.RepoId
+}
+
+// GetRepoName returns the value of RepoName.
+func (s *AcceptInvitationOK) GetRepoName() OptString {
+	return s.RepoName
+}
+
+// GetRole returns the value of Role.
+func (s *AcceptInvitationOK) GetRole() AcceptInvitationOKRole {
+	return s.Role
+}
+
+// GetScope returns the value of Scope.
+func (s *AcceptInvitationOK) GetScope() AcceptInvitationOKScope {
+	return s.Scope
+}
+
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *AcceptInvitationOK) GetAdditionalProps() AcceptInvitationOKAdditional {
 	return s.AdditionalProps
 }
 
 // SetMembership sets the value of Membership.
-func (s *AcceptInvitationOK) SetMembership(val Membership) {
+func (s *AcceptInvitationOK) SetMembership(val OptMembership) {
 	s.Membership = val
 }
 
@@ -105,6 +147,41 @@ func (s *AcceptInvitationOK) SetOrgId(val string) {
 // SetOrgName sets the value of OrgName.
 func (s *AcceptInvitationOK) SetOrgName(val string) {
 	s.OrgName = val
+}
+
+// SetProjectId sets the value of ProjectId.
+func (s *AcceptInvitationOK) SetProjectId(val OptString) {
+	s.ProjectId = val
+}
+
+// SetProjectName sets the value of ProjectName.
+func (s *AcceptInvitationOK) SetProjectName(val OptString) {
+	s.ProjectName = val
+}
+
+// SetReference sets the value of Reference.
+func (s *AcceptInvitationOK) SetReference(val OptInvitationReference) {
+	s.Reference = val
+}
+
+// SetRepoId sets the value of RepoId.
+func (s *AcceptInvitationOK) SetRepoId(val OptString) {
+	s.RepoId = val
+}
+
+// SetRepoName sets the value of RepoName.
+func (s *AcceptInvitationOK) SetRepoName(val OptString) {
+	s.RepoName = val
+}
+
+// SetRole sets the value of Role.
+func (s *AcceptInvitationOK) SetRole(val AcceptInvitationOKRole) {
+	s.Role = val
+}
+
+// SetScope sets the value of Scope.
+func (s *AcceptInvitationOK) SetScope(val AcceptInvitationOKScope) {
+	s.Scope = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -125,13 +202,377 @@ func (s *AcceptInvitationOKAdditional) init() AcceptInvitationOKAdditional {
 	return m
 }
 
+type AcceptInvitationOKRole string
+
+const (
+	AcceptInvitationOKRoleOwner  AcceptInvitationOKRole = "owner"
+	AcceptInvitationOKRoleAdmin  AcceptInvitationOKRole = "admin"
+	AcceptInvitationOKRoleMember AcceptInvitationOKRole = "member"
+	AcceptInvitationOKRoleReader AcceptInvitationOKRole = "reader"
+	AcceptInvitationOKRoleWriter AcceptInvitationOKRole = "writer"
+)
+
+// AllValues returns all AcceptInvitationOKRole values.
+func (AcceptInvitationOKRole) AllValues() []AcceptInvitationOKRole {
+	return []AcceptInvitationOKRole{
+		AcceptInvitationOKRoleOwner,
+		AcceptInvitationOKRoleAdmin,
+		AcceptInvitationOKRoleMember,
+		AcceptInvitationOKRoleReader,
+		AcceptInvitationOKRoleWriter,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AcceptInvitationOKRole) MarshalText() ([]byte, error) {
+	switch s {
+	case AcceptInvitationOKRoleOwner:
+		return []byte(s), nil
+	case AcceptInvitationOKRoleAdmin:
+		return []byte(s), nil
+	case AcceptInvitationOKRoleMember:
+		return []byte(s), nil
+	case AcceptInvitationOKRoleReader:
+		return []byte(s), nil
+	case AcceptInvitationOKRoleWriter:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AcceptInvitationOKRole) UnmarshalText(data []byte) error {
+	switch AcceptInvitationOKRole(data) {
+	case AcceptInvitationOKRoleOwner:
+		*s = AcceptInvitationOKRoleOwner
+		return nil
+	case AcceptInvitationOKRoleAdmin:
+		*s = AcceptInvitationOKRoleAdmin
+		return nil
+	case AcceptInvitationOKRoleMember:
+		*s = AcceptInvitationOKRoleMember
+		return nil
+	case AcceptInvitationOKRoleReader:
+		*s = AcceptInvitationOKRoleReader
+		return nil
+	case AcceptInvitationOKRoleWriter:
+		*s = AcceptInvitationOKRoleWriter
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AcceptInvitationOKScope string
+
+const (
+	AcceptInvitationOKScopeOrg     AcceptInvitationOKScope = "org"
+	AcceptInvitationOKScopeProject AcceptInvitationOKScope = "project"
+	AcceptInvitationOKScopeRepo    AcceptInvitationOKScope = "repo"
+)
+
+// AllValues returns all AcceptInvitationOKScope values.
+func (AcceptInvitationOKScope) AllValues() []AcceptInvitationOKScope {
+	return []AcceptInvitationOKScope{
+		AcceptInvitationOKScopeOrg,
+		AcceptInvitationOKScopeProject,
+		AcceptInvitationOKScopeRepo,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AcceptInvitationOKScope) MarshalText() ([]byte, error) {
+	switch s {
+	case AcceptInvitationOKScopeOrg:
+		return []byte(s), nil
+	case AcceptInvitationOKScopeProject:
+		return []byte(s), nil
+	case AcceptInvitationOKScopeRepo:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AcceptInvitationOKScope) UnmarshalText(data []byte) error {
+	switch AcceptInvitationOKScope(data) {
+	case AcceptInvitationOKScopeOrg:
+		*s = AcceptInvitationOKScopeOrg
+		return nil
+	case AcceptInvitationOKScopeProject:
+		*s = AcceptInvitationOKScopeProject
+		return nil
+	case AcceptInvitationOKScopeRepo:
+		*s = AcceptInvitationOKScopeRepo
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AcceptMeInvitationOK struct {
+	Membership      OptMembership             `json:"membership"`
+	OrgId           string                    `json:"orgId"`
+	OrgName         string                    `json:"orgName"`
+	ProjectId       OptString                 `json:"projectId"`
+	ProjectName     OptString                 `json:"projectName"`
+	Reference       OptInvitationReference    `json:"reference"`
+	RepoId          OptString                 `json:"repoId"`
+	RepoName        OptString                 `json:"repoName"`
+	Role            AcceptMeInvitationOKRole  `json:"role"`
+	Scope           AcceptMeInvitationOKScope `json:"scope"`
+	AdditionalProps AcceptMeInvitationOKAdditional
+}
+
+// GetMembership returns the value of Membership.
+func (s *AcceptMeInvitationOK) GetMembership() OptMembership {
+	return s.Membership
+}
+
+// GetOrgId returns the value of OrgId.
+func (s *AcceptMeInvitationOK) GetOrgId() string {
+	return s.OrgId
+}
+
+// GetOrgName returns the value of OrgName.
+func (s *AcceptMeInvitationOK) GetOrgName() string {
+	return s.OrgName
+}
+
+// GetProjectId returns the value of ProjectId.
+func (s *AcceptMeInvitationOK) GetProjectId() OptString {
+	return s.ProjectId
+}
+
+// GetProjectName returns the value of ProjectName.
+func (s *AcceptMeInvitationOK) GetProjectName() OptString {
+	return s.ProjectName
+}
+
+// GetReference returns the value of Reference.
+func (s *AcceptMeInvitationOK) GetReference() OptInvitationReference {
+	return s.Reference
+}
+
+// GetRepoId returns the value of RepoId.
+func (s *AcceptMeInvitationOK) GetRepoId() OptString {
+	return s.RepoId
+}
+
+// GetRepoName returns the value of RepoName.
+func (s *AcceptMeInvitationOK) GetRepoName() OptString {
+	return s.RepoName
+}
+
+// GetRole returns the value of Role.
+func (s *AcceptMeInvitationOK) GetRole() AcceptMeInvitationOKRole {
+	return s.Role
+}
+
+// GetScope returns the value of Scope.
+func (s *AcceptMeInvitationOK) GetScope() AcceptMeInvitationOKScope {
+	return s.Scope
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AcceptMeInvitationOK) GetAdditionalProps() AcceptMeInvitationOKAdditional {
+	return s.AdditionalProps
+}
+
+// SetMembership sets the value of Membership.
+func (s *AcceptMeInvitationOK) SetMembership(val OptMembership) {
+	s.Membership = val
+}
+
+// SetOrgId sets the value of OrgId.
+func (s *AcceptMeInvitationOK) SetOrgId(val string) {
+	s.OrgId = val
+}
+
+// SetOrgName sets the value of OrgName.
+func (s *AcceptMeInvitationOK) SetOrgName(val string) {
+	s.OrgName = val
+}
+
+// SetProjectId sets the value of ProjectId.
+func (s *AcceptMeInvitationOK) SetProjectId(val OptString) {
+	s.ProjectId = val
+}
+
+// SetProjectName sets the value of ProjectName.
+func (s *AcceptMeInvitationOK) SetProjectName(val OptString) {
+	s.ProjectName = val
+}
+
+// SetReference sets the value of Reference.
+func (s *AcceptMeInvitationOK) SetReference(val OptInvitationReference) {
+	s.Reference = val
+}
+
+// SetRepoId sets the value of RepoId.
+func (s *AcceptMeInvitationOK) SetRepoId(val OptString) {
+	s.RepoId = val
+}
+
+// SetRepoName sets the value of RepoName.
+func (s *AcceptMeInvitationOK) SetRepoName(val OptString) {
+	s.RepoName = val
+}
+
+// SetRole sets the value of Role.
+func (s *AcceptMeInvitationOK) SetRole(val AcceptMeInvitationOKRole) {
+	s.Role = val
+}
+
+// SetScope sets the value of Scope.
+func (s *AcceptMeInvitationOK) SetScope(val AcceptMeInvitationOKScope) {
+	s.Scope = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AcceptMeInvitationOK) SetAdditionalProps(val AcceptMeInvitationOKAdditional) {
+	s.AdditionalProps = val
+}
+
+func (*AcceptMeInvitationOK) acceptMeInvitationRes() {}
+
+type AcceptMeInvitationOKAdditional map[string]jx.Raw
+
+func (s *AcceptMeInvitationOKAdditional) init() AcceptMeInvitationOKAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type AcceptMeInvitationOKRole string
+
+const (
+	AcceptMeInvitationOKRoleOwner  AcceptMeInvitationOKRole = "owner"
+	AcceptMeInvitationOKRoleAdmin  AcceptMeInvitationOKRole = "admin"
+	AcceptMeInvitationOKRoleMember AcceptMeInvitationOKRole = "member"
+	AcceptMeInvitationOKRoleReader AcceptMeInvitationOKRole = "reader"
+	AcceptMeInvitationOKRoleWriter AcceptMeInvitationOKRole = "writer"
+)
+
+// AllValues returns all AcceptMeInvitationOKRole values.
+func (AcceptMeInvitationOKRole) AllValues() []AcceptMeInvitationOKRole {
+	return []AcceptMeInvitationOKRole{
+		AcceptMeInvitationOKRoleOwner,
+		AcceptMeInvitationOKRoleAdmin,
+		AcceptMeInvitationOKRoleMember,
+		AcceptMeInvitationOKRoleReader,
+		AcceptMeInvitationOKRoleWriter,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AcceptMeInvitationOKRole) MarshalText() ([]byte, error) {
+	switch s {
+	case AcceptMeInvitationOKRoleOwner:
+		return []byte(s), nil
+	case AcceptMeInvitationOKRoleAdmin:
+		return []byte(s), nil
+	case AcceptMeInvitationOKRoleMember:
+		return []byte(s), nil
+	case AcceptMeInvitationOKRoleReader:
+		return []byte(s), nil
+	case AcceptMeInvitationOKRoleWriter:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AcceptMeInvitationOKRole) UnmarshalText(data []byte) error {
+	switch AcceptMeInvitationOKRole(data) {
+	case AcceptMeInvitationOKRoleOwner:
+		*s = AcceptMeInvitationOKRoleOwner
+		return nil
+	case AcceptMeInvitationOKRoleAdmin:
+		*s = AcceptMeInvitationOKRoleAdmin
+		return nil
+	case AcceptMeInvitationOKRoleMember:
+		*s = AcceptMeInvitationOKRoleMember
+		return nil
+	case AcceptMeInvitationOKRoleReader:
+		*s = AcceptMeInvitationOKRoleReader
+		return nil
+	case AcceptMeInvitationOKRoleWriter:
+		*s = AcceptMeInvitationOKRoleWriter
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AcceptMeInvitationOKScope string
+
+const (
+	AcceptMeInvitationOKScopeOrg     AcceptMeInvitationOKScope = "org"
+	AcceptMeInvitationOKScopeProject AcceptMeInvitationOKScope = "project"
+	AcceptMeInvitationOKScopeRepo    AcceptMeInvitationOKScope = "repo"
+)
+
+// AllValues returns all AcceptMeInvitationOKScope values.
+func (AcceptMeInvitationOKScope) AllValues() []AcceptMeInvitationOKScope {
+	return []AcceptMeInvitationOKScope{
+		AcceptMeInvitationOKScopeOrg,
+		AcceptMeInvitationOKScopeProject,
+		AcceptMeInvitationOKScopeRepo,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AcceptMeInvitationOKScope) MarshalText() ([]byte, error) {
+	switch s {
+	case AcceptMeInvitationOKScopeOrg:
+		return []byte(s), nil
+	case AcceptMeInvitationOKScopeProject:
+		return []byte(s), nil
+	case AcceptMeInvitationOKScopeRepo:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AcceptMeInvitationOKScope) UnmarshalText(data []byte) error {
+	switch AcceptMeInvitationOKScope(data) {
+	case AcceptMeInvitationOKScopeOrg:
+		*s = AcceptMeInvitationOKScopeOrg
+		return nil
+	case AcceptMeInvitationOKScopeProject:
+		*s = AcceptMeInvitationOKScopeProject
+		return nil
+	case AcceptMeInvitationOKScopeRepo:
+		*s = AcceptMeInvitationOKScopeRepo
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/AcceptedInvitation
 type AcceptedInvitation struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI     `json:"$schema"`
-	Membership      Membership `json:"membership"`
-	OrgId           string     `json:"orgId"`
-	OrgName         string     `json:"orgName"`
+	Schema          OptURI                  `json:"$schema"`
+	Membership      OptMembership           `json:"membership"`
+	OrgId           string                  `json:"orgId"`
+	OrgName         string                  `json:"orgName"`
+	ProjectId       OptString               `json:"projectId"`
+	ProjectName     OptString               `json:"projectName"`
+	Reference       OptInvitationReference  `json:"reference"`
+	RepoId          OptString               `json:"repoId"`
+	RepoName        OptString               `json:"repoName"`
+	Role            AcceptedInvitationRole  `json:"role"`
+	Scope           AcceptedInvitationScope `json:"scope"`
 	AdditionalProps AcceptedInvitationAdditional
 }
 
@@ -141,7 +582,7 @@ func (s *AcceptedInvitation) GetSchema() OptURI {
 }
 
 // GetMembership returns the value of Membership.
-func (s *AcceptedInvitation) GetMembership() Membership {
+func (s *AcceptedInvitation) GetMembership() OptMembership {
 	return s.Membership
 }
 
@@ -155,6 +596,41 @@ func (s *AcceptedInvitation) GetOrgName() string {
 	return s.OrgName
 }
 
+// GetProjectId returns the value of ProjectId.
+func (s *AcceptedInvitation) GetProjectId() OptString {
+	return s.ProjectId
+}
+
+// GetProjectName returns the value of ProjectName.
+func (s *AcceptedInvitation) GetProjectName() OptString {
+	return s.ProjectName
+}
+
+// GetReference returns the value of Reference.
+func (s *AcceptedInvitation) GetReference() OptInvitationReference {
+	return s.Reference
+}
+
+// GetRepoId returns the value of RepoId.
+func (s *AcceptedInvitation) GetRepoId() OptString {
+	return s.RepoId
+}
+
+// GetRepoName returns the value of RepoName.
+func (s *AcceptedInvitation) GetRepoName() OptString {
+	return s.RepoName
+}
+
+// GetRole returns the value of Role.
+func (s *AcceptedInvitation) GetRole() AcceptedInvitationRole {
+	return s.Role
+}
+
+// GetScope returns the value of Scope.
+func (s *AcceptedInvitation) GetScope() AcceptedInvitationScope {
+	return s.Scope
+}
+
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *AcceptedInvitation) GetAdditionalProps() AcceptedInvitationAdditional {
 	return s.AdditionalProps
@@ -166,7 +642,7 @@ func (s *AcceptedInvitation) SetSchema(val OptURI) {
 }
 
 // SetMembership sets the value of Membership.
-func (s *AcceptedInvitation) SetMembership(val Membership) {
+func (s *AcceptedInvitation) SetMembership(val OptMembership) {
 	s.Membership = val
 }
 
@@ -180,12 +656,48 @@ func (s *AcceptedInvitation) SetOrgName(val string) {
 	s.OrgName = val
 }
 
+// SetProjectId sets the value of ProjectId.
+func (s *AcceptedInvitation) SetProjectId(val OptString) {
+	s.ProjectId = val
+}
+
+// SetProjectName sets the value of ProjectName.
+func (s *AcceptedInvitation) SetProjectName(val OptString) {
+	s.ProjectName = val
+}
+
+// SetReference sets the value of Reference.
+func (s *AcceptedInvitation) SetReference(val OptInvitationReference) {
+	s.Reference = val
+}
+
+// SetRepoId sets the value of RepoId.
+func (s *AcceptedInvitation) SetRepoId(val OptString) {
+	s.RepoId = val
+}
+
+// SetRepoName sets the value of RepoName.
+func (s *AcceptedInvitation) SetRepoName(val OptString) {
+	s.RepoName = val
+}
+
+// SetRole sets the value of Role.
+func (s *AcceptedInvitation) SetRole(val AcceptedInvitationRole) {
+	s.Role = val
+}
+
+// SetScope sets the value of Scope.
+func (s *AcceptedInvitation) SetScope(val AcceptedInvitationScope) {
+	s.Scope = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *AcceptedInvitation) SetAdditionalProps(val AcceptedInvitationAdditional) {
 	s.AdditionalProps = val
 }
 
-func (*AcceptedInvitation) acceptInvitationRes() {}
+func (*AcceptedInvitation) acceptInvitationRes()   {}
+func (*AcceptedInvitation) acceptMeInvitationRes() {}
 
 type AcceptedInvitationAdditional map[string]jx.Raw
 
@@ -198,11 +710,231 @@ func (s *AcceptedInvitationAdditional) init() AcceptedInvitationAdditional {
 	return m
 }
 
+type AcceptedInvitationRole string
+
+const (
+	AcceptedInvitationRoleOwner  AcceptedInvitationRole = "owner"
+	AcceptedInvitationRoleAdmin  AcceptedInvitationRole = "admin"
+	AcceptedInvitationRoleMember AcceptedInvitationRole = "member"
+	AcceptedInvitationRoleReader AcceptedInvitationRole = "reader"
+	AcceptedInvitationRoleWriter AcceptedInvitationRole = "writer"
+)
+
+// AllValues returns all AcceptedInvitationRole values.
+func (AcceptedInvitationRole) AllValues() []AcceptedInvitationRole {
+	return []AcceptedInvitationRole{
+		AcceptedInvitationRoleOwner,
+		AcceptedInvitationRoleAdmin,
+		AcceptedInvitationRoleMember,
+		AcceptedInvitationRoleReader,
+		AcceptedInvitationRoleWriter,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AcceptedInvitationRole) MarshalText() ([]byte, error) {
+	switch s {
+	case AcceptedInvitationRoleOwner:
+		return []byte(s), nil
+	case AcceptedInvitationRoleAdmin:
+		return []byte(s), nil
+	case AcceptedInvitationRoleMember:
+		return []byte(s), nil
+	case AcceptedInvitationRoleReader:
+		return []byte(s), nil
+	case AcceptedInvitationRoleWriter:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AcceptedInvitationRole) UnmarshalText(data []byte) error {
+	switch AcceptedInvitationRole(data) {
+	case AcceptedInvitationRoleOwner:
+		*s = AcceptedInvitationRoleOwner
+		return nil
+	case AcceptedInvitationRoleAdmin:
+		*s = AcceptedInvitationRoleAdmin
+		return nil
+	case AcceptedInvitationRoleMember:
+		*s = AcceptedInvitationRoleMember
+		return nil
+	case AcceptedInvitationRoleReader:
+		*s = AcceptedInvitationRoleReader
+		return nil
+	case AcceptedInvitationRoleWriter:
+		*s = AcceptedInvitationRoleWriter
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AcceptedInvitationScope string
+
+const (
+	AcceptedInvitationScopeOrg     AcceptedInvitationScope = "org"
+	AcceptedInvitationScopeProject AcceptedInvitationScope = "project"
+	AcceptedInvitationScopeRepo    AcceptedInvitationScope = "repo"
+)
+
+// AllValues returns all AcceptedInvitationScope values.
+func (AcceptedInvitationScope) AllValues() []AcceptedInvitationScope {
+	return []AcceptedInvitationScope{
+		AcceptedInvitationScopeOrg,
+		AcceptedInvitationScopeProject,
+		AcceptedInvitationScopeRepo,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AcceptedInvitationScope) MarshalText() ([]byte, error) {
+	switch s {
+	case AcceptedInvitationScopeOrg:
+		return []byte(s), nil
+	case AcceptedInvitationScopeProject:
+		return []byte(s), nil
+	case AcceptedInvitationScopeRepo:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AcceptedInvitationScope) UnmarshalText(data []byte) error {
+	switch AcceptedInvitationScope(data) {
+	case AcceptedInvitationScopeOrg:
+		*s = AcceptedInvitationScopeOrg
+		return nil
+	case AcceptedInvitationScopeProject:
+		*s = AcceptedInvitationScopeProject
+		return nil
+	case AcceptedInvitationScopeRepo:
+		*s = AcceptedInvitationScopeRepo
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AccountByUsername
+type AccountByUsername struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI    `json:"$schema"`
+	AccountId       string    `json:"accountId"`
+	AvatarUrl       OptString `json:"avatarUrl"`
+	DisplayName     OptString `json:"displayName"`
+	Username        string    `json:"username"`
+	AdditionalProps AccountByUsernameAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *AccountByUsername) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAccountId returns the value of AccountId.
+func (s *AccountByUsername) GetAccountId() string {
+	return s.AccountId
+}
+
+// GetAvatarUrl returns the value of AvatarUrl.
+func (s *AccountByUsername) GetAvatarUrl() OptString {
+	return s.AvatarUrl
+}
+
+// GetDisplayName returns the value of DisplayName.
+func (s *AccountByUsername) GetDisplayName() OptString {
+	return s.DisplayName
+}
+
+// GetUsername returns the value of Username.
+func (s *AccountByUsername) GetUsername() string {
+	return s.Username
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *AccountByUsername) GetAdditionalProps() AccountByUsernameAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *AccountByUsername) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAccountId sets the value of AccountId.
+func (s *AccountByUsername) SetAccountId(val string) {
+	s.AccountId = val
+}
+
+// SetAvatarUrl sets the value of AvatarUrl.
+func (s *AccountByUsername) SetAvatarUrl(val OptString) {
+	s.AvatarUrl = val
+}
+
+// SetDisplayName sets the value of DisplayName.
+func (s *AccountByUsername) SetDisplayName(val OptString) {
+	s.DisplayName = val
+}
+
+// SetUsername sets the value of Username.
+func (s *AccountByUsername) SetUsername(val string) {
+	s.Username = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *AccountByUsername) SetAdditionalProps(val AccountByUsernameAdditional) {
+	s.AdditionalProps = val
+}
+
+type AccountByUsernameAdditional map[string]jx.Raw
+
+func (s *AccountByUsernameAdditional) init() AccountByUsernameAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// AccountByUsernameHeaders wraps AccountByUsername with response headers.
+type AccountByUsernameHeaders struct {
+	CacheControl OptString
+	Response     AccountByUsername
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *AccountByUsernameHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *AccountByUsernameHeaders) GetResponse() AccountByUsername {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *AccountByUsernameHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *AccountByUsernameHeaders) SetResponse(val AccountByUsername) {
+	s.Response = val
+}
+
 // Ref: #/components/schemas/AccountIdentity
 type AccountIdentity struct {
-	AvatarUrl       OptString              `json:"avatarUrl"`
-	DisplayName     OptString              `json:"displayName"`
-	Handles         []AccountProfileHandle `json:"handles"`
+	AvatarUrl   OptString              `json:"avatarUrl"`
+	DisplayName OptString              `json:"displayName"`
+	Handles     []AccountProfileHandle `json:"handles"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps AccountIdentityAdditional
 }
 
@@ -219,6 +951,11 @@ func (s *AccountIdentity) GetDisplayName() OptString {
 // GetHandles returns the value of Handles.
 func (s *AccountIdentity) GetHandles() []AccountProfileHandle {
 	return s.Handles
+}
+
+// GetUsername returns the value of Username.
+func (s *AccountIdentity) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -239,6 +976,11 @@ func (s *AccountIdentity) SetDisplayName(val OptString) {
 // SetHandles sets the value of Handles.
 func (s *AccountIdentity) SetHandles(val []AccountProfileHandle) {
 	s.Handles = val
+}
+
+// SetUsername sets the value of Username.
+func (s *AccountIdentity) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -373,12 +1115,14 @@ func (s *AccountInvitedStatus) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/AccountProfile
 type AccountProfile struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI                       `json:"$schema"`
-	AccountId       string                       `json:"accountId"`
-	AvatarUrl       OptString                    `json:"avatarUrl"`
-	DisplayName     OptString                    `json:"displayName"`
-	Handles         []AccountProfileHandle       `json:"handles"`
-	Organizations   []AccountProfileOrganization `json:"organizations"`
+	Schema        OptURI                       `json:"$schema"`
+	AccountId     string                       `json:"accountId"`
+	AvatarUrl     OptString                    `json:"avatarUrl"`
+	DisplayName   OptString                    `json:"displayName"`
+	Handles       []AccountProfileHandle       `json:"handles"`
+	Organizations []AccountProfileOrganization `json:"organizations"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps AccountProfileAdditional
 }
 
@@ -410,6 +1154,11 @@ func (s *AccountProfile) GetHandles() []AccountProfileHandle {
 // GetOrganizations returns the value of Organizations.
 func (s *AccountProfile) GetOrganizations() []AccountProfileOrganization {
 	return s.Organizations
+}
+
+// GetUsername returns the value of Username.
+func (s *AccountProfile) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -445,6 +1194,11 @@ func (s *AccountProfile) SetHandles(val []AccountProfileHandle) {
 // SetOrganizations sets the value of Organizations.
 func (s *AccountProfile) SetOrganizations(val []AccountProfileOrganization) {
 	s.Organizations = val
+}
+
+// SetUsername sets the value of Username.
+func (s *AccountProfile) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -1070,8 +1824,3289 @@ func (s *BearerAuth) SetRoles(val []string) {
 	s.Roles = val
 }
 
-// BeginPluginInstallationDeletionNoContent is response for BeginPluginInstallationDeletion operation.
-type BeginPluginInstallationDeletionNoContent struct{}
+// Ref: #/components/schemas/BillingAutomaticTopUp
+type BillingAutomaticTopUp struct {
+	// Currency of the amounts.
+	Currency BillingAutomaticTopUpCurrency `json:"currency"`
+	// True when credit is bought automatically.
+	Enabled bool `json:"enabled"`
+	// True when the latest automatic top-up charge failed. Omitted, and listed in unavailable, when the
+	// charges could not be read. A failed charge turns automatic top-up off, so enabled false with
+	// last_charge_failed true means it is off because the charge failed.
+	LastChargeFailed OptBool `json:"last_charge_failed"`
+	// Balance in cents the top-up charges up to. Zero when never configured.
+	TargetCents int64 `json:"target_cents"`
+	// Balance in cents at or below which a top-up is charged. Zero when never configured.
+	ThresholdCents  int64 `json:"threshold_cents"`
+	AdditionalProps BillingAutomaticTopUpAdditional
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingAutomaticTopUp) GetCurrency() BillingAutomaticTopUpCurrency {
+	return s.Currency
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *BillingAutomaticTopUp) GetEnabled() bool {
+	return s.Enabled
+}
+
+// GetLastChargeFailed returns the value of LastChargeFailed.
+func (s *BillingAutomaticTopUp) GetLastChargeFailed() OptBool {
+	return s.LastChargeFailed
+}
+
+// GetTargetCents returns the value of TargetCents.
+func (s *BillingAutomaticTopUp) GetTargetCents() int64 {
+	return s.TargetCents
+}
+
+// GetThresholdCents returns the value of ThresholdCents.
+func (s *BillingAutomaticTopUp) GetThresholdCents() int64 {
+	return s.ThresholdCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingAutomaticTopUp) GetAdditionalProps() BillingAutomaticTopUpAdditional {
+	return s.AdditionalProps
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingAutomaticTopUp) SetCurrency(val BillingAutomaticTopUpCurrency) {
+	s.Currency = val
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *BillingAutomaticTopUp) SetEnabled(val bool) {
+	s.Enabled = val
+}
+
+// SetLastChargeFailed sets the value of LastChargeFailed.
+func (s *BillingAutomaticTopUp) SetLastChargeFailed(val OptBool) {
+	s.LastChargeFailed = val
+}
+
+// SetTargetCents sets the value of TargetCents.
+func (s *BillingAutomaticTopUp) SetTargetCents(val int64) {
+	s.TargetCents = val
+}
+
+// SetThresholdCents sets the value of ThresholdCents.
+func (s *BillingAutomaticTopUp) SetThresholdCents(val int64) {
+	s.ThresholdCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingAutomaticTopUp) SetAdditionalProps(val BillingAutomaticTopUpAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingAutomaticTopUpAdditional map[string]jx.Raw
+
+func (s *BillingAutomaticTopUpAdditional) init() BillingAutomaticTopUpAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Currency of the amounts.
+type BillingAutomaticTopUpCurrency string
+
+const (
+	BillingAutomaticTopUpCurrencyUsd BillingAutomaticTopUpCurrency = "usd"
+)
+
+// AllValues returns all BillingAutomaticTopUpCurrency values.
+func (BillingAutomaticTopUpCurrency) AllValues() []BillingAutomaticTopUpCurrency {
+	return []BillingAutomaticTopUpCurrency{
+		BillingAutomaticTopUpCurrencyUsd,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingAutomaticTopUpCurrency) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingAutomaticTopUpCurrencyUsd:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingAutomaticTopUpCurrency) UnmarshalText(data []byte) error {
+	switch BillingAutomaticTopUpCurrency(data) {
+	case BillingAutomaticTopUpCurrencyUsd:
+		*s = BillingAutomaticTopUpCurrencyUsd
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingAutomaticTopUpPatch
+type BillingAutomaticTopUpPatch struct {
+	// True turns automatic top-up on and needs both amounts in the same request. false turns it off and
+	// keeps the amounts.
+	Enabled OptBool `json:"enabled"`
+	// Balance in cents the top-up charges up to. At least threshold_cents + 1000, at most 1000000.
+	TargetCents OptInt64 `json:"target_cents"`
+	// Balance in cents at or below which a top-up is charged. At least 500.
+	ThresholdCents  OptInt64 `json:"threshold_cents"`
+	AdditionalProps BillingAutomaticTopUpPatchAdditional
+}
+
+// GetEnabled returns the value of Enabled.
+func (s *BillingAutomaticTopUpPatch) GetEnabled() OptBool {
+	return s.Enabled
+}
+
+// GetTargetCents returns the value of TargetCents.
+func (s *BillingAutomaticTopUpPatch) GetTargetCents() OptInt64 {
+	return s.TargetCents
+}
+
+// GetThresholdCents returns the value of ThresholdCents.
+func (s *BillingAutomaticTopUpPatch) GetThresholdCents() OptInt64 {
+	return s.ThresholdCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingAutomaticTopUpPatch) GetAdditionalProps() BillingAutomaticTopUpPatchAdditional {
+	return s.AdditionalProps
+}
+
+// SetEnabled sets the value of Enabled.
+func (s *BillingAutomaticTopUpPatch) SetEnabled(val OptBool) {
+	s.Enabled = val
+}
+
+// SetTargetCents sets the value of TargetCents.
+func (s *BillingAutomaticTopUpPatch) SetTargetCents(val OptInt64) {
+	s.TargetCents = val
+}
+
+// SetThresholdCents sets the value of ThresholdCents.
+func (s *BillingAutomaticTopUpPatch) SetThresholdCents(val OptInt64) {
+	s.ThresholdCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingAutomaticTopUpPatch) SetAdditionalProps(val BillingAutomaticTopUpPatchAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingAutomaticTopUpPatchAdditional map[string]jx.Raw
+
+func (s *BillingAutomaticTopUpPatchAdditional) init() BillingAutomaticTopUpPatchAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingBalance
+type BillingBalance struct {
+	// Currency of the amounts.
+	Currency BillingBalanceCurrency `json:"currency"`
+	// Credit left that Entire granted outside the trial and any purchase, in cents.
+	GrantedCents int64 `json:"granted_cents"`
+	// The credit with a balance that ends first, trial credit included. Omitted when there is none.
+	NextExpiry OptBillingCreditExpiry `json:"next_expiry"`
+	// Credit left from purchases and automatic top-ups, in cents.
+	PurchasedCents int64 `json:"purchased_cents"`
+	// All credit left, in cents.
+	TotalCents int64 `json:"total_cents"`
+	// Trial credit left, in cents.
+	TrialCents      int64 `json:"trial_cents"`
+	AdditionalProps BillingBalanceAdditional
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingBalance) GetCurrency() BillingBalanceCurrency {
+	return s.Currency
+}
+
+// GetGrantedCents returns the value of GrantedCents.
+func (s *BillingBalance) GetGrantedCents() int64 {
+	return s.GrantedCents
+}
+
+// GetNextExpiry returns the value of NextExpiry.
+func (s *BillingBalance) GetNextExpiry() OptBillingCreditExpiry {
+	return s.NextExpiry
+}
+
+// GetPurchasedCents returns the value of PurchasedCents.
+func (s *BillingBalance) GetPurchasedCents() int64 {
+	return s.PurchasedCents
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingBalance) GetTotalCents() int64 {
+	return s.TotalCents
+}
+
+// GetTrialCents returns the value of TrialCents.
+func (s *BillingBalance) GetTrialCents() int64 {
+	return s.TrialCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingBalance) GetAdditionalProps() BillingBalanceAdditional {
+	return s.AdditionalProps
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingBalance) SetCurrency(val BillingBalanceCurrency) {
+	s.Currency = val
+}
+
+// SetGrantedCents sets the value of GrantedCents.
+func (s *BillingBalance) SetGrantedCents(val int64) {
+	s.GrantedCents = val
+}
+
+// SetNextExpiry sets the value of NextExpiry.
+func (s *BillingBalance) SetNextExpiry(val OptBillingCreditExpiry) {
+	s.NextExpiry = val
+}
+
+// SetPurchasedCents sets the value of PurchasedCents.
+func (s *BillingBalance) SetPurchasedCents(val int64) {
+	s.PurchasedCents = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingBalance) SetTotalCents(val int64) {
+	s.TotalCents = val
+}
+
+// SetTrialCents sets the value of TrialCents.
+func (s *BillingBalance) SetTrialCents(val int64) {
+	s.TrialCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingBalance) SetAdditionalProps(val BillingBalanceAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingBalanceAdditional map[string]jx.Raw
+
+func (s *BillingBalanceAdditional) init() BillingBalanceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Currency of the amounts.
+type BillingBalanceCurrency string
+
+const (
+	BillingBalanceCurrencyUsd BillingBalanceCurrency = "usd"
+)
+
+// AllValues returns all BillingBalanceCurrency values.
+func (BillingBalanceCurrency) AllValues() []BillingBalanceCurrency {
+	return []BillingBalanceCurrency{
+		BillingBalanceCurrencyUsd,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingBalanceCurrency) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingBalanceCurrencyUsd:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingBalanceCurrency) UnmarshalText(data []byte) error {
+	switch BillingBalanceCurrency(data) {
+	case BillingBalanceCurrencyUsd:
+		*s = BillingBalanceCurrencyUsd
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingCard
+type BillingCard struct {
+	// Card brand, for example visa.
+	Brand string `json:"brand"`
+	// Expiry month, 1 to 12.
+	ExpMonth int64 `json:"exp_month"`
+	// Expiry year, four digits.
+	ExpYear int64 `json:"exp_year"`
+	// Last four digits.
+	Last4           string `json:"last4"`
+	AdditionalProps BillingCardAdditional
+}
+
+// GetBrand returns the value of Brand.
+func (s *BillingCard) GetBrand() string {
+	return s.Brand
+}
+
+// GetExpMonth returns the value of ExpMonth.
+func (s *BillingCard) GetExpMonth() int64 {
+	return s.ExpMonth
+}
+
+// GetExpYear returns the value of ExpYear.
+func (s *BillingCard) GetExpYear() int64 {
+	return s.ExpYear
+}
+
+// GetLast4 returns the value of Last4.
+func (s *BillingCard) GetLast4() string {
+	return s.Last4
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingCard) GetAdditionalProps() BillingCardAdditional {
+	return s.AdditionalProps
+}
+
+// SetBrand sets the value of Brand.
+func (s *BillingCard) SetBrand(val string) {
+	s.Brand = val
+}
+
+// SetExpMonth sets the value of ExpMonth.
+func (s *BillingCard) SetExpMonth(val int64) {
+	s.ExpMonth = val
+}
+
+// SetExpYear sets the value of ExpYear.
+func (s *BillingCard) SetExpYear(val int64) {
+	s.ExpYear = val
+}
+
+// SetLast4 sets the value of Last4.
+func (s *BillingCard) SetLast4(val string) {
+	s.Last4 = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingCard) SetAdditionalProps(val BillingCardAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingCardAdditional map[string]jx.Raw
+
+func (s *BillingCardAdditional) init() BillingCardAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingCharge
+type BillingCharge struct {
+	// Amount in the smallest currency unit.
+	AmountCents int64 `json:"amount_cents"`
+	// When the credit was added, RFC 3339.
+	CreatedAt time.Time `json:"created_at"`
+	// Currency of the amount.
+	Currency BillingChargeCurrency `json:"currency"`
+	// When the credit ends, RFC 3339. Present only when it ends.
+	ExpiresAt OptDateTime `json:"expires_at"`
+	// True for a paid charge with an invoice. Read it from the charge invoice endpoint.
+	HasInvoice bool `json:"has_invoice"`
+	// Opaque id of the charge.
+	ID string `json:"id"`
+	// Purchase: bought by the subject. automatic_top_up: charged when credit ran low. trial_credit,
+	// promo_code, granted_credit: given credit.
+	Kind BillingChargeKind `json:"kind"`
+	// Historical purchase method.
+	PurchaseMethod OptBillingChargePurchaseMethod `json:"purchase_method"`
+	// Paid: the card was charged. failed: the card was declined and nothing was added. granted: given
+	// credit.
+	Status BillingChargeStatus `json:"status"`
+	// Verified manual purchase tax in USD cents.
+	TaxCents OptInt64 `json:"tax_cents"`
+	// Verified manual payment total in USD cents, including tax.
+	TotalCents      OptInt64 `json:"total_cents"`
+	AdditionalProps BillingChargeAdditional
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *BillingCharge) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *BillingCharge) GetCreatedAt() time.Time {
+	return s.CreatedAt
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingCharge) GetCurrency() BillingChargeCurrency {
+	return s.Currency
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *BillingCharge) GetExpiresAt() OptDateTime {
+	return s.ExpiresAt
+}
+
+// GetHasInvoice returns the value of HasInvoice.
+func (s *BillingCharge) GetHasInvoice() bool {
+	return s.HasInvoice
+}
+
+// GetID returns the value of ID.
+func (s *BillingCharge) GetID() string {
+	return s.ID
+}
+
+// GetKind returns the value of Kind.
+func (s *BillingCharge) GetKind() BillingChargeKind {
+	return s.Kind
+}
+
+// GetPurchaseMethod returns the value of PurchaseMethod.
+func (s *BillingCharge) GetPurchaseMethod() OptBillingChargePurchaseMethod {
+	return s.PurchaseMethod
+}
+
+// GetStatus returns the value of Status.
+func (s *BillingCharge) GetStatus() BillingChargeStatus {
+	return s.Status
+}
+
+// GetTaxCents returns the value of TaxCents.
+func (s *BillingCharge) GetTaxCents() OptInt64 {
+	return s.TaxCents
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingCharge) GetTotalCents() OptInt64 {
+	return s.TotalCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingCharge) GetAdditionalProps() BillingChargeAdditional {
+	return s.AdditionalProps
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *BillingCharge) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *BillingCharge) SetCreatedAt(val time.Time) {
+	s.CreatedAt = val
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingCharge) SetCurrency(val BillingChargeCurrency) {
+	s.Currency = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *BillingCharge) SetExpiresAt(val OptDateTime) {
+	s.ExpiresAt = val
+}
+
+// SetHasInvoice sets the value of HasInvoice.
+func (s *BillingCharge) SetHasInvoice(val bool) {
+	s.HasInvoice = val
+}
+
+// SetID sets the value of ID.
+func (s *BillingCharge) SetID(val string) {
+	s.ID = val
+}
+
+// SetKind sets the value of Kind.
+func (s *BillingCharge) SetKind(val BillingChargeKind) {
+	s.Kind = val
+}
+
+// SetPurchaseMethod sets the value of PurchaseMethod.
+func (s *BillingCharge) SetPurchaseMethod(val OptBillingChargePurchaseMethod) {
+	s.PurchaseMethod = val
+}
+
+// SetStatus sets the value of Status.
+func (s *BillingCharge) SetStatus(val BillingChargeStatus) {
+	s.Status = val
+}
+
+// SetTaxCents sets the value of TaxCents.
+func (s *BillingCharge) SetTaxCents(val OptInt64) {
+	s.TaxCents = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingCharge) SetTotalCents(val OptInt64) {
+	s.TotalCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingCharge) SetAdditionalProps(val BillingChargeAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingChargeAdditional map[string]jx.Raw
+
+func (s *BillingChargeAdditional) init() BillingChargeAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Currency of the amount.
+type BillingChargeCurrency string
+
+const (
+	BillingChargeCurrencyUsd BillingChargeCurrency = "usd"
+)
+
+// AllValues returns all BillingChargeCurrency values.
+func (BillingChargeCurrency) AllValues() []BillingChargeCurrency {
+	return []BillingChargeCurrency{
+		BillingChargeCurrencyUsd,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingChargeCurrency) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingChargeCurrencyUsd:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingChargeCurrency) UnmarshalText(data []byte) error {
+	switch BillingChargeCurrency(data) {
+	case BillingChargeCurrencyUsd:
+		*s = BillingChargeCurrencyUsd
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingChargeInvoiceBody
+type BillingChargeInvoiceBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Hosted Stripe invoice page, with tax and PDF. Stripe signs it when it creates it, so read it fresh
+	// and do not store it.
+	InvoiceURL      string `json:"invoice_url"`
+	AdditionalProps BillingChargeInvoiceBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingChargeInvoiceBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetInvoiceURL returns the value of InvoiceURL.
+func (s *BillingChargeInvoiceBody) GetInvoiceURL() string {
+	return s.InvoiceURL
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingChargeInvoiceBody) GetAdditionalProps() BillingChargeInvoiceBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingChargeInvoiceBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetInvoiceURL sets the value of InvoiceURL.
+func (s *BillingChargeInvoiceBody) SetInvoiceURL(val string) {
+	s.InvoiceURL = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingChargeInvoiceBody) SetAdditionalProps(val BillingChargeInvoiceBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingChargeInvoiceBodyAdditional map[string]jx.Raw
+
+func (s *BillingChargeInvoiceBodyAdditional) init() BillingChargeInvoiceBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Purchase: bought by the subject. automatic_top_up: charged when credit ran low. trial_credit,
+// promo_code, granted_credit: given credit.
+type BillingChargeKind string
+
+const (
+	BillingChargeKindPurchase       BillingChargeKind = "purchase"
+	BillingChargeKindAutomaticTopUp BillingChargeKind = "automatic_top_up"
+	BillingChargeKindTrialCredit    BillingChargeKind = "trial_credit"
+	BillingChargeKindPromoCode      BillingChargeKind = "promo_code"
+	BillingChargeKindGrantedCredit  BillingChargeKind = "granted_credit"
+)
+
+// AllValues returns all BillingChargeKind values.
+func (BillingChargeKind) AllValues() []BillingChargeKind {
+	return []BillingChargeKind{
+		BillingChargeKindPurchase,
+		BillingChargeKindAutomaticTopUp,
+		BillingChargeKindTrialCredit,
+		BillingChargeKindPromoCode,
+		BillingChargeKindGrantedCredit,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingChargeKind) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingChargeKindPurchase:
+		return []byte(s), nil
+	case BillingChargeKindAutomaticTopUp:
+		return []byte(s), nil
+	case BillingChargeKindTrialCredit:
+		return []byte(s), nil
+	case BillingChargeKindPromoCode:
+		return []byte(s), nil
+	case BillingChargeKindGrantedCredit:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingChargeKind) UnmarshalText(data []byte) error {
+	switch BillingChargeKind(data) {
+	case BillingChargeKindPurchase:
+		*s = BillingChargeKindPurchase
+		return nil
+	case BillingChargeKindAutomaticTopUp:
+		*s = BillingChargeKindAutomaticTopUp
+		return nil
+	case BillingChargeKindTrialCredit:
+		*s = BillingChargeKindTrialCredit
+		return nil
+	case BillingChargeKindPromoCode:
+		*s = BillingChargeKindPromoCode
+		return nil
+	case BillingChargeKindGrantedCredit:
+		*s = BillingChargeKindGrantedCredit
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Historical purchase method.
+type BillingChargePurchaseMethod string
+
+const (
+	BillingChargePurchaseMethodSavedCard      BillingChargePurchaseMethod = "saved_card"
+	BillingChargePurchaseMethodManualCheckout BillingChargePurchaseMethod = "manual_checkout"
+)
+
+// AllValues returns all BillingChargePurchaseMethod values.
+func (BillingChargePurchaseMethod) AllValues() []BillingChargePurchaseMethod {
+	return []BillingChargePurchaseMethod{
+		BillingChargePurchaseMethodSavedCard,
+		BillingChargePurchaseMethodManualCheckout,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingChargePurchaseMethod) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingChargePurchaseMethodSavedCard:
+		return []byte(s), nil
+	case BillingChargePurchaseMethodManualCheckout:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingChargePurchaseMethod) UnmarshalText(data []byte) error {
+	switch BillingChargePurchaseMethod(data) {
+	case BillingChargePurchaseMethodSavedCard:
+		*s = BillingChargePurchaseMethodSavedCard
+		return nil
+	case BillingChargePurchaseMethodManualCheckout:
+		*s = BillingChargePurchaseMethodManualCheckout
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Paid: the card was charged. failed: the card was declined and nothing was added. granted: given
+// credit.
+type BillingChargeStatus string
+
+const (
+	BillingChargeStatusPaid    BillingChargeStatus = "paid"
+	BillingChargeStatusFailed  BillingChargeStatus = "failed"
+	BillingChargeStatusGranted BillingChargeStatus = "granted"
+)
+
+// AllValues returns all BillingChargeStatus values.
+func (BillingChargeStatus) AllValues() []BillingChargeStatus {
+	return []BillingChargeStatus{
+		BillingChargeStatusPaid,
+		BillingChargeStatusFailed,
+		BillingChargeStatusGranted,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingChargeStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingChargeStatusPaid:
+		return []byte(s), nil
+	case BillingChargeStatusFailed:
+		return []byte(s), nil
+	case BillingChargeStatusGranted:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingChargeStatus) UnmarshalText(data []byte) error {
+	switch BillingChargeStatus(data) {
+	case BillingChargeStatusPaid:
+		*s = BillingChargeStatusPaid
+		return nil
+	case BillingChargeStatusFailed:
+		*s = BillingChargeStatusFailed
+		return nil
+	case BillingChargeStatusGranted:
+		*s = BillingChargeStatusGranted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingChargesBody
+type BillingChargesBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema  OptURI          `json:"$schema"`
+	Charges []BillingCharge `json:"charges"`
+	// Present only when more charges remain.
+	NextCursor      OptString `json:"next_cursor"`
+	AdditionalProps BillingChargesBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingChargesBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetCharges returns the value of Charges.
+func (s *BillingChargesBody) GetCharges() []BillingCharge {
+	return s.Charges
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *BillingChargesBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingChargesBody) GetAdditionalProps() BillingChargesBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingChargesBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetCharges sets the value of Charges.
+func (s *BillingChargesBody) SetCharges(val []BillingCharge) {
+	s.Charges = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *BillingChargesBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingChargesBody) SetAdditionalProps(val BillingChargesBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingChargesBodyAdditional map[string]jx.Raw
+
+func (s *BillingChargesBodyAdditional) init() BillingChargesBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingCompleteRequest
+type BillingCompleteRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// The Checkout session id from the return URL.
+	CheckoutSessionId string `json:"checkoutSessionId"`
+	AdditionalProps   BillingCompleteRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingCompleteRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetCheckoutSessionId returns the value of CheckoutSessionId.
+func (s *BillingCompleteRequest) GetCheckoutSessionId() string {
+	return s.CheckoutSessionId
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingCompleteRequest) GetAdditionalProps() BillingCompleteRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingCompleteRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetCheckoutSessionId sets the value of CheckoutSessionId.
+func (s *BillingCompleteRequest) SetCheckoutSessionId(val string) {
+	s.CheckoutSessionId = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingCompleteRequest) SetAdditionalProps(val BillingCompleteRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingCompleteRequestAdditional map[string]jx.Raw
+
+func (s *BillingCompleteRequestAdditional) init() BillingCompleteRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingCreditExpiry
+type BillingCreditExpiry struct {
+	// Credit that expires at expires_at unless spent, in cents.
+	AmountCents int64 `json:"amount_cents"`
+	// All credit left, trial credit included, in cents.
+	CreditRemainingCents int64 `json:"credit_remaining_cents"`
+	// When that credit ends.
+	ExpiresAt       time.Time `json:"expires_at"`
+	AdditionalProps BillingCreditExpiryAdditional
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *BillingCreditExpiry) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetCreditRemainingCents returns the value of CreditRemainingCents.
+func (s *BillingCreditExpiry) GetCreditRemainingCents() int64 {
+	return s.CreditRemainingCents
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *BillingCreditExpiry) GetExpiresAt() time.Time {
+	return s.ExpiresAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingCreditExpiry) GetAdditionalProps() BillingCreditExpiryAdditional {
+	return s.AdditionalProps
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *BillingCreditExpiry) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetCreditRemainingCents sets the value of CreditRemainingCents.
+func (s *BillingCreditExpiry) SetCreditRemainingCents(val int64) {
+	s.CreditRemainingCents = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *BillingCreditExpiry) SetExpiresAt(val time.Time) {
+	s.ExpiresAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingCreditExpiry) SetAdditionalProps(val BillingCreditExpiryAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingCreditExpiryAdditional map[string]jx.Raw
+
+func (s *BillingCreditExpiryAdditional) init() BillingCreditExpiryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingOverage
+type BillingOverage struct {
+	// Usage past all credit in the current period, in cents. Zero when purchased credit covers it.
+	AmountCents int64 `json:"amount_cents"`
+	// Currency of the amount.
+	Currency        BillingOverageCurrency `json:"currency"`
+	AdditionalProps BillingOverageAdditional
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *BillingOverage) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingOverage) GetCurrency() BillingOverageCurrency {
+	return s.Currency
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingOverage) GetAdditionalProps() BillingOverageAdditional {
+	return s.AdditionalProps
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *BillingOverage) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingOverage) SetCurrency(val BillingOverageCurrency) {
+	s.Currency = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingOverage) SetAdditionalProps(val BillingOverageAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingOverageAdditional map[string]jx.Raw
+
+func (s *BillingOverageAdditional) init() BillingOverageAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Currency of the amount.
+type BillingOverageCurrency string
+
+const (
+	BillingOverageCurrencyUsd BillingOverageCurrency = "usd"
+)
+
+// AllValues returns all BillingOverageCurrency values.
+func (BillingOverageCurrency) AllValues() []BillingOverageCurrency {
+	return []BillingOverageCurrency{
+		BillingOverageCurrencyUsd,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingOverageCurrency) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingOverageCurrencyUsd:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingOverageCurrency) UnmarshalText(data []byte) error {
+	switch BillingOverageCurrency(data) {
+	case BillingOverageCurrencyUsd:
+		*s = BillingOverageCurrencyUsd
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingPaymentMethod
+type BillingPaymentMethod struct {
+	// Name of the bank, for types that carry it.
+	BankName OptString `json:"bank_name"`
+	// Card brand, for example visa. Cards only.
+	Brand OptString `json:"brand"`
+	// Email of the Link account. Link only.
+	Email OptString `json:"email"`
+	// Expiry month, 1 to 12. Cards only.
+	ExpMonth OptInt64 `json:"exp_month"`
+	// Expiry year, four digits. Cards only.
+	ExpYear OptInt64 `json:"exp_year"`
+	// Last four digits, for types that carry them.
+	Last4 OptString `json:"last4"`
+	// Stripe's payment method type, passed through. It is not an enum: a type added later appears as is.
+	Type            string `json:"type"`
+	AdditionalProps BillingPaymentMethodAdditional
+}
+
+// GetBankName returns the value of BankName.
+func (s *BillingPaymentMethod) GetBankName() OptString {
+	return s.BankName
+}
+
+// GetBrand returns the value of Brand.
+func (s *BillingPaymentMethod) GetBrand() OptString {
+	return s.Brand
+}
+
+// GetEmail returns the value of Email.
+func (s *BillingPaymentMethod) GetEmail() OptString {
+	return s.Email
+}
+
+// GetExpMonth returns the value of ExpMonth.
+func (s *BillingPaymentMethod) GetExpMonth() OptInt64 {
+	return s.ExpMonth
+}
+
+// GetExpYear returns the value of ExpYear.
+func (s *BillingPaymentMethod) GetExpYear() OptInt64 {
+	return s.ExpYear
+}
+
+// GetLast4 returns the value of Last4.
+func (s *BillingPaymentMethod) GetLast4() OptString {
+	return s.Last4
+}
+
+// GetType returns the value of Type.
+func (s *BillingPaymentMethod) GetType() string {
+	return s.Type
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingPaymentMethod) GetAdditionalProps() BillingPaymentMethodAdditional {
+	return s.AdditionalProps
+}
+
+// SetBankName sets the value of BankName.
+func (s *BillingPaymentMethod) SetBankName(val OptString) {
+	s.BankName = val
+}
+
+// SetBrand sets the value of Brand.
+func (s *BillingPaymentMethod) SetBrand(val OptString) {
+	s.Brand = val
+}
+
+// SetEmail sets the value of Email.
+func (s *BillingPaymentMethod) SetEmail(val OptString) {
+	s.Email = val
+}
+
+// SetExpMonth sets the value of ExpMonth.
+func (s *BillingPaymentMethod) SetExpMonth(val OptInt64) {
+	s.ExpMonth = val
+}
+
+// SetExpYear sets the value of ExpYear.
+func (s *BillingPaymentMethod) SetExpYear(val OptInt64) {
+	s.ExpYear = val
+}
+
+// SetLast4 sets the value of Last4.
+func (s *BillingPaymentMethod) SetLast4(val OptString) {
+	s.Last4 = val
+}
+
+// SetType sets the value of Type.
+func (s *BillingPaymentMethod) SetType(val string) {
+	s.Type = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingPaymentMethod) SetAdditionalProps(val BillingPaymentMethodAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingPaymentMethodAdditional map[string]jx.Raw
+
+func (s *BillingPaymentMethodAdditional) init() BillingPaymentMethodAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingPromoRedemption
+type BillingPromoRedemption struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Credit added, in US cents.
+	CreditCents int64 `json:"credit_cents"`
+	// When the added credit expires.
+	ExpiresAt time.Time `json:"expires_at"`
+	// The promotion code id.
+	ID              string `json:"id"`
+	AdditionalProps BillingPromoRedemptionAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingPromoRedemption) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetCreditCents returns the value of CreditCents.
+func (s *BillingPromoRedemption) GetCreditCents() int64 {
+	return s.CreditCents
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *BillingPromoRedemption) GetExpiresAt() time.Time {
+	return s.ExpiresAt
+}
+
+// GetID returns the value of ID.
+func (s *BillingPromoRedemption) GetID() string {
+	return s.ID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingPromoRedemption) GetAdditionalProps() BillingPromoRedemptionAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingPromoRedemption) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetCreditCents sets the value of CreditCents.
+func (s *BillingPromoRedemption) SetCreditCents(val int64) {
+	s.CreditCents = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *BillingPromoRedemption) SetExpiresAt(val time.Time) {
+	s.ExpiresAt = val
+}
+
+// SetID sets the value of ID.
+func (s *BillingPromoRedemption) SetID(val string) {
+	s.ID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingPromoRedemption) SetAdditionalProps(val BillingPromoRedemptionAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingPromoRedemptionAdditional map[string]jx.Raw
+
+func (s *BillingPromoRedemptionAdditional) init() BillingPromoRedemptionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingPurchase
+type BillingPurchase struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Credit being bought, in USD cents.
+	AmountCents int64 `json:"amount_cents"`
+	// Settled invoice id: Metronome (card) or Stripe (manual).
+	ChargeID OptString `json:"charge_id"`
+	// Payable Checkout URL. Present only while checkout_ready.
+	CheckoutURL OptString `json:"checkout_url"`
+	// Fixed expiry of purchased credit.
+	ExpiresAt OptDateTime `json:"expires_at"`
+	// Safe reason for delayed recovery or terminal failure.
+	FailureCode OptBillingPurchaseFailureCode `json:"failure_code"`
+	// The purchase id. Poll the purchase by it.
+	ID string `json:"id"`
+	// Hosted page of the verified paid Stripe invoice.
+	InvoiceURL OptString `json:"invoice_url"`
+	// Verified payment time.
+	PaidAt OptDateTime `json:"paid_at"`
+	// Credit delivery progress, separate from payment status.
+	Progress OptBillingPurchaseProgress `json:"progress"`
+	// The purchase method that created this purchase.
+	PurchaseMethod OptBillingPurchasePurchaseMethod `json:"purchase_method"`
+	// Earliest scheduled recovery attempt.
+	RetryAt OptDateTime `json:"retry_at"`
+	// Pending until charged; then paid, failed, or expired.
+	Status BillingPurchaseStatus `json:"status"`
+	// Verified tax in USD cents. Omitted until known.
+	TaxCents OptInt64 `json:"tax_cents"`
+	// Verified payment total in USD cents, including tax.
+	TotalCents      OptInt64 `json:"total_cents"`
+	AdditionalProps BillingPurchaseAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingPurchase) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *BillingPurchase) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetChargeID returns the value of ChargeID.
+func (s *BillingPurchase) GetChargeID() OptString {
+	return s.ChargeID
+}
+
+// GetCheckoutURL returns the value of CheckoutURL.
+func (s *BillingPurchase) GetCheckoutURL() OptString {
+	return s.CheckoutURL
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *BillingPurchase) GetExpiresAt() OptDateTime {
+	return s.ExpiresAt
+}
+
+// GetFailureCode returns the value of FailureCode.
+func (s *BillingPurchase) GetFailureCode() OptBillingPurchaseFailureCode {
+	return s.FailureCode
+}
+
+// GetID returns the value of ID.
+func (s *BillingPurchase) GetID() string {
+	return s.ID
+}
+
+// GetInvoiceURL returns the value of InvoiceURL.
+func (s *BillingPurchase) GetInvoiceURL() OptString {
+	return s.InvoiceURL
+}
+
+// GetPaidAt returns the value of PaidAt.
+func (s *BillingPurchase) GetPaidAt() OptDateTime {
+	return s.PaidAt
+}
+
+// GetProgress returns the value of Progress.
+func (s *BillingPurchase) GetProgress() OptBillingPurchaseProgress {
+	return s.Progress
+}
+
+// GetPurchaseMethod returns the value of PurchaseMethod.
+func (s *BillingPurchase) GetPurchaseMethod() OptBillingPurchasePurchaseMethod {
+	return s.PurchaseMethod
+}
+
+// GetRetryAt returns the value of RetryAt.
+func (s *BillingPurchase) GetRetryAt() OptDateTime {
+	return s.RetryAt
+}
+
+// GetStatus returns the value of Status.
+func (s *BillingPurchase) GetStatus() BillingPurchaseStatus {
+	return s.Status
+}
+
+// GetTaxCents returns the value of TaxCents.
+func (s *BillingPurchase) GetTaxCents() OptInt64 {
+	return s.TaxCents
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingPurchase) GetTotalCents() OptInt64 {
+	return s.TotalCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingPurchase) GetAdditionalProps() BillingPurchaseAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingPurchase) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *BillingPurchase) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetChargeID sets the value of ChargeID.
+func (s *BillingPurchase) SetChargeID(val OptString) {
+	s.ChargeID = val
+}
+
+// SetCheckoutURL sets the value of CheckoutURL.
+func (s *BillingPurchase) SetCheckoutURL(val OptString) {
+	s.CheckoutURL = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *BillingPurchase) SetExpiresAt(val OptDateTime) {
+	s.ExpiresAt = val
+}
+
+// SetFailureCode sets the value of FailureCode.
+func (s *BillingPurchase) SetFailureCode(val OptBillingPurchaseFailureCode) {
+	s.FailureCode = val
+}
+
+// SetID sets the value of ID.
+func (s *BillingPurchase) SetID(val string) {
+	s.ID = val
+}
+
+// SetInvoiceURL sets the value of InvoiceURL.
+func (s *BillingPurchase) SetInvoiceURL(val OptString) {
+	s.InvoiceURL = val
+}
+
+// SetPaidAt sets the value of PaidAt.
+func (s *BillingPurchase) SetPaidAt(val OptDateTime) {
+	s.PaidAt = val
+}
+
+// SetProgress sets the value of Progress.
+func (s *BillingPurchase) SetProgress(val OptBillingPurchaseProgress) {
+	s.Progress = val
+}
+
+// SetPurchaseMethod sets the value of PurchaseMethod.
+func (s *BillingPurchase) SetPurchaseMethod(val OptBillingPurchasePurchaseMethod) {
+	s.PurchaseMethod = val
+}
+
+// SetRetryAt sets the value of RetryAt.
+func (s *BillingPurchase) SetRetryAt(val OptDateTime) {
+	s.RetryAt = val
+}
+
+// SetStatus sets the value of Status.
+func (s *BillingPurchase) SetStatus(val BillingPurchaseStatus) {
+	s.Status = val
+}
+
+// SetTaxCents sets the value of TaxCents.
+func (s *BillingPurchase) SetTaxCents(val OptInt64) {
+	s.TaxCents = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingPurchase) SetTotalCents(val OptInt64) {
+	s.TotalCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingPurchase) SetAdditionalProps(val BillingPurchaseAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingPurchaseAdditional map[string]jx.Raw
+
+func (s *BillingPurchaseAdditional) init() BillingPurchaseAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Safe reason for delayed recovery or terminal failure.
+type BillingPurchaseFailureCode string
+
+const (
+	BillingPurchaseFailureCodeProviderUnavailable BillingPurchaseFailureCode = "provider_unavailable"
+	BillingPurchaseFailureCodePurchaseUnsettled   BillingPurchaseFailureCode = "purchase_unsettled"
+	BillingPurchaseFailureCodeCheckoutUnresolved  BillingPurchaseFailureCode = "checkout_unresolved"
+	BillingPurchaseFailureCodePaymentMismatch     BillingPurchaseFailureCode = "payment_mismatch"
+	BillingPurchaseFailureCodeInvoiceUnverified   BillingPurchaseFailureCode = "invoice_unverified"
+	BillingPurchaseFailureCodeDeliveryUnresolved  BillingPurchaseFailureCode = "delivery_unresolved"
+	BillingPurchaseFailureCodePaymentFailed       BillingPurchaseFailureCode = "payment_failed"
+)
+
+// AllValues returns all BillingPurchaseFailureCode values.
+func (BillingPurchaseFailureCode) AllValues() []BillingPurchaseFailureCode {
+	return []BillingPurchaseFailureCode{
+		BillingPurchaseFailureCodeProviderUnavailable,
+		BillingPurchaseFailureCodePurchaseUnsettled,
+		BillingPurchaseFailureCodeCheckoutUnresolved,
+		BillingPurchaseFailureCodePaymentMismatch,
+		BillingPurchaseFailureCodeInvoiceUnverified,
+		BillingPurchaseFailureCodeDeliveryUnresolved,
+		BillingPurchaseFailureCodePaymentFailed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingPurchaseFailureCode) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingPurchaseFailureCodeProviderUnavailable:
+		return []byte(s), nil
+	case BillingPurchaseFailureCodePurchaseUnsettled:
+		return []byte(s), nil
+	case BillingPurchaseFailureCodeCheckoutUnresolved:
+		return []byte(s), nil
+	case BillingPurchaseFailureCodePaymentMismatch:
+		return []byte(s), nil
+	case BillingPurchaseFailureCodeInvoiceUnverified:
+		return []byte(s), nil
+	case BillingPurchaseFailureCodeDeliveryUnresolved:
+		return []byte(s), nil
+	case BillingPurchaseFailureCodePaymentFailed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingPurchaseFailureCode) UnmarshalText(data []byte) error {
+	switch BillingPurchaseFailureCode(data) {
+	case BillingPurchaseFailureCodeProviderUnavailable:
+		*s = BillingPurchaseFailureCodeProviderUnavailable
+		return nil
+	case BillingPurchaseFailureCodePurchaseUnsettled:
+		*s = BillingPurchaseFailureCodePurchaseUnsettled
+		return nil
+	case BillingPurchaseFailureCodeCheckoutUnresolved:
+		*s = BillingPurchaseFailureCodeCheckoutUnresolved
+		return nil
+	case BillingPurchaseFailureCodePaymentMismatch:
+		*s = BillingPurchaseFailureCodePaymentMismatch
+		return nil
+	case BillingPurchaseFailureCodeInvoiceUnverified:
+		*s = BillingPurchaseFailureCodeInvoiceUnverified
+		return nil
+	case BillingPurchaseFailureCodeDeliveryUnresolved:
+		*s = BillingPurchaseFailureCodeDeliveryUnresolved
+		return nil
+	case BillingPurchaseFailureCodePaymentFailed:
+		*s = BillingPurchaseFailureCodePaymentFailed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Credit delivery progress, separate from payment status.
+type BillingPurchaseProgress string
+
+const (
+	BillingPurchaseProgressPreparing         BillingPurchaseProgress = "preparing"
+	BillingPurchaseProgressCheckoutReady     BillingPurchaseProgress = "checkout_ready"
+	BillingPurchaseProgressConfirmingInvoice BillingPurchaseProgress = "confirming_invoice"
+	BillingPurchaseProgressFulfilling        BillingPurchaseProgress = "fulfilling"
+	BillingPurchaseProgressCompleted         BillingPurchaseProgress = "completed"
+	BillingPurchaseProgressFailed            BillingPurchaseProgress = "failed"
+	BillingPurchaseProgressExpired           BillingPurchaseProgress = "expired"
+)
+
+// AllValues returns all BillingPurchaseProgress values.
+func (BillingPurchaseProgress) AllValues() []BillingPurchaseProgress {
+	return []BillingPurchaseProgress{
+		BillingPurchaseProgressPreparing,
+		BillingPurchaseProgressCheckoutReady,
+		BillingPurchaseProgressConfirmingInvoice,
+		BillingPurchaseProgressFulfilling,
+		BillingPurchaseProgressCompleted,
+		BillingPurchaseProgressFailed,
+		BillingPurchaseProgressExpired,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingPurchaseProgress) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingPurchaseProgressPreparing:
+		return []byte(s), nil
+	case BillingPurchaseProgressCheckoutReady:
+		return []byte(s), nil
+	case BillingPurchaseProgressConfirmingInvoice:
+		return []byte(s), nil
+	case BillingPurchaseProgressFulfilling:
+		return []byte(s), nil
+	case BillingPurchaseProgressCompleted:
+		return []byte(s), nil
+	case BillingPurchaseProgressFailed:
+		return []byte(s), nil
+	case BillingPurchaseProgressExpired:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingPurchaseProgress) UnmarshalText(data []byte) error {
+	switch BillingPurchaseProgress(data) {
+	case BillingPurchaseProgressPreparing:
+		*s = BillingPurchaseProgressPreparing
+		return nil
+	case BillingPurchaseProgressCheckoutReady:
+		*s = BillingPurchaseProgressCheckoutReady
+		return nil
+	case BillingPurchaseProgressConfirmingInvoice:
+		*s = BillingPurchaseProgressConfirmingInvoice
+		return nil
+	case BillingPurchaseProgressFulfilling:
+		*s = BillingPurchaseProgressFulfilling
+		return nil
+	case BillingPurchaseProgressCompleted:
+		*s = BillingPurchaseProgressCompleted
+		return nil
+	case BillingPurchaseProgressFailed:
+		*s = BillingPurchaseProgressFailed
+		return nil
+	case BillingPurchaseProgressExpired:
+		*s = BillingPurchaseProgressExpired
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The purchase method that created this purchase.
+type BillingPurchasePurchaseMethod string
+
+const (
+	BillingPurchasePurchaseMethodSavedCard      BillingPurchasePurchaseMethod = "saved_card"
+	BillingPurchasePurchaseMethodManualCheckout BillingPurchasePurchaseMethod = "manual_checkout"
+)
+
+// AllValues returns all BillingPurchasePurchaseMethod values.
+func (BillingPurchasePurchaseMethod) AllValues() []BillingPurchasePurchaseMethod {
+	return []BillingPurchasePurchaseMethod{
+		BillingPurchasePurchaseMethodSavedCard,
+		BillingPurchasePurchaseMethodManualCheckout,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingPurchasePurchaseMethod) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingPurchasePurchaseMethodSavedCard:
+		return []byte(s), nil
+	case BillingPurchasePurchaseMethodManualCheckout:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingPurchasePurchaseMethod) UnmarshalText(data []byte) error {
+	switch BillingPurchasePurchaseMethod(data) {
+	case BillingPurchasePurchaseMethodSavedCard:
+		*s = BillingPurchasePurchaseMethodSavedCard
+		return nil
+	case BillingPurchasePurchaseMethodManualCheckout:
+		*s = BillingPurchasePurchaseMethodManualCheckout
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Pending until charged; then paid, failed, or expired.
+type BillingPurchaseStatus string
+
+const (
+	BillingPurchaseStatusPending BillingPurchaseStatus = "pending"
+	BillingPurchaseStatusPaid    BillingPurchaseStatus = "paid"
+	BillingPurchaseStatusFailed  BillingPurchaseStatus = "failed"
+	BillingPurchaseStatusExpired BillingPurchaseStatus = "expired"
+)
+
+// AllValues returns all BillingPurchaseStatus values.
+func (BillingPurchaseStatus) AllValues() []BillingPurchaseStatus {
+	return []BillingPurchaseStatus{
+		BillingPurchaseStatusPending,
+		BillingPurchaseStatusPaid,
+		BillingPurchaseStatusFailed,
+		BillingPurchaseStatusExpired,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingPurchaseStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingPurchaseStatusPending:
+		return []byte(s), nil
+	case BillingPurchaseStatusPaid:
+		return []byte(s), nil
+	case BillingPurchaseStatusFailed:
+		return []byte(s), nil
+	case BillingPurchaseStatusExpired:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingPurchaseStatus) UnmarshalText(data []byte) error {
+	switch BillingPurchaseStatus(data) {
+	case BillingPurchaseStatusPending:
+		*s = BillingPurchaseStatusPending
+		return nil
+	case BillingPurchaseStatusPaid:
+		*s = BillingPurchaseStatusPaid
+		return nil
+	case BillingPurchaseStatusFailed:
+		*s = BillingPurchaseStatusFailed
+		return nil
+	case BillingPurchaseStatusExpired:
+		*s = BillingPurchaseStatusExpired
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingRunsPaused
+type BillingRunsPaused struct {
+	// True while a billing restriction refuses the subject's runs.
+	Paused bool `json:"paused"`
+	// Credit_exhausted: no credit left. over_limit: a spending limit was reached. blocked: billing is
+	// blocked. Present only when paused.
+	Reason          OptBillingRunsPausedReason `json:"reason"`
+	AdditionalProps BillingRunsPausedAdditional
+}
+
+// GetPaused returns the value of Paused.
+func (s *BillingRunsPaused) GetPaused() bool {
+	return s.Paused
+}
+
+// GetReason returns the value of Reason.
+func (s *BillingRunsPaused) GetReason() OptBillingRunsPausedReason {
+	return s.Reason
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingRunsPaused) GetAdditionalProps() BillingRunsPausedAdditional {
+	return s.AdditionalProps
+}
+
+// SetPaused sets the value of Paused.
+func (s *BillingRunsPaused) SetPaused(val bool) {
+	s.Paused = val
+}
+
+// SetReason sets the value of Reason.
+func (s *BillingRunsPaused) SetReason(val OptBillingRunsPausedReason) {
+	s.Reason = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingRunsPaused) SetAdditionalProps(val BillingRunsPausedAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingRunsPausedAdditional map[string]jx.Raw
+
+func (s *BillingRunsPausedAdditional) init() BillingRunsPausedAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Credit_exhausted: no credit left. over_limit: a spending limit was reached. blocked: billing is
+// blocked. Present only when paused.
+type BillingRunsPausedReason string
+
+const (
+	BillingRunsPausedReasonCreditExhausted BillingRunsPausedReason = "credit_exhausted"
+	BillingRunsPausedReasonOverLimit       BillingRunsPausedReason = "over_limit"
+	BillingRunsPausedReasonBlocked         BillingRunsPausedReason = "blocked"
+)
+
+// AllValues returns all BillingRunsPausedReason values.
+func (BillingRunsPausedReason) AllValues() []BillingRunsPausedReason {
+	return []BillingRunsPausedReason{
+		BillingRunsPausedReasonCreditExhausted,
+		BillingRunsPausedReasonOverLimit,
+		BillingRunsPausedReasonBlocked,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingRunsPausedReason) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingRunsPausedReasonCreditExhausted:
+		return []byte(s), nil
+	case BillingRunsPausedReasonOverLimit:
+		return []byte(s), nil
+	case BillingRunsPausedReasonBlocked:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingRunsPausedReason) UnmarshalText(data []byte) error {
+	switch BillingRunsPausedReason(data) {
+	case BillingRunsPausedReasonCreditExhausted:
+		*s = BillingRunsPausedReasonCreditExhausted
+		return nil
+	case BillingRunsPausedReasonOverLimit:
+		*s = BillingRunsPausedReasonOverLimit
+		return nil
+	case BillingRunsPausedReasonBlocked:
+		*s = BillingRunsPausedReasonBlocked
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingSettingsSession
+type BillingSettingsSession struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Temporary Stripe URL for this customer's billing settings.
+	BillingSettingsURL string `json:"billing_settings_url"`
+	AdditionalProps    BillingSettingsSessionAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingSettingsSession) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetBillingSettingsURL returns the value of BillingSettingsURL.
+func (s *BillingSettingsSession) GetBillingSettingsURL() string {
+	return s.BillingSettingsURL
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSettingsSession) GetAdditionalProps() BillingSettingsSessionAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingSettingsSession) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetBillingSettingsURL sets the value of BillingSettingsURL.
+func (s *BillingSettingsSession) SetBillingSettingsURL(val string) {
+	s.BillingSettingsURL = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSettingsSession) SetAdditionalProps(val BillingSettingsSessionAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSettingsSessionAdditional map[string]jx.Raw
+
+func (s *BillingSettingsSessionAdditional) init() BillingSettingsSessionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSettingsSessionRequest
+type BillingSettingsSessionRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// HTTPS destination on entire.com, entire.io or partial.to for the return link in billing settings.
+	ReturnURL       string `json:"return_url"`
+	AdditionalProps BillingSettingsSessionRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingSettingsSessionRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetReturnURL returns the value of ReturnURL.
+func (s *BillingSettingsSessionRequest) GetReturnURL() string {
+	return s.ReturnURL
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSettingsSessionRequest) GetAdditionalProps() BillingSettingsSessionRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingSettingsSessionRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetReturnURL sets the value of ReturnURL.
+func (s *BillingSettingsSessionRequest) SetReturnURL(val string) {
+	s.ReturnURL = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSettingsSessionRequest) SetAdditionalProps(val BillingSettingsSessionRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSettingsSessionRequestAdditional map[string]jx.Raw
+
+func (s *BillingSettingsSessionRequestAdditional) init() BillingSettingsSessionRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSetup
+type BillingSetup struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Unfinished manual purchase to resume through the shared purchase GET.
+	ActivePurchaseID OptString `json:"active_purchase_id"`
+	// The subject's automatic top-up. Omitted before the contract exists.
+	AutomaticTopUp OptBillingAutomaticTopUp `json:"automatic_top_up"`
+	// Credit left on the subject's contract. Omitted before the contract exists.
+	Balance OptBillingBalance `json:"balance"`
+	// The subject's default card. Omitted when there is none.
+	Card OptBillingCard `json:"card"`
+	// Stripe Checkout URL that saves a card. Empty when nothing needs Checkout.
+	CheckoutURL OptString `json:"checkout_url"`
+	// Billing currency. Empty until sign-up starts.
+	Currency OptString `json:"currency"`
+	// Usage past all credit in the current period. Omitted before the contract exists.
+	Overage OptBillingOverage `json:"overage"`
+	// The subject's default payment method, of any type. Omitted when there is none.
+	PaymentMethod OptBillingPaymentMethod `json:"payment_method"`
+	// Whether billing is refusing all of the subject's runs. Restrictions on a single project or repo
+	// group do not count, and nothing is paused unless billing enforcement is on.
+	RunsPaused OptBillingRunsPaused `json:"runs_paused"`
+	// Not_started: nothing created. pending_card: waiting for the card. provisioning: card saved, setup
+	// unfinished and retried automatically. active: signed up.
+	State BillingSetupState `json:"state"`
+	// The subject's trial credit. Stays after sign-up.
+	Trial OptBillingTrial `json:"trial"`
+	// Sections that could not be read now. Read again later. card means the default payment method, in
+	// both the card and payment_method fields.
+	Unavailable     []BillingSetupUnavailableItem `json:"unavailable"`
+	AdditionalProps BillingSetupAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingSetup) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetActivePurchaseID returns the value of ActivePurchaseID.
+func (s *BillingSetup) GetActivePurchaseID() OptString {
+	return s.ActivePurchaseID
+}
+
+// GetAutomaticTopUp returns the value of AutomaticTopUp.
+func (s *BillingSetup) GetAutomaticTopUp() OptBillingAutomaticTopUp {
+	return s.AutomaticTopUp
+}
+
+// GetBalance returns the value of Balance.
+func (s *BillingSetup) GetBalance() OptBillingBalance {
+	return s.Balance
+}
+
+// GetCard returns the value of Card.
+func (s *BillingSetup) GetCard() OptBillingCard {
+	return s.Card
+}
+
+// GetCheckoutURL returns the value of CheckoutURL.
+func (s *BillingSetup) GetCheckoutURL() OptString {
+	return s.CheckoutURL
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingSetup) GetCurrency() OptString {
+	return s.Currency
+}
+
+// GetOverage returns the value of Overage.
+func (s *BillingSetup) GetOverage() OptBillingOverage {
+	return s.Overage
+}
+
+// GetPaymentMethod returns the value of PaymentMethod.
+func (s *BillingSetup) GetPaymentMethod() OptBillingPaymentMethod {
+	return s.PaymentMethod
+}
+
+// GetRunsPaused returns the value of RunsPaused.
+func (s *BillingSetup) GetRunsPaused() OptBillingRunsPaused {
+	return s.RunsPaused
+}
+
+// GetState returns the value of State.
+func (s *BillingSetup) GetState() BillingSetupState {
+	return s.State
+}
+
+// GetTrial returns the value of Trial.
+func (s *BillingSetup) GetTrial() OptBillingTrial {
+	return s.Trial
+}
+
+// GetUnavailable returns the value of Unavailable.
+func (s *BillingSetup) GetUnavailable() []BillingSetupUnavailableItem {
+	return s.Unavailable
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSetup) GetAdditionalProps() BillingSetupAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingSetup) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetActivePurchaseID sets the value of ActivePurchaseID.
+func (s *BillingSetup) SetActivePurchaseID(val OptString) {
+	s.ActivePurchaseID = val
+}
+
+// SetAutomaticTopUp sets the value of AutomaticTopUp.
+func (s *BillingSetup) SetAutomaticTopUp(val OptBillingAutomaticTopUp) {
+	s.AutomaticTopUp = val
+}
+
+// SetBalance sets the value of Balance.
+func (s *BillingSetup) SetBalance(val OptBillingBalance) {
+	s.Balance = val
+}
+
+// SetCard sets the value of Card.
+func (s *BillingSetup) SetCard(val OptBillingCard) {
+	s.Card = val
+}
+
+// SetCheckoutURL sets the value of CheckoutURL.
+func (s *BillingSetup) SetCheckoutURL(val OptString) {
+	s.CheckoutURL = val
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingSetup) SetCurrency(val OptString) {
+	s.Currency = val
+}
+
+// SetOverage sets the value of Overage.
+func (s *BillingSetup) SetOverage(val OptBillingOverage) {
+	s.Overage = val
+}
+
+// SetPaymentMethod sets the value of PaymentMethod.
+func (s *BillingSetup) SetPaymentMethod(val OptBillingPaymentMethod) {
+	s.PaymentMethod = val
+}
+
+// SetRunsPaused sets the value of RunsPaused.
+func (s *BillingSetup) SetRunsPaused(val OptBillingRunsPaused) {
+	s.RunsPaused = val
+}
+
+// SetState sets the value of State.
+func (s *BillingSetup) SetState(val BillingSetupState) {
+	s.State = val
+}
+
+// SetTrial sets the value of Trial.
+func (s *BillingSetup) SetTrial(val OptBillingTrial) {
+	s.Trial = val
+}
+
+// SetUnavailable sets the value of Unavailable.
+func (s *BillingSetup) SetUnavailable(val []BillingSetupUnavailableItem) {
+	s.Unavailable = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSetup) SetAdditionalProps(val BillingSetupAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSetupAdditional map[string]jx.Raw
+
+func (s *BillingSetupAdditional) init() BillingSetupAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSetupRequest
+type BillingSetupRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Absolute https URL on entire.com, entire.io or partial.to for a cancelled Checkout.
+	CancelURL string `json:"cancel_url"`
+	// Absolute https URL on entire.com, entire.io or partial.to that Checkout returns to. Include the
+	// literal {CHECKOUT_SESSION_ID}.
+	SuccessURL      string `json:"success_url"`
+	AdditionalProps BillingSetupRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingSetupRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetCancelURL returns the value of CancelURL.
+func (s *BillingSetupRequest) GetCancelURL() string {
+	return s.CancelURL
+}
+
+// GetSuccessURL returns the value of SuccessURL.
+func (s *BillingSetupRequest) GetSuccessURL() string {
+	return s.SuccessURL
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSetupRequest) GetAdditionalProps() BillingSetupRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingSetupRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetCancelURL sets the value of CancelURL.
+func (s *BillingSetupRequest) SetCancelURL(val string) {
+	s.CancelURL = val
+}
+
+// SetSuccessURL sets the value of SuccessURL.
+func (s *BillingSetupRequest) SetSuccessURL(val string) {
+	s.SuccessURL = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSetupRequest) SetAdditionalProps(val BillingSetupRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSetupRequestAdditional map[string]jx.Raw
+
+func (s *BillingSetupRequestAdditional) init() BillingSetupRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Not_started: nothing created. pending_card: waiting for the card. provisioning: card saved, setup
+// unfinished and retried automatically. active: signed up.
+type BillingSetupState string
+
+const (
+	BillingSetupStateNotStarted   BillingSetupState = "not_started"
+	BillingSetupStatePendingCard  BillingSetupState = "pending_card"
+	BillingSetupStateProvisioning BillingSetupState = "provisioning"
+	BillingSetupStateActive       BillingSetupState = "active"
+)
+
+// AllValues returns all BillingSetupState values.
+func (BillingSetupState) AllValues() []BillingSetupState {
+	return []BillingSetupState{
+		BillingSetupStateNotStarted,
+		BillingSetupStatePendingCard,
+		BillingSetupStateProvisioning,
+		BillingSetupStateActive,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingSetupState) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingSetupStateNotStarted:
+		return []byte(s), nil
+	case BillingSetupStatePendingCard:
+		return []byte(s), nil
+	case BillingSetupStateProvisioning:
+		return []byte(s), nil
+	case BillingSetupStateActive:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingSetupState) UnmarshalText(data []byte) error {
+	switch BillingSetupState(data) {
+	case BillingSetupStateNotStarted:
+		*s = BillingSetupStateNotStarted
+		return nil
+	case BillingSetupStatePendingCard:
+		*s = BillingSetupStatePendingCard
+		return nil
+	case BillingSetupStateProvisioning:
+		*s = BillingSetupStateProvisioning
+		return nil
+	case BillingSetupStateActive:
+		*s = BillingSetupStateActive
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type BillingSetupUnavailableItem string
+
+const (
+	BillingSetupUnavailableItemTrial                          BillingSetupUnavailableItem = "trial"
+	BillingSetupUnavailableItemBalance                        BillingSetupUnavailableItem = "balance"
+	BillingSetupUnavailableItemOverage                        BillingSetupUnavailableItem = "overage"
+	BillingSetupUnavailableItemRunsPaused                     BillingSetupUnavailableItem = "runs_paused"
+	BillingSetupUnavailableItemAutomaticTopUp                 BillingSetupUnavailableItem = "automatic_top_up"
+	BillingSetupUnavailableItemAutomaticTopUpLastChargeFailed BillingSetupUnavailableItem = "automatic_top_up.last_charge_failed"
+	BillingSetupUnavailableItemCard                           BillingSetupUnavailableItem = "card"
+)
+
+// AllValues returns all BillingSetupUnavailableItem values.
+func (BillingSetupUnavailableItem) AllValues() []BillingSetupUnavailableItem {
+	return []BillingSetupUnavailableItem{
+		BillingSetupUnavailableItemTrial,
+		BillingSetupUnavailableItemBalance,
+		BillingSetupUnavailableItemOverage,
+		BillingSetupUnavailableItemRunsPaused,
+		BillingSetupUnavailableItemAutomaticTopUp,
+		BillingSetupUnavailableItemAutomaticTopUpLastChargeFailed,
+		BillingSetupUnavailableItemCard,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingSetupUnavailableItem) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingSetupUnavailableItemTrial:
+		return []byte(s), nil
+	case BillingSetupUnavailableItemBalance:
+		return []byte(s), nil
+	case BillingSetupUnavailableItemOverage:
+		return []byte(s), nil
+	case BillingSetupUnavailableItemRunsPaused:
+		return []byte(s), nil
+	case BillingSetupUnavailableItemAutomaticTopUp:
+		return []byte(s), nil
+	case BillingSetupUnavailableItemAutomaticTopUpLastChargeFailed:
+		return []byte(s), nil
+	case BillingSetupUnavailableItemCard:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingSetupUnavailableItem) UnmarshalText(data []byte) error {
+	switch BillingSetupUnavailableItem(data) {
+	case BillingSetupUnavailableItemTrial:
+		*s = BillingSetupUnavailableItemTrial
+		return nil
+	case BillingSetupUnavailableItemBalance:
+		*s = BillingSetupUnavailableItemBalance
+		return nil
+	case BillingSetupUnavailableItemOverage:
+		*s = BillingSetupUnavailableItemOverage
+		return nil
+	case BillingSetupUnavailableItemRunsPaused:
+		*s = BillingSetupUnavailableItemRunsPaused
+		return nil
+	case BillingSetupUnavailableItemAutomaticTopUp:
+		*s = BillingSetupUnavailableItemAutomaticTopUp
+		return nil
+	case BillingSetupUnavailableItemAutomaticTopUpLastChargeFailed:
+		*s = BillingSetupUnavailableItemAutomaticTopUpLastChargeFailed
+		return nil
+	case BillingSetupUnavailableItemCard:
+		*s = BillingSetupUnavailableItemCard
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingSpend
+type BillingSpend struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// The months that can be asked for.
+	AvailablePeriods BillingSpendPeriods `json:"available_periods"`
+	// Currency of the amounts.
+	Currency BillingSpendCurrency `json:"currency"`
+	// True for a closed month whose invoices are finalized. Amounts for any other month can still change.
+	Final bool `json:"final"`
+	// Usage on a metric that cannot be split by project, repo and runner. Normally empty. Included in
+	// total_cents. Largest amount first.
+	OtherUsage []BillingSpendOther `json:"other_usage"`
+	// The month, as YYYY-MM, in UTC.
+	Period string `json:"period"`
+	// Spend by project, largest total first. Projects with equal totals run by id.
+	Projects []BillingSpendProject `json:"projects"`
+	// Spend in cents. The sum of the projects' totals and the other usage amounts.
+	TotalCents      int64 `json:"total_cents"`
+	AdditionalProps BillingSpendAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingSpend) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAvailablePeriods returns the value of AvailablePeriods.
+func (s *BillingSpend) GetAvailablePeriods() BillingSpendPeriods {
+	return s.AvailablePeriods
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingSpend) GetCurrency() BillingSpendCurrency {
+	return s.Currency
+}
+
+// GetFinal returns the value of Final.
+func (s *BillingSpend) GetFinal() bool {
+	return s.Final
+}
+
+// GetOtherUsage returns the value of OtherUsage.
+func (s *BillingSpend) GetOtherUsage() []BillingSpendOther {
+	return s.OtherUsage
+}
+
+// GetPeriod returns the value of Period.
+func (s *BillingSpend) GetPeriod() string {
+	return s.Period
+}
+
+// GetProjects returns the value of Projects.
+func (s *BillingSpend) GetProjects() []BillingSpendProject {
+	return s.Projects
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingSpend) GetTotalCents() int64 {
+	return s.TotalCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSpend) GetAdditionalProps() BillingSpendAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingSpend) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAvailablePeriods sets the value of AvailablePeriods.
+func (s *BillingSpend) SetAvailablePeriods(val BillingSpendPeriods) {
+	s.AvailablePeriods = val
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingSpend) SetCurrency(val BillingSpendCurrency) {
+	s.Currency = val
+}
+
+// SetFinal sets the value of Final.
+func (s *BillingSpend) SetFinal(val bool) {
+	s.Final = val
+}
+
+// SetOtherUsage sets the value of OtherUsage.
+func (s *BillingSpend) SetOtherUsage(val []BillingSpendOther) {
+	s.OtherUsage = val
+}
+
+// SetPeriod sets the value of Period.
+func (s *BillingSpend) SetPeriod(val string) {
+	s.Period = val
+}
+
+// SetProjects sets the value of Projects.
+func (s *BillingSpend) SetProjects(val []BillingSpendProject) {
+	s.Projects = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingSpend) SetTotalCents(val int64) {
+	s.TotalCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSpend) SetAdditionalProps(val BillingSpendAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSpendAdditional map[string]jx.Raw
+
+func (s *BillingSpendAdditional) init() BillingSpendAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Currency of the amounts.
+type BillingSpendCurrency string
+
+const (
+	BillingSpendCurrencyUsd BillingSpendCurrency = "usd"
+)
+
+// AllValues returns all BillingSpendCurrency values.
+func (BillingSpendCurrency) AllValues() []BillingSpendCurrency {
+	return []BillingSpendCurrency{
+		BillingSpendCurrencyUsd,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingSpendCurrency) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingSpendCurrencyUsd:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingSpendCurrency) UnmarshalText(data []byte) error {
+	switch BillingSpendCurrency(data) {
+	case BillingSpendCurrencyUsd:
+		*s = BillingSpendCurrencyUsd
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingSpendOther
+type BillingSpendOther struct {
+	// Spend in cents.
+	AmountCents int64 `json:"amount_cents"`
+	// The invoice line's name.
+	Name            string `json:"name"`
+	AdditionalProps BillingSpendOtherAdditional
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *BillingSpendOther) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetName returns the value of Name.
+func (s *BillingSpendOther) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSpendOther) GetAdditionalProps() BillingSpendOtherAdditional {
+	return s.AdditionalProps
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *BillingSpendOther) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetName sets the value of Name.
+func (s *BillingSpendOther) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSpendOther) SetAdditionalProps(val BillingSpendOtherAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSpendOtherAdditional map[string]jx.Raw
+
+func (s *BillingSpendOtherAdditional) init() BillingSpendOtherAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSpendPeriods
+type BillingSpendPeriods struct {
+	// First month of the subject's contract, as YYYY-MM. The current month when the subject has none.
+	Earliest string `json:"earliest"`
+	// The current month, as YYYY-MM.
+	Latest          string `json:"latest"`
+	AdditionalProps BillingSpendPeriodsAdditional
+}
+
+// GetEarliest returns the value of Earliest.
+func (s *BillingSpendPeriods) GetEarliest() string {
+	return s.Earliest
+}
+
+// GetLatest returns the value of Latest.
+func (s *BillingSpendPeriods) GetLatest() string {
+	return s.Latest
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSpendPeriods) GetAdditionalProps() BillingSpendPeriodsAdditional {
+	return s.AdditionalProps
+}
+
+// SetEarliest sets the value of Earliest.
+func (s *BillingSpendPeriods) SetEarliest(val string) {
+	s.Earliest = val
+}
+
+// SetLatest sets the value of Latest.
+func (s *BillingSpendPeriods) SetLatest(val string) {
+	s.Latest = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSpendPeriods) SetAdditionalProps(val BillingSpendPeriodsAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSpendPeriodsAdditional map[string]jx.Raw
+
+func (s *BillingSpendPeriodsAdditional) init() BillingSpendPeriodsAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSpendProject
+type BillingSpendProject struct {
+	// True when the project no longer exists. Core keeps no name for a deleted project.
+	Deleted bool `json:"deleted"`
+	// Project id. Empty for usage that carried no project.
+	ID string `json:"id"`
+	// Project name. Omitted when the project is deleted or the usage carried no project.
+	Name OptString `json:"name"`
+	// Spend by repo, largest total first. Repos with equal totals run by id.
+	Repos []BillingSpendRepo `json:"repos"`
+	// Spend in cents. The sum of the repos' totals.
+	TotalCents      int64 `json:"total_cents"`
+	AdditionalProps BillingSpendProjectAdditional
+}
+
+// GetDeleted returns the value of Deleted.
+func (s *BillingSpendProject) GetDeleted() bool {
+	return s.Deleted
+}
+
+// GetID returns the value of ID.
+func (s *BillingSpendProject) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *BillingSpendProject) GetName() OptString {
+	return s.Name
+}
+
+// GetRepos returns the value of Repos.
+func (s *BillingSpendProject) GetRepos() []BillingSpendRepo {
+	return s.Repos
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingSpendProject) GetTotalCents() int64 {
+	return s.TotalCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSpendProject) GetAdditionalProps() BillingSpendProjectAdditional {
+	return s.AdditionalProps
+}
+
+// SetDeleted sets the value of Deleted.
+func (s *BillingSpendProject) SetDeleted(val bool) {
+	s.Deleted = val
+}
+
+// SetID sets the value of ID.
+func (s *BillingSpendProject) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *BillingSpendProject) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetRepos sets the value of Repos.
+func (s *BillingSpendProject) SetRepos(val []BillingSpendRepo) {
+	s.Repos = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingSpendProject) SetTotalCents(val int64) {
+	s.TotalCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSpendProject) SetAdditionalProps(val BillingSpendProjectAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSpendProjectAdditional map[string]jx.Raw
+
+func (s *BillingSpendProjectAdditional) init() BillingSpendProjectAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSpendRepo
+type BillingSpendRepo struct {
+	// True when the repo no longer exists or is being deleted.
+	Deleted bool `json:"deleted"`
+	// Repo group id, the repo's identity across cells. Empty for usage that carried no repo.
+	ID string `json:"id"`
+	// Repo name. Omitted when the repo is deleted, has no name yet, or the usage carried no repo.
+	Name OptString `json:"name"`
+	// Spend by runner, largest total first. Runners with equal totals run by key.
+	Runners []BillingSpendRunner `json:"runners"`
+	// Spend in cents. The sum of the runners' totals.
+	TotalCents      int64 `json:"total_cents"`
+	AdditionalProps BillingSpendRepoAdditional
+}
+
+// GetDeleted returns the value of Deleted.
+func (s *BillingSpendRepo) GetDeleted() bool {
+	return s.Deleted
+}
+
+// GetID returns the value of ID.
+func (s *BillingSpendRepo) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *BillingSpendRepo) GetName() OptString {
+	return s.Name
+}
+
+// GetRunners returns the value of Runners.
+func (s *BillingSpendRepo) GetRunners() []BillingSpendRunner {
+	return s.Runners
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingSpendRepo) GetTotalCents() int64 {
+	return s.TotalCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSpendRepo) GetAdditionalProps() BillingSpendRepoAdditional {
+	return s.AdditionalProps
+}
+
+// SetDeleted sets the value of Deleted.
+func (s *BillingSpendRepo) SetDeleted(val bool) {
+	s.Deleted = val
+}
+
+// SetID sets the value of ID.
+func (s *BillingSpendRepo) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *BillingSpendRepo) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetRunners sets the value of Runners.
+func (s *BillingSpendRepo) SetRunners(val []BillingSpendRunner) {
+	s.Runners = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingSpendRepo) SetTotalCents(val int64) {
+	s.TotalCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSpendRepo) SetAdditionalProps(val BillingSpendRepoAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSpendRepoAdditional map[string]jx.Raw
+
+func (s *BillingSpendRepoAdditional) init() BillingSpendRepoAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingSpendRunner
+type BillingSpendRunner struct {
+	// Runner key, such as config:review or preset:risk. Empty for usage that carried no runner.
+	Key string `json:"key"`
+	// The part of the key before the colon: config for a repo's runner configuration, preset for a
+	// built-in preset. Empty when the key has no kind.
+	Kind string `json:"kind"`
+	// Spend in cents.
+	TotalCents      int64 `json:"total_cents"`
+	AdditionalProps BillingSpendRunnerAdditional
+}
+
+// GetKey returns the value of Key.
+func (s *BillingSpendRunner) GetKey() string {
+	return s.Key
+}
+
+// GetKind returns the value of Kind.
+func (s *BillingSpendRunner) GetKind() string {
+	return s.Kind
+}
+
+// GetTotalCents returns the value of TotalCents.
+func (s *BillingSpendRunner) GetTotalCents() int64 {
+	return s.TotalCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingSpendRunner) GetAdditionalProps() BillingSpendRunnerAdditional {
+	return s.AdditionalProps
+}
+
+// SetKey sets the value of Key.
+func (s *BillingSpendRunner) SetKey(val string) {
+	s.Key = val
+}
+
+// SetKind sets the value of Kind.
+func (s *BillingSpendRunner) SetKind(val string) {
+	s.Kind = val
+}
+
+// SetTotalCents sets the value of TotalCents.
+func (s *BillingSpendRunner) SetTotalCents(val int64) {
+	s.TotalCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingSpendRunner) SetAdditionalProps(val BillingSpendRunnerAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingSpendRunnerAdditional map[string]jx.Raw
+
+func (s *BillingSpendRunnerAdditional) init() BillingSpendRunnerAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BillingStatus
+type BillingStatus struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Unfinished manual purchase to resume through the shared purchase GET.
+	ActivePurchaseID OptString `json:"active_purchase_id"`
+	// The subject's automatic top-up. Omitted before the contract exists.
+	AutomaticTopUp OptBillingAutomaticTopUp `json:"automatic_top_up"`
+	// Credit left on the subject's contract. Omitted before the contract exists.
+	Balance OptBillingBalance `json:"balance"`
+	// The subject's default card. Omitted when there is none.
+	Card OptBillingCard `json:"card"`
+	// Billing currency. Empty until sign-up starts.
+	Currency OptString `json:"currency"`
+	// Usage past all credit in the current period. Omitted before the contract exists.
+	Overage OptBillingOverage `json:"overage"`
+	// The subject's default payment method, of any type. Omitted when there is none.
+	PaymentMethod OptBillingPaymentMethod `json:"payment_method"`
+	// Whether billing is refusing all of the subject's runs. Restrictions on a single project or repo
+	// group do not count, and nothing is paused unless billing enforcement is on.
+	RunsPaused OptBillingRunsPaused `json:"runs_paused"`
+	// Not_started: nothing created. pending_card: waiting for the card. provisioning: card saved, setup
+	// unfinished and retried automatically. active: signed up.
+	State BillingStatusState `json:"state"`
+	// The subject's trial credit. Stays after sign-up.
+	Trial OptBillingTrial `json:"trial"`
+	// Sections that could not be read now. Read again later. card means the default payment method, in
+	// both the card and payment_method fields.
+	Unavailable     []BillingStatusUnavailableItem `json:"unavailable"`
+	AdditionalProps BillingStatusAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *BillingStatus) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetActivePurchaseID returns the value of ActivePurchaseID.
+func (s *BillingStatus) GetActivePurchaseID() OptString {
+	return s.ActivePurchaseID
+}
+
+// GetAutomaticTopUp returns the value of AutomaticTopUp.
+func (s *BillingStatus) GetAutomaticTopUp() OptBillingAutomaticTopUp {
+	return s.AutomaticTopUp
+}
+
+// GetBalance returns the value of Balance.
+func (s *BillingStatus) GetBalance() OptBillingBalance {
+	return s.Balance
+}
+
+// GetCard returns the value of Card.
+func (s *BillingStatus) GetCard() OptBillingCard {
+	return s.Card
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingStatus) GetCurrency() OptString {
+	return s.Currency
+}
+
+// GetOverage returns the value of Overage.
+func (s *BillingStatus) GetOverage() OptBillingOverage {
+	return s.Overage
+}
+
+// GetPaymentMethod returns the value of PaymentMethod.
+func (s *BillingStatus) GetPaymentMethod() OptBillingPaymentMethod {
+	return s.PaymentMethod
+}
+
+// GetRunsPaused returns the value of RunsPaused.
+func (s *BillingStatus) GetRunsPaused() OptBillingRunsPaused {
+	return s.RunsPaused
+}
+
+// GetState returns the value of State.
+func (s *BillingStatus) GetState() BillingStatusState {
+	return s.State
+}
+
+// GetTrial returns the value of Trial.
+func (s *BillingStatus) GetTrial() OptBillingTrial {
+	return s.Trial
+}
+
+// GetUnavailable returns the value of Unavailable.
+func (s *BillingStatus) GetUnavailable() []BillingStatusUnavailableItem {
+	return s.Unavailable
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingStatus) GetAdditionalProps() BillingStatusAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *BillingStatus) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetActivePurchaseID sets the value of ActivePurchaseID.
+func (s *BillingStatus) SetActivePurchaseID(val OptString) {
+	s.ActivePurchaseID = val
+}
+
+// SetAutomaticTopUp sets the value of AutomaticTopUp.
+func (s *BillingStatus) SetAutomaticTopUp(val OptBillingAutomaticTopUp) {
+	s.AutomaticTopUp = val
+}
+
+// SetBalance sets the value of Balance.
+func (s *BillingStatus) SetBalance(val OptBillingBalance) {
+	s.Balance = val
+}
+
+// SetCard sets the value of Card.
+func (s *BillingStatus) SetCard(val OptBillingCard) {
+	s.Card = val
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingStatus) SetCurrency(val OptString) {
+	s.Currency = val
+}
+
+// SetOverage sets the value of Overage.
+func (s *BillingStatus) SetOverage(val OptBillingOverage) {
+	s.Overage = val
+}
+
+// SetPaymentMethod sets the value of PaymentMethod.
+func (s *BillingStatus) SetPaymentMethod(val OptBillingPaymentMethod) {
+	s.PaymentMethod = val
+}
+
+// SetRunsPaused sets the value of RunsPaused.
+func (s *BillingStatus) SetRunsPaused(val OptBillingRunsPaused) {
+	s.RunsPaused = val
+}
+
+// SetState sets the value of State.
+func (s *BillingStatus) SetState(val BillingStatusState) {
+	s.State = val
+}
+
+// SetTrial sets the value of Trial.
+func (s *BillingStatus) SetTrial(val OptBillingTrial) {
+	s.Trial = val
+}
+
+// SetUnavailable sets the value of Unavailable.
+func (s *BillingStatus) SetUnavailable(val []BillingStatusUnavailableItem) {
+	s.Unavailable = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingStatus) SetAdditionalProps(val BillingStatusAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingStatusAdditional map[string]jx.Raw
+
+func (s *BillingStatusAdditional) init() BillingStatusAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Not_started: nothing created. pending_card: waiting for the card. provisioning: card saved, setup
+// unfinished and retried automatically. active: signed up.
+type BillingStatusState string
+
+const (
+	BillingStatusStateNotStarted   BillingStatusState = "not_started"
+	BillingStatusStatePendingCard  BillingStatusState = "pending_card"
+	BillingStatusStateProvisioning BillingStatusState = "provisioning"
+	BillingStatusStateActive       BillingStatusState = "active"
+)
+
+// AllValues returns all BillingStatusState values.
+func (BillingStatusState) AllValues() []BillingStatusState {
+	return []BillingStatusState{
+		BillingStatusStateNotStarted,
+		BillingStatusStatePendingCard,
+		BillingStatusStateProvisioning,
+		BillingStatusStateActive,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingStatusState) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingStatusStateNotStarted:
+		return []byte(s), nil
+	case BillingStatusStatePendingCard:
+		return []byte(s), nil
+	case BillingStatusStateProvisioning:
+		return []byte(s), nil
+	case BillingStatusStateActive:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingStatusState) UnmarshalText(data []byte) error {
+	switch BillingStatusState(data) {
+	case BillingStatusStateNotStarted:
+		*s = BillingStatusStateNotStarted
+		return nil
+	case BillingStatusStatePendingCard:
+		*s = BillingStatusStatePendingCard
+		return nil
+	case BillingStatusStateProvisioning:
+		*s = BillingStatusStateProvisioning
+		return nil
+	case BillingStatusStateActive:
+		*s = BillingStatusStateActive
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type BillingStatusUnavailableItem string
+
+const (
+	BillingStatusUnavailableItemTrial                          BillingStatusUnavailableItem = "trial"
+	BillingStatusUnavailableItemBalance                        BillingStatusUnavailableItem = "balance"
+	BillingStatusUnavailableItemOverage                        BillingStatusUnavailableItem = "overage"
+	BillingStatusUnavailableItemRunsPaused                     BillingStatusUnavailableItem = "runs_paused"
+	BillingStatusUnavailableItemAutomaticTopUp                 BillingStatusUnavailableItem = "automatic_top_up"
+	BillingStatusUnavailableItemAutomaticTopUpLastChargeFailed BillingStatusUnavailableItem = "automatic_top_up.last_charge_failed"
+	BillingStatusUnavailableItemCard                           BillingStatusUnavailableItem = "card"
+)
+
+// AllValues returns all BillingStatusUnavailableItem values.
+func (BillingStatusUnavailableItem) AllValues() []BillingStatusUnavailableItem {
+	return []BillingStatusUnavailableItem{
+		BillingStatusUnavailableItemTrial,
+		BillingStatusUnavailableItemBalance,
+		BillingStatusUnavailableItemOverage,
+		BillingStatusUnavailableItemRunsPaused,
+		BillingStatusUnavailableItemAutomaticTopUp,
+		BillingStatusUnavailableItemAutomaticTopUpLastChargeFailed,
+		BillingStatusUnavailableItemCard,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingStatusUnavailableItem) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingStatusUnavailableItemTrial:
+		return []byte(s), nil
+	case BillingStatusUnavailableItemBalance:
+		return []byte(s), nil
+	case BillingStatusUnavailableItemOverage:
+		return []byte(s), nil
+	case BillingStatusUnavailableItemRunsPaused:
+		return []byte(s), nil
+	case BillingStatusUnavailableItemAutomaticTopUp:
+		return []byte(s), nil
+	case BillingStatusUnavailableItemAutomaticTopUpLastChargeFailed:
+		return []byte(s), nil
+	case BillingStatusUnavailableItemCard:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingStatusUnavailableItem) UnmarshalText(data []byte) error {
+	switch BillingStatusUnavailableItem(data) {
+	case BillingStatusUnavailableItemTrial:
+		*s = BillingStatusUnavailableItemTrial
+		return nil
+	case BillingStatusUnavailableItemBalance:
+		*s = BillingStatusUnavailableItemBalance
+		return nil
+	case BillingStatusUnavailableItemOverage:
+		*s = BillingStatusUnavailableItemOverage
+		return nil
+	case BillingStatusUnavailableItemRunsPaused:
+		*s = BillingStatusUnavailableItemRunsPaused
+		return nil
+	case BillingStatusUnavailableItemAutomaticTopUp:
+		*s = BillingStatusUnavailableItemAutomaticTopUp
+		return nil
+	case BillingStatusUnavailableItemAutomaticTopUpLastChargeFailed:
+		*s = BillingStatusUnavailableItemAutomaticTopUpLastChargeFailed
+		return nil
+	case BillingStatusUnavailableItemCard:
+		*s = BillingStatusUnavailableItemCard
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BillingTrial
+type BillingTrial struct {
+	// Trial credit that expired unspent, in cents. Present only when expired.
+	CreditExpiredCents OptInt64 `json:"credit_expired_cents"`
+	// Unspent trial credit in cents. Omitted when not_started or awaiting_card.
+	CreditRemainingCents OptInt64 `json:"credit_remaining_cents"`
+	// Size of the trial credit in cents. When awaiting_card, the credit a card unlocks. Omitted when
+	// not_started.
+	CreditTotalCents OptInt64 `json:"credit_total_cents"`
+	// Currency of the amounts.
+	Currency BillingTrialCurrency `json:"currency"`
+	// When the trial credit ends. Omitted when not_started, awaiting_card or withheld.
+	ExpiresAt OptDateTime `json:"expires_at"`
+	// Not_started: the trial starts on the subject's first run. awaiting_card: a saved card unlocks the
+	// trial credit. active: credit is left. used_up: no credit is left. expired: credit was left when
+	// the trial ended. withheld: the subject got no trial credit.
+	State           BillingTrialState `json:"state"`
+	AdditionalProps BillingTrialAdditional
+}
+
+// GetCreditExpiredCents returns the value of CreditExpiredCents.
+func (s *BillingTrial) GetCreditExpiredCents() OptInt64 {
+	return s.CreditExpiredCents
+}
+
+// GetCreditRemainingCents returns the value of CreditRemainingCents.
+func (s *BillingTrial) GetCreditRemainingCents() OptInt64 {
+	return s.CreditRemainingCents
+}
+
+// GetCreditTotalCents returns the value of CreditTotalCents.
+func (s *BillingTrial) GetCreditTotalCents() OptInt64 {
+	return s.CreditTotalCents
+}
+
+// GetCurrency returns the value of Currency.
+func (s *BillingTrial) GetCurrency() BillingTrialCurrency {
+	return s.Currency
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *BillingTrial) GetExpiresAt() OptDateTime {
+	return s.ExpiresAt
+}
+
+// GetState returns the value of State.
+func (s *BillingTrial) GetState() BillingTrialState {
+	return s.State
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *BillingTrial) GetAdditionalProps() BillingTrialAdditional {
+	return s.AdditionalProps
+}
+
+// SetCreditExpiredCents sets the value of CreditExpiredCents.
+func (s *BillingTrial) SetCreditExpiredCents(val OptInt64) {
+	s.CreditExpiredCents = val
+}
+
+// SetCreditRemainingCents sets the value of CreditRemainingCents.
+func (s *BillingTrial) SetCreditRemainingCents(val OptInt64) {
+	s.CreditRemainingCents = val
+}
+
+// SetCreditTotalCents sets the value of CreditTotalCents.
+func (s *BillingTrial) SetCreditTotalCents(val OptInt64) {
+	s.CreditTotalCents = val
+}
+
+// SetCurrency sets the value of Currency.
+func (s *BillingTrial) SetCurrency(val BillingTrialCurrency) {
+	s.Currency = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *BillingTrial) SetExpiresAt(val OptDateTime) {
+	s.ExpiresAt = val
+}
+
+// SetState sets the value of State.
+func (s *BillingTrial) SetState(val BillingTrialState) {
+	s.State = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *BillingTrial) SetAdditionalProps(val BillingTrialAdditional) {
+	s.AdditionalProps = val
+}
+
+type BillingTrialAdditional map[string]jx.Raw
+
+func (s *BillingTrialAdditional) init() BillingTrialAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Currency of the amounts.
+type BillingTrialCurrency string
+
+const (
+	BillingTrialCurrencyUsd BillingTrialCurrency = "usd"
+)
+
+// AllValues returns all BillingTrialCurrency values.
+func (BillingTrialCurrency) AllValues() []BillingTrialCurrency {
+	return []BillingTrialCurrency{
+		BillingTrialCurrencyUsd,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingTrialCurrency) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingTrialCurrencyUsd:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingTrialCurrency) UnmarshalText(data []byte) error {
+	switch BillingTrialCurrency(data) {
+	case BillingTrialCurrencyUsd:
+		*s = BillingTrialCurrencyUsd
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Not_started: the trial starts on the subject's first run. awaiting_card: a saved card unlocks the
+// trial credit. active: credit is left. used_up: no credit is left. expired: credit was left when
+// the trial ended. withheld: the subject got no trial credit.
+type BillingTrialState string
+
+const (
+	BillingTrialStateNotStarted   BillingTrialState = "not_started"
+	BillingTrialStateAwaitingCard BillingTrialState = "awaiting_card"
+	BillingTrialStateActive       BillingTrialState = "active"
+	BillingTrialStateUsedUp       BillingTrialState = "used_up"
+	BillingTrialStateExpired      BillingTrialState = "expired"
+	BillingTrialStateWithheld     BillingTrialState = "withheld"
+)
+
+// AllValues returns all BillingTrialState values.
+func (BillingTrialState) AllValues() []BillingTrialState {
+	return []BillingTrialState{
+		BillingTrialStateNotStarted,
+		BillingTrialStateAwaitingCard,
+		BillingTrialStateActive,
+		BillingTrialStateUsedUp,
+		BillingTrialStateExpired,
+		BillingTrialStateWithheld,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BillingTrialState) MarshalText() ([]byte, error) {
+	switch s {
+	case BillingTrialStateNotStarted:
+		return []byte(s), nil
+	case BillingTrialStateAwaitingCard:
+		return []byte(s), nil
+	case BillingTrialStateActive:
+		return []byte(s), nil
+	case BillingTrialStateUsedUp:
+		return []byte(s), nil
+	case BillingTrialStateExpired:
+		return []byte(s), nil
+	case BillingTrialStateWithheld:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BillingTrialState) UnmarshalText(data []byte) error {
+	switch BillingTrialState(data) {
+	case BillingTrialStateNotStarted:
+		*s = BillingTrialStateNotStarted
+		return nil
+	case BillingTrialStateAwaitingCard:
+		*s = BillingTrialStateAwaitingCard
+		return nil
+	case BillingTrialStateActive:
+		*s = BillingTrialStateActive
+		return nil
+	case BillingTrialStateUsedUp:
+		*s = BillingTrialStateUsedUp
+		return nil
+	case BillingTrialStateExpired:
+		*s = BillingTrialStateExpired
+		return nil
+	case BillingTrialStateWithheld:
+		*s = BillingTrialStateWithheld
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
 
 // Ref: #/components/schemas/Binding
 type Binding struct {
@@ -1318,1780 +5353,14 @@ func (s *BranchRuleUpdateAdditional) init() BranchRuleUpdateAdditional {
 	return m
 }
 
-// Ref: #/components/schemas/CIBuildView
-type CIBuildView struct {
-	BkBuildUUID     string      `json:"bk_build_uuid"`
-	BkOrganization  string      `json:"bk_organization"`
-	BkPipeline      string      `json:"bk_pipeline"`
-	Branch          string      `json:"branch"`
-	BuildNumber     int64       `json:"build_number"`
-	Commit          string      `json:"commit"`
-	CreatedAt       OptDateTime `json:"created_at"`
-	EventAt         time.Time   `json:"event_at"`
-	FinishedAt      OptDateTime `json:"finished_at"`
-	Jobs            []CIJobView `json:"jobs"`
-	LastEvent       string      `json:"last_event"`
-	Message         string      `json:"message"`
-	Stale           bool        `json:"stale"`
-	StartedAt       OptDateTime `json:"started_at"`
-	State           string      `json:"state"`
-	Terminal        bool        `json:"terminal"`
-	UpdatedAt       time.Time   `json:"updated_at"`
-	WebURL          string      `json:"web_url"`
-	AdditionalProps CIBuildViewAdditional
-}
-
-// GetBkBuildUUID returns the value of BkBuildUUID.
-func (s *CIBuildView) GetBkBuildUUID() string {
-	return s.BkBuildUUID
-}
-
-// GetBkOrganization returns the value of BkOrganization.
-func (s *CIBuildView) GetBkOrganization() string {
-	return s.BkOrganization
-}
-
-// GetBkPipeline returns the value of BkPipeline.
-func (s *CIBuildView) GetBkPipeline() string {
-	return s.BkPipeline
-}
-
-// GetBranch returns the value of Branch.
-func (s *CIBuildView) GetBranch() string {
-	return s.Branch
-}
-
-// GetBuildNumber returns the value of BuildNumber.
-func (s *CIBuildView) GetBuildNumber() int64 {
-	return s.BuildNumber
-}
-
-// GetCommit returns the value of Commit.
-func (s *CIBuildView) GetCommit() string {
-	return s.Commit
-}
-
-// GetCreatedAt returns the value of CreatedAt.
-func (s *CIBuildView) GetCreatedAt() OptDateTime {
-	return s.CreatedAt
-}
-
-// GetEventAt returns the value of EventAt.
-func (s *CIBuildView) GetEventAt() time.Time {
-	return s.EventAt
-}
-
-// GetFinishedAt returns the value of FinishedAt.
-func (s *CIBuildView) GetFinishedAt() OptDateTime {
-	return s.FinishedAt
-}
-
-// GetJobs returns the value of Jobs.
-func (s *CIBuildView) GetJobs() []CIJobView {
-	return s.Jobs
-}
-
-// GetLastEvent returns the value of LastEvent.
-func (s *CIBuildView) GetLastEvent() string {
-	return s.LastEvent
-}
-
-// GetMessage returns the value of Message.
-func (s *CIBuildView) GetMessage() string {
-	return s.Message
-}
-
-// GetStale returns the value of Stale.
-func (s *CIBuildView) GetStale() bool {
-	return s.Stale
-}
-
-// GetStartedAt returns the value of StartedAt.
-func (s *CIBuildView) GetStartedAt() OptDateTime {
-	return s.StartedAt
-}
-
-// GetState returns the value of State.
-func (s *CIBuildView) GetState() string {
-	return s.State
-}
-
-// GetTerminal returns the value of Terminal.
-func (s *CIBuildView) GetTerminal() bool {
-	return s.Terminal
-}
-
-// GetUpdatedAt returns the value of UpdatedAt.
-func (s *CIBuildView) GetUpdatedAt() time.Time {
-	return s.UpdatedAt
-}
-
-// GetWebURL returns the value of WebURL.
-func (s *CIBuildView) GetWebURL() string {
-	return s.WebURL
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIBuildView) GetAdditionalProps() CIBuildViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetBkBuildUUID sets the value of BkBuildUUID.
-func (s *CIBuildView) SetBkBuildUUID(val string) {
-	s.BkBuildUUID = val
-}
-
-// SetBkOrganization sets the value of BkOrganization.
-func (s *CIBuildView) SetBkOrganization(val string) {
-	s.BkOrganization = val
-}
-
-// SetBkPipeline sets the value of BkPipeline.
-func (s *CIBuildView) SetBkPipeline(val string) {
-	s.BkPipeline = val
-}
-
-// SetBranch sets the value of Branch.
-func (s *CIBuildView) SetBranch(val string) {
-	s.Branch = val
-}
-
-// SetBuildNumber sets the value of BuildNumber.
-func (s *CIBuildView) SetBuildNumber(val int64) {
-	s.BuildNumber = val
-}
-
-// SetCommit sets the value of Commit.
-func (s *CIBuildView) SetCommit(val string) {
-	s.Commit = val
-}
-
-// SetCreatedAt sets the value of CreatedAt.
-func (s *CIBuildView) SetCreatedAt(val OptDateTime) {
-	s.CreatedAt = val
-}
-
-// SetEventAt sets the value of EventAt.
-func (s *CIBuildView) SetEventAt(val time.Time) {
-	s.EventAt = val
-}
-
-// SetFinishedAt sets the value of FinishedAt.
-func (s *CIBuildView) SetFinishedAt(val OptDateTime) {
-	s.FinishedAt = val
-}
-
-// SetJobs sets the value of Jobs.
-func (s *CIBuildView) SetJobs(val []CIJobView) {
-	s.Jobs = val
-}
-
-// SetLastEvent sets the value of LastEvent.
-func (s *CIBuildView) SetLastEvent(val string) {
-	s.LastEvent = val
-}
-
-// SetMessage sets the value of Message.
-func (s *CIBuildView) SetMessage(val string) {
-	s.Message = val
-}
-
-// SetStale sets the value of Stale.
-func (s *CIBuildView) SetStale(val bool) {
-	s.Stale = val
-}
-
-// SetStartedAt sets the value of StartedAt.
-func (s *CIBuildView) SetStartedAt(val OptDateTime) {
-	s.StartedAt = val
-}
-
-// SetState sets the value of State.
-func (s *CIBuildView) SetState(val string) {
-	s.State = val
-}
-
-// SetTerminal sets the value of Terminal.
-func (s *CIBuildView) SetTerminal(val bool) {
-	s.Terminal = val
-}
-
-// SetUpdatedAt sets the value of UpdatedAt.
-func (s *CIBuildView) SetUpdatedAt(val time.Time) {
-	s.UpdatedAt = val
-}
-
-// SetWebURL sets the value of WebURL.
-func (s *CIBuildView) SetWebURL(val string) {
-	s.WebURL = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIBuildView) SetAdditionalProps(val CIBuildViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIBuildViewAdditional map[string]jx.Raw
-
-func (s *CIBuildViewAdditional) init() CIBuildViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIDeliveryDetailView
-type CIDeliveryDetailView struct {
-	// A URL to the JSON Schema for this object.
-	Schema OptURI `json:"$schema"`
-	// Vendor account (Buildkite org, Depot org).
-	Account OptString `json:"account"`
-	// When the delivery started or arrived (UTC).
-	At time.Time `json:"at"`
-	// Attempts made; outbound only.
-	AttemptCount OptInt64 `json:"attempt_count"`
-	// When an outbound delivery reached a terminal state (UTC).
-	CompletedAt OptDateTime `json:"completed_at"`
-	// Outbound or inbound.
-	Direction string `json:"direction"`
-	// Subscription display name.
-	DisplayName OptString `json:"display_name"`
-	// How long the delivery took, milliseconds.
-	DurationMs OptInt64 `json:"duration_ms"`
-	// Vendor event type, e.g. build.finished.
-	Event OptString `json:"event"`
-	// HTTP status, absent when no request was made.
-	HTTPStatus OptInt64 `json:"http_status"`
-	// Opaque delivery id; pass to the delivery detail route.
-	ID string `json:"id"`
-	// Content identity after the change.
-	NewTarget OptString `json:"new_target"`
-	// Content identity before the change.
-	OldTarget OptString `json:"old_target"`
-	// Five-valued outcome; the vocabularies differ by direction.
-	Outcome string `json:"outcome"`
-	// Absent when swept or never stored.
-	Payload OptCIDeliveryPayloadView `json:"payload"`
-	// Swept or no_request; empty when a payload is present.
-	PayloadAbsent OptString `json:"payload_absent"`
-	// CI provider registry name.
-	Provider string `json:"provider"`
-	// Ref that moved.
-	Ref OptString `json:"ref"`
-	// Ref operation. Empty means unknown — never guess it from the targets.
-	RefOp OptString `json:"ref_op"`
-	// Repository ULID, empty when the delivery resolved to no enrolment.
-	RepoID OptString `json:"repo_id"`
-	// Outbound dispatch state.
-	State OptString `json:"state"`
-	// Subscription ULID, empty when none was resolved.
-	SubscriptionID OptString `json:"subscription_id"`
-	// Vendor target (Buildkite pipeline, Depot run label).
-	Target OptString `json:"target"`
-	// The vendor's own id for this delivery.
-	WireRequestID   OptString `json:"wire_request_id"`
-	AdditionalProps CIDeliveryDetailViewAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *CIDeliveryDetailView) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetAccount returns the value of Account.
-func (s *CIDeliveryDetailView) GetAccount() OptString {
-	return s.Account
-}
-
-// GetAt returns the value of At.
-func (s *CIDeliveryDetailView) GetAt() time.Time {
-	return s.At
-}
-
-// GetAttemptCount returns the value of AttemptCount.
-func (s *CIDeliveryDetailView) GetAttemptCount() OptInt64 {
-	return s.AttemptCount
-}
-
-// GetCompletedAt returns the value of CompletedAt.
-func (s *CIDeliveryDetailView) GetCompletedAt() OptDateTime {
-	return s.CompletedAt
-}
-
-// GetDirection returns the value of Direction.
-func (s *CIDeliveryDetailView) GetDirection() string {
-	return s.Direction
-}
-
-// GetDisplayName returns the value of DisplayName.
-func (s *CIDeliveryDetailView) GetDisplayName() OptString {
-	return s.DisplayName
-}
-
-// GetDurationMs returns the value of DurationMs.
-func (s *CIDeliveryDetailView) GetDurationMs() OptInt64 {
-	return s.DurationMs
-}
-
-// GetEvent returns the value of Event.
-func (s *CIDeliveryDetailView) GetEvent() OptString {
-	return s.Event
-}
-
-// GetHTTPStatus returns the value of HTTPStatus.
-func (s *CIDeliveryDetailView) GetHTTPStatus() OptInt64 {
-	return s.HTTPStatus
-}
-
-// GetID returns the value of ID.
-func (s *CIDeliveryDetailView) GetID() string {
-	return s.ID
-}
-
-// GetNewTarget returns the value of NewTarget.
-func (s *CIDeliveryDetailView) GetNewTarget() OptString {
-	return s.NewTarget
-}
-
-// GetOldTarget returns the value of OldTarget.
-func (s *CIDeliveryDetailView) GetOldTarget() OptString {
-	return s.OldTarget
-}
-
-// GetOutcome returns the value of Outcome.
-func (s *CIDeliveryDetailView) GetOutcome() string {
-	return s.Outcome
-}
-
-// GetPayload returns the value of Payload.
-func (s *CIDeliveryDetailView) GetPayload() OptCIDeliveryPayloadView {
-	return s.Payload
-}
-
-// GetPayloadAbsent returns the value of PayloadAbsent.
-func (s *CIDeliveryDetailView) GetPayloadAbsent() OptString {
-	return s.PayloadAbsent
-}
-
-// GetProvider returns the value of Provider.
-func (s *CIDeliveryDetailView) GetProvider() string {
-	return s.Provider
-}
-
-// GetRef returns the value of Ref.
-func (s *CIDeliveryDetailView) GetRef() OptString {
-	return s.Ref
-}
-
-// GetRefOp returns the value of RefOp.
-func (s *CIDeliveryDetailView) GetRefOp() OptString {
-	return s.RefOp
-}
-
-// GetRepoID returns the value of RepoID.
-func (s *CIDeliveryDetailView) GetRepoID() OptString {
-	return s.RepoID
-}
-
-// GetState returns the value of State.
-func (s *CIDeliveryDetailView) GetState() OptString {
-	return s.State
-}
-
-// GetSubscriptionID returns the value of SubscriptionID.
-func (s *CIDeliveryDetailView) GetSubscriptionID() OptString {
-	return s.SubscriptionID
-}
-
-// GetTarget returns the value of Target.
-func (s *CIDeliveryDetailView) GetTarget() OptString {
-	return s.Target
-}
-
-// GetWireRequestID returns the value of WireRequestID.
-func (s *CIDeliveryDetailView) GetWireRequestID() OptString {
-	return s.WireRequestID
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIDeliveryDetailView) GetAdditionalProps() CIDeliveryDetailViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *CIDeliveryDetailView) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetAccount sets the value of Account.
-func (s *CIDeliveryDetailView) SetAccount(val OptString) {
-	s.Account = val
-}
-
-// SetAt sets the value of At.
-func (s *CIDeliveryDetailView) SetAt(val time.Time) {
-	s.At = val
-}
-
-// SetAttemptCount sets the value of AttemptCount.
-func (s *CIDeliveryDetailView) SetAttemptCount(val OptInt64) {
-	s.AttemptCount = val
-}
-
-// SetCompletedAt sets the value of CompletedAt.
-func (s *CIDeliveryDetailView) SetCompletedAt(val OptDateTime) {
-	s.CompletedAt = val
-}
-
-// SetDirection sets the value of Direction.
-func (s *CIDeliveryDetailView) SetDirection(val string) {
-	s.Direction = val
-}
-
-// SetDisplayName sets the value of DisplayName.
-func (s *CIDeliveryDetailView) SetDisplayName(val OptString) {
-	s.DisplayName = val
-}
-
-// SetDurationMs sets the value of DurationMs.
-func (s *CIDeliveryDetailView) SetDurationMs(val OptInt64) {
-	s.DurationMs = val
-}
-
-// SetEvent sets the value of Event.
-func (s *CIDeliveryDetailView) SetEvent(val OptString) {
-	s.Event = val
-}
-
-// SetHTTPStatus sets the value of HTTPStatus.
-func (s *CIDeliveryDetailView) SetHTTPStatus(val OptInt64) {
-	s.HTTPStatus = val
-}
-
-// SetID sets the value of ID.
-func (s *CIDeliveryDetailView) SetID(val string) {
-	s.ID = val
-}
-
-// SetNewTarget sets the value of NewTarget.
-func (s *CIDeliveryDetailView) SetNewTarget(val OptString) {
-	s.NewTarget = val
-}
-
-// SetOldTarget sets the value of OldTarget.
-func (s *CIDeliveryDetailView) SetOldTarget(val OptString) {
-	s.OldTarget = val
-}
-
-// SetOutcome sets the value of Outcome.
-func (s *CIDeliveryDetailView) SetOutcome(val string) {
-	s.Outcome = val
-}
-
-// SetPayload sets the value of Payload.
-func (s *CIDeliveryDetailView) SetPayload(val OptCIDeliveryPayloadView) {
-	s.Payload = val
-}
-
-// SetPayloadAbsent sets the value of PayloadAbsent.
-func (s *CIDeliveryDetailView) SetPayloadAbsent(val OptString) {
-	s.PayloadAbsent = val
-}
-
-// SetProvider sets the value of Provider.
-func (s *CIDeliveryDetailView) SetProvider(val string) {
-	s.Provider = val
-}
-
-// SetRef sets the value of Ref.
-func (s *CIDeliveryDetailView) SetRef(val OptString) {
-	s.Ref = val
-}
-
-// SetRefOp sets the value of RefOp.
-func (s *CIDeliveryDetailView) SetRefOp(val OptString) {
-	s.RefOp = val
-}
-
-// SetRepoID sets the value of RepoID.
-func (s *CIDeliveryDetailView) SetRepoID(val OptString) {
-	s.RepoID = val
-}
-
-// SetState sets the value of State.
-func (s *CIDeliveryDetailView) SetState(val OptString) {
-	s.State = val
-}
-
-// SetSubscriptionID sets the value of SubscriptionID.
-func (s *CIDeliveryDetailView) SetSubscriptionID(val OptString) {
-	s.SubscriptionID = val
-}
-
-// SetTarget sets the value of Target.
-func (s *CIDeliveryDetailView) SetTarget(val OptString) {
-	s.Target = val
-}
-
-// SetWireRequestID sets the value of WireRequestID.
-func (s *CIDeliveryDetailView) SetWireRequestID(val OptString) {
-	s.WireRequestID = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIDeliveryDetailView) SetAdditionalProps(val CIDeliveryDetailViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIDeliveryDetailViewAdditional map[string]jx.Raw
-
-func (s *CIDeliveryDetailViewAdditional) init() CIDeliveryDetailViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIDeliveryPayloadView
-type CIDeliveryPayloadView struct {
-	// Where the request went, or the path it arrived on.
-	Endpoint string `json:"endpoint"`
-	// Which attempt these bytes came from; compare with attempt_count.
-	FromAttempt int64 `json:"from_attempt"`
-	// Request body as stored.
-	RequestBody string `json:"request_body"`
-	// Stored request headers; an allowlist, signatures truncated.
-	RequestHeaders CIDeliveryPayloadViewRequestHeaders `json:"request_headers"`
-	// Request body is at the 16 KiB cap and may be cut.
-	RequestTruncated bool `json:"request_truncated"`
-	// Response body as stored.
-	ResponseBody string `json:"response_body"`
-	// False means no response arrived, not that it was empty.
-	ResponsePresent bool `json:"response_present"`
-	// Response body is at the 16 KiB cap and may be cut.
-	ResponseTruncated bool `json:"response_truncated"`
-	AdditionalProps   CIDeliveryPayloadViewAdditional
-}
-
-// GetEndpoint returns the value of Endpoint.
-func (s *CIDeliveryPayloadView) GetEndpoint() string {
-	return s.Endpoint
-}
-
-// GetFromAttempt returns the value of FromAttempt.
-func (s *CIDeliveryPayloadView) GetFromAttempt() int64 {
-	return s.FromAttempt
-}
-
-// GetRequestBody returns the value of RequestBody.
-func (s *CIDeliveryPayloadView) GetRequestBody() string {
-	return s.RequestBody
-}
-
-// GetRequestHeaders returns the value of RequestHeaders.
-func (s *CIDeliveryPayloadView) GetRequestHeaders() CIDeliveryPayloadViewRequestHeaders {
-	return s.RequestHeaders
-}
-
-// GetRequestTruncated returns the value of RequestTruncated.
-func (s *CIDeliveryPayloadView) GetRequestTruncated() bool {
-	return s.RequestTruncated
-}
-
-// GetResponseBody returns the value of ResponseBody.
-func (s *CIDeliveryPayloadView) GetResponseBody() string {
-	return s.ResponseBody
-}
-
-// GetResponsePresent returns the value of ResponsePresent.
-func (s *CIDeliveryPayloadView) GetResponsePresent() bool {
-	return s.ResponsePresent
-}
-
-// GetResponseTruncated returns the value of ResponseTruncated.
-func (s *CIDeliveryPayloadView) GetResponseTruncated() bool {
-	return s.ResponseTruncated
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIDeliveryPayloadView) GetAdditionalProps() CIDeliveryPayloadViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetEndpoint sets the value of Endpoint.
-func (s *CIDeliveryPayloadView) SetEndpoint(val string) {
-	s.Endpoint = val
-}
-
-// SetFromAttempt sets the value of FromAttempt.
-func (s *CIDeliveryPayloadView) SetFromAttempt(val int64) {
-	s.FromAttempt = val
-}
-
-// SetRequestBody sets the value of RequestBody.
-func (s *CIDeliveryPayloadView) SetRequestBody(val string) {
-	s.RequestBody = val
-}
-
-// SetRequestHeaders sets the value of RequestHeaders.
-func (s *CIDeliveryPayloadView) SetRequestHeaders(val CIDeliveryPayloadViewRequestHeaders) {
-	s.RequestHeaders = val
-}
-
-// SetRequestTruncated sets the value of RequestTruncated.
-func (s *CIDeliveryPayloadView) SetRequestTruncated(val bool) {
-	s.RequestTruncated = val
-}
-
-// SetResponseBody sets the value of ResponseBody.
-func (s *CIDeliveryPayloadView) SetResponseBody(val string) {
-	s.ResponseBody = val
-}
-
-// SetResponsePresent sets the value of ResponsePresent.
-func (s *CIDeliveryPayloadView) SetResponsePresent(val bool) {
-	s.ResponsePresent = val
-}
-
-// SetResponseTruncated sets the value of ResponseTruncated.
-func (s *CIDeliveryPayloadView) SetResponseTruncated(val bool) {
-	s.ResponseTruncated = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIDeliveryPayloadView) SetAdditionalProps(val CIDeliveryPayloadViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIDeliveryPayloadViewAdditional map[string]jx.Raw
-
-func (s *CIDeliveryPayloadViewAdditional) init() CIDeliveryPayloadViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Stored request headers; an allowlist, signatures truncated.
-type CIDeliveryPayloadViewRequestHeaders map[string]string
-
-func (s *CIDeliveryPayloadViewRequestHeaders) init() CIDeliveryPayloadViewRequestHeaders {
-	m := *s
-	if m == nil {
-		m = map[string]string{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIDeliveryView
-type CIDeliveryView struct {
-	// Vendor account (Buildkite org, Depot org).
-	Account OptString `json:"account"`
-	// When the delivery started or arrived (UTC).
-	At time.Time `json:"at"`
-	// Attempts made; outbound only.
-	AttemptCount OptInt64 `json:"attempt_count"`
-	// When an outbound delivery reached a terminal state (UTC).
-	CompletedAt OptDateTime `json:"completed_at"`
-	// Outbound or inbound.
-	Direction string `json:"direction"`
-	// Subscription display name.
-	DisplayName OptString `json:"display_name"`
-	// How long the delivery took, milliseconds.
-	DurationMs OptInt64 `json:"duration_ms"`
-	// Vendor event type, e.g. build.finished.
-	Event OptString `json:"event"`
-	// HTTP status, absent when no request was made.
-	HTTPStatus OptInt64 `json:"http_status"`
-	// Opaque delivery id; pass to the delivery detail route.
-	ID string `json:"id"`
-	// Content identity after the change.
-	NewTarget OptString `json:"new_target"`
-	// Content identity before the change.
-	OldTarget OptString `json:"old_target"`
-	// Five-valued outcome; the vocabularies differ by direction.
-	Outcome string `json:"outcome"`
-	// CI provider registry name.
-	Provider string `json:"provider"`
-	// Ref that moved.
-	Ref OptString `json:"ref"`
-	// Ref operation. Empty means unknown — never guess it from the targets.
-	RefOp OptString `json:"ref_op"`
-	// Repository ULID, empty when the delivery resolved to no enrolment.
-	RepoID OptString `json:"repo_id"`
-	// Outbound dispatch state.
-	State OptString `json:"state"`
-	// Subscription ULID, empty when none was resolved.
-	SubscriptionID OptString `json:"subscription_id"`
-	// Vendor target (Buildkite pipeline, Depot run label).
-	Target OptString `json:"target"`
-	// The vendor's own id for this delivery.
-	WireRequestID   OptString `json:"wire_request_id"`
-	AdditionalProps CIDeliveryViewAdditional
-}
-
-// GetAccount returns the value of Account.
-func (s *CIDeliveryView) GetAccount() OptString {
-	return s.Account
-}
-
-// GetAt returns the value of At.
-func (s *CIDeliveryView) GetAt() time.Time {
-	return s.At
-}
-
-// GetAttemptCount returns the value of AttemptCount.
-func (s *CIDeliveryView) GetAttemptCount() OptInt64 {
-	return s.AttemptCount
-}
-
-// GetCompletedAt returns the value of CompletedAt.
-func (s *CIDeliveryView) GetCompletedAt() OptDateTime {
-	return s.CompletedAt
-}
-
-// GetDirection returns the value of Direction.
-func (s *CIDeliveryView) GetDirection() string {
-	return s.Direction
-}
-
-// GetDisplayName returns the value of DisplayName.
-func (s *CIDeliveryView) GetDisplayName() OptString {
-	return s.DisplayName
-}
-
-// GetDurationMs returns the value of DurationMs.
-func (s *CIDeliveryView) GetDurationMs() OptInt64 {
-	return s.DurationMs
-}
-
-// GetEvent returns the value of Event.
-func (s *CIDeliveryView) GetEvent() OptString {
-	return s.Event
-}
-
-// GetHTTPStatus returns the value of HTTPStatus.
-func (s *CIDeliveryView) GetHTTPStatus() OptInt64 {
-	return s.HTTPStatus
-}
-
-// GetID returns the value of ID.
-func (s *CIDeliveryView) GetID() string {
-	return s.ID
-}
-
-// GetNewTarget returns the value of NewTarget.
-func (s *CIDeliveryView) GetNewTarget() OptString {
-	return s.NewTarget
-}
-
-// GetOldTarget returns the value of OldTarget.
-func (s *CIDeliveryView) GetOldTarget() OptString {
-	return s.OldTarget
-}
-
-// GetOutcome returns the value of Outcome.
-func (s *CIDeliveryView) GetOutcome() string {
-	return s.Outcome
-}
-
-// GetProvider returns the value of Provider.
-func (s *CIDeliveryView) GetProvider() string {
-	return s.Provider
-}
-
-// GetRef returns the value of Ref.
-func (s *CIDeliveryView) GetRef() OptString {
-	return s.Ref
-}
-
-// GetRefOp returns the value of RefOp.
-func (s *CIDeliveryView) GetRefOp() OptString {
-	return s.RefOp
-}
-
-// GetRepoID returns the value of RepoID.
-func (s *CIDeliveryView) GetRepoID() OptString {
-	return s.RepoID
-}
-
-// GetState returns the value of State.
-func (s *CIDeliveryView) GetState() OptString {
-	return s.State
-}
-
-// GetSubscriptionID returns the value of SubscriptionID.
-func (s *CIDeliveryView) GetSubscriptionID() OptString {
-	return s.SubscriptionID
-}
-
-// GetTarget returns the value of Target.
-func (s *CIDeliveryView) GetTarget() OptString {
-	return s.Target
-}
-
-// GetWireRequestID returns the value of WireRequestID.
-func (s *CIDeliveryView) GetWireRequestID() OptString {
-	return s.WireRequestID
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIDeliveryView) GetAdditionalProps() CIDeliveryViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetAccount sets the value of Account.
-func (s *CIDeliveryView) SetAccount(val OptString) {
-	s.Account = val
-}
-
-// SetAt sets the value of At.
-func (s *CIDeliveryView) SetAt(val time.Time) {
-	s.At = val
-}
-
-// SetAttemptCount sets the value of AttemptCount.
-func (s *CIDeliveryView) SetAttemptCount(val OptInt64) {
-	s.AttemptCount = val
-}
-
-// SetCompletedAt sets the value of CompletedAt.
-func (s *CIDeliveryView) SetCompletedAt(val OptDateTime) {
-	s.CompletedAt = val
-}
-
-// SetDirection sets the value of Direction.
-func (s *CIDeliveryView) SetDirection(val string) {
-	s.Direction = val
-}
-
-// SetDisplayName sets the value of DisplayName.
-func (s *CIDeliveryView) SetDisplayName(val OptString) {
-	s.DisplayName = val
-}
-
-// SetDurationMs sets the value of DurationMs.
-func (s *CIDeliveryView) SetDurationMs(val OptInt64) {
-	s.DurationMs = val
-}
-
-// SetEvent sets the value of Event.
-func (s *CIDeliveryView) SetEvent(val OptString) {
-	s.Event = val
-}
-
-// SetHTTPStatus sets the value of HTTPStatus.
-func (s *CIDeliveryView) SetHTTPStatus(val OptInt64) {
-	s.HTTPStatus = val
-}
-
-// SetID sets the value of ID.
-func (s *CIDeliveryView) SetID(val string) {
-	s.ID = val
-}
-
-// SetNewTarget sets the value of NewTarget.
-func (s *CIDeliveryView) SetNewTarget(val OptString) {
-	s.NewTarget = val
-}
-
-// SetOldTarget sets the value of OldTarget.
-func (s *CIDeliveryView) SetOldTarget(val OptString) {
-	s.OldTarget = val
-}
-
-// SetOutcome sets the value of Outcome.
-func (s *CIDeliveryView) SetOutcome(val string) {
-	s.Outcome = val
-}
-
-// SetProvider sets the value of Provider.
-func (s *CIDeliveryView) SetProvider(val string) {
-	s.Provider = val
-}
-
-// SetRef sets the value of Ref.
-func (s *CIDeliveryView) SetRef(val OptString) {
-	s.Ref = val
-}
-
-// SetRefOp sets the value of RefOp.
-func (s *CIDeliveryView) SetRefOp(val OptString) {
-	s.RefOp = val
-}
-
-// SetRepoID sets the value of RepoID.
-func (s *CIDeliveryView) SetRepoID(val OptString) {
-	s.RepoID = val
-}
-
-// SetState sets the value of State.
-func (s *CIDeliveryView) SetState(val OptString) {
-	s.State = val
-}
-
-// SetSubscriptionID sets the value of SubscriptionID.
-func (s *CIDeliveryView) SetSubscriptionID(val OptString) {
-	s.SubscriptionID = val
-}
-
-// SetTarget sets the value of Target.
-func (s *CIDeliveryView) SetTarget(val OptString) {
-	s.Target = val
-}
-
-// SetWireRequestID sets the value of WireRequestID.
-func (s *CIDeliveryView) SetWireRequestID(val OptString) {
-	s.WireRequestID = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIDeliveryView) SetAdditionalProps(val CIDeliveryViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIDeliveryViewAdditional map[string]jx.Raw
-
-func (s *CIDeliveryViewAdditional) init() CIDeliveryViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIJobView
-type CIJobView struct {
-	BkJobID         string      `json:"bk_job_id"`
-	ExitStatus      OptInt64    `json:"exit_status"`
-	FinishedAt      OptDateTime `json:"finished_at"`
-	Name            string      `json:"name"`
-	StartedAt       OptDateTime `json:"started_at"`
-	State           string      `json:"state"`
-	StepKey         string      `json:"step_key"`
-	Type            string      `json:"type"`
-	AdditionalProps CIJobViewAdditional
-}
-
-// GetBkJobID returns the value of BkJobID.
-func (s *CIJobView) GetBkJobID() string {
-	return s.BkJobID
-}
-
-// GetExitStatus returns the value of ExitStatus.
-func (s *CIJobView) GetExitStatus() OptInt64 {
-	return s.ExitStatus
-}
-
-// GetFinishedAt returns the value of FinishedAt.
-func (s *CIJobView) GetFinishedAt() OptDateTime {
-	return s.FinishedAt
-}
-
-// GetName returns the value of Name.
-func (s *CIJobView) GetName() string {
-	return s.Name
-}
-
-// GetStartedAt returns the value of StartedAt.
-func (s *CIJobView) GetStartedAt() OptDateTime {
-	return s.StartedAt
-}
-
-// GetState returns the value of State.
-func (s *CIJobView) GetState() string {
-	return s.State
-}
-
-// GetStepKey returns the value of StepKey.
-func (s *CIJobView) GetStepKey() string {
-	return s.StepKey
-}
-
-// GetType returns the value of Type.
-func (s *CIJobView) GetType() string {
-	return s.Type
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIJobView) GetAdditionalProps() CIJobViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetBkJobID sets the value of BkJobID.
-func (s *CIJobView) SetBkJobID(val string) {
-	s.BkJobID = val
-}
-
-// SetExitStatus sets the value of ExitStatus.
-func (s *CIJobView) SetExitStatus(val OptInt64) {
-	s.ExitStatus = val
-}
-
-// SetFinishedAt sets the value of FinishedAt.
-func (s *CIJobView) SetFinishedAt(val OptDateTime) {
-	s.FinishedAt = val
-}
-
-// SetName sets the value of Name.
-func (s *CIJobView) SetName(val string) {
-	s.Name = val
-}
-
-// SetStartedAt sets the value of StartedAt.
-func (s *CIJobView) SetStartedAt(val OptDateTime) {
-	s.StartedAt = val
-}
-
-// SetState sets the value of State.
-func (s *CIJobView) SetState(val string) {
-	s.State = val
-}
-
-// SetStepKey sets the value of StepKey.
-func (s *CIJobView) SetStepKey(val string) {
-	s.StepKey = val
-}
-
-// SetType sets the value of Type.
-func (s *CIJobView) SetType(val string) {
-	s.Type = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIJobView) SetAdditionalProps(val CIJobViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIJobViewAdditional map[string]jx.Raw
-
-func (s *CIJobViewAdditional) init() CIJobViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIProviderDescriptor
-type CIProviderDescriptor struct {
-	// Whether this org can enrol into this provider right now.
-	Enrollable bool `json:"enrollable"`
-	// Form fields, in the order a client should render them.
-	Fields []CIProviderField `json:"fields"`
-	// Human-readable provider name.
-	Label string `json:"label"`
-	// Ways of enrolling; exactly one is marked default.
-	Modes []CIProviderMode `json:"modes"`
-	// Provider key, posted back as the request's provider.
-	Name string `json:"name"`
-	// Why enrolment is unavailable; set only when enrollable is false.
-	Reason          OptString `json:"reason"`
-	AdditionalProps CIProviderDescriptorAdditional
-}
-
-// GetEnrollable returns the value of Enrollable.
-func (s *CIProviderDescriptor) GetEnrollable() bool {
-	return s.Enrollable
-}
-
-// GetFields returns the value of Fields.
-func (s *CIProviderDescriptor) GetFields() []CIProviderField {
-	return s.Fields
-}
-
-// GetLabel returns the value of Label.
-func (s *CIProviderDescriptor) GetLabel() string {
-	return s.Label
-}
-
-// GetModes returns the value of Modes.
-func (s *CIProviderDescriptor) GetModes() []CIProviderMode {
-	return s.Modes
-}
-
-// GetName returns the value of Name.
-func (s *CIProviderDescriptor) GetName() string {
-	return s.Name
-}
-
-// GetReason returns the value of Reason.
-func (s *CIProviderDescriptor) GetReason() OptString {
-	return s.Reason
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIProviderDescriptor) GetAdditionalProps() CIProviderDescriptorAdditional {
-	return s.AdditionalProps
-}
-
-// SetEnrollable sets the value of Enrollable.
-func (s *CIProviderDescriptor) SetEnrollable(val bool) {
-	s.Enrollable = val
-}
-
-// SetFields sets the value of Fields.
-func (s *CIProviderDescriptor) SetFields(val []CIProviderField) {
-	s.Fields = val
-}
-
-// SetLabel sets the value of Label.
-func (s *CIProviderDescriptor) SetLabel(val string) {
-	s.Label = val
-}
-
-// SetModes sets the value of Modes.
-func (s *CIProviderDescriptor) SetModes(val []CIProviderMode) {
-	s.Modes = val
-}
-
-// SetName sets the value of Name.
-func (s *CIProviderDescriptor) SetName(val string) {
-	s.Name = val
-}
-
-// SetReason sets the value of Reason.
-func (s *CIProviderDescriptor) SetReason(val OptString) {
-	s.Reason = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIProviderDescriptor) SetAdditionalProps(val CIProviderDescriptorAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIProviderDescriptorAdditional map[string]jx.Raw
-
-func (s *CIProviderDescriptorAdditional) init() CIProviderDescriptorAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIProviderField
-type CIProviderField struct {
-	// Longer explanation shown beneath the field.
-	Help OptString `json:"help"`
-	// Body key this field's value posts under.
-	Key string `json:"key"`
-	// Widget to render: text, select, secret, bool.
-	Kind string `json:"kind"`
-	// Human-readable field label.
-	Label string `json:"label"`
-	// Choices for a select field; absent for every other kind.
-	Options []CIProviderOption `json:"options"`
-	// Placeholder text for an empty field.
-	Placeholder OptString `json:"placeholder"`
-	// Mode keys this field is required in; empty means never required.
-	RequiredIn []string `json:"required_in"`
-	// Where the value goes: body (top level) or config (opaque map).
-	Target          string `json:"target"`
-	AdditionalProps CIProviderFieldAdditional
-}
-
-// GetHelp returns the value of Help.
-func (s *CIProviderField) GetHelp() OptString {
-	return s.Help
-}
-
-// GetKey returns the value of Key.
-func (s *CIProviderField) GetKey() string {
-	return s.Key
-}
-
-// GetKind returns the value of Kind.
-func (s *CIProviderField) GetKind() string {
-	return s.Kind
-}
-
-// GetLabel returns the value of Label.
-func (s *CIProviderField) GetLabel() string {
-	return s.Label
-}
-
-// GetOptions returns the value of Options.
-func (s *CIProviderField) GetOptions() []CIProviderOption {
-	return s.Options
-}
-
-// GetPlaceholder returns the value of Placeholder.
-func (s *CIProviderField) GetPlaceholder() OptString {
-	return s.Placeholder
-}
-
-// GetRequiredIn returns the value of RequiredIn.
-func (s *CIProviderField) GetRequiredIn() []string {
-	return s.RequiredIn
-}
-
-// GetTarget returns the value of Target.
-func (s *CIProviderField) GetTarget() string {
-	return s.Target
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIProviderField) GetAdditionalProps() CIProviderFieldAdditional {
-	return s.AdditionalProps
-}
-
-// SetHelp sets the value of Help.
-func (s *CIProviderField) SetHelp(val OptString) {
-	s.Help = val
-}
-
-// SetKey sets the value of Key.
-func (s *CIProviderField) SetKey(val string) {
-	s.Key = val
-}
-
-// SetKind sets the value of Kind.
-func (s *CIProviderField) SetKind(val string) {
-	s.Kind = val
-}
-
-// SetLabel sets the value of Label.
-func (s *CIProviderField) SetLabel(val string) {
-	s.Label = val
-}
-
-// SetOptions sets the value of Options.
-func (s *CIProviderField) SetOptions(val []CIProviderOption) {
-	s.Options = val
-}
-
-// SetPlaceholder sets the value of Placeholder.
-func (s *CIProviderField) SetPlaceholder(val OptString) {
-	s.Placeholder = val
-}
-
-// SetRequiredIn sets the value of RequiredIn.
-func (s *CIProviderField) SetRequiredIn(val []string) {
-	s.RequiredIn = val
-}
-
-// SetTarget sets the value of Target.
-func (s *CIProviderField) SetTarget(val string) {
-	s.Target = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIProviderField) SetAdditionalProps(val CIProviderFieldAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIProviderFieldAdditional map[string]jx.Raw
-
-func (s *CIProviderFieldAdditional) init() CIProviderFieldAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIProviderMode
-type CIProviderMode struct {
-	// Whether a client should preselect this mode.
-	Default OptBool `json:"default"`
-	// Longer explanation of what this mode does.
-	Help OptString `json:"help"`
-	// Mode key to post back as the request's mode.
-	Key string `json:"key"`
-	// Human-readable label.
-	Label           string `json:"label"`
-	AdditionalProps CIProviderModeAdditional
-}
-
-// GetDefault returns the value of Default.
-func (s *CIProviderMode) GetDefault() OptBool {
-	return s.Default
-}
-
-// GetHelp returns the value of Help.
-func (s *CIProviderMode) GetHelp() OptString {
-	return s.Help
-}
-
-// GetKey returns the value of Key.
-func (s *CIProviderMode) GetKey() string {
-	return s.Key
-}
-
-// GetLabel returns the value of Label.
-func (s *CIProviderMode) GetLabel() string {
-	return s.Label
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIProviderMode) GetAdditionalProps() CIProviderModeAdditional {
-	return s.AdditionalProps
-}
-
-// SetDefault sets the value of Default.
-func (s *CIProviderMode) SetDefault(val OptBool) {
-	s.Default = val
-}
-
-// SetHelp sets the value of Help.
-func (s *CIProviderMode) SetHelp(val OptString) {
-	s.Help = val
-}
-
-// SetKey sets the value of Key.
-func (s *CIProviderMode) SetKey(val string) {
-	s.Key = val
-}
-
-// SetLabel sets the value of Label.
-func (s *CIProviderMode) SetLabel(val string) {
-	s.Label = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIProviderMode) SetAdditionalProps(val CIProviderModeAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIProviderModeAdditional map[string]jx.Raw
-
-func (s *CIProviderModeAdditional) init() CIProviderModeAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIProviderOption
-type CIProviderOption struct {
-	// Human-readable label.
-	Label string `json:"label"`
-	// Value to post back for this choice.
-	Value           string `json:"value"`
-	AdditionalProps CIProviderOptionAdditional
-}
-
-// GetLabel returns the value of Label.
-func (s *CIProviderOption) GetLabel() string {
-	return s.Label
-}
-
-// GetValue returns the value of Value.
-func (s *CIProviderOption) GetValue() string {
-	return s.Value
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIProviderOption) GetAdditionalProps() CIProviderOptionAdditional {
-	return s.AdditionalProps
-}
-
-// SetLabel sets the value of Label.
-func (s *CIProviderOption) SetLabel(val string) {
-	s.Label = val
-}
-
-// SetValue sets the value of Value.
-func (s *CIProviderOption) SetValue(val string) {
-	s.Value = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIProviderOption) SetAdditionalProps(val CIProviderOptionAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIProviderOptionAdditional map[string]jx.Raw
-
-func (s *CIProviderOptionAdditional) init() CIProviderOptionAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIWebhookAuditActor
-type CIWebhookAuditActor struct {
-	// Entire account ULID that performed the action.
-	AccountID string `json:"account_id"`
-	// Actor's primary handle; empty when they have none.
-	Handle OptString `json:"handle"`
-	// Provider the handle came from: github, workos, system.
-	HandleProvider  OptString `json:"handle_provider"`
-	AdditionalProps CIWebhookAuditActorAdditional
-}
-
-// GetAccountID returns the value of AccountID.
-func (s *CIWebhookAuditActor) GetAccountID() string {
-	return s.AccountID
-}
-
-// GetHandle returns the value of Handle.
-func (s *CIWebhookAuditActor) GetHandle() OptString {
-	return s.Handle
-}
-
-// GetHandleProvider returns the value of HandleProvider.
-func (s *CIWebhookAuditActor) GetHandleProvider() OptString {
-	return s.HandleProvider
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIWebhookAuditActor) GetAdditionalProps() CIWebhookAuditActorAdditional {
-	return s.AdditionalProps
-}
-
-// SetAccountID sets the value of AccountID.
-func (s *CIWebhookAuditActor) SetAccountID(val string) {
-	s.AccountID = val
-}
-
-// SetHandle sets the value of Handle.
-func (s *CIWebhookAuditActor) SetHandle(val OptString) {
-	s.Handle = val
-}
-
-// SetHandleProvider sets the value of HandleProvider.
-func (s *CIWebhookAuditActor) SetHandleProvider(val OptString) {
-	s.HandleProvider = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIWebhookAuditActor) SetAdditionalProps(val CIWebhookAuditActorAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIWebhookAuditActorAdditional map[string]jx.Raw
-
-func (s *CIWebhookAuditActorAdditional) init() CIWebhookAuditActorAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIWebhookAuditEventView
-type CIWebhookAuditEventView struct {
-	// Who performed the action.
-	Actor CIWebhookAuditActor `json:"actor"`
-	// Ci_webhook_enrolled | ci_webhook_updated | ci_webhook_deleted | ci_webhook_identity_rolled_back |
-	// ci_webhook_identity_orphaned.
-	EventType string `json:"event_type"`
-	// Audit event ULID.
-	ID string `json:"id"`
-	// Event detail as recorded, e.g. bk_organization/bk_pipeline.
-	Metadata OptCIWebhookAuditEventViewMetadata `json:"metadata"`
-	// When the action was recorded (UTC).
-	OccurredAt      time.Time `json:"occurred_at"`
-	AdditionalProps CIWebhookAuditEventViewAdditional
-}
-
-// GetActor returns the value of Actor.
-func (s *CIWebhookAuditEventView) GetActor() CIWebhookAuditActor {
-	return s.Actor
-}
-
-// GetEventType returns the value of EventType.
-func (s *CIWebhookAuditEventView) GetEventType() string {
-	return s.EventType
-}
-
-// GetID returns the value of ID.
-func (s *CIWebhookAuditEventView) GetID() string {
-	return s.ID
-}
-
-// GetMetadata returns the value of Metadata.
-func (s *CIWebhookAuditEventView) GetMetadata() OptCIWebhookAuditEventViewMetadata {
-	return s.Metadata
-}
-
-// GetOccurredAt returns the value of OccurredAt.
-func (s *CIWebhookAuditEventView) GetOccurredAt() time.Time {
-	return s.OccurredAt
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIWebhookAuditEventView) GetAdditionalProps() CIWebhookAuditEventViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetActor sets the value of Actor.
-func (s *CIWebhookAuditEventView) SetActor(val CIWebhookAuditActor) {
-	s.Actor = val
-}
-
-// SetEventType sets the value of EventType.
-func (s *CIWebhookAuditEventView) SetEventType(val string) {
-	s.EventType = val
-}
-
-// SetID sets the value of ID.
-func (s *CIWebhookAuditEventView) SetID(val string) {
-	s.ID = val
-}
-
-// SetMetadata sets the value of Metadata.
-func (s *CIWebhookAuditEventView) SetMetadata(val OptCIWebhookAuditEventViewMetadata) {
-	s.Metadata = val
-}
-
-// SetOccurredAt sets the value of OccurredAt.
-func (s *CIWebhookAuditEventView) SetOccurredAt(val time.Time) {
-	s.OccurredAt = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIWebhookAuditEventView) SetAdditionalProps(val CIWebhookAuditEventViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIWebhookAuditEventViewAdditional map[string]jx.Raw
-
-func (s *CIWebhookAuditEventViewAdditional) init() CIWebhookAuditEventViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Event detail as recorded, e.g. bk_organization/bk_pipeline.
-type CIWebhookAuditEventViewMetadata map[string]jx.Raw
-
-func (s *CIWebhookAuditEventViewMetadata) init() CIWebhookAuditEventViewMetadata {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/CIWebhookView
-type CIWebhookView struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI    `json:"$schema"`
-	BkOrganization  string    `json:"bk_organization"`
-	BkPipeline      string    `json:"bk_pipeline"`
-	CreatedAt       time.Time `json:"created_at"`
-	DisplayName     string    `json:"display_name"`
-	Enabled         bool      `json:"enabled"`
-	Events          []string  `json:"events"`
-	ID              string    `json:"id"`
-	Provider        string    `json:"provider"`
-	ProviderAccount string    `json:"provider_account"`
-	PublishChecks   bool      `json:"publish_checks"`
-	RefFilter       string    `json:"ref_filter"`
-	RepoID          string    `json:"repo_id"`
-	RepoWrite       bool      `json:"repo_write"`
-	TargetRef       string    `json:"target_ref"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	AdditionalProps CIWebhookViewAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *CIWebhookView) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetBkOrganization returns the value of BkOrganization.
-func (s *CIWebhookView) GetBkOrganization() string {
-	return s.BkOrganization
-}
-
-// GetBkPipeline returns the value of BkPipeline.
-func (s *CIWebhookView) GetBkPipeline() string {
-	return s.BkPipeline
-}
-
-// GetCreatedAt returns the value of CreatedAt.
-func (s *CIWebhookView) GetCreatedAt() time.Time {
-	return s.CreatedAt
-}
-
-// GetDisplayName returns the value of DisplayName.
-func (s *CIWebhookView) GetDisplayName() string {
-	return s.DisplayName
-}
-
-// GetEnabled returns the value of Enabled.
-func (s *CIWebhookView) GetEnabled() bool {
-	return s.Enabled
-}
-
-// GetEvents returns the value of Events.
-func (s *CIWebhookView) GetEvents() []string {
-	return s.Events
-}
-
-// GetID returns the value of ID.
-func (s *CIWebhookView) GetID() string {
-	return s.ID
-}
-
-// GetProvider returns the value of Provider.
-func (s *CIWebhookView) GetProvider() string {
-	return s.Provider
-}
-
-// GetProviderAccount returns the value of ProviderAccount.
-func (s *CIWebhookView) GetProviderAccount() string {
-	return s.ProviderAccount
-}
-
-// GetPublishChecks returns the value of PublishChecks.
-func (s *CIWebhookView) GetPublishChecks() bool {
-	return s.PublishChecks
-}
-
-// GetRefFilter returns the value of RefFilter.
-func (s *CIWebhookView) GetRefFilter() string {
-	return s.RefFilter
-}
-
-// GetRepoID returns the value of RepoID.
-func (s *CIWebhookView) GetRepoID() string {
-	return s.RepoID
-}
-
-// GetRepoWrite returns the value of RepoWrite.
-func (s *CIWebhookView) GetRepoWrite() bool {
-	return s.RepoWrite
-}
-
-// GetTargetRef returns the value of TargetRef.
-func (s *CIWebhookView) GetTargetRef() string {
-	return s.TargetRef
-}
-
-// GetUpdatedAt returns the value of UpdatedAt.
-func (s *CIWebhookView) GetUpdatedAt() time.Time {
-	return s.UpdatedAt
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *CIWebhookView) GetAdditionalProps() CIWebhookViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *CIWebhookView) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetBkOrganization sets the value of BkOrganization.
-func (s *CIWebhookView) SetBkOrganization(val string) {
-	s.BkOrganization = val
-}
-
-// SetBkPipeline sets the value of BkPipeline.
-func (s *CIWebhookView) SetBkPipeline(val string) {
-	s.BkPipeline = val
-}
-
-// SetCreatedAt sets the value of CreatedAt.
-func (s *CIWebhookView) SetCreatedAt(val time.Time) {
-	s.CreatedAt = val
-}
-
-// SetDisplayName sets the value of DisplayName.
-func (s *CIWebhookView) SetDisplayName(val string) {
-	s.DisplayName = val
-}
-
-// SetEnabled sets the value of Enabled.
-func (s *CIWebhookView) SetEnabled(val bool) {
-	s.Enabled = val
-}
-
-// SetEvents sets the value of Events.
-func (s *CIWebhookView) SetEvents(val []string) {
-	s.Events = val
-}
-
-// SetID sets the value of ID.
-func (s *CIWebhookView) SetID(val string) {
-	s.ID = val
-}
-
-// SetProvider sets the value of Provider.
-func (s *CIWebhookView) SetProvider(val string) {
-	s.Provider = val
-}
-
-// SetProviderAccount sets the value of ProviderAccount.
-func (s *CIWebhookView) SetProviderAccount(val string) {
-	s.ProviderAccount = val
-}
-
-// SetPublishChecks sets the value of PublishChecks.
-func (s *CIWebhookView) SetPublishChecks(val bool) {
-	s.PublishChecks = val
-}
-
-// SetRefFilter sets the value of RefFilter.
-func (s *CIWebhookView) SetRefFilter(val string) {
-	s.RefFilter = val
-}
-
-// SetRepoID sets the value of RepoID.
-func (s *CIWebhookView) SetRepoID(val string) {
-	s.RepoID = val
-}
-
-// SetRepoWrite sets the value of RepoWrite.
-func (s *CIWebhookView) SetRepoWrite(val bool) {
-	s.RepoWrite = val
-}
-
-// SetTargetRef sets the value of TargetRef.
-func (s *CIWebhookView) SetTargetRef(val string) {
-	s.TargetRef = val
-}
-
-// SetUpdatedAt sets the value of UpdatedAt.
-func (s *CIWebhookView) SetUpdatedAt(val time.Time) {
-	s.UpdatedAt = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *CIWebhookView) SetAdditionalProps(val CIWebhookViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type CIWebhookViewAdditional map[string]jx.Raw
-
-func (s *CIWebhookViewAdditional) init() CIWebhookViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
+// CancelAccountBillingPurchaseNoContent is response for CancelAccountBillingPurchase operation.
+type CancelAccountBillingPurchaseNoContent struct{}
 
 // CancelDeletionOK is response for CancelDeletion operation.
 type CancelDeletionOK struct{}
+
+// CancelOrgBillingPurchaseNoContent is response for CancelOrgBillingPurchase operation.
+type CancelOrgBillingPurchaseNoContent struct{}
 
 // Ref: #/components/schemas/Cluster
 type Cluster struct {
@@ -3174,6 +5443,462 @@ func (s *ClusterAdditional) init() ClusterAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/CodeAccess
+type CodeAccess struct {
+	// The forge that hosts the source repository. Clients must tolerate providers added later.
+	Provider        CodeAccessProvider `json:"provider"`
+	Read            CodeReadAccess     `json:"read"`
+	Write           CodeWriteAccess    `json:"write"`
+	AdditionalProps CodeAccessAdditional
+}
+
+// GetProvider returns the value of Provider.
+func (s *CodeAccess) GetProvider() CodeAccessProvider {
+	return s.Provider
+}
+
+// GetRead returns the value of Read.
+func (s *CodeAccess) GetRead() CodeReadAccess {
+	return s.Read
+}
+
+// GetWrite returns the value of Write.
+func (s *CodeAccess) GetWrite() CodeWriteAccess {
+	return s.Write
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CodeAccess) GetAdditionalProps() CodeAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetProvider sets the value of Provider.
+func (s *CodeAccess) SetProvider(val CodeAccessProvider) {
+	s.Provider = val
+}
+
+// SetRead sets the value of Read.
+func (s *CodeAccess) SetRead(val CodeReadAccess) {
+	s.Read = val
+}
+
+// SetWrite sets the value of Write.
+func (s *CodeAccess) SetWrite(val CodeWriteAccess) {
+	s.Write = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CodeAccess) SetAdditionalProps(val CodeAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type CodeAccessAdditional map[string]jx.Raw
+
+func (s *CodeAccessAdditional) init() CodeAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The forge that hosts the source repository. Clients must tolerate providers added later.
+type CodeAccessProvider string
+
+const (
+	CodeAccessProviderGithub CodeAccessProvider = "github"
+)
+
+// AllValues returns all CodeAccessProvider values.
+func (CodeAccessProvider) AllValues() []CodeAccessProvider {
+	return []CodeAccessProvider{
+		CodeAccessProviderGithub,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CodeAccessProvider) MarshalText() ([]byte, error) {
+	switch s {
+	case CodeAccessProviderGithub:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CodeAccessProvider) UnmarshalText(data []byte) error {
+	switch CodeAccessProvider(data) {
+	case CodeAccessProviderGithub:
+		*s = CodeAccessProviderGithub
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/CodeReadAccess
+type CodeReadAccess struct {
+	// Allowed when Entire serves reads of the repository to the account. none otherwise. Clients must
+	// tolerate states added later.
+	State           CodeReadAccessState `json:"state"`
+	AdditionalProps CodeReadAccessAdditional
+}
+
+// GetState returns the value of State.
+func (s *CodeReadAccess) GetState() CodeReadAccessState {
+	return s.State
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CodeReadAccess) GetAdditionalProps() CodeReadAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetState sets the value of State.
+func (s *CodeReadAccess) SetState(val CodeReadAccessState) {
+	s.State = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CodeReadAccess) SetAdditionalProps(val CodeReadAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type CodeReadAccessAdditional map[string]jx.Raw
+
+func (s *CodeReadAccessAdditional) init() CodeReadAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Allowed when Entire serves reads of the repository to the account. none otherwise. Clients must
+// tolerate states added later.
+type CodeReadAccessState string
+
+const (
+	CodeReadAccessStateAllowed CodeReadAccessState = "allowed"
+	CodeReadAccessStateNone    CodeReadAccessState = "none"
+)
+
+// AllValues returns all CodeReadAccessState values.
+func (CodeReadAccessState) AllValues() []CodeReadAccessState {
+	return []CodeReadAccessState{
+		CodeReadAccessStateAllowed,
+		CodeReadAccessStateNone,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CodeReadAccessState) MarshalText() ([]byte, error) {
+	switch s {
+	case CodeReadAccessStateAllowed:
+		return []byte(s), nil
+	case CodeReadAccessStateNone:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CodeReadAccessState) UnmarshalText(data []byte) error {
+	switch CodeReadAccessState(data) {
+	case CodeReadAccessStateAllowed:
+		*s = CodeReadAccessStateAllowed
+		return nil
+	case CodeReadAccessStateNone:
+		*s = CodeReadAccessStateNone
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/CodeWriteAccess
+type CodeWriteAccess struct {
+	// The identity the push runs as on the forge. Present only when state is allowed.
+	As OptCodeWriteIdentity `json:"as"`
+	// Why the forge refuses the push. Present only when state is blocked. Clients must tolerate reasons
+	// added later.
+	BlockedReason OptCodeWriteAccessBlockedReason `json:"blocked_reason"`
+	// Allowed when a push by the account reaches the forge. blocked when the account holds a write grant
+	// but the forge refuses its push. none when the account holds no write grant. Clients must tolerate
+	// states added later.
+	State           CodeWriteAccessState `json:"state"`
+	AdditionalProps CodeWriteAccessAdditional
+}
+
+// GetAs returns the value of As.
+func (s *CodeWriteAccess) GetAs() OptCodeWriteIdentity {
+	return s.As
+}
+
+// GetBlockedReason returns the value of BlockedReason.
+func (s *CodeWriteAccess) GetBlockedReason() OptCodeWriteAccessBlockedReason {
+	return s.BlockedReason
+}
+
+// GetState returns the value of State.
+func (s *CodeWriteAccess) GetState() CodeWriteAccessState {
+	return s.State
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CodeWriteAccess) GetAdditionalProps() CodeWriteAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetAs sets the value of As.
+func (s *CodeWriteAccess) SetAs(val OptCodeWriteIdentity) {
+	s.As = val
+}
+
+// SetBlockedReason sets the value of BlockedReason.
+func (s *CodeWriteAccess) SetBlockedReason(val OptCodeWriteAccessBlockedReason) {
+	s.BlockedReason = val
+}
+
+// SetState sets the value of State.
+func (s *CodeWriteAccess) SetState(val CodeWriteAccessState) {
+	s.State = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CodeWriteAccess) SetAdditionalProps(val CodeWriteAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type CodeWriteAccessAdditional map[string]jx.Raw
+
+func (s *CodeWriteAccessAdditional) init() CodeWriteAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Why the forge refuses the push. Present only when state is blocked. Clients must tolerate reasons
+// added later.
+type CodeWriteAccessBlockedReason string
+
+const (
+	CodeWriteAccessBlockedReasonNoLinkedAccount             CodeWriteAccessBlockedReason = "no_linked_account"
+	CodeWriteAccessBlockedReasonInsufficientForgePermission CodeWriteAccessBlockedReason = "insufficient_forge_permission"
+	CodeWriteAccessBlockedReasonNoForgeInstallation         CodeWriteAccessBlockedReason = "no_forge_installation"
+	CodeWriteAccessBlockedReasonReauthorizationRequired     CodeWriteAccessBlockedReason = "reauthorization_required"
+)
+
+// AllValues returns all CodeWriteAccessBlockedReason values.
+func (CodeWriteAccessBlockedReason) AllValues() []CodeWriteAccessBlockedReason {
+	return []CodeWriteAccessBlockedReason{
+		CodeWriteAccessBlockedReasonNoLinkedAccount,
+		CodeWriteAccessBlockedReasonInsufficientForgePermission,
+		CodeWriteAccessBlockedReasonNoForgeInstallation,
+		CodeWriteAccessBlockedReasonReauthorizationRequired,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CodeWriteAccessBlockedReason) MarshalText() ([]byte, error) {
+	switch s {
+	case CodeWriteAccessBlockedReasonNoLinkedAccount:
+		return []byte(s), nil
+	case CodeWriteAccessBlockedReasonInsufficientForgePermission:
+		return []byte(s), nil
+	case CodeWriteAccessBlockedReasonNoForgeInstallation:
+		return []byte(s), nil
+	case CodeWriteAccessBlockedReasonReauthorizationRequired:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CodeWriteAccessBlockedReason) UnmarshalText(data []byte) error {
+	switch CodeWriteAccessBlockedReason(data) {
+	case CodeWriteAccessBlockedReasonNoLinkedAccount:
+		*s = CodeWriteAccessBlockedReasonNoLinkedAccount
+		return nil
+	case CodeWriteAccessBlockedReasonInsufficientForgePermission:
+		*s = CodeWriteAccessBlockedReasonInsufficientForgePermission
+		return nil
+	case CodeWriteAccessBlockedReasonNoForgeInstallation:
+		*s = CodeWriteAccessBlockedReasonNoForgeInstallation
+		return nil
+	case CodeWriteAccessBlockedReasonReauthorizationRequired:
+		*s = CodeWriteAccessBlockedReasonReauthorizationRequired
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Allowed when a push by the account reaches the forge. blocked when the account holds a write grant
+// but the forge refuses its push. none when the account holds no write grant. Clients must tolerate
+// states added later.
+type CodeWriteAccessState string
+
+const (
+	CodeWriteAccessStateAllowed CodeWriteAccessState = "allowed"
+	CodeWriteAccessStateBlocked CodeWriteAccessState = "blocked"
+	CodeWriteAccessStateNone    CodeWriteAccessState = "none"
+)
+
+// AllValues returns all CodeWriteAccessState values.
+func (CodeWriteAccessState) AllValues() []CodeWriteAccessState {
+	return []CodeWriteAccessState{
+		CodeWriteAccessStateAllowed,
+		CodeWriteAccessStateBlocked,
+		CodeWriteAccessStateNone,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CodeWriteAccessState) MarshalText() ([]byte, error) {
+	switch s {
+	case CodeWriteAccessStateAllowed:
+		return []byte(s), nil
+	case CodeWriteAccessStateBlocked:
+		return []byte(s), nil
+	case CodeWriteAccessStateNone:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CodeWriteAccessState) UnmarshalText(data []byte) error {
+	switch CodeWriteAccessState(data) {
+	case CodeWriteAccessStateAllowed:
+		*s = CodeWriteAccessStateAllowed
+		return nil
+	case CodeWriteAccessStateBlocked:
+		*s = CodeWriteAccessStateBlocked
+		return nil
+	case CodeWriteAccessStateNone:
+		*s = CodeWriteAccessStateNone
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/CodeWriteIdentity
+type CodeWriteIdentity struct {
+	// The application's display name. Present only for kind app.
+	DisplayName OptString `json:"display_name"`
+	// Account is a person's account on the forge. app is the forge application that Entire installs.
+	// Clients must tolerate kinds added later.
+	Kind CodeWriteIdentityKind `json:"kind"`
+	// The account's login on the forge. Present only for kind account.
+	Login           OptString `json:"login"`
+	AdditionalProps CodeWriteIdentityAdditional
+}
+
+// GetDisplayName returns the value of DisplayName.
+func (s *CodeWriteIdentity) GetDisplayName() OptString {
+	return s.DisplayName
+}
+
+// GetKind returns the value of Kind.
+func (s *CodeWriteIdentity) GetKind() CodeWriteIdentityKind {
+	return s.Kind
+}
+
+// GetLogin returns the value of Login.
+func (s *CodeWriteIdentity) GetLogin() OptString {
+	return s.Login
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CodeWriteIdentity) GetAdditionalProps() CodeWriteIdentityAdditional {
+	return s.AdditionalProps
+}
+
+// SetDisplayName sets the value of DisplayName.
+func (s *CodeWriteIdentity) SetDisplayName(val OptString) {
+	s.DisplayName = val
+}
+
+// SetKind sets the value of Kind.
+func (s *CodeWriteIdentity) SetKind(val CodeWriteIdentityKind) {
+	s.Kind = val
+}
+
+// SetLogin sets the value of Login.
+func (s *CodeWriteIdentity) SetLogin(val OptString) {
+	s.Login = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CodeWriteIdentity) SetAdditionalProps(val CodeWriteIdentityAdditional) {
+	s.AdditionalProps = val
+}
+
+type CodeWriteIdentityAdditional map[string]jx.Raw
+
+func (s *CodeWriteIdentityAdditional) init() CodeWriteIdentityAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Account is a person's account on the forge. app is the forge application that Entire installs.
+// Clients must tolerate kinds added later.
+type CodeWriteIdentityKind string
+
+const (
+	CodeWriteIdentityKindAccount CodeWriteIdentityKind = "account"
+	CodeWriteIdentityKindApp     CodeWriteIdentityKind = "app"
+)
+
+// AllValues returns all CodeWriteIdentityKind values.
+func (CodeWriteIdentityKind) AllValues() []CodeWriteIdentityKind {
+	return []CodeWriteIdentityKind{
+		CodeWriteIdentityKindAccount,
+		CodeWriteIdentityKindApp,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CodeWriteIdentityKind) MarshalText() ([]byte, error) {
+	switch s {
+	case CodeWriteIdentityKindAccount:
+		return []byte(s), nil
+	case CodeWriteIdentityKindApp:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CodeWriteIdentityKind) UnmarshalText(data []byte) error {
+	switch CodeWriteIdentityKind(data) {
+	case CodeWriteIdentityKindAccount:
+		*s = CodeWriteIdentityKindAccount
+		return nil
+	case CodeWriteIdentityKindApp:
+		*s = CodeWriteIdentityKindApp
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CompleteOnboardingOutputBody
 type CompleteOnboardingOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -3224,48 +5949,484 @@ func (s *CompleteOnboardingOutputBodyAdditional) init() CompleteOnboardingOutput
 	return m
 }
 
-// Ref: #/components/schemas/ConnectOrgCIDepotOrganizationInputBody
-type ConnectOrgCIDepotOrganizationInputBody struct {
+// Ref: #/components/schemas/ConnectPluginTemplateInputBody
+type ConnectPluginTemplateInputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
-	// Depot organisation id, as Depot's provisioning call returns it.
-	Account         string `json:"account"`
-	AdditionalProps ConnectOrgCIDepotOrganizationInputBodyAdditional
+	// The permissions validate returned, as the user was shown them, as resource:access. A list that no
+	// longer matches answers 409. Omitted accepts them as they stand.
+	AcceptedPermissions []string `json:"accepted_permissions"`
+	// The connect token the consent page showed.
+	ConnectToken string `json:"connect_token"`
+	// Entire project that owns the instance and installs it.
+	ProjectID string `json:"project_id"`
+	// Public repository ids (repo_<ULID>) when repository_selection is selected.
+	RepositoryIds []string `json:"repository_ids"`
+	// All repositories in the project, or only repository_ids.
+	RepositorySelection ConnectPluginTemplateInputBodyRepositorySelection `json:"repository_selection"`
+	AdditionalProps     ConnectPluginTemplateInputBodyAdditional
 }
 
 // GetSchema returns the value of Schema.
-func (s *ConnectOrgCIDepotOrganizationInputBody) GetSchema() OptURI {
+func (s *ConnectPluginTemplateInputBody) GetSchema() OptURI {
 	return s.Schema
 }
 
-// GetAccount returns the value of Account.
-func (s *ConnectOrgCIDepotOrganizationInputBody) GetAccount() string {
-	return s.Account
+// GetAcceptedPermissions returns the value of AcceptedPermissions.
+func (s *ConnectPluginTemplateInputBody) GetAcceptedPermissions() []string {
+	return s.AcceptedPermissions
+}
+
+// GetConnectToken returns the value of ConnectToken.
+func (s *ConnectPluginTemplateInputBody) GetConnectToken() string {
+	return s.ConnectToken
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *ConnectPluginTemplateInputBody) GetProjectID() string {
+	return s.ProjectID
+}
+
+// GetRepositoryIds returns the value of RepositoryIds.
+func (s *ConnectPluginTemplateInputBody) GetRepositoryIds() []string {
+	return s.RepositoryIds
+}
+
+// GetRepositorySelection returns the value of RepositorySelection.
+func (s *ConnectPluginTemplateInputBody) GetRepositorySelection() ConnectPluginTemplateInputBodyRepositorySelection {
+	return s.RepositorySelection
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
-func (s *ConnectOrgCIDepotOrganizationInputBody) GetAdditionalProps() ConnectOrgCIDepotOrganizationInputBodyAdditional {
+func (s *ConnectPluginTemplateInputBody) GetAdditionalProps() ConnectPluginTemplateInputBodyAdditional {
 	return s.AdditionalProps
 }
 
 // SetSchema sets the value of Schema.
-func (s *ConnectOrgCIDepotOrganizationInputBody) SetSchema(val OptURI) {
+func (s *ConnectPluginTemplateInputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAcceptedPermissions sets the value of AcceptedPermissions.
+func (s *ConnectPluginTemplateInputBody) SetAcceptedPermissions(val []string) {
+	s.AcceptedPermissions = val
+}
+
+// SetConnectToken sets the value of ConnectToken.
+func (s *ConnectPluginTemplateInputBody) SetConnectToken(val string) {
+	s.ConnectToken = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *ConnectPluginTemplateInputBody) SetProjectID(val string) {
+	s.ProjectID = val
+}
+
+// SetRepositoryIds sets the value of RepositoryIds.
+func (s *ConnectPluginTemplateInputBody) SetRepositoryIds(val []string) {
+	s.RepositoryIds = val
+}
+
+// SetRepositorySelection sets the value of RepositorySelection.
+func (s *ConnectPluginTemplateInputBody) SetRepositorySelection(val ConnectPluginTemplateInputBodyRepositorySelection) {
+	s.RepositorySelection = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ConnectPluginTemplateInputBody) SetAdditionalProps(val ConnectPluginTemplateInputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ConnectPluginTemplateInputBodyAdditional map[string]jx.Raw
+
+func (s *ConnectPluginTemplateInputBodyAdditional) init() ConnectPluginTemplateInputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// All repositories in the project, or only repository_ids.
+type ConnectPluginTemplateInputBodyRepositorySelection string
+
+const (
+	ConnectPluginTemplateInputBodyRepositorySelectionAll      ConnectPluginTemplateInputBodyRepositorySelection = "all"
+	ConnectPluginTemplateInputBodyRepositorySelectionSelected ConnectPluginTemplateInputBodyRepositorySelection = "selected"
+)
+
+// AllValues returns all ConnectPluginTemplateInputBodyRepositorySelection values.
+func (ConnectPluginTemplateInputBodyRepositorySelection) AllValues() []ConnectPluginTemplateInputBodyRepositorySelection {
+	return []ConnectPluginTemplateInputBodyRepositorySelection{
+		ConnectPluginTemplateInputBodyRepositorySelectionAll,
+		ConnectPluginTemplateInputBodyRepositorySelectionSelected,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ConnectPluginTemplateInputBodyRepositorySelection) MarshalText() ([]byte, error) {
+	switch s {
+	case ConnectPluginTemplateInputBodyRepositorySelectionAll:
+		return []byte(s), nil
+	case ConnectPluginTemplateInputBodyRepositorySelectionSelected:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ConnectPluginTemplateInputBodyRepositorySelection) UnmarshalText(data []byte) error {
+	switch ConnectPluginTemplateInputBodyRepositorySelection(data) {
+	case ConnectPluginTemplateInputBodyRepositorySelectionAll:
+		*s = ConnectPluginTemplateInputBodyRepositorySelectionAll
+		return nil
+	case ConnectPluginTemplateInputBodyRepositorySelectionSelected:
+		*s = ConnectPluginTemplateInputBodyRepositorySelectionSelected
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ConnectPluginTemplateOutputBody
+type ConnectPluginTemplateOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Provider account for this installation (ins-<ulid>).
+	Account string `json:"account"`
+	// Installation id (ins_<ULID>) the plugin stores.
+	InstallationID string `json:"installation_id"`
+	// Web app page where the customer manages a project installation.
+	ManageURL OptString `json:"manage_url"`
+	// The project's owning org, when it has one.
+	OrgID OptString `json:"org_id"`
+	// The instance's id (plugin_<ULID>).
+	PluginID string `json:"plugin_id"`
+	// The instance's slug.
+	PluginSlug string `json:"plugin_slug"`
+	// Opaque output from the selected static plugin profile.
+	Profile ConnectPluginTemplateOutputBodyProfile `json:"profile"`
+	Project OptPluginProject                       `json:"project"`
+	// Entire project the installation belongs to.
+	ProjectID OptString `json:"project_id"`
+	// All or selected.
+	RepositorySelection OptString `json:"repository_selection"`
+	AdditionalProps     ConnectPluginTemplateOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ConnectPluginTemplateOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAccount returns the value of Account.
+func (s *ConnectPluginTemplateOutputBody) GetAccount() string {
+	return s.Account
+}
+
+// GetInstallationID returns the value of InstallationID.
+func (s *ConnectPluginTemplateOutputBody) GetInstallationID() string {
+	return s.InstallationID
+}
+
+// GetManageURL returns the value of ManageURL.
+func (s *ConnectPluginTemplateOutputBody) GetManageURL() OptString {
+	return s.ManageURL
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *ConnectPluginTemplateOutputBody) GetOrgID() OptString {
+	return s.OrgID
+}
+
+// GetPluginID returns the value of PluginID.
+func (s *ConnectPluginTemplateOutputBody) GetPluginID() string {
+	return s.PluginID
+}
+
+// GetPluginSlug returns the value of PluginSlug.
+func (s *ConnectPluginTemplateOutputBody) GetPluginSlug() string {
+	return s.PluginSlug
+}
+
+// GetProfile returns the value of Profile.
+func (s *ConnectPluginTemplateOutputBody) GetProfile() ConnectPluginTemplateOutputBodyProfile {
+	return s.Profile
+}
+
+// GetProject returns the value of Project.
+func (s *ConnectPluginTemplateOutputBody) GetProject() OptPluginProject {
+	return s.Project
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *ConnectPluginTemplateOutputBody) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetRepositorySelection returns the value of RepositorySelection.
+func (s *ConnectPluginTemplateOutputBody) GetRepositorySelection() OptString {
+	return s.RepositorySelection
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ConnectPluginTemplateOutputBody) GetAdditionalProps() ConnectPluginTemplateOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ConnectPluginTemplateOutputBody) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
 // SetAccount sets the value of Account.
-func (s *ConnectOrgCIDepotOrganizationInputBody) SetAccount(val string) {
+func (s *ConnectPluginTemplateOutputBody) SetAccount(val string) {
 	s.Account = val
 }
 
+// SetInstallationID sets the value of InstallationID.
+func (s *ConnectPluginTemplateOutputBody) SetInstallationID(val string) {
+	s.InstallationID = val
+}
+
+// SetManageURL sets the value of ManageURL.
+func (s *ConnectPluginTemplateOutputBody) SetManageURL(val OptString) {
+	s.ManageURL = val
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *ConnectPluginTemplateOutputBody) SetOrgID(val OptString) {
+	s.OrgID = val
+}
+
+// SetPluginID sets the value of PluginID.
+func (s *ConnectPluginTemplateOutputBody) SetPluginID(val string) {
+	s.PluginID = val
+}
+
+// SetPluginSlug sets the value of PluginSlug.
+func (s *ConnectPluginTemplateOutputBody) SetPluginSlug(val string) {
+	s.PluginSlug = val
+}
+
+// SetProfile sets the value of Profile.
+func (s *ConnectPluginTemplateOutputBody) SetProfile(val ConnectPluginTemplateOutputBodyProfile) {
+	s.Profile = val
+}
+
+// SetProject sets the value of Project.
+func (s *ConnectPluginTemplateOutputBody) SetProject(val OptPluginProject) {
+	s.Project = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *ConnectPluginTemplateOutputBody) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetRepositorySelection sets the value of RepositorySelection.
+func (s *ConnectPluginTemplateOutputBody) SetRepositorySelection(val OptString) {
+	s.RepositorySelection = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
-func (s *ConnectOrgCIDepotOrganizationInputBody) SetAdditionalProps(val ConnectOrgCIDepotOrganizationInputBodyAdditional) {
+func (s *ConnectPluginTemplateOutputBody) SetAdditionalProps(val ConnectPluginTemplateOutputBodyAdditional) {
 	s.AdditionalProps = val
 }
 
-type ConnectOrgCIDepotOrganizationInputBodyAdditional map[string]jx.Raw
+type ConnectPluginTemplateOutputBodyAdditional map[string]jx.Raw
 
-func (s *ConnectOrgCIDepotOrganizationInputBodyAdditional) init() ConnectOrgCIDepotOrganizationInputBodyAdditional {
+func (s *ConnectPluginTemplateOutputBodyAdditional) init() ConnectPluginTemplateOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Opaque output from the selected static plugin profile.
+type ConnectPluginTemplateOutputBodyProfile map[string]jx.Raw
+
+func (s *ConnectPluginTemplateOutputBodyProfile) init() ConnectPluginTemplateOutputBodyProfile {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CreateBillingCheckoutPurchaseRequest
+type CreateBillingCheckoutPurchaseRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Credit to buy in USD cents, from 1000 to 1000000.
+	AmountCents int64 `json:"amount_cents"`
+	// Trusted HTTPS cancellation URL. Optionally include purchase_id={PURCHASE_ID} for Core to fill in
+	// the purchase ID.
+	CancelURL string `json:"cancel_url"`
+	// Trusted HTTPS return URL. Include {CHECKOUT_SESSION_ID} for Stripe to replace. Optionally include
+	// purchase_id={PURCHASE_ID} for Core to fill in the purchase ID.
+	SuccessURL      string `json:"success_url"`
+	AdditionalProps CreateBillingCheckoutPurchaseRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *CreateBillingCheckoutPurchaseRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *CreateBillingCheckoutPurchaseRequest) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetCancelURL returns the value of CancelURL.
+func (s *CreateBillingCheckoutPurchaseRequest) GetCancelURL() string {
+	return s.CancelURL
+}
+
+// GetSuccessURL returns the value of SuccessURL.
+func (s *CreateBillingCheckoutPurchaseRequest) GetSuccessURL() string {
+	return s.SuccessURL
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateBillingCheckoutPurchaseRequest) GetAdditionalProps() CreateBillingCheckoutPurchaseRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *CreateBillingCheckoutPurchaseRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *CreateBillingCheckoutPurchaseRequest) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetCancelURL sets the value of CancelURL.
+func (s *CreateBillingCheckoutPurchaseRequest) SetCancelURL(val string) {
+	s.CancelURL = val
+}
+
+// SetSuccessURL sets the value of SuccessURL.
+func (s *CreateBillingCheckoutPurchaseRequest) SetSuccessURL(val string) {
+	s.SuccessURL = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateBillingCheckoutPurchaseRequest) SetAdditionalProps(val CreateBillingCheckoutPurchaseRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateBillingCheckoutPurchaseRequestAdditional map[string]jx.Raw
+
+func (s *CreateBillingCheckoutPurchaseRequestAdditional) init() CreateBillingCheckoutPurchaseRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CreateBillingPromoRedemptionRequest
+type CreateBillingPromoRedemptionRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// The promotion code text. Case does not matter.
+	Code            string `json:"code"`
+	AdditionalProps CreateBillingPromoRedemptionRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *CreateBillingPromoRedemptionRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetCode returns the value of Code.
+func (s *CreateBillingPromoRedemptionRequest) GetCode() string {
+	return s.Code
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateBillingPromoRedemptionRequest) GetAdditionalProps() CreateBillingPromoRedemptionRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *CreateBillingPromoRedemptionRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetCode sets the value of Code.
+func (s *CreateBillingPromoRedemptionRequest) SetCode(val string) {
+	s.Code = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateBillingPromoRedemptionRequest) SetAdditionalProps(val CreateBillingPromoRedemptionRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateBillingPromoRedemptionRequestAdditional map[string]jx.Raw
+
+func (s *CreateBillingPromoRedemptionRequestAdditional) init() CreateBillingPromoRedemptionRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CreateBillingPurchaseRequest
+type CreateBillingPurchaseRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Credit to buy, in USD cents. From 1000 ($10) to 1000000 ($10,000).
+	AmountCents     int64 `json:"amount_cents"`
+	AdditionalProps CreateBillingPurchaseRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *CreateBillingPurchaseRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAmountCents returns the value of AmountCents.
+func (s *CreateBillingPurchaseRequest) GetAmountCents() int64 {
+	return s.AmountCents
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateBillingPurchaseRequest) GetAdditionalProps() CreateBillingPurchaseRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *CreateBillingPurchaseRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAmountCents sets the value of AmountCents.
+func (s *CreateBillingPurchaseRequest) SetAmountCents(val int64) {
+	s.AmountCents = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateBillingPurchaseRequest) SetAdditionalProps(val CreateBillingPurchaseRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateBillingPurchaseRequestAdditional map[string]jx.Raw
+
+func (s *CreateBillingPurchaseRequestAdditional) init() CreateBillingPurchaseRequestAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -3683,20 +6844,20 @@ func (*CreateOrgInvitationOK) createOrgInvitationRes() {}
 type CreatePluginInstallationInputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
+	// The plugin's permissions as the user was shown them, as resource:access. A list that no longer
+	// matches the plugin answers 409. Omitted accepts the plugin's permissions as they stand.
+	AcceptedPermissions []string `json:"accepted_permissions"`
 	// Existing installation (ins_<ULID>) to retry.
 	InstallationID OptString `json:"installation_id"`
-	// Entire org the installation belongs to. Deprecated: use project_id.
-	OrgID OptString `json:"org_id"`
 	// Entire project the installation belongs to.
 	ProjectID OptString `json:"project_id"`
-	// Project installations: a post-install URL registered for the plugin, which redirect_to returns the
-	// receipt to.
+	// A post-install URL registered for the plugin, which redirect_to returns the receipt to.
 	RedirectURI OptString `json:"redirect_uri"`
 	// Public repository ids (repo_<ULID>) when repository_selection is selected.
 	RepositoryIds []string `json:"repository_ids"`
-	// Project installations: all repositories in the project, or only repository_ids.
+	// All repositories in the project, or only repository_ids.
 	RepositorySelection OptCreatePluginInstallationInputBodyRepositorySelection `json:"repository_selection"`
-	// Opaque state interpreted by the selected plugin profile.
+	// Opaque state from a plugin-started install. Without one, the installation gets no receipt.
 	State           OptString `json:"state"`
 	AdditionalProps CreatePluginInstallationInputBodyAdditional
 }
@@ -3706,14 +6867,14 @@ func (s *CreatePluginInstallationInputBody) GetSchema() OptURI {
 	return s.Schema
 }
 
+// GetAcceptedPermissions returns the value of AcceptedPermissions.
+func (s *CreatePluginInstallationInputBody) GetAcceptedPermissions() []string {
+	return s.AcceptedPermissions
+}
+
 // GetInstallationID returns the value of InstallationID.
 func (s *CreatePluginInstallationInputBody) GetInstallationID() OptString {
 	return s.InstallationID
-}
-
-// GetOrgID returns the value of OrgID.
-func (s *CreatePluginInstallationInputBody) GetOrgID() OptString {
-	return s.OrgID
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -3751,14 +6912,14 @@ func (s *CreatePluginInstallationInputBody) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
+// SetAcceptedPermissions sets the value of AcceptedPermissions.
+func (s *CreatePluginInstallationInputBody) SetAcceptedPermissions(val []string) {
+	s.AcceptedPermissions = val
+}
+
 // SetInstallationID sets the value of InstallationID.
 func (s *CreatePluginInstallationInputBody) SetInstallationID(val OptString) {
 	s.InstallationID = val
-}
-
-// SetOrgID sets the value of OrgID.
-func (s *CreatePluginInstallationInputBody) SetOrgID(val OptString) {
-	s.OrgID = val
 }
 
 // SetProjectID sets the value of ProjectID.
@@ -3802,7 +6963,7 @@ func (s *CreatePluginInstallationInputBodyAdditional) init() CreatePluginInstall
 	return m
 }
 
-// Project installations: all repositories in the project, or only repository_ids.
+// All repositories in the project, or only repository_ids.
 type CreatePluginInstallationInputBodyRepositorySelection string
 
 const (
@@ -3980,6 +7141,14 @@ func (s *CreateProjectInputBodyOwnerType) UnmarshalText(data []byte) error {
 	}
 }
 
+type CreateProjectInvitationCreated ResourceInvitation
+
+func (*CreateProjectInvitationCreated) createProjectInvitationRes() {}
+
+type CreateProjectInvitationOK ResourceInvitation
+
+func (*CreateProjectInvitationOK) createProjectInvitationRes() {}
+
 // Ref: #/components/schemas/CreateRepoInputBody
 type CreateRepoInputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -3992,8 +7161,10 @@ type CreateRepoInputBody struct {
 	MirrorClusterSlugs []string `json:"mirrorClusterSlugs"`
 	Name               string   `json:"name"`
 	// Hash format; defaults to sha1.
-	ObjectFormat    OptCreateRepoInputBodyObjectFormat `json:"objectFormat"`
-	ProjectId       string                             `json:"projectId"`
+	ObjectFormat OptCreateRepoInputBodyObjectFormat `json:"objectFormat"`
+	// Project to create the repo in. Required for an account. A plugin installation's token may omit it;
+	// the repo then goes in the installation's project, and any other project answers 404.
+	ProjectId       OptString `json:"projectId"`
 	AdditionalProps CreateRepoInputBodyAdditional
 }
 
@@ -4023,7 +7194,7 @@ func (s *CreateRepoInputBody) GetObjectFormat() OptCreateRepoInputBodyObjectForm
 }
 
 // GetProjectId returns the value of ProjectId.
-func (s *CreateRepoInputBody) GetProjectId() string {
+func (s *CreateRepoInputBody) GetProjectId() OptString {
 	return s.ProjectId
 }
 
@@ -4058,7 +7229,7 @@ func (s *CreateRepoInputBody) SetObjectFormat(val OptCreateRepoInputBodyObjectFo
 }
 
 // SetProjectId sets the value of ProjectId.
-func (s *CreateRepoInputBody) SetProjectId(val string) {
+func (s *CreateRepoInputBody) SetProjectId(val OptString) {
 	s.ProjectId = val
 }
 
@@ -4119,6 +7290,14 @@ func (s *CreateRepoInputBodyObjectFormat) UnmarshalText(data []byte) error {
 		return errors.Errorf("invalid value: %q", data)
 	}
 }
+
+type CreateRepoInvitationCreated ResourceInvitation
+
+func (*CreateRepoInvitationCreated) createRepoInvitationRes() {}
+
+type CreateRepoInvitationOK ResourceInvitation
+
+func (*CreateRepoInvitationOK) createRepoInvitationRes() {}
 
 // Ref: #/components/schemas/CreateServiceAccountInputBody
 type CreateServiceAccountInputBody struct {
@@ -4426,17 +7605,28 @@ func (s *CreateTeamInputBodyAdditional) init() CreateTeamInputBodyAdditional {
 // Ref: #/components/schemas/CreatedOrg
 type CreatedOrg struct {
 	// A URL to the JSON Schema for this object.
-	Schema       OptURI             `json:"$schema"`
-	Capabilities OptOrgCapabilities `json:"capabilities"`
+	Schema OptURI `json:"$schema"`
+	// Whether an organization that enforces single sign-on still admits accounts by invitation.
+	AllowExternalInvitations bool            `json:"allow_external_invitations"`
+	Capabilities             OrgCapabilities `json:"capabilities"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
 	// Deprecated: schema marks this property as deprecated.
-	CommitToken          OptString `json:"commitToken"`
-	CreatedAt            time.Time `json:"createdAt"`
-	ID                   string    `json:"id"`
-	Name                 string    `json:"name"`
-	Region               string    `json:"region"`
-	WorkosOrganizationId OptString `json:"workosOrganizationId"`
+	CommitToken OptString `json:"commitToken"`
+	CreatedAt   time.Time `json:"createdAt"`
+	// Whether the organization has a linked directory for directory sync. linked: at least one directory
+	// is linked now. not_linked: no directory is linked, including an organization without single
+	// sign-on; a directory can still be configured but unable to sync. unknown: the status is not
+	// currently known. Returned only by GET /orgs/{orgId}, and only to a caller who can view the
+	// organization; absent otherwise, which is not the same as unknown. The status can lag a change in
+	// the identity provider by about a day. Clients must tolerate statuses added later.
+	DirectorySync OptCreatedOrgDirectorySync `json:"directory_sync"`
+	ID            string                     `json:"id"`
+	Name          string                     `json:"name"`
+	// Set when the org is linked to an external source, e.g. a GitHub organization.
+	Provider             OptCreatedOrgProvider `json:"provider"`
+	Region               string                `json:"region"`
+	WorkosOrganizationId OptString             `json:"workosOrganizationId"`
 	AdditionalProps      CreatedOrgAdditional
 }
 
@@ -4445,8 +7635,13 @@ func (s *CreatedOrg) GetSchema() OptURI {
 	return s.Schema
 }
 
+// GetAllowExternalInvitations returns the value of AllowExternalInvitations.
+func (s *CreatedOrg) GetAllowExternalInvitations() bool {
+	return s.AllowExternalInvitations
+}
+
 // GetCapabilities returns the value of Capabilities.
-func (s *CreatedOrg) GetCapabilities() OptOrgCapabilities {
+func (s *CreatedOrg) GetCapabilities() OrgCapabilities {
 	return s.Capabilities
 }
 
@@ -4460,6 +7655,11 @@ func (s *CreatedOrg) GetCreatedAt() time.Time {
 	return s.CreatedAt
 }
 
+// GetDirectorySync returns the value of DirectorySync.
+func (s *CreatedOrg) GetDirectorySync() OptCreatedOrgDirectorySync {
+	return s.DirectorySync
+}
+
 // GetID returns the value of ID.
 func (s *CreatedOrg) GetID() string {
 	return s.ID
@@ -4468,6 +7668,11 @@ func (s *CreatedOrg) GetID() string {
 // GetName returns the value of Name.
 func (s *CreatedOrg) GetName() string {
 	return s.Name
+}
+
+// GetProvider returns the value of Provider.
+func (s *CreatedOrg) GetProvider() OptCreatedOrgProvider {
+	return s.Provider
 }
 
 // GetRegion returns the value of Region.
@@ -4490,8 +7695,13 @@ func (s *CreatedOrg) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
+// SetAllowExternalInvitations sets the value of AllowExternalInvitations.
+func (s *CreatedOrg) SetAllowExternalInvitations(val bool) {
+	s.AllowExternalInvitations = val
+}
+
 // SetCapabilities sets the value of Capabilities.
-func (s *CreatedOrg) SetCapabilities(val OptOrgCapabilities) {
+func (s *CreatedOrg) SetCapabilities(val OrgCapabilities) {
 	s.Capabilities = val
 }
 
@@ -4505,6 +7715,11 @@ func (s *CreatedOrg) SetCreatedAt(val time.Time) {
 	s.CreatedAt = val
 }
 
+// SetDirectorySync sets the value of DirectorySync.
+func (s *CreatedOrg) SetDirectorySync(val OptCreatedOrgDirectorySync) {
+	s.DirectorySync = val
+}
+
 // SetID sets the value of ID.
 func (s *CreatedOrg) SetID(val string) {
 	s.ID = val
@@ -4513,6 +7728,11 @@ func (s *CreatedOrg) SetID(val string) {
 // SetName sets the value of Name.
 func (s *CreatedOrg) SetName(val string) {
 	s.Name = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *CreatedOrg) SetProvider(val OptCreatedOrgProvider) {
+	s.Provider = val
 }
 
 // SetRegion sets the value of Region.
@@ -4541,6 +7761,60 @@ func (s *CreatedOrgAdditional) init() CreatedOrgAdditional {
 	return m
 }
 
+// Whether the organization has a linked directory for directory sync. linked: at least one directory
+// is linked now. not_linked: no directory is linked, including an organization without single
+// sign-on; a directory can still be configured but unable to sync. unknown: the status is not
+// currently known. Returned only by GET /orgs/{orgId}, and only to a caller who can view the
+// organization; absent otherwise, which is not the same as unknown. The status can lag a change in
+// the identity provider by about a day. Clients must tolerate statuses added later.
+type CreatedOrgDirectorySync string
+
+const (
+	CreatedOrgDirectorySyncLinked    CreatedOrgDirectorySync = "linked"
+	CreatedOrgDirectorySyncNotLinked CreatedOrgDirectorySync = "not_linked"
+	CreatedOrgDirectorySyncUnknown   CreatedOrgDirectorySync = "unknown"
+)
+
+// AllValues returns all CreatedOrgDirectorySync values.
+func (CreatedOrgDirectorySync) AllValues() []CreatedOrgDirectorySync {
+	return []CreatedOrgDirectorySync{
+		CreatedOrgDirectorySyncLinked,
+		CreatedOrgDirectorySyncNotLinked,
+		CreatedOrgDirectorySyncUnknown,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreatedOrgDirectorySync) MarshalText() ([]byte, error) {
+	switch s {
+	case CreatedOrgDirectorySyncLinked:
+		return []byte(s), nil
+	case CreatedOrgDirectorySyncNotLinked:
+		return []byte(s), nil
+	case CreatedOrgDirectorySyncUnknown:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreatedOrgDirectorySync) UnmarshalText(data []byte) error {
+	switch CreatedOrgDirectorySync(data) {
+	case CreatedOrgDirectorySyncLinked:
+		*s = CreatedOrgDirectorySyncLinked
+		return nil
+	case CreatedOrgDirectorySyncNotLinked:
+		*s = CreatedOrgDirectorySyncNotLinked
+		return nil
+	case CreatedOrgDirectorySyncUnknown:
+		*s = CreatedOrgDirectorySyncUnknown
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // CreatedOrgHeaders wraps CreatedOrg with response headers.
 type CreatedOrgHeaders struct {
 	XEntireCommitToken OptString
@@ -4567,27 +7841,78 @@ func (s *CreatedOrgHeaders) SetResponse(val CreatedOrg) {
 	s.Response = val
 }
 
+// Set when the org is linked to an external source, e.g. a GitHub organization.
+type CreatedOrgProvider string
+
+const (
+	CreatedOrgProviderGithub CreatedOrgProvider = "github"
+)
+
+// AllValues returns all CreatedOrgProvider values.
+func (CreatedOrgProvider) AllValues() []CreatedOrgProvider {
+	return []CreatedOrgProvider{
+		CreatedOrgProviderGithub,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreatedOrgProvider) MarshalText() ([]byte, error) {
+	switch s {
+	case CreatedOrgProviderGithub:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreatedOrgProvider) UnmarshalText(data []byte) error {
+	switch CreatedOrgProvider(data) {
+	case CreatedOrgProviderGithub:
+		*s = CreatedOrgProviderGithub
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CreatedProject
 type CreatedProject struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
 	// Public entire-api base URL for the assigned cell. Empty when unassigned or routing is unavailable;
 	// do not fall back to another cell.
-	ApiUrl       OptString              `json:"apiUrl"`
-	Capabilities OptProjectCapabilities `json:"capabilities"`
+	ApiUrl       OptString           `json:"apiUrl"`
+	Capabilities ProjectCapabilities `json:"capabilities"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
 	// Deprecated: schema marks this property as deprecated.
-	CommitToken OptString               `json:"commitToken"`
-	CreatedAt   time.Time               `json:"createdAt"`
-	ID          string                  `json:"id"`
-	Name        string                  `json:"name"`
-	OwnerId     string                  `json:"ownerId"`
-	OwnerName   OptString               `json:"ownerName"`
-	OwnerType   CreatedProjectOwnerType `json:"ownerType"`
+	CommitToken OptString `json:"commitToken"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	// Stored name. For a GitHub project it is an internal key: read reference.project for the public
+	// name.
+	Name    string `json:"name"`
+	OwnerId string `json:"ownerId"`
+	// The owner label of a native project, the GitHub namespace of a GitHub project. Prefer owner_label
+	// and reference.
+	OwnerName OptString               `json:"ownerName"`
+	OwnerType CreatedProjectOwnerType `json:"ownerType"`
+	// The owning organization's name, or the owning account's handle. Omitted when the owner is a
+	// GitHub-linked system organization and when no label resolves.
+	OwnerLabel OptString `json:"owner_label"`
+	// Plugins with an active installation on the project, ordered by slug. Present on project resolve
+	// and get, and [] when none is installed. Omitted from project lists, when the caller lacks project
+	// read, manage, or GitHub namespace admin, and when the installations are unavailable.
+	Plugins []ProjectPlugin `json:"plugins"`
 	// Stored processing cell ID, not a cluster slug. Empty when the project is unassigned.
 	PrimaryProcessingCell OptString `json:"primaryProcessingCell"`
-	Region                string    `json:"region"`
+	// The project's forge. Clients must tolerate providers added later.
+	Provider CreatedProjectProvider `json:"provider"`
+	// Public route. Omitted when the project has no public name, for example a GitHub project with no
+	// live GitHub App installation.
+	Reference OptProjectReference `json:"reference"`
+	Region    string              `json:"region"`
 	// Published logical repositories in paginated project listings. Omitted without project inspect
 	// permission or when unavailable.
 	RepositoryCount OptInt64 `json:"repositoryCount"`
@@ -4605,7 +7930,7 @@ func (s *CreatedProject) GetApiUrl() OptString {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *CreatedProject) GetCapabilities() OptProjectCapabilities {
+func (s *CreatedProject) GetCapabilities() ProjectCapabilities {
 	return s.Capabilities
 }
 
@@ -4644,9 +7969,29 @@ func (s *CreatedProject) GetOwnerType() CreatedProjectOwnerType {
 	return s.OwnerType
 }
 
+// GetOwnerLabel returns the value of OwnerLabel.
+func (s *CreatedProject) GetOwnerLabel() OptString {
+	return s.OwnerLabel
+}
+
+// GetPlugins returns the value of Plugins.
+func (s *CreatedProject) GetPlugins() []ProjectPlugin {
+	return s.Plugins
+}
+
 // GetPrimaryProcessingCell returns the value of PrimaryProcessingCell.
 func (s *CreatedProject) GetPrimaryProcessingCell() OptString {
 	return s.PrimaryProcessingCell
+}
+
+// GetProvider returns the value of Provider.
+func (s *CreatedProject) GetProvider() CreatedProjectProvider {
+	return s.Provider
+}
+
+// GetReference returns the value of Reference.
+func (s *CreatedProject) GetReference() OptProjectReference {
+	return s.Reference
 }
 
 // GetRegion returns the value of Region.
@@ -4675,7 +8020,7 @@ func (s *CreatedProject) SetApiUrl(val OptString) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *CreatedProject) SetCapabilities(val OptProjectCapabilities) {
+func (s *CreatedProject) SetCapabilities(val ProjectCapabilities) {
 	s.Capabilities = val
 }
 
@@ -4714,9 +8059,29 @@ func (s *CreatedProject) SetOwnerType(val CreatedProjectOwnerType) {
 	s.OwnerType = val
 }
 
+// SetOwnerLabel sets the value of OwnerLabel.
+func (s *CreatedProject) SetOwnerLabel(val OptString) {
+	s.OwnerLabel = val
+}
+
+// SetPlugins sets the value of Plugins.
+func (s *CreatedProject) SetPlugins(val []ProjectPlugin) {
+	s.Plugins = val
+}
+
 // SetPrimaryProcessingCell sets the value of PrimaryProcessingCell.
 func (s *CreatedProject) SetPrimaryProcessingCell(val OptString) {
 	s.PrimaryProcessingCell = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *CreatedProject) SetProvider(val CreatedProjectProvider) {
+	s.Provider = val
+}
+
+// SetReference sets the value of Reference.
+func (s *CreatedProject) SetReference(val OptProjectReference) {
+	s.Reference = val
 }
 
 // SetRegion sets the value of Region.
@@ -4812,14 +8177,63 @@ func (s *CreatedProjectOwnerType) UnmarshalText(data []byte) error {
 	}
 }
 
+// The project's forge. Clients must tolerate providers added later.
+type CreatedProjectProvider string
+
+const (
+	CreatedProjectProviderEntire CreatedProjectProvider = "entire"
+	CreatedProjectProviderGithub CreatedProjectProvider = "github"
+	CreatedProjectProviderGitlab CreatedProjectProvider = "gitlab"
+)
+
+// AllValues returns all CreatedProjectProvider values.
+func (CreatedProjectProvider) AllValues() []CreatedProjectProvider {
+	return []CreatedProjectProvider{
+		CreatedProjectProviderEntire,
+		CreatedProjectProviderGithub,
+		CreatedProjectProviderGitlab,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CreatedProjectProvider) MarshalText() ([]byte, error) {
+	switch s {
+	case CreatedProjectProviderEntire:
+		return []byte(s), nil
+	case CreatedProjectProviderGithub:
+		return []byte(s), nil
+	case CreatedProjectProviderGitlab:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CreatedProjectProvider) UnmarshalText(data []byte) error {
+	switch CreatedProjectProvider(data) {
+	case CreatedProjectProviderEntire:
+		*s = CreatedProjectProviderEntire
+		return nil
+	case CreatedProjectProviderGithub:
+		*s = CreatedProjectProviderGithub
+		return nil
+	case CreatedProjectProviderGitlab:
+		*s = CreatedProjectProviderGitlab
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/CreatedRepo
 type CreatedRepo struct {
 	// A URL to the JSON Schema for this object.
-	Schema       OptURI              `json:"$schema"`
-	Candidate    OptRepoCandidate    `json:"candidate"`
-	Capabilities OptRepoCapabilities `json:"capabilities"`
-	ClusterHost  OptString           `json:"clusterHost"`
-	ClusterSlug  OptString           `json:"clusterSlug"`
+	Schema       OptURI           `json:"$schema"`
+	Candidate    OptRepoCandidate `json:"candidate"`
+	Capabilities RepoCapabilities `json:"capabilities"`
+	ClusterHost  OptString        `json:"clusterHost"`
+	ClusterSlug  OptString        `json:"clusterSlug"`
 	// Deprecated: read the X-Entire-Commit-Token response header instead.
 	//
 	// Deprecated: schema marks this property as deprecated.
@@ -4838,16 +8252,22 @@ type CreatedRepo struct {
 	Name               string    `json:"name"`
 	// Native mirrors this create queued, each pending with its reserved placementId. Their status is on
 	// GET /repos/{repoId}/native-mirrors.
-	NativeMirrors     []NativeMirrorPlacement `json:"nativeMirrors"`
-	ObjectFormat      OptString               `json:"objectFormat"`
-	OwningProjectId   string                  `json:"owningProjectId"`
-	Path              OptString               `json:"path"`
-	Placements        []RepoPlacement         `json:"placements"`
-	Primaries         OptRepoPrimaries        `json:"primaries"`
-	Provider          OptString               `json:"provider"`
-	ProvisionAttempts OptInt64                `json:"provisionAttempts"`
-	ProvisionReason   OptString               `json:"provisionReason"`
-	RepoGroupId       OptString               `json:"repoGroupId"`
+	NativeMirrors   []NativeMirrorPlacement `json:"nativeMirrors"`
+	ObjectFormat    OptString               `json:"objectFormat"`
+	OwningProjectId string                  `json:"owningProjectId"`
+	Path            OptString               `json:"path"`
+	Placements      []RepoPlacement         `json:"placements"`
+	Primaries       OptRepoPrimaries        `json:"primaries"`
+	// Web app page of the repo's project. Set on a single-repo read. Absent when the project has no web
+	// route.
+	ProjectURL        OptString `json:"project_url"`
+	Provider          string    `json:"provider"`
+	ProvisionAttempts OptInt64  `json:"provisionAttempts"`
+	ProvisionReason   OptString `json:"provisionReason"`
+	RepoGroupId       OptString `json:"repoGroupId"`
+	// Public repository id (repo_ followed by a ULID). Plugin installation routes, access tokens and
+	// webhooks use it.
+	RepositoryId OptString `json:"repositoryId"`
 	// Provisioning lifecycle. A mirror is active from creation, before its initial clone completes. A
 	// native primary reports deleting while a cascade delete removes its native mirrors; poll until 404.
 	State           OptString `json:"state"`
@@ -4866,7 +8286,7 @@ func (s *CreatedRepo) GetCandidate() OptRepoCandidate {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *CreatedRepo) GetCapabilities() OptRepoCapabilities {
+func (s *CreatedRepo) GetCapabilities() RepoCapabilities {
 	return s.Capabilities
 }
 
@@ -4965,8 +8385,13 @@ func (s *CreatedRepo) GetPrimaries() OptRepoPrimaries {
 	return s.Primaries
 }
 
+// GetProjectURL returns the value of ProjectURL.
+func (s *CreatedRepo) GetProjectURL() OptString {
+	return s.ProjectURL
+}
+
 // GetProvider returns the value of Provider.
-func (s *CreatedRepo) GetProvider() OptString {
+func (s *CreatedRepo) GetProvider() string {
 	return s.Provider
 }
 
@@ -4983,6 +8408,11 @@ func (s *CreatedRepo) GetProvisionReason() OptString {
 // GetRepoGroupId returns the value of RepoGroupId.
 func (s *CreatedRepo) GetRepoGroupId() OptString {
 	return s.RepoGroupId
+}
+
+// GetRepositoryId returns the value of RepositoryId.
+func (s *CreatedRepo) GetRepositoryId() OptString {
+	return s.RepositoryId
 }
 
 // GetState returns the value of State.
@@ -5011,7 +8441,7 @@ func (s *CreatedRepo) SetCandidate(val OptRepoCandidate) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *CreatedRepo) SetCapabilities(val OptRepoCapabilities) {
+func (s *CreatedRepo) SetCapabilities(val RepoCapabilities) {
 	s.Capabilities = val
 }
 
@@ -5110,8 +8540,13 @@ func (s *CreatedRepo) SetPrimaries(val OptRepoPrimaries) {
 	s.Primaries = val
 }
 
+// SetProjectURL sets the value of ProjectURL.
+func (s *CreatedRepo) SetProjectURL(val OptString) {
+	s.ProjectURL = val
+}
+
 // SetProvider sets the value of Provider.
-func (s *CreatedRepo) SetProvider(val OptString) {
+func (s *CreatedRepo) SetProvider(val string) {
 	s.Provider = val
 }
 
@@ -5128,6 +8563,11 @@ func (s *CreatedRepo) SetProvisionReason(val OptString) {
 // SetRepoGroupId sets the value of RepoGroupId.
 func (s *CreatedRepo) SetRepoGroupId(val OptString) {
 	s.RepoGroupId = val
+}
+
+// SetRepositoryId sets the value of RepositoryId.
+func (s *CreatedRepo) SetRepositoryId(val OptString) {
+	s.RepositoryId = val
 }
 
 // SetState sets the value of State.
@@ -5245,6 +8685,9 @@ func (s *DeclineInvitationInputBodyAdditional) init() DeclineInvitationInputBody
 // DeclineInvitationNoContent is response for DeclineInvitation operation.
 type DeclineInvitationNoContent struct{}
 
+// DeclineMeInvitationNoContent is response for DeclineMeInvitation operation.
+type DeclineMeInvitationNoContent struct{}
+
 // DeleteBindingNoContent is response for DeleteBinding operation.
 type DeleteBindingNoContent struct{}
 
@@ -5306,6 +8749,9 @@ func (s *DeleteOrgNoContent) SetXEntireCommitToken(val OptString) {
 // DeletePluginInstallationNoContent is response for DeletePluginInstallation operation.
 type DeletePluginInstallationNoContent struct{}
 
+// DeletePluginRegistrationNoContent is response for DeletePluginRegistration operation.
+type DeletePluginRegistrationNoContent struct{}
+
 // DeleteProjectNoContent is response for DeleteProject operation.
 type DeleteProjectNoContent struct {
 	XEntireCommitToken OptString
@@ -5325,9 +8771,6 @@ func (s *DeleteProjectNoContent) SetXEntireCommitToken(val OptString) {
 type DeleteRepoAccepted struct{}
 
 func (*DeleteRepoAccepted) deleteRepoRes() {}
-
-// DeleteRepoCIWebhookNoContent is response for DeleteRepoCIWebhook operation.
-type DeleteRepoCIWebhookNoContent struct{}
 
 // DeleteRepoNoContent is response for DeleteRepo operation.
 type DeleteRepoNoContent struct {
@@ -5357,13 +8800,13 @@ type DeleteTeamNoContent struct{}
 
 // Ref: #/components/schemas/DeletionBlocker
 type DeletionBlocker struct {
-	// True when the account can self-serve delete this org (it is the only member and the org has no
-	// projects). When false, the org has other members or data and must be transferred/removed via
-	// support. The UI should offer a delete action only when this is true.
+	// True when the account can self-serve delete this resource. An org qualifies when the account is
+	// its only member and it has no projects. A plugin qualifies when it is unlisted and not already
+	// being deleted. The UI should offer a delete action for the blocker's kind only when this is true.
 	Deletable bool `json:"deletable"`
-	// Resource ID (org ULID).
+	// Resource ID: an org ULID, or plugin_ followed by a ULID. Empty for sso_managed.
 	ID string `json:"id"`
-	// Blocker kind. Currently always 'owned_org'.
+	// Blocker kind. Clients must tolerate kinds added later.
 	Kind DeletionBlockerKind `json:"kind"`
 	// Copy explaining how to clear the blocker.
 	Message string `json:"message"`
@@ -5443,17 +8886,21 @@ func (s *DeletionBlockerAdditional) init() DeletionBlockerAdditional {
 	return m
 }
 
-// Blocker kind. Currently always 'owned_org'.
+// Blocker kind. Clients must tolerate kinds added later.
 type DeletionBlockerKind string
 
 const (
-	DeletionBlockerKindOwnedOrg DeletionBlockerKind = "owned_org"
+	DeletionBlockerKindOwnedOrg    DeletionBlockerKind = "owned_org"
+	DeletionBlockerKindOwnedPlugin DeletionBlockerKind = "owned_plugin"
+	DeletionBlockerKindSSOManaged  DeletionBlockerKind = "sso_managed"
 )
 
 // AllValues returns all DeletionBlockerKind values.
 func (DeletionBlockerKind) AllValues() []DeletionBlockerKind {
 	return []DeletionBlockerKind{
 		DeletionBlockerKindOwnedOrg,
+		DeletionBlockerKindOwnedPlugin,
+		DeletionBlockerKindSSOManaged,
 	}
 }
 
@@ -5461,6 +8908,10 @@ func (DeletionBlockerKind) AllValues() []DeletionBlockerKind {
 func (s DeletionBlockerKind) MarshalText() ([]byte, error) {
 	switch s {
 	case DeletionBlockerKindOwnedOrg:
+		return []byte(s), nil
+	case DeletionBlockerKindOwnedPlugin:
+		return []byte(s), nil
+	case DeletionBlockerKindSSOManaged:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -5472,6 +8923,12 @@ func (s *DeletionBlockerKind) UnmarshalText(data []byte) error {
 	switch DeletionBlockerKind(data) {
 	case DeletionBlockerKindOwnedOrg:
 		*s = DeletionBlockerKindOwnedOrg
+		return nil
+	case DeletionBlockerKindOwnedPlugin:
+		*s = DeletionBlockerKindOwnedPlugin
+		return nil
+	case DeletionBlockerKindSSOManaged:
+		*s = DeletionBlockerKindSSOManaged
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -5718,90 +9175,6 @@ func (s *DeletionRepoAdditional) init() DeletionRepoAdditional {
 	return m
 }
 
-// Ref: #/components/schemas/DetachAccessEntry
-type DetachAccessEntry struct {
-	// True when the target project grants at least this role.
-	CoveredByTargetProject bool   `json:"coveredByTargetProject"`
-	Role                   string `json:"role"`
-	// Github: synced from GitHub. legacy-tuple: a placement-level or legacy grant. automation: a CI or
-	// plugin automation. project: the mirrors project.
-	Source          string `json:"source"`
-	SubjectId       string `json:"subjectId"`
-	SubjectType     string `json:"subjectType"`
-	AdditionalProps DetachAccessEntryAdditional
-}
-
-// GetCoveredByTargetProject returns the value of CoveredByTargetProject.
-func (s *DetachAccessEntry) GetCoveredByTargetProject() bool {
-	return s.CoveredByTargetProject
-}
-
-// GetRole returns the value of Role.
-func (s *DetachAccessEntry) GetRole() string {
-	return s.Role
-}
-
-// GetSource returns the value of Source.
-func (s *DetachAccessEntry) GetSource() string {
-	return s.Source
-}
-
-// GetSubjectId returns the value of SubjectId.
-func (s *DetachAccessEntry) GetSubjectId() string {
-	return s.SubjectId
-}
-
-// GetSubjectType returns the value of SubjectType.
-func (s *DetachAccessEntry) GetSubjectType() string {
-	return s.SubjectType
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *DetachAccessEntry) GetAdditionalProps() DetachAccessEntryAdditional {
-	return s.AdditionalProps
-}
-
-// SetCoveredByTargetProject sets the value of CoveredByTargetProject.
-func (s *DetachAccessEntry) SetCoveredByTargetProject(val bool) {
-	s.CoveredByTargetProject = val
-}
-
-// SetRole sets the value of Role.
-func (s *DetachAccessEntry) SetRole(val string) {
-	s.Role = val
-}
-
-// SetSource sets the value of Source.
-func (s *DetachAccessEntry) SetSource(val string) {
-	s.Source = val
-}
-
-// SetSubjectId sets the value of SubjectId.
-func (s *DetachAccessEntry) SetSubjectId(val string) {
-	s.SubjectId = val
-}
-
-// SetSubjectType sets the value of SubjectType.
-func (s *DetachAccessEntry) SetSubjectType(val string) {
-	s.SubjectType = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *DetachAccessEntry) SetAdditionalProps(val DetachAccessEntryAdditional) {
-	s.AdditionalProps = val
-}
-
-type DetachAccessEntryAdditional map[string]jx.Raw
-
-func (s *DetachAccessEntryAdditional) init() DetachAccessEntryAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
 // DetachMyHandleNoContent is response for DetachMyHandle operation.
 type DetachMyHandleNoContent struct{}
 
@@ -5910,7 +9283,7 @@ func (s *DetachPreconditionAdditional) init() DetachPreconditionAdditional {
 type DetachRepoBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
-	// Evaluate the preconditions and the access diff, and change nothing.
+	// Evaluate the preconditions and change nothing.
 	DryRun bool `json:"dryRun"`
 	// Native repository name. Defaults to the GitHub repository name.
 	Name OptString `json:"name"`
@@ -5996,14 +9369,9 @@ func (s *DetachRepoBodyAdditional) init() DetachRepoBodyAdditional {
 type DetachRepoResult struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
-	// Every account, team, automation, and project with access today.
-	Access []DetachAccessEntry `json:"access"`
-	DryRun bool                `json:"dryRun"`
+	DryRun bool   `json:"dryRun"`
 	// True when every precondition passes.
 	Eligible bool `json:"eligible"`
-	// Real detach only. The access sources the target project does not cover, which the detach removed.
-	// An empty list when nobody lost access. Absent on a resume, which does not know who lost access.
-	LostAccess []DetachAccessEntry `json:"lostAccess"`
 	// Native repository name the detach would use.
 	Name string `json:"name"`
 	// Real detach only. The repository's new address, et/<project>/<repo>.
@@ -6016,12 +9384,12 @@ type DetachRepoResult struct {
 	ReleasedAddresses []string `json:"releasedAddresses"`
 	// Account the checks applied to.
 	RequestedBy string `json:"requestedBy"`
-	// Real detach only. complete: every step finished. in_progress: the repository is native and frozen
-	// while the rewire runs on. stalled: the rewire stopped; the repository stays frozen until the
-	// core's sweep resumes it, after the lease expires, or a call resumes it.
+	// Real detach only. The call answers in_progress as soon as the detach is admitted and writes are
+	// frozen. The repository is native and frozen while the rewire runs in the background. Poll
+	// statusUrl to follow it to its end.
 	Status OptString `json:"status"`
-	// In_progress and stalled only. The path of GET /api/v1/repos/{repoId}/detach. Poll it to follow the
-	// rewire to its end.
+	// In_progress only. The path of GET /api/v1/repos/{repoId}/detach. Poll it to follow the rewire to
+	// its end.
 	StatusUrl       OptString `json:"statusUrl"`
 	TargetProject   string    `json:"targetProject"`
 	AdditionalProps DetachRepoResultAdditional
@@ -6032,11 +9400,6 @@ func (s *DetachRepoResult) GetSchema() OptURI {
 	return s.Schema
 }
 
-// GetAccess returns the value of Access.
-func (s *DetachRepoResult) GetAccess() []DetachAccessEntry {
-	return s.Access
-}
-
 // GetDryRun returns the value of DryRun.
 func (s *DetachRepoResult) GetDryRun() bool {
 	return s.DryRun
@@ -6045,11 +9408,6 @@ func (s *DetachRepoResult) GetDryRun() bool {
 // GetEligible returns the value of Eligible.
 func (s *DetachRepoResult) GetEligible() bool {
 	return s.Eligible
-}
-
-// GetLostAccess returns the value of LostAccess.
-func (s *DetachRepoResult) GetLostAccess() []DetachAccessEntry {
-	return s.LostAccess
 }
 
 // GetName returns the value of Name.
@@ -6107,11 +9465,6 @@ func (s *DetachRepoResult) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
-// SetAccess sets the value of Access.
-func (s *DetachRepoResult) SetAccess(val []DetachAccessEntry) {
-	s.Access = val
-}
-
 // SetDryRun sets the value of DryRun.
 func (s *DetachRepoResult) SetDryRun(val bool) {
 	s.DryRun = val
@@ -6120,11 +9473,6 @@ func (s *DetachRepoResult) SetDryRun(val bool) {
 // SetEligible sets the value of Eligible.
 func (s *DetachRepoResult) SetEligible(val bool) {
 	s.Eligible = val
-}
-
-// SetLostAccess sets the value of LostAccess.
-func (s *DetachRepoResult) SetLostAccess(val []DetachAccessEntry) {
-	s.LostAccess = val
 }
 
 // SetName sets the value of Name.
@@ -6187,9 +9535,6 @@ func (s *DetachRepoResultAdditional) init() DetachRepoResultAdditional {
 	}
 	return m
 }
-
-// DisconnectOrgCIDepotOrganizationNoContent is response for DisconnectOrgCIDepotOrganization operation.
-type DisconnectOrgCIDepotOrganizationNoContent struct{}
 
 // Ref: #/components/schemas/ErrorDetail
 type ErrorDetail struct {
@@ -6438,13 +9783,64 @@ func (s *ForgeRepoIdentityAdditional) init() ForgeRepoIdentityAdditional {
 	return m
 }
 
+// All: read every section from the billing providers instead of this pod's cache, and refresh the
+// cache. payment_method and card are older names that do the same.
+type GetAccountBillingRefresh string
+
+const (
+	GetAccountBillingRefreshAll           GetAccountBillingRefresh = "all"
+	GetAccountBillingRefreshPaymentMethod GetAccountBillingRefresh = "payment_method"
+	GetAccountBillingRefreshCard          GetAccountBillingRefresh = "card"
+)
+
+// AllValues returns all GetAccountBillingRefresh values.
+func (GetAccountBillingRefresh) AllValues() []GetAccountBillingRefresh {
+	return []GetAccountBillingRefresh{
+		GetAccountBillingRefreshAll,
+		GetAccountBillingRefreshPaymentMethod,
+		GetAccountBillingRefreshCard,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetAccountBillingRefresh) MarshalText() ([]byte, error) {
+	switch s {
+	case GetAccountBillingRefreshAll:
+		return []byte(s), nil
+	case GetAccountBillingRefreshPaymentMethod:
+		return []byte(s), nil
+	case GetAccountBillingRefreshCard:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetAccountBillingRefresh) UnmarshalText(data []byte) error {
+	switch GetAccountBillingRefresh(data) {
+	case GetAccountBillingRefreshAll:
+		*s = GetAccountBillingRefreshAll
+		return nil
+	case GetAccountBillingRefreshPaymentMethod:
+		*s = GetAccountBillingRefreshPaymentMethod
+		return nil
+	case GetAccountBillingRefreshCard:
+		*s = GetAccountBillingRefreshCard
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/GetDeletionPreviewOutputBody
 type GetDeletionPreviewOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
-	// True when Blockers is non-empty: DELETE /me will be refused with 409.
+	// True when Blockers is non-empty: DELETE /me will be refused, with 403 for an sso_managed blocker
+	// and 409 otherwise.
 	Blocked bool `json:"blocked"`
-	// Resources that must be resolved before deletion (owned orgs).
+	// What must be resolved before deletion: solely owned orgs, owned plugins, or sso_managed.
 	Blockers        []DeletionBlocker `json:"blockers"`
 	WillDelete      WillDeleteStruct  `json:"willDelete"`
 	WillUnlink      WillUnlinkStruct  `json:"willUnlink"`
@@ -6741,23 +10137,130 @@ func (s *GetOnboardingStatusOutputBodyAdditional) init() GetOnboardingStatusOutp
 	return m
 }
 
+// All: read every section from the billing providers instead of this pod's cache, and refresh the
+// cache. payment_method and card are older names that do the same.
+type GetOrgBillingRefresh string
+
+const (
+	GetOrgBillingRefreshAll           GetOrgBillingRefresh = "all"
+	GetOrgBillingRefreshPaymentMethod GetOrgBillingRefresh = "payment_method"
+	GetOrgBillingRefreshCard          GetOrgBillingRefresh = "card"
+)
+
+// AllValues returns all GetOrgBillingRefresh values.
+func (GetOrgBillingRefresh) AllValues() []GetOrgBillingRefresh {
+	return []GetOrgBillingRefresh{
+		GetOrgBillingRefreshAll,
+		GetOrgBillingRefreshPaymentMethod,
+		GetOrgBillingRefreshCard,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetOrgBillingRefresh) MarshalText() ([]byte, error) {
+	switch s {
+	case GetOrgBillingRefreshAll:
+		return []byte(s), nil
+	case GetOrgBillingRefreshPaymentMethod:
+		return []byte(s), nil
+	case GetOrgBillingRefreshCard:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetOrgBillingRefresh) UnmarshalText(data []byte) error {
+	switch GetOrgBillingRefresh(data) {
+	case GetOrgBillingRefreshAll:
+		*s = GetOrgBillingRefreshAll
+		return nil
+	case GetOrgBillingRefreshPaymentMethod:
+		*s = GetOrgBillingRefreshPaymentMethod
+		return nil
+	case GetOrgBillingRefreshCard:
+		*s = GetOrgBillingRefreshCard
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Only grants at this resource level. A bare value means an exact match.
+type GetOrgTeamAccessResourceType string
+
+const (
+	GetOrgTeamAccessResourceTypeProject    GetOrgTeamAccessResourceType = "project"
+	GetOrgTeamAccessResourceTypeRepository GetOrgTeamAccessResourceType = "repository"
+)
+
+// AllValues returns all GetOrgTeamAccessResourceType values.
+func (GetOrgTeamAccessResourceType) AllValues() []GetOrgTeamAccessResourceType {
+	return []GetOrgTeamAccessResourceType{
+		GetOrgTeamAccessResourceTypeProject,
+		GetOrgTeamAccessResourceTypeRepository,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetOrgTeamAccessResourceType) MarshalText() ([]byte, error) {
+	switch s {
+	case GetOrgTeamAccessResourceTypeProject:
+		return []byte(s), nil
+	case GetOrgTeamAccessResourceTypeRepository:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetOrgTeamAccessResourceType) UnmarshalText(data []byte) error {
+	switch GetOrgTeamAccessResourceType(data) {
+	case GetOrgTeamAccessResourceTypeProject:
+		*s = GetOrgTeamAccessResourceTypeProject
+		return nil
+	case GetOrgTeamAccessResourceTypeRepository:
+		*s = GetOrgTeamAccessResourceTypeRepository
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/GetPluginInstallationOutputBody
 type GetPluginInstallationOutputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema         OptURI    `json:"$schema"`
-	Account        string    `json:"account"`
+	Schema  OptURI `json:"$schema"`
+	Account string `json:"account"`
+	// Plugin automation id; absent until the installation is provisioned.
+	AutomationID   OptString `json:"automation_id"`
 	CreatedAt      time.Time `json:"created_at"`
 	InstallationID string    `json:"installation_id"`
+	// Active, suspended, or deleting.
+	LifecycleState GetPluginInstallationOutputBodyLifecycleState `json:"lifecycle_state"`
+	// Web app page where the customer manages a project installation.
+	ManageURL OptString `json:"manage_url"`
 	// Present when more repositories remain.
 	NextCursor OptString `json:"next_cursor"`
 	OrgID      OptString `json:"org_id"`
+	// Plugin permissions that wait for a project manager to accept them.
+	PendingPermissions []string `json:"pending_permissions"`
+	// Plugin permissions the project installation holds, as resource:access.
+	Permissions []string `json:"permissions"`
 	// Plugin id (ULID).
 	PluginID            string                         `json:"plugin_id"`
+	Project             OptPluginProject               `json:"project"`
 	ProjectID           OptString                      `json:"project_id"`
 	Repositories        []PluginInstallationRepository `json:"repositories"`
 	RepositorySelection OptString                      `json:"repository_selection"`
 	// Increases with each change; matches the installation lifecycle events.
-	Revision        int64 `json:"revision"`
+	Revision int64 `json:"revision"`
+	// While suspended: when the suspension started.
+	SuspendedAt OptDateTime `json:"suspended_at"`
+	// While suspended: plugin or customer. Only that side resumes.
+	SuspendedBy     OptGetPluginInstallationOutputBodySuspendedBy `json:"suspended_by"`
 	AdditionalProps GetPluginInstallationOutputBodyAdditional
 }
 
@@ -6771,6 +10274,11 @@ func (s *GetPluginInstallationOutputBody) GetAccount() string {
 	return s.Account
 }
 
+// GetAutomationID returns the value of AutomationID.
+func (s *GetPluginInstallationOutputBody) GetAutomationID() OptString {
+	return s.AutomationID
+}
+
 // GetCreatedAt returns the value of CreatedAt.
 func (s *GetPluginInstallationOutputBody) GetCreatedAt() time.Time {
 	return s.CreatedAt
@@ -6779,6 +10287,16 @@ func (s *GetPluginInstallationOutputBody) GetCreatedAt() time.Time {
 // GetInstallationID returns the value of InstallationID.
 func (s *GetPluginInstallationOutputBody) GetInstallationID() string {
 	return s.InstallationID
+}
+
+// GetLifecycleState returns the value of LifecycleState.
+func (s *GetPluginInstallationOutputBody) GetLifecycleState() GetPluginInstallationOutputBodyLifecycleState {
+	return s.LifecycleState
+}
+
+// GetManageURL returns the value of ManageURL.
+func (s *GetPluginInstallationOutputBody) GetManageURL() OptString {
+	return s.ManageURL
 }
 
 // GetNextCursor returns the value of NextCursor.
@@ -6791,9 +10309,24 @@ func (s *GetPluginInstallationOutputBody) GetOrgID() OptString {
 	return s.OrgID
 }
 
+// GetPendingPermissions returns the value of PendingPermissions.
+func (s *GetPluginInstallationOutputBody) GetPendingPermissions() []string {
+	return s.PendingPermissions
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *GetPluginInstallationOutputBody) GetPermissions() []string {
+	return s.Permissions
+}
+
 // GetPluginID returns the value of PluginID.
 func (s *GetPluginInstallationOutputBody) GetPluginID() string {
 	return s.PluginID
+}
+
+// GetProject returns the value of Project.
+func (s *GetPluginInstallationOutputBody) GetProject() OptPluginProject {
+	return s.Project
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -6816,6 +10349,16 @@ func (s *GetPluginInstallationOutputBody) GetRevision() int64 {
 	return s.Revision
 }
 
+// GetSuspendedAt returns the value of SuspendedAt.
+func (s *GetPluginInstallationOutputBody) GetSuspendedAt() OptDateTime {
+	return s.SuspendedAt
+}
+
+// GetSuspendedBy returns the value of SuspendedBy.
+func (s *GetPluginInstallationOutputBody) GetSuspendedBy() OptGetPluginInstallationOutputBodySuspendedBy {
+	return s.SuspendedBy
+}
+
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *GetPluginInstallationOutputBody) GetAdditionalProps() GetPluginInstallationOutputBodyAdditional {
 	return s.AdditionalProps
@@ -6831,6 +10374,11 @@ func (s *GetPluginInstallationOutputBody) SetAccount(val string) {
 	s.Account = val
 }
 
+// SetAutomationID sets the value of AutomationID.
+func (s *GetPluginInstallationOutputBody) SetAutomationID(val OptString) {
+	s.AutomationID = val
+}
+
 // SetCreatedAt sets the value of CreatedAt.
 func (s *GetPluginInstallationOutputBody) SetCreatedAt(val time.Time) {
 	s.CreatedAt = val
@@ -6839,6 +10387,16 @@ func (s *GetPluginInstallationOutputBody) SetCreatedAt(val time.Time) {
 // SetInstallationID sets the value of InstallationID.
 func (s *GetPluginInstallationOutputBody) SetInstallationID(val string) {
 	s.InstallationID = val
+}
+
+// SetLifecycleState sets the value of LifecycleState.
+func (s *GetPluginInstallationOutputBody) SetLifecycleState(val GetPluginInstallationOutputBodyLifecycleState) {
+	s.LifecycleState = val
+}
+
+// SetManageURL sets the value of ManageURL.
+func (s *GetPluginInstallationOutputBody) SetManageURL(val OptString) {
+	s.ManageURL = val
 }
 
 // SetNextCursor sets the value of NextCursor.
@@ -6851,9 +10409,24 @@ func (s *GetPluginInstallationOutputBody) SetOrgID(val OptString) {
 	s.OrgID = val
 }
 
+// SetPendingPermissions sets the value of PendingPermissions.
+func (s *GetPluginInstallationOutputBody) SetPendingPermissions(val []string) {
+	s.PendingPermissions = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *GetPluginInstallationOutputBody) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
 // SetPluginID sets the value of PluginID.
 func (s *GetPluginInstallationOutputBody) SetPluginID(val string) {
 	s.PluginID = val
+}
+
+// SetProject sets the value of Project.
+func (s *GetPluginInstallationOutputBody) SetProject(val OptPluginProject) {
+	s.Project = val
 }
 
 // SetProjectID sets the value of ProjectID.
@@ -6876,6 +10449,16 @@ func (s *GetPluginInstallationOutputBody) SetRevision(val int64) {
 	s.Revision = val
 }
 
+// SetSuspendedAt sets the value of SuspendedAt.
+func (s *GetPluginInstallationOutputBody) SetSuspendedAt(val OptDateTime) {
+	s.SuspendedAt = val
+}
+
+// SetSuspendedBy sets the value of SuspendedBy.
+func (s *GetPluginInstallationOutputBody) SetSuspendedBy(val OptGetPluginInstallationOutputBodySuspendedBy) {
+	s.SuspendedBy = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *GetPluginInstallationOutputBody) SetAdditionalProps(val GetPluginInstallationOutputBodyAdditional) {
 	s.AdditionalProps = val
@@ -6890,6 +10473,372 @@ func (s *GetPluginInstallationOutputBodyAdditional) init() GetPluginInstallation
 		*s = m
 	}
 	return m
+}
+
+// Active, suspended, or deleting.
+type GetPluginInstallationOutputBodyLifecycleState string
+
+const (
+	GetPluginInstallationOutputBodyLifecycleStateActive    GetPluginInstallationOutputBodyLifecycleState = "active"
+	GetPluginInstallationOutputBodyLifecycleStateSuspended GetPluginInstallationOutputBodyLifecycleState = "suspended"
+	GetPluginInstallationOutputBodyLifecycleStateDeleting  GetPluginInstallationOutputBodyLifecycleState = "deleting"
+)
+
+// AllValues returns all GetPluginInstallationOutputBodyLifecycleState values.
+func (GetPluginInstallationOutputBodyLifecycleState) AllValues() []GetPluginInstallationOutputBodyLifecycleState {
+	return []GetPluginInstallationOutputBodyLifecycleState{
+		GetPluginInstallationOutputBodyLifecycleStateActive,
+		GetPluginInstallationOutputBodyLifecycleStateSuspended,
+		GetPluginInstallationOutputBodyLifecycleStateDeleting,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetPluginInstallationOutputBodyLifecycleState) MarshalText() ([]byte, error) {
+	switch s {
+	case GetPluginInstallationOutputBodyLifecycleStateActive:
+		return []byte(s), nil
+	case GetPluginInstallationOutputBodyLifecycleStateSuspended:
+		return []byte(s), nil
+	case GetPluginInstallationOutputBodyLifecycleStateDeleting:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetPluginInstallationOutputBodyLifecycleState) UnmarshalText(data []byte) error {
+	switch GetPluginInstallationOutputBodyLifecycleState(data) {
+	case GetPluginInstallationOutputBodyLifecycleStateActive:
+		*s = GetPluginInstallationOutputBodyLifecycleStateActive
+		return nil
+	case GetPluginInstallationOutputBodyLifecycleStateSuspended:
+		*s = GetPluginInstallationOutputBodyLifecycleStateSuspended
+		return nil
+	case GetPluginInstallationOutputBodyLifecycleStateDeleting:
+		*s = GetPluginInstallationOutputBodyLifecycleStateDeleting
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// While suspended: plugin or customer. Only that side resumes.
+type GetPluginInstallationOutputBodySuspendedBy string
+
+const (
+	GetPluginInstallationOutputBodySuspendedByPlugin   GetPluginInstallationOutputBodySuspendedBy = "plugin"
+	GetPluginInstallationOutputBodySuspendedByCustomer GetPluginInstallationOutputBodySuspendedBy = "customer"
+)
+
+// AllValues returns all GetPluginInstallationOutputBodySuspendedBy values.
+func (GetPluginInstallationOutputBodySuspendedBy) AllValues() []GetPluginInstallationOutputBodySuspendedBy {
+	return []GetPluginInstallationOutputBodySuspendedBy{
+		GetPluginInstallationOutputBodySuspendedByPlugin,
+		GetPluginInstallationOutputBodySuspendedByCustomer,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetPluginInstallationOutputBodySuspendedBy) MarshalText() ([]byte, error) {
+	switch s {
+	case GetPluginInstallationOutputBodySuspendedByPlugin:
+		return []byte(s), nil
+	case GetPluginInstallationOutputBodySuspendedByCustomer:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetPluginInstallationOutputBodySuspendedBy) UnmarshalText(data []byte) error {
+	switch GetPluginInstallationOutputBodySuspendedBy(data) {
+	case GetPluginInstallationOutputBodySuspendedByPlugin:
+		*s = GetPluginInstallationOutputBodySuspendedByPlugin
+		return nil
+	case GetPluginInstallationOutputBodySuspendedByCustomer:
+		*s = GetPluginInstallationOutputBodySuspendedByCustomer
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+// up to 70 minutes old; never use a display capability to authorize a write.
+type GetProjectCapabilities string
+
+const (
+	GetProjectCapabilitiesLive    GetProjectCapabilities = "live"
+	GetProjectCapabilitiesDisplay GetProjectCapabilities = "display"
+)
+
+// AllValues returns all GetProjectCapabilities values.
+func (GetProjectCapabilities) AllValues() []GetProjectCapabilities {
+	return []GetProjectCapabilities{
+		GetProjectCapabilitiesLive,
+		GetProjectCapabilitiesDisplay,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetProjectCapabilities) MarshalText() ([]byte, error) {
+	switch s {
+	case GetProjectCapabilitiesLive:
+		return []byte(s), nil
+	case GetProjectCapabilitiesDisplay:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetProjectCapabilities) UnmarshalText(data []byte) error {
+	switch GetProjectCapabilities(data) {
+	case GetProjectCapabilitiesLive:
+		*s = GetProjectCapabilitiesLive
+		return nil
+	case GetProjectCapabilitiesDisplay:
+		*s = GetProjectCapabilitiesDisplay
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/GetProjectPersonAccessOutputBody
+type GetProjectPersonAccessOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI               `json:"$schema"`
+	Items  []ProjectPersonGrant `json:"items"`
+	// Present only when more grants remain.
+	NextCursor      OptString `json:"next_cursor"`
+	TotalCount      int64     `json:"total_count"`
+	AdditionalProps GetProjectPersonAccessOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *GetProjectPersonAccessOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *GetProjectPersonAccessOutputBody) GetItems() []ProjectPersonGrant {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *GetProjectPersonAccessOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *GetProjectPersonAccessOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *GetProjectPersonAccessOutputBody) GetAdditionalProps() GetProjectPersonAccessOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *GetProjectPersonAccessOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *GetProjectPersonAccessOutputBody) SetItems(val []ProjectPersonGrant) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *GetProjectPersonAccessOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *GetProjectPersonAccessOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *GetProjectPersonAccessOutputBody) SetAdditionalProps(val GetProjectPersonAccessOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type GetProjectPersonAccessOutputBodyAdditional map[string]jx.Raw
+
+func (s *GetProjectPersonAccessOutputBodyAdditional) init() GetProjectPersonAccessOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// GetProjectPersonAccessOutputBodyHeaders wraps GetProjectPersonAccessOutputBody with response headers.
+type GetProjectPersonAccessOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     GetProjectPersonAccessOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *GetProjectPersonAccessOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *GetProjectPersonAccessOutputBodyHeaders) GetResponse() GetProjectPersonAccessOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *GetProjectPersonAccessOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *GetProjectPersonAccessOutputBodyHeaders) SetResponse(val GetProjectPersonAccessOutputBody) {
+	s.Response = val
+}
+
+// Ref: #/components/schemas/GetProjectPluginInstallationOutputBody
+type GetProjectPluginInstallationOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI `json:"$schema"`
+	InstallationID  string `json:"installation_id"`
+	AdditionalProps GetProjectPluginInstallationOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *GetProjectPluginInstallationOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetInstallationID returns the value of InstallationID.
+func (s *GetProjectPluginInstallationOutputBody) GetInstallationID() string {
+	return s.InstallationID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *GetProjectPluginInstallationOutputBody) GetAdditionalProps() GetProjectPluginInstallationOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *GetProjectPluginInstallationOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetInstallationID sets the value of InstallationID.
+func (s *GetProjectPluginInstallationOutputBody) SetInstallationID(val string) {
+	s.InstallationID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *GetProjectPluginInstallationOutputBody) SetAdditionalProps(val GetProjectPluginInstallationOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type GetProjectPluginInstallationOutputBodyAdditional map[string]jx.Raw
+
+func (s *GetProjectPluginInstallationOutputBodyAdditional) init() GetProjectPluginInstallationOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Only grants at this resource level. A bare value means an exact match.
+type GetProjectTeamAccessResourceType string
+
+const (
+	GetProjectTeamAccessResourceTypeProject    GetProjectTeamAccessResourceType = "project"
+	GetProjectTeamAccessResourceTypeRepository GetProjectTeamAccessResourceType = "repository"
+)
+
+// AllValues returns all GetProjectTeamAccessResourceType values.
+func (GetProjectTeamAccessResourceType) AllValues() []GetProjectTeamAccessResourceType {
+	return []GetProjectTeamAccessResourceType{
+		GetProjectTeamAccessResourceTypeProject,
+		GetProjectTeamAccessResourceTypeRepository,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetProjectTeamAccessResourceType) MarshalText() ([]byte, error) {
+	switch s {
+	case GetProjectTeamAccessResourceTypeProject:
+		return []byte(s), nil
+	case GetProjectTeamAccessResourceTypeRepository:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetProjectTeamAccessResourceType) UnmarshalText(data []byte) error {
+	switch GetProjectTeamAccessResourceType(data) {
+	case GetProjectTeamAccessResourceTypeProject:
+		*s = GetProjectTeamAccessResourceTypeProject
+		return nil
+	case GetProjectTeamAccessResourceTypeRepository:
+		*s = GetProjectTeamAccessResourceTypeRepository
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+// up to 70 minutes old; never use a display capability to authorize a write.
+type GetRepoCapabilities string
+
+const (
+	GetRepoCapabilitiesLive    GetRepoCapabilities = "live"
+	GetRepoCapabilitiesDisplay GetRepoCapabilities = "display"
+)
+
+// AllValues returns all GetRepoCapabilities values.
+func (GetRepoCapabilities) AllValues() []GetRepoCapabilities {
+	return []GetRepoCapabilities{
+		GetRepoCapabilitiesLive,
+		GetRepoCapabilitiesDisplay,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s GetRepoCapabilities) MarshalText() ([]byte, error) {
+	switch s {
+	case GetRepoCapabilitiesLive:
+		return []byte(s), nil
+	case GetRepoCapabilitiesDisplay:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *GetRepoCapabilities) UnmarshalText(data []byte) error {
+	switch GetRepoCapabilities(data) {
+	case GetRepoCapabilitiesLive:
+		*s = GetRepoCapabilitiesLive
+		return nil
+	case GetRepoCapabilitiesDisplay:
+		*s = GetRepoCapabilitiesDisplay
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/GetRepoVisibilityOutputBody
@@ -7697,7 +11646,14 @@ func (s *GrantRepoAccessOutputBodyAdditional) init() GrantRepoAccessOutputBodyAd
 // Ref: #/components/schemas/GrantServiceAccountAccessInputBody
 type GrantServiceAccountAccessInputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI                                         `json:"$schema"`
+	Schema OptURI `json:"$schema"`
+	// Repo grants only. Create the grant only if the account holds no direct grant on the repo.
+	// Otherwise answer 409 with type https://entire.com/errors/service-account/grant-exists and change
+	// nothing. Omit it to set the role of an existing grant.
+	CreateOnly OptBool `json:"create_only"`
+	// Permissions to hold beside the role, such as deployments:write. Repo grants only. Omit it to keep
+	// the permissions the grant holds; send [] to remove them all.
+	Permissions     []string                                       `json:"permissions"`
 	ResourceId      string                                         `json:"resourceId"`
 	ResourceType    GrantServiceAccountAccessInputBodyResourceType `json:"resourceType"`
 	Role            GrantServiceAccountAccessInputBodyRole         `json:"role"`
@@ -7707,6 +11663,16 @@ type GrantServiceAccountAccessInputBody struct {
 // GetSchema returns the value of Schema.
 func (s *GrantServiceAccountAccessInputBody) GetSchema() OptURI {
 	return s.Schema
+}
+
+// GetCreateOnly returns the value of CreateOnly.
+func (s *GrantServiceAccountAccessInputBody) GetCreateOnly() OptBool {
+	return s.CreateOnly
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *GrantServiceAccountAccessInputBody) GetPermissions() []string {
+	return s.Permissions
 }
 
 // GetResourceId returns the value of ResourceId.
@@ -7732,6 +11698,16 @@ func (s *GrantServiceAccountAccessInputBody) GetAdditionalProps() GrantServiceAc
 // SetSchema sets the value of Schema.
 func (s *GrantServiceAccountAccessInputBody) SetSchema(val OptURI) {
 	s.Schema = val
+}
+
+// SetCreateOnly sets the value of CreateOnly.
+func (s *GrantServiceAccountAccessInputBody) SetCreateOnly(val OptBool) {
+	s.CreateOnly = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *GrantServiceAccountAccessInputBody) SetPermissions(val []string) {
+	s.Permissions = val
 }
 
 // SetResourceId sets the value of ResourceId.
@@ -8114,6 +12090,293 @@ func (s *InvitationAdditional) init() InvitationAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/InvitationReference
+type InvitationReference struct {
+	Host            InvitationReferenceHost `json:"host"`
+	Project         string                  `json:"project"`
+	Repo            OptString               `json:"repo"`
+	AdditionalProps InvitationReferenceAdditional
+}
+
+// GetHost returns the value of Host.
+func (s *InvitationReference) GetHost() InvitationReferenceHost {
+	return s.Host
+}
+
+// GetProject returns the value of Project.
+func (s *InvitationReference) GetProject() string {
+	return s.Project
+}
+
+// GetRepo returns the value of Repo.
+func (s *InvitationReference) GetRepo() OptString {
+	return s.Repo
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *InvitationReference) GetAdditionalProps() InvitationReferenceAdditional {
+	return s.AdditionalProps
+}
+
+// SetHost sets the value of Host.
+func (s *InvitationReference) SetHost(val InvitationReferenceHost) {
+	s.Host = val
+}
+
+// SetProject sets the value of Project.
+func (s *InvitationReference) SetProject(val string) {
+	s.Project = val
+}
+
+// SetRepo sets the value of Repo.
+func (s *InvitationReference) SetRepo(val OptString) {
+	s.Repo = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *InvitationReference) SetAdditionalProps(val InvitationReferenceAdditional) {
+	s.AdditionalProps = val
+}
+
+type InvitationReferenceAdditional map[string]jx.Raw
+
+func (s *InvitationReferenceAdditional) init() InvitationReferenceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type InvitationReferenceHost string
+
+const (
+	InvitationReferenceHostEt InvitationReferenceHost = "et"
+	InvitationReferenceHostGh InvitationReferenceHost = "gh"
+)
+
+// AllValues returns all InvitationReferenceHost values.
+func (InvitationReferenceHost) AllValues() []InvitationReferenceHost {
+	return []InvitationReferenceHost{
+		InvitationReferenceHostEt,
+		InvitationReferenceHostGh,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s InvitationReferenceHost) MarshalText() ([]byte, error) {
+	switch s {
+	case InvitationReferenceHostEt:
+		return []byte(s), nil
+	case InvitationReferenceHostGh:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *InvitationReferenceHost) UnmarshalText(data []byte) error {
+	switch InvitationReferenceHost(data) {
+	case InvitationReferenceHostEt:
+		*s = InvitationReferenceHostEt
+		return nil
+	case InvitationReferenceHostGh:
+		*s = InvitationReferenceHostGh
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/LimitDefaults
+type LimitDefaults struct {
+	// Default for an account.
+	Account OptLimitValue `json:"account"`
+	// Default for an organization.
+	Org OptLimitValue `json:"org"`
+	// Default for a project.
+	Project OptLimitValue `json:"project"`
+	// Default for a service account.
+	ServiceAccount  OptLimitValue `json:"service_account"`
+	AdditionalProps LimitDefaultsAdditional
+}
+
+// GetAccount returns the value of Account.
+func (s *LimitDefaults) GetAccount() OptLimitValue {
+	return s.Account
+}
+
+// GetOrg returns the value of Org.
+func (s *LimitDefaults) GetOrg() OptLimitValue {
+	return s.Org
+}
+
+// GetProject returns the value of Project.
+func (s *LimitDefaults) GetProject() OptLimitValue {
+	return s.Project
+}
+
+// GetServiceAccount returns the value of ServiceAccount.
+func (s *LimitDefaults) GetServiceAccount() OptLimitValue {
+	return s.ServiceAccount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *LimitDefaults) GetAdditionalProps() LimitDefaultsAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccount sets the value of Account.
+func (s *LimitDefaults) SetAccount(val OptLimitValue) {
+	s.Account = val
+}
+
+// SetOrg sets the value of Org.
+func (s *LimitDefaults) SetOrg(val OptLimitValue) {
+	s.Org = val
+}
+
+// SetProject sets the value of Project.
+func (s *LimitDefaults) SetProject(val OptLimitValue) {
+	s.Project = val
+}
+
+// SetServiceAccount sets the value of ServiceAccount.
+func (s *LimitDefaults) SetServiceAccount(val OptLimitValue) {
+	s.ServiceAccount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *LimitDefaults) SetAdditionalProps(val LimitDefaultsAdditional) {
+	s.AdditionalProps = val
+}
+
+type LimitDefaultsAdditional map[string]jx.Raw
+
+func (s *LimitDefaultsAdditional) init() LimitDefaultsAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/LimitDefinition
+type LimitDefinition struct {
+	// The default value for each subject type the limit applies to. A subject type the limit does not
+	// apply to is absent.
+	Defaults LimitDefaults `json:"defaults"`
+	// What the limit caps, in one sentence.
+	Description string `json:"description"`
+	// Limit name. The name never changes.
+	Name            string `json:"name"`
+	AdditionalProps LimitDefinitionAdditional
+}
+
+// GetDefaults returns the value of Defaults.
+func (s *LimitDefinition) GetDefaults() LimitDefaults {
+	return s.Defaults
+}
+
+// GetDescription returns the value of Description.
+func (s *LimitDefinition) GetDescription() string {
+	return s.Description
+}
+
+// GetName returns the value of Name.
+func (s *LimitDefinition) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *LimitDefinition) GetAdditionalProps() LimitDefinitionAdditional {
+	return s.AdditionalProps
+}
+
+// SetDefaults sets the value of Defaults.
+func (s *LimitDefinition) SetDefaults(val LimitDefaults) {
+	s.Defaults = val
+}
+
+// SetDescription sets the value of Description.
+func (s *LimitDefinition) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetName sets the value of Name.
+func (s *LimitDefinition) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *LimitDefinition) SetAdditionalProps(val LimitDefinitionAdditional) {
+	s.AdditionalProps = val
+}
+
+type LimitDefinitionAdditional map[string]jx.Raw
+
+func (s *LimitDefinitionAdditional) init() LimitDefinitionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/LimitValue
+type LimitValue struct {
+	// True when the limit has no ceiling. Absent otherwise.
+	Unlimited OptBool `json:"unlimited"`
+	// The limit, a whole number of zero or more. Absent when the limit is unlimited.
+	Value           OptInt64 `json:"value"`
+	AdditionalProps LimitValueAdditional
+}
+
+// GetUnlimited returns the value of Unlimited.
+func (s *LimitValue) GetUnlimited() OptBool {
+	return s.Unlimited
+}
+
+// GetValue returns the value of Value.
+func (s *LimitValue) GetValue() OptInt64 {
+	return s.Value
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *LimitValue) GetAdditionalProps() LimitValueAdditional {
+	return s.AdditionalProps
+}
+
+// SetUnlimited sets the value of Unlimited.
+func (s *LimitValue) SetUnlimited(val OptBool) {
+	s.Unlimited = val
+}
+
+// SetValue sets the value of Value.
+func (s *LimitValue) SetValue(val OptInt64) {
+	s.Value = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *LimitValue) SetAdditionalProps(val LimitValueAdditional) {
+	s.AdditionalProps = val
+}
+
+type LimitValueAdditional map[string]jx.Raw
+
+func (s *LimitValueAdditional) init() LimitValueAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/ListAuditEventsOutputBody
 type ListAuditEventsOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -8345,6 +12608,235 @@ func (s *ListClustersOutputBodyAdditional) init() ListClustersOutputBodyAddition
 	return m
 }
 
+// Ref: #/components/schemas/ListLimitsOutputBody
+type ListLimitsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Every limit, in a stable order. The list is not paginated.
+	Limits          []LimitDefinition `json:"limits"`
+	AdditionalProps ListLimitsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListLimitsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetLimits returns the value of Limits.
+func (s *ListLimitsOutputBody) GetLimits() []LimitDefinition {
+	return s.Limits
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListLimitsOutputBody) GetAdditionalProps() ListLimitsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListLimitsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetLimits sets the value of Limits.
+func (s *ListLimitsOutputBody) SetLimits(val []LimitDefinition) {
+	s.Limits = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListLimitsOutputBody) SetAdditionalProps(val ListLimitsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListLimitsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListLimitsOutputBodyAdditional) init() ListLimitsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Only installations in this state.
+type ListManagedPluginInstallationsLifecycleState string
+
+const (
+	ListManagedPluginInstallationsLifecycleStateActive    ListManagedPluginInstallationsLifecycleState = "active"
+	ListManagedPluginInstallationsLifecycleStateSuspended ListManagedPluginInstallationsLifecycleState = "suspended"
+)
+
+// AllValues returns all ListManagedPluginInstallationsLifecycleState values.
+func (ListManagedPluginInstallationsLifecycleState) AllValues() []ListManagedPluginInstallationsLifecycleState {
+	return []ListManagedPluginInstallationsLifecycleState{
+		ListManagedPluginInstallationsLifecycleStateActive,
+		ListManagedPluginInstallationsLifecycleStateSuspended,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListManagedPluginInstallationsLifecycleState) MarshalText() ([]byte, error) {
+	switch s {
+	case ListManagedPluginInstallationsLifecycleStateActive:
+		return []byte(s), nil
+	case ListManagedPluginInstallationsLifecycleStateSuspended:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListManagedPluginInstallationsLifecycleState) UnmarshalText(data []byte) error {
+	switch ListManagedPluginInstallationsLifecycleState(data) {
+	case ListManagedPluginInstallationsLifecycleStateActive:
+		*s = ListManagedPluginInstallationsLifecycleStateActive
+		return nil
+	case ListManagedPluginInstallationsLifecycleStateSuspended:
+		*s = ListManagedPluginInstallationsLifecycleStateSuspended
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ListManagedPluginInstallationsOutputBody
+type ListManagedPluginInstallationsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Installations by plugin name, ignoring case, then installation id.
+	Items []ProjectPluginInstallation `json:"items"`
+	// Present when more installations remain.
+	NextCursor      OptString `json:"next_cursor"`
+	AdditionalProps ListManagedPluginInstallationsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListManagedPluginInstallationsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListManagedPluginInstallationsOutputBody) GetItems() []ProjectPluginInstallation {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListManagedPluginInstallationsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListManagedPluginInstallationsOutputBody) GetAdditionalProps() ListManagedPluginInstallationsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListManagedPluginInstallationsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListManagedPluginInstallationsOutputBody) SetItems(val []ProjectPluginInstallation) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListManagedPluginInstallationsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListManagedPluginInstallationsOutputBody) SetAdditionalProps(val ListManagedPluginInstallationsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListManagedPluginInstallationsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListManagedPluginInstallationsOutputBodyAdditional) init() ListManagedPluginInstallationsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ListMeInvitationsOutputBody
+type ListMeInvitationsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI         `json:"$schema"`
+	Invitations     []MeInvitation `json:"invitations"`
+	AdditionalProps ListMeInvitationsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListMeInvitationsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetInvitations returns the value of Invitations.
+func (s *ListMeInvitationsOutputBody) GetInvitations() []MeInvitation {
+	return s.Invitations
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListMeInvitationsOutputBody) GetAdditionalProps() ListMeInvitationsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListMeInvitationsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetInvitations sets the value of Invitations.
+func (s *ListMeInvitationsOutputBody) SetInvitations(val []MeInvitation) {
+	s.Invitations = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListMeInvitationsOutputBody) SetAdditionalProps(val ListMeInvitationsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListMeInvitationsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListMeInvitationsOutputBodyAdditional) init() ListMeInvitationsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListMeInvitationsOutputBodyHeaders wraps ListMeInvitationsOutputBody with response headers.
+type ListMeInvitationsOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     ListMeInvitationsOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListMeInvitationsOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *ListMeInvitationsOutputBodyHeaders) GetResponse() ListMeInvitationsOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListMeInvitationsOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListMeInvitationsOutputBodyHeaders) SetResponse(val ListMeInvitationsOutputBody) {
+	s.Response = val
+}
+
 // Ref: #/components/schemas/ListMirrorCollaboratorsOutputBody
 type ListMirrorCollaboratorsOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -8489,6 +12981,164 @@ func (s *ListMirrorsOutputBodyAdditional) init() ListMirrorsOutputBodyAdditional
 	return m
 }
 
+// Ref: #/components/schemas/ListMyPluginAuthorizationsOutputBody
+type ListMyPluginAuthorizationsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema         OptURI                `json:"$schema"`
+	Authorizations []PluginAuthorization `json:"authorizations"`
+	// Present only when more authorizations remain.
+	NextCursor      OptString `json:"next_cursor"`
+	AdditionalProps ListMyPluginAuthorizationsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListMyPluginAuthorizationsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAuthorizations returns the value of Authorizations.
+func (s *ListMyPluginAuthorizationsOutputBody) GetAuthorizations() []PluginAuthorization {
+	return s.Authorizations
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListMyPluginAuthorizationsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListMyPluginAuthorizationsOutputBody) GetAdditionalProps() ListMyPluginAuthorizationsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListMyPluginAuthorizationsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAuthorizations sets the value of Authorizations.
+func (s *ListMyPluginAuthorizationsOutputBody) SetAuthorizations(val []PluginAuthorization) {
+	s.Authorizations = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListMyPluginAuthorizationsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListMyPluginAuthorizationsOutputBody) SetAdditionalProps(val ListMyPluginAuthorizationsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListMyPluginAuthorizationsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListMyPluginAuthorizationsOutputBodyAdditional) init() ListMyPluginAuthorizationsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ListNativeMirrorTargetsOutputBody
+type ListNativeMirrorTargetsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI               `json:"$schema"`
+	Targets         []NativeMirrorTarget `json:"targets"`
+	AdditionalProps ListNativeMirrorTargetsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListNativeMirrorTargetsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetTargets returns the value of Targets.
+func (s *ListNativeMirrorTargetsOutputBody) GetTargets() []NativeMirrorTarget {
+	return s.Targets
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListNativeMirrorTargetsOutputBody) GetAdditionalProps() ListNativeMirrorTargetsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListNativeMirrorTargetsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetTargets sets the value of Targets.
+func (s *ListNativeMirrorTargetsOutputBody) SetTargets(val []NativeMirrorTarget) {
+	s.Targets = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListNativeMirrorTargetsOutputBody) SetAdditionalProps(val ListNativeMirrorTargetsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListNativeMirrorTargetsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListNativeMirrorTargetsOutputBodyAdditional) init() ListNativeMirrorTargetsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListNativeMirrorTargetsOutputBodyHeaders wraps ListNativeMirrorTargetsOutputBody with response headers.
+type ListNativeMirrorTargetsOutputBodyHeaders struct {
+	CacheControl OptString
+	ETag         OptString
+	Vary         OptString
+	Response     ListNativeMirrorTargetsOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetETag returns the value of ETag.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) GetETag() OptString {
+	return s.ETag
+}
+
+// GetVary returns the value of Vary.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) GetVary() OptString {
+	return s.Vary
+}
+
+// GetResponse returns the value of Response.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) GetResponse() ListNativeMirrorTargetsOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetETag sets the value of ETag.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) SetETag(val OptString) {
+	s.ETag = val
+}
+
+// SetVary sets the value of Vary.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) SetVary(val OptString) {
+	s.Vary = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListNativeMirrorTargetsOutputBodyHeaders) SetResponse(val ListNativeMirrorTargetsOutputBody) {
+	s.Response = val
+}
+
 // Ref: #/components/schemas/ListNativeMirrorsOutputBody
 type ListNativeMirrorsOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -8599,62 +13249,17 @@ func (s *ListOIDCProvidersOutputBodyAdditional) init() ListOIDCProvidersOutputBo
 	return m
 }
 
-// Ref: #/components/schemas/ListOrgCIDepotOrganizationsOutputBody
-type ListOrgCIDepotOrganizationsOutputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI                     `json:"$schema"`
-	Connections     []OrgCIDepotConnectionView `json:"connections"`
-	AdditionalProps ListOrgCIDepotOrganizationsOutputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *ListOrgCIDepotOrganizationsOutputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetConnections returns the value of Connections.
-func (s *ListOrgCIDepotOrganizationsOutputBody) GetConnections() []OrgCIDepotConnectionView {
-	return s.Connections
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListOrgCIDepotOrganizationsOutputBody) GetAdditionalProps() ListOrgCIDepotOrganizationsOutputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *ListOrgCIDepotOrganizationsOutputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetConnections sets the value of Connections.
-func (s *ListOrgCIDepotOrganizationsOutputBody) SetConnections(val []OrgCIDepotConnectionView) {
-	s.Connections = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListOrgCIDepotOrganizationsOutputBody) SetAdditionalProps(val ListOrgCIDepotOrganizationsOutputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type ListOrgCIDepotOrganizationsOutputBodyAdditional map[string]jx.Raw
-
-func (s *ListOrgCIDepotOrganizationsOutputBodyAdditional) init() ListOrgCIDepotOrganizationsOutputBodyAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
 // Ref: #/components/schemas/ListOrgInvitationsOutputBody
 type ListOrgInvitationsOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema      OptURI       `json:"$schema"`
 	Invitations []Invitation `json:"invitations"`
-	// Pass back to fetch the next page; empty when no more entries.
-	NextPageToken   OptString `json:"nextPageToken"`
+	// Deprecated: use next_cursor. Sunset 14 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	NextPageToken OptString `json:"nextPageToken"`
+	// Present only when more entries remain.
+	NextCursor      OptString `json:"next_cursor"`
 	AdditionalProps ListOrgInvitationsOutputBodyAdditional
 }
 
@@ -8671,6 +13276,11 @@ func (s *ListOrgInvitationsOutputBody) GetInvitations() []Invitation {
 // GetNextPageToken returns the value of NextPageToken.
 func (s *ListOrgInvitationsOutputBody) GetNextPageToken() OptString {
 	return s.NextPageToken
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListOrgInvitationsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -8691,6 +13301,11 @@ func (s *ListOrgInvitationsOutputBody) SetInvitations(val []Invitation) {
 // SetNextPageToken sets the value of NextPageToken.
 func (s *ListOrgInvitationsOutputBody) SetNextPageToken(val OptString) {
 	s.NextPageToken = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListOrgInvitationsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -8827,8 +13442,12 @@ type ListOrgMembersOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema  OptURI              `json:"$schema"`
 	Members []OrgMemberListItem `json:"members"`
-	// Pass back to fetch the next page; empty when no more entries.
-	NextPageToken   OptString `json:"nextPageToken"`
+	// Deprecated: use next_cursor. Sunset 14 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	NextPageToken OptString `json:"nextPageToken"`
+	// Present only when more entries remain.
+	NextCursor      OptString `json:"next_cursor"`
 	AdditionalProps ListOrgMembersOutputBodyAdditional
 }
 
@@ -8845,6 +13464,11 @@ func (s *ListOrgMembersOutputBody) GetMembers() []OrgMemberListItem {
 // GetNextPageToken returns the value of NextPageToken.
 func (s *ListOrgMembersOutputBody) GetNextPageToken() OptString {
 	return s.NextPageToken
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListOrgMembersOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -8865,6 +13489,11 @@ func (s *ListOrgMembersOutputBody) SetMembers(val []OrgMemberListItem) {
 // SetNextPageToken sets the value of NextPageToken.
 func (s *ListOrgMembersOutputBody) SetNextPageToken(val OptString) {
 	s.NextPageToken = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListOrgMembersOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -8992,6 +13621,57 @@ func (s *ListOrgPeopleMembership) UnmarshalText(data []byte) error {
 	}
 }
 
+// Organization membership role of the person: owner, admin, or member. People without a membership
+// never match; select them with membership=collaborator. Unlike role, weaker project and repository
+// grants do not match.
+type ListOrgPeopleMembershipRole string
+
+const (
+	ListOrgPeopleMembershipRoleOwner  ListOrgPeopleMembershipRole = "owner"
+	ListOrgPeopleMembershipRoleAdmin  ListOrgPeopleMembershipRole = "admin"
+	ListOrgPeopleMembershipRoleMember ListOrgPeopleMembershipRole = "member"
+)
+
+// AllValues returns all ListOrgPeopleMembershipRole values.
+func (ListOrgPeopleMembershipRole) AllValues() []ListOrgPeopleMembershipRole {
+	return []ListOrgPeopleMembershipRole{
+		ListOrgPeopleMembershipRoleOwner,
+		ListOrgPeopleMembershipRoleAdmin,
+		ListOrgPeopleMembershipRoleMember,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListOrgPeopleMembershipRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ListOrgPeopleMembershipRoleOwner:
+		return []byte(s), nil
+	case ListOrgPeopleMembershipRoleAdmin:
+		return []byte(s), nil
+	case ListOrgPeopleMembershipRoleMember:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListOrgPeopleMembershipRole) UnmarshalText(data []byte) error {
+	switch ListOrgPeopleMembershipRole(data) {
+	case ListOrgPeopleMembershipRoleOwner:
+		*s = ListOrgPeopleMembershipRoleOwner
+		return nil
+	case ListOrgPeopleMembershipRoleAdmin:
+		*s = ListOrgPeopleMembershipRoleAdmin
+		return nil
+	case ListOrgPeopleMembershipRoleMember:
+		*s = ListOrgPeopleMembershipRoleMember
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Asc (default) or desc. desc reverses the order, but people without a name stay last on the name
 // sort, and people without a membership stay last on joined.
 type ListOrgPeopleOrder string
@@ -9039,13 +13719,18 @@ func (s *ListOrgPeopleOrder) UnmarshalText(data []byte) error {
 type ListOrgPeopleOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
-	// Outstanding (open and expired) invitations, only on the first page of an unfiltered request and
-	// only when the caller passes the SSO check. They are never joined to an account.
+	// Outstanding (open and expired) invitations, only on the first page of an unfiltered request. They
+	// are never joined to an account.
 	Invitations []Invitation       `json:"invitations"`
 	Items       []OrgPersonSummary `json:"items"`
-	// Pass back to fetch the next page; empty when no more entries.
-	NextPageToken   OptString `json:"nextPageToken"`
-	TotalCount      int64     `json:"totalCount"`
+	// Deprecated: use next_cursor. Sunset 14 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	NextPageToken OptString `json:"nextPageToken"`
+	// Present only when more entries remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Number of entries matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
 	AdditionalProps ListOrgPeopleOutputBodyAdditional
 }
 
@@ -9067,6 +13752,11 @@ func (s *ListOrgPeopleOutputBody) GetItems() []OrgPersonSummary {
 // GetNextPageToken returns the value of NextPageToken.
 func (s *ListOrgPeopleOutputBody) GetNextPageToken() OptString {
 	return s.NextPageToken
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListOrgPeopleOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
 }
 
 // GetTotalCount returns the value of TotalCount.
@@ -9097,6 +13787,11 @@ func (s *ListOrgPeopleOutputBody) SetItems(val []OrgPersonSummary) {
 // SetNextPageToken sets the value of NextPageToken.
 func (s *ListOrgPeopleOutputBody) SetNextPageToken(val OptString) {
 	s.NextPageToken = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListOrgPeopleOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
 }
 
 // SetTotalCount sets the value of TotalCount.
@@ -9445,6 +14140,146 @@ func (s *ListOrgProjectsOutputBodyAdditional) init() ListOrgProjectsOutputBodyAd
 	return m
 }
 
+// Ref: #/components/schemas/ListOrgTeamAccessOutputBody
+type ListOrgTeamAccessOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI                 `json:"$schema"`
+	Items  []OrgTeamAccessSummary `json:"items"`
+	// Present only when more teams remain.
+	NextCursor      OptString `json:"next_cursor"`
+	TotalCount      int64     `json:"total_count"`
+	AdditionalProps ListOrgTeamAccessOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListOrgTeamAccessOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListOrgTeamAccessOutputBody) GetItems() []OrgTeamAccessSummary {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListOrgTeamAccessOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListOrgTeamAccessOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListOrgTeamAccessOutputBody) GetAdditionalProps() ListOrgTeamAccessOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListOrgTeamAccessOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListOrgTeamAccessOutputBody) SetItems(val []OrgTeamAccessSummary) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListOrgTeamAccessOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListOrgTeamAccessOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListOrgTeamAccessOutputBody) SetAdditionalProps(val ListOrgTeamAccessOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListOrgTeamAccessOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListOrgTeamAccessOutputBodyAdditional) init() ListOrgTeamAccessOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListOrgTeamAccessOutputBodyHeaders wraps ListOrgTeamAccessOutputBody with response headers.
+type ListOrgTeamAccessOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     ListOrgTeamAccessOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListOrgTeamAccessOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *ListOrgTeamAccessOutputBodyHeaders) GetResponse() ListOrgTeamAccessOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListOrgTeamAccessOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListOrgTeamAccessOutputBodyHeaders) SetResponse(val ListOrgTeamAccessOutputBody) {
+	s.Response = val
+}
+
+// Teams with a recorded grant at this level. A bare value means an exact match.
+type ListOrgTeamAccessScope string
+
+const (
+	ListOrgTeamAccessScopeProject    ListOrgTeamAccessScope = "project"
+	ListOrgTeamAccessScopeRepository ListOrgTeamAccessScope = "repository"
+)
+
+// AllValues returns all ListOrgTeamAccessScope values.
+func (ListOrgTeamAccessScope) AllValues() []ListOrgTeamAccessScope {
+	return []ListOrgTeamAccessScope{
+		ListOrgTeamAccessScopeProject,
+		ListOrgTeamAccessScopeRepository,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListOrgTeamAccessScope) MarshalText() ([]byte, error) {
+	switch s {
+	case ListOrgTeamAccessScopeProject:
+		return []byte(s), nil
+	case ListOrgTeamAccessScopeRepository:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListOrgTeamAccessScope) UnmarshalText(data []byte) error {
+	switch ListOrgTeamAccessScope(data) {
+	case ListOrgTeamAccessScopeProject:
+		*s = ListOrgTeamAccessScopeProject
+		return nil
+	case ListOrgTeamAccessScopeRepository:
+		*s = ListOrgTeamAccessScopeRepository
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ListOrgsOutputBody
 type ListOrgsOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -9565,47 +14400,232 @@ func (s *ListOrgsOutputBodyHeaders) SetResponse(val ListOrgsOutputBody) {
 	s.Response = val
 }
 
-// Ref: #/components/schemas/ListPluginInstallationsOutputBody
-type ListPluginInstallationsOutputBody struct {
+// Ref: #/components/schemas/ListPluginPermissionsOutputBody
+type ListPluginPermissionsOutputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI                   `json:"$schema"`
-	Items           []PluginInstallationView `json:"items"`
-	AdditionalProps ListPluginInstallationsOutputBodyAdditional
+	Schema OptURI `json:"$schema"`
+	// Event groups in display order. Every plugin also receives installation events.
+	EventGroups []PluginEventGroup `json:"event_groups"`
+	// Resources in display order.
+	Resources       []PluginPermissionResource `json:"resources"`
+	AdditionalProps ListPluginPermissionsOutputBodyAdditional
 }
 
 // GetSchema returns the value of Schema.
-func (s *ListPluginInstallationsOutputBody) GetSchema() OptURI {
+func (s *ListPluginPermissionsOutputBody) GetSchema() OptURI {
 	return s.Schema
 }
 
-// GetItems returns the value of Items.
-func (s *ListPluginInstallationsOutputBody) GetItems() []PluginInstallationView {
-	return s.Items
+// GetEventGroups returns the value of EventGroups.
+func (s *ListPluginPermissionsOutputBody) GetEventGroups() []PluginEventGroup {
+	return s.EventGroups
+}
+
+// GetResources returns the value of Resources.
+func (s *ListPluginPermissionsOutputBody) GetResources() []PluginPermissionResource {
+	return s.Resources
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListPluginInstallationsOutputBody) GetAdditionalProps() ListPluginInstallationsOutputBodyAdditional {
+func (s *ListPluginPermissionsOutputBody) GetAdditionalProps() ListPluginPermissionsOutputBodyAdditional {
 	return s.AdditionalProps
 }
 
 // SetSchema sets the value of Schema.
-func (s *ListPluginInstallationsOutputBody) SetSchema(val OptURI) {
+func (s *ListPluginPermissionsOutputBody) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
-// SetItems sets the value of Items.
-func (s *ListPluginInstallationsOutputBody) SetItems(val []PluginInstallationView) {
-	s.Items = val
+// SetEventGroups sets the value of EventGroups.
+func (s *ListPluginPermissionsOutputBody) SetEventGroups(val []PluginEventGroup) {
+	s.EventGroups = val
+}
+
+// SetResources sets the value of Resources.
+func (s *ListPluginPermissionsOutputBody) SetResources(val []PluginPermissionResource) {
+	s.Resources = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListPluginInstallationsOutputBody) SetAdditionalProps(val ListPluginInstallationsOutputBodyAdditional) {
+func (s *ListPluginPermissionsOutputBody) SetAdditionalProps(val ListPluginPermissionsOutputBodyAdditional) {
 	s.AdditionalProps = val
 }
 
-type ListPluginInstallationsOutputBodyAdditional map[string]jx.Raw
+type ListPluginPermissionsOutputBodyAdditional map[string]jx.Raw
 
-func (s *ListPluginInstallationsOutputBodyAdditional) init() ListPluginInstallationsOutputBodyAdditional {
+func (s *ListPluginPermissionsOutputBodyAdditional) init() ListPluginPermissionsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ListPluginRegistrationsOutputBody
+type ListPluginRegistrationsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Present when more plugins remain.
+	NextCursor      OptString            `json:"next_cursor"`
+	Plugins         []PluginRegistration `json:"plugins"`
+	AdditionalProps ListPluginRegistrationsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListPluginRegistrationsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListPluginRegistrationsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetPlugins returns the value of Plugins.
+func (s *ListPluginRegistrationsOutputBody) GetPlugins() []PluginRegistration {
+	return s.Plugins
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListPluginRegistrationsOutputBody) GetAdditionalProps() ListPluginRegistrationsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListPluginRegistrationsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListPluginRegistrationsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetPlugins sets the value of Plugins.
+func (s *ListPluginRegistrationsOutputBody) SetPlugins(val []PluginRegistration) {
+	s.Plugins = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListPluginRegistrationsOutputBody) SetAdditionalProps(val ListPluginRegistrationsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListPluginRegistrationsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListPluginRegistrationsOutputBodyAdditional) init() ListPluginRegistrationsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Only plugins at this catalog level.
+type ListPluginsListing string
+
+const (
+	ListPluginsListingUnlisted ListPluginsListing = "unlisted"
+	ListPluginsListingListed   ListPluginsListing = "listed"
+	ListPluginsListingFeatured ListPluginsListing = "featured"
+)
+
+// AllValues returns all ListPluginsListing values.
+func (ListPluginsListing) AllValues() []ListPluginsListing {
+	return []ListPluginsListing{
+		ListPluginsListingUnlisted,
+		ListPluginsListingListed,
+		ListPluginsListingFeatured,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListPluginsListing) MarshalText() ([]byte, error) {
+	switch s {
+	case ListPluginsListingUnlisted:
+		return []byte(s), nil
+	case ListPluginsListingListed:
+		return []byte(s), nil
+	case ListPluginsListingFeatured:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListPluginsListing) UnmarshalText(data []byte) error {
+	switch ListPluginsListing(data) {
+	case ListPluginsListingUnlisted:
+		*s = ListPluginsListingUnlisted
+		return nil
+	case ListPluginsListingListed:
+		*s = ListPluginsListingListed
+		return nil
+	case ListPluginsListingFeatured:
+		*s = ListPluginsListingFeatured
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ListPluginsOutputBody
+type ListPluginsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Present when more plugins remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Plugins in display order: by name, ignoring case, then slug.
+	Plugins         []Plugin `json:"plugins"`
+	AdditionalProps ListPluginsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListPluginsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListPluginsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetPlugins returns the value of Plugins.
+func (s *ListPluginsOutputBody) GetPlugins() []Plugin {
+	return s.Plugins
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListPluginsOutputBody) GetAdditionalProps() ListPluginsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListPluginsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListPluginsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetPlugins sets the value of Plugins.
+func (s *ListPluginsOutputBody) SetPlugins(val []Plugin) {
+	s.Plugins = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListPluginsOutputBody) SetAdditionalProps(val ListPluginsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListPluginsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListPluginsOutputBodyAdditional) init() ListPluginsOutputBodyAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -9619,8 +14639,12 @@ type ListProjectCollaboratorsOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema        OptURI                `json:"$schema"`
 	Collaborators []ProjectCollaborator `json:"collaborators"`
-	// Pass back to fetch the next page; empty when no more entries.
-	NextPageToken   OptString `json:"nextPageToken"`
+	// Deprecated: use next_cursor. Sunset 14 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	NextPageToken OptString `json:"nextPageToken"`
+	// Present only when more entries remain.
+	NextCursor      OptString `json:"next_cursor"`
 	AdditionalProps ListProjectCollaboratorsOutputBodyAdditional
 }
 
@@ -9637,6 +14661,11 @@ func (s *ListProjectCollaboratorsOutputBody) GetCollaborators() []ProjectCollabo
 // GetNextPageToken returns the value of NextPageToken.
 func (s *ListProjectCollaboratorsOutputBody) GetNextPageToken() OptString {
 	return s.NextPageToken
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListProjectCollaboratorsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -9657,6 +14686,11 @@ func (s *ListProjectCollaboratorsOutputBody) SetCollaborators(val []ProjectColla
 // SetNextPageToken sets the value of NextPageToken.
 func (s *ListProjectCollaboratorsOutputBody) SetNextPageToken(val OptString) {
 	s.NextPageToken = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListProjectCollaboratorsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -9832,6 +14866,92 @@ func (s *ListProjectMembersOutputBodyAdditional) init() ListProjectMembersOutput
 	return m
 }
 
+// Ref: #/components/schemas/ListProjectNativeMirrorTargetsOutputBody
+type ListProjectNativeMirrorTargetsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI               `json:"$schema"`
+	Targets         []NativeMirrorTarget `json:"targets"`
+	AdditionalProps ListProjectNativeMirrorTargetsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListProjectNativeMirrorTargetsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetTargets returns the value of Targets.
+func (s *ListProjectNativeMirrorTargetsOutputBody) GetTargets() []NativeMirrorTarget {
+	return s.Targets
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListProjectNativeMirrorTargetsOutputBody) GetAdditionalProps() ListProjectNativeMirrorTargetsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListProjectNativeMirrorTargetsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetTargets sets the value of Targets.
+func (s *ListProjectNativeMirrorTargetsOutputBody) SetTargets(val []NativeMirrorTarget) {
+	s.Targets = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListProjectNativeMirrorTargetsOutputBody) SetAdditionalProps(val ListProjectNativeMirrorTargetsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListProjectNativeMirrorTargetsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListProjectNativeMirrorTargetsOutputBodyAdditional) init() ListProjectNativeMirrorTargetsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListProjectNativeMirrorTargetsOutputBodyHeaders wraps ListProjectNativeMirrorTargetsOutputBody with response headers.
+type ListProjectNativeMirrorTargetsOutputBodyHeaders struct {
+	CacheControl OptString
+	Vary         OptString
+	Response     ListProjectNativeMirrorTargetsOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListProjectNativeMirrorTargetsOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetVary returns the value of Vary.
+func (s *ListProjectNativeMirrorTargetsOutputBodyHeaders) GetVary() OptString {
+	return s.Vary
+}
+
+// GetResponse returns the value of Response.
+func (s *ListProjectNativeMirrorTargetsOutputBodyHeaders) GetResponse() ListProjectNativeMirrorTargetsOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListProjectNativeMirrorTargetsOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetVary sets the value of Vary.
+func (s *ListProjectNativeMirrorTargetsOutputBodyHeaders) SetVary(val OptString) {
+	s.Vary = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListProjectNativeMirrorTargetsOutputBodyHeaders) SetResponse(val ListProjectNativeMirrorTargetsOutputBody) {
+	s.Response = val
+}
+
 // Asc (default) or desc. desc reverses the order, but people without a name stay last on the name
 // and handle sorts.
 type ListProjectPeopleOrder string
@@ -10003,6 +15123,209 @@ func (s *ListProjectPeopleSort) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/ListProjectPersonRepositoriesOutputBody
+type ListProjectPersonRepositoriesOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI                    `json:"$schema"`
+	Items  []ProjectPersonRepository `json:"items"`
+	// Present only when more repositories remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Repositories matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListProjectPersonRepositoriesOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListProjectPersonRepositoriesOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListProjectPersonRepositoriesOutputBody) GetItems() []ProjectPersonRepository {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListProjectPersonRepositoriesOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListProjectPersonRepositoriesOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListProjectPersonRepositoriesOutputBody) GetAdditionalProps() ListProjectPersonRepositoriesOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListProjectPersonRepositoriesOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListProjectPersonRepositoriesOutputBody) SetItems(val []ProjectPersonRepository) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListProjectPersonRepositoriesOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListProjectPersonRepositoriesOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListProjectPersonRepositoriesOutputBody) SetAdditionalProps(val ListProjectPersonRepositoriesOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListProjectPersonRepositoriesOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListProjectPersonRepositoriesOutputBodyAdditional) init() ListProjectPersonRepositoriesOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListProjectPersonRepositoriesOutputBodyHeaders wraps ListProjectPersonRepositoriesOutputBody with response headers.
+type ListProjectPersonRepositoriesOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     ListProjectPersonRepositoriesOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListProjectPersonRepositoriesOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *ListProjectPersonRepositoriesOutputBodyHeaders) GetResponse() ListProjectPersonRepositoriesOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListProjectPersonRepositoriesOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListProjectPersonRepositoriesOutputBodyHeaders) SetResponse(val ListProjectPersonRepositoriesOutputBody) {
+	s.Response = val
+}
+
+// Ref: #/components/schemas/ListProjectPluginInstallationsOutputBody
+type ListProjectPluginInstallationsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI                      `json:"$schema"`
+	Items  []ProjectPluginInstallation `json:"items"`
+	// Present when more installations remain.
+	NextCursor      OptString `json:"next_cursor"`
+	AdditionalProps ListProjectPluginInstallationsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListProjectPluginInstallationsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListProjectPluginInstallationsOutputBody) GetItems() []ProjectPluginInstallation {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListProjectPluginInstallationsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListProjectPluginInstallationsOutputBody) GetAdditionalProps() ListProjectPluginInstallationsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListProjectPluginInstallationsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListProjectPluginInstallationsOutputBody) SetItems(val []ProjectPluginInstallation) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListProjectPluginInstallationsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListProjectPluginInstallationsOutputBody) SetAdditionalProps(val ListProjectPluginInstallationsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListProjectPluginInstallationsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListProjectPluginInstallationsOutputBodyAdditional) init() ListProjectPluginInstallationsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+// up to 70 minutes old; never use a display capability to authorize a write.
+type ListProjectReposCapabilities string
+
+const (
+	ListProjectReposCapabilitiesLive    ListProjectReposCapabilities = "live"
+	ListProjectReposCapabilitiesDisplay ListProjectReposCapabilities = "display"
+)
+
+// AllValues returns all ListProjectReposCapabilities values.
+func (ListProjectReposCapabilities) AllValues() []ListProjectReposCapabilities {
+	return []ListProjectReposCapabilities{
+		ListProjectReposCapabilitiesLive,
+		ListProjectReposCapabilitiesDisplay,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListProjectReposCapabilities) MarshalText() ([]byte, error) {
+	switch s {
+	case ListProjectReposCapabilitiesLive:
+		return []byte(s), nil
+	case ListProjectReposCapabilitiesDisplay:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListProjectReposCapabilities) UnmarshalText(data []byte) error {
+	switch ListProjectReposCapabilities(data) {
+	case ListProjectReposCapabilitiesLive:
+		*s = ListProjectReposCapabilitiesLive
+		return nil
+	case ListProjectReposCapabilitiesDisplay:
+		*s = ListProjectReposCapabilitiesDisplay
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ListProjectReposOutputBody
 type ListProjectReposOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -10130,6 +15453,412 @@ func (s *ListProjectReposScope) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/ListProjectRepositoryCandidatesOutputBody
+type ListProjectRepositoryCandidatesOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI                       `json:"$schema"`
+	Items  []ProjectRepositoryCandidate `json:"items"`
+	// Present only when more candidates remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Candidates matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListProjectRepositoryCandidatesOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListProjectRepositoryCandidatesOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListProjectRepositoryCandidatesOutputBody) GetItems() []ProjectRepositoryCandidate {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListProjectRepositoryCandidatesOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListProjectRepositoryCandidatesOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListProjectRepositoryCandidatesOutputBody) GetAdditionalProps() ListProjectRepositoryCandidatesOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListProjectRepositoryCandidatesOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListProjectRepositoryCandidatesOutputBody) SetItems(val []ProjectRepositoryCandidate) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListProjectRepositoryCandidatesOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListProjectRepositoryCandidatesOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListProjectRepositoryCandidatesOutputBody) SetAdditionalProps(val ListProjectRepositoryCandidatesOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListProjectRepositoryCandidatesOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListProjectRepositoryCandidatesOutputBodyAdditional) init() ListProjectRepositoryCandidatesOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListProjectRepositoryCandidatesOutputBodyHeaders wraps ListProjectRepositoryCandidatesOutputBody with response headers.
+type ListProjectRepositoryCandidatesOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     ListProjectRepositoryCandidatesOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListProjectRepositoryCandidatesOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *ListProjectRepositoryCandidatesOutputBodyHeaders) GetResponse() ListProjectRepositoryCandidatesOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListProjectRepositoryCandidatesOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListProjectRepositoryCandidatesOutputBodyHeaders) SetResponse(val ListProjectRepositoryCandidatesOutputBody) {
+	s.Response = val
+}
+
+// Ref: #/components/schemas/ListProjectTeamRepositoriesOutputBody
+type ListProjectTeamRepositoriesOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI                  `json:"$schema"`
+	Items  []ProjectTeamRepository `json:"items"`
+	// Present only when more repositories remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Repositories matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListProjectTeamRepositoriesOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListProjectTeamRepositoriesOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListProjectTeamRepositoriesOutputBody) GetItems() []ProjectTeamRepository {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListProjectTeamRepositoriesOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListProjectTeamRepositoriesOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListProjectTeamRepositoriesOutputBody) GetAdditionalProps() ListProjectTeamRepositoriesOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListProjectTeamRepositoriesOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListProjectTeamRepositoriesOutputBody) SetItems(val []ProjectTeamRepository) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListProjectTeamRepositoriesOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListProjectTeamRepositoriesOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListProjectTeamRepositoriesOutputBody) SetAdditionalProps(val ListProjectTeamRepositoriesOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListProjectTeamRepositoriesOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListProjectTeamRepositoriesOutputBodyAdditional) init() ListProjectTeamRepositoriesOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListProjectTeamRepositoriesOutputBodyHeaders wraps ListProjectTeamRepositoriesOutputBody with response headers.
+type ListProjectTeamRepositoriesOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     ListProjectTeamRepositoriesOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListProjectTeamRepositoriesOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *ListProjectTeamRepositoriesOutputBodyHeaders) GetResponse() ListProjectTeamRepositoriesOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListProjectTeamRepositoriesOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListProjectTeamRepositoriesOutputBodyHeaders) SetResponse(val ListProjectTeamRepositoriesOutputBody) {
+	s.Response = val
+}
+
+// Ref: #/components/schemas/ListProjectTeamsOutputBody
+type ListProjectTeamsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI              `json:"$schema"`
+	Items  []ProjectTeamAccess `json:"items"`
+	// Present only when more teams remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Teams matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListProjectTeamsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListProjectTeamsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListProjectTeamsOutputBody) GetItems() []ProjectTeamAccess {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListProjectTeamsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListProjectTeamsOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListProjectTeamsOutputBody) GetAdditionalProps() ListProjectTeamsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListProjectTeamsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListProjectTeamsOutputBody) SetItems(val []ProjectTeamAccess) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListProjectTeamsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListProjectTeamsOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListProjectTeamsOutputBody) SetAdditionalProps(val ListProjectTeamsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListProjectTeamsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListProjectTeamsOutputBodyAdditional) init() ListProjectTeamsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Exact effective role.
+type ListProjectTeamsRole string
+
+const (
+	ListProjectTeamsRoleReader ListProjectTeamsRole = "reader"
+	ListProjectTeamsRoleWriter ListProjectTeamsRole = "writer"
+	ListProjectTeamsRoleAdmin  ListProjectTeamsRole = "admin"
+)
+
+// AllValues returns all ListProjectTeamsRole values.
+func (ListProjectTeamsRole) AllValues() []ListProjectTeamsRole {
+	return []ListProjectTeamsRole{
+		ListProjectTeamsRoleReader,
+		ListProjectTeamsRoleWriter,
+		ListProjectTeamsRoleAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListProjectTeamsRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ListProjectTeamsRoleReader:
+		return []byte(s), nil
+	case ListProjectTeamsRoleWriter:
+		return []byte(s), nil
+	case ListProjectTeamsRoleAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListProjectTeamsRole) UnmarshalText(data []byte) error {
+	switch ListProjectTeamsRole(data) {
+	case ListProjectTeamsRoleReader:
+		*s = ListProjectTeamsRoleReader
+		return nil
+	case ListProjectTeamsRoleWriter:
+		*s = ListProjectTeamsRoleWriter
+		return nil
+	case ListProjectTeamsRoleAdmin:
+		*s = ListProjectTeamsRoleAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Only teams with a source of this kind. A project has only direct grants, so project matches no
+// team.
+type ListProjectTeamsSource string
+
+const (
+	ListProjectTeamsSourceDirect  ListProjectTeamsSource = "direct"
+	ListProjectTeamsSourceProject ListProjectTeamsSource = "project"
+)
+
+// AllValues returns all ListProjectTeamsSource values.
+func (ListProjectTeamsSource) AllValues() []ListProjectTeamsSource {
+	return []ListProjectTeamsSource{
+		ListProjectTeamsSourceDirect,
+		ListProjectTeamsSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListProjectTeamsSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ListProjectTeamsSourceDirect:
+		return []byte(s), nil
+	case ListProjectTeamsSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListProjectTeamsSource) UnmarshalText(data []byte) error {
+	switch ListProjectTeamsSource(data) {
+	case ListProjectTeamsSourceDirect:
+		*s = ListProjectTeamsSourceDirect
+		return nil
+	case ListProjectTeamsSourceProject:
+		*s = ListProjectTeamsSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Optional: live (default) checks GitHub namespace authority now. display may answer from a roster
+// up to 70 minutes old; never use a display capability to authorize a write.
+type ListProjectsCapabilities string
+
+const (
+	ListProjectsCapabilitiesLive    ListProjectsCapabilities = "live"
+	ListProjectsCapabilitiesDisplay ListProjectsCapabilities = "display"
+)
+
+// AllValues returns all ListProjectsCapabilities values.
+func (ListProjectsCapabilities) AllValues() []ListProjectsCapabilities {
+	return []ListProjectsCapabilities{
+		ListProjectsCapabilitiesLive,
+		ListProjectsCapabilitiesDisplay,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListProjectsCapabilities) MarshalText() ([]byte, error) {
+	switch s {
+	case ListProjectsCapabilitiesLive:
+		return []byte(s), nil
+	case ListProjectsCapabilitiesDisplay:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListProjectsCapabilities) UnmarshalText(data []byte) error {
+	switch ListProjectsCapabilities(data) {
+	case ListProjectsCapabilitiesLive:
+		*s = ListProjectsCapabilitiesLive
+		return nil
+	case ListProjectsCapabilitiesDisplay:
+		*s = ListProjectsCapabilitiesDisplay
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ListProjectsOutputBody
 type ListProjectsOutputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -10194,292 +15923,6 @@ func (s *ListProjectsOutputBody) SetAdditionalProps(val ListProjectsOutputBodyAd
 type ListProjectsOutputBodyAdditional map[string]jx.Raw
 
 func (s *ListProjectsOutputBodyAdditional) init() ListProjectsOutputBodyAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/ListRepoCIBuildsOutputBody
-type ListRepoCIBuildsOutputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI        `json:"$schema"`
-	Builds          []CIBuildView `json:"builds"`
-	AdditionalProps ListRepoCIBuildsOutputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *ListRepoCIBuildsOutputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetBuilds returns the value of Builds.
-func (s *ListRepoCIBuildsOutputBody) GetBuilds() []CIBuildView {
-	return s.Builds
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListRepoCIBuildsOutputBody) GetAdditionalProps() ListRepoCIBuildsOutputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *ListRepoCIBuildsOutputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetBuilds sets the value of Builds.
-func (s *ListRepoCIBuildsOutputBody) SetBuilds(val []CIBuildView) {
-	s.Builds = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListRepoCIBuildsOutputBody) SetAdditionalProps(val ListRepoCIBuildsOutputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type ListRepoCIBuildsOutputBodyAdditional map[string]jx.Raw
-
-func (s *ListRepoCIBuildsOutputBodyAdditional) init() ListRepoCIBuildsOutputBodyAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-type ListRepoCIDeliveriesDirection string
-
-const (
-	ListRepoCIDeliveriesDirectionOutbound ListRepoCIDeliveriesDirection = "outbound"
-	ListRepoCIDeliveriesDirectionInbound  ListRepoCIDeliveriesDirection = "inbound"
-)
-
-// AllValues returns all ListRepoCIDeliveriesDirection values.
-func (ListRepoCIDeliveriesDirection) AllValues() []ListRepoCIDeliveriesDirection {
-	return []ListRepoCIDeliveriesDirection{
-		ListRepoCIDeliveriesDirectionOutbound,
-		ListRepoCIDeliveriesDirectionInbound,
-	}
-}
-
-// MarshalText implements encoding.TextMarshaler.
-func (s ListRepoCIDeliveriesDirection) MarshalText() ([]byte, error) {
-	switch s {
-	case ListRepoCIDeliveriesDirectionOutbound:
-		return []byte(s), nil
-	case ListRepoCIDeliveriesDirectionInbound:
-		return []byte(s), nil
-	default:
-		return nil, errors.Errorf("invalid value: %q", s)
-	}
-}
-
-// UnmarshalText implements encoding.TextUnmarshaler.
-func (s *ListRepoCIDeliveriesDirection) UnmarshalText(data []byte) error {
-	switch ListRepoCIDeliveriesDirection(data) {
-	case ListRepoCIDeliveriesDirectionOutbound:
-		*s = ListRepoCIDeliveriesDirectionOutbound
-		return nil
-	case ListRepoCIDeliveriesDirectionInbound:
-		*s = ListRepoCIDeliveriesDirectionInbound
-		return nil
-	default:
-		return errors.Errorf("invalid value: %q", data)
-	}
-}
-
-// Ref: #/components/schemas/ListRepoCIDeliveriesOutputBody
-type ListRepoCIDeliveriesOutputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI           `json:"$schema"`
-	Deliveries      []CIDeliveryView `json:"deliveries"`
-	AdditionalProps ListRepoCIDeliveriesOutputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *ListRepoCIDeliveriesOutputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetDeliveries returns the value of Deliveries.
-func (s *ListRepoCIDeliveriesOutputBody) GetDeliveries() []CIDeliveryView {
-	return s.Deliveries
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListRepoCIDeliveriesOutputBody) GetAdditionalProps() ListRepoCIDeliveriesOutputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *ListRepoCIDeliveriesOutputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetDeliveries sets the value of Deliveries.
-func (s *ListRepoCIDeliveriesOutputBody) SetDeliveries(val []CIDeliveryView) {
-	s.Deliveries = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListRepoCIDeliveriesOutputBody) SetAdditionalProps(val ListRepoCIDeliveriesOutputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type ListRepoCIDeliveriesOutputBodyAdditional map[string]jx.Raw
-
-func (s *ListRepoCIDeliveriesOutputBodyAdditional) init() ListRepoCIDeliveriesOutputBodyAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/ListRepoCIProvidersOutputBody
-type ListRepoCIProvidersOutputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI                 `json:"$schema"`
-	Providers       []CIProviderDescriptor `json:"providers"`
-	AdditionalProps ListRepoCIProvidersOutputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *ListRepoCIProvidersOutputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetProviders returns the value of Providers.
-func (s *ListRepoCIProvidersOutputBody) GetProviders() []CIProviderDescriptor {
-	return s.Providers
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListRepoCIProvidersOutputBody) GetAdditionalProps() ListRepoCIProvidersOutputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *ListRepoCIProvidersOutputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetProviders sets the value of Providers.
-func (s *ListRepoCIProvidersOutputBody) SetProviders(val []CIProviderDescriptor) {
-	s.Providers = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListRepoCIProvidersOutputBody) SetAdditionalProps(val ListRepoCIProvidersOutputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type ListRepoCIProvidersOutputBodyAdditional map[string]jx.Raw
-
-func (s *ListRepoCIProvidersOutputBodyAdditional) init() ListRepoCIProvidersOutputBodyAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/ListRepoCIWebhookAuditOutputBody
-type ListRepoCIWebhookAuditOutputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI                    `json:"$schema"`
-	Events          []CIWebhookAuditEventView `json:"events"`
-	AdditionalProps ListRepoCIWebhookAuditOutputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *ListRepoCIWebhookAuditOutputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetEvents returns the value of Events.
-func (s *ListRepoCIWebhookAuditOutputBody) GetEvents() []CIWebhookAuditEventView {
-	return s.Events
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListRepoCIWebhookAuditOutputBody) GetAdditionalProps() ListRepoCIWebhookAuditOutputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *ListRepoCIWebhookAuditOutputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetEvents sets the value of Events.
-func (s *ListRepoCIWebhookAuditOutputBody) SetEvents(val []CIWebhookAuditEventView) {
-	s.Events = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListRepoCIWebhookAuditOutputBody) SetAdditionalProps(val ListRepoCIWebhookAuditOutputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type ListRepoCIWebhookAuditOutputBodyAdditional map[string]jx.Raw
-
-func (s *ListRepoCIWebhookAuditOutputBodyAdditional) init() ListRepoCIWebhookAuditOutputBodyAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/ListRepoCIWebhooksOutputBody
-type ListRepoCIWebhooksOutputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI          `json:"$schema"`
-	Subscriptions   []CIWebhookView `json:"subscriptions"`
-	AdditionalProps ListRepoCIWebhooksOutputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *ListRepoCIWebhooksOutputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetSubscriptions returns the value of Subscriptions.
-func (s *ListRepoCIWebhooksOutputBody) GetSubscriptions() []CIWebhookView {
-	return s.Subscriptions
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *ListRepoCIWebhooksOutputBody) GetAdditionalProps() ListRepoCIWebhooksOutputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *ListRepoCIWebhooksOutputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetSubscriptions sets the value of Subscriptions.
-func (s *ListRepoCIWebhooksOutputBody) SetSubscriptions(val []CIWebhookView) {
-	s.Subscriptions = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *ListRepoCIWebhooksOutputBody) SetAdditionalProps(val ListRepoCIWebhooksOutputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type ListRepoCIWebhooksOutputBodyAdditional map[string]jx.Raw
-
-func (s *ListRepoCIWebhooksOutputBodyAdditional) init() ListRepoCIWebhooksOutputBodyAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -10851,6 +16294,449 @@ func (s *ListRepoPeopleSort) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/ListRepoServiceAccountCandidatesOutputBody
+type ListRepoServiceAccountCandidatesOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI                        `json:"$schema"`
+	Items  []RepoServiceAccountCandidate `json:"items"`
+	// Present only when more candidates remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Candidates matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListRepoServiceAccountCandidatesOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListRepoServiceAccountCandidatesOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListRepoServiceAccountCandidatesOutputBody) GetItems() []RepoServiceAccountCandidate {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListRepoServiceAccountCandidatesOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListRepoServiceAccountCandidatesOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListRepoServiceAccountCandidatesOutputBody) GetAdditionalProps() ListRepoServiceAccountCandidatesOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListRepoServiceAccountCandidatesOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListRepoServiceAccountCandidatesOutputBody) SetItems(val []RepoServiceAccountCandidate) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListRepoServiceAccountCandidatesOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListRepoServiceAccountCandidatesOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListRepoServiceAccountCandidatesOutputBody) SetAdditionalProps(val ListRepoServiceAccountCandidatesOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListRepoServiceAccountCandidatesOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListRepoServiceAccountCandidatesOutputBodyAdditional) init() ListRepoServiceAccountCandidatesOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// ListRepoServiceAccountCandidatesOutputBodyHeaders wraps ListRepoServiceAccountCandidatesOutputBody with response headers.
+type ListRepoServiceAccountCandidatesOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     ListRepoServiceAccountCandidatesOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *ListRepoServiceAccountCandidatesOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *ListRepoServiceAccountCandidatesOutputBodyHeaders) GetResponse() ListRepoServiceAccountCandidatesOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *ListRepoServiceAccountCandidatesOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *ListRepoServiceAccountCandidatesOutputBodyHeaders) SetResponse(val ListRepoServiceAccountCandidatesOutputBody) {
+	s.Response = val
+}
+
+// Ref: #/components/schemas/ListRepoServiceAccountsOutputBody
+type ListRepoServiceAccountsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI               `json:"$schema"`
+	Items  []RepoServiceAccount `json:"items"`
+	// Present only when more service accounts remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Service accounts matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListRepoServiceAccountsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListRepoServiceAccountsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListRepoServiceAccountsOutputBody) GetItems() []RepoServiceAccount {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListRepoServiceAccountsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListRepoServiceAccountsOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListRepoServiceAccountsOutputBody) GetAdditionalProps() ListRepoServiceAccountsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListRepoServiceAccountsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListRepoServiceAccountsOutputBody) SetItems(val []RepoServiceAccount) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListRepoServiceAccountsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListRepoServiceAccountsOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListRepoServiceAccountsOutputBody) SetAdditionalProps(val ListRepoServiceAccountsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListRepoServiceAccountsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListRepoServiceAccountsOutputBodyAdditional) init() ListRepoServiceAccountsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Exact effective role.
+type ListRepoServiceAccountsRole string
+
+const (
+	ListRepoServiceAccountsRoleReader            ListRepoServiceAccountsRole = "reader"
+	ListRepoServiceAccountsRoleWriter            ListRepoServiceAccountsRole = "writer"
+	ListRepoServiceAccountsRoleAdmin             ListRepoServiceAccountsRole = "admin"
+	ListRepoServiceAccountsRoleMirrorSourceAdmin ListRepoServiceAccountsRole = "mirror_source_admin"
+)
+
+// AllValues returns all ListRepoServiceAccountsRole values.
+func (ListRepoServiceAccountsRole) AllValues() []ListRepoServiceAccountsRole {
+	return []ListRepoServiceAccountsRole{
+		ListRepoServiceAccountsRoleReader,
+		ListRepoServiceAccountsRoleWriter,
+		ListRepoServiceAccountsRoleAdmin,
+		ListRepoServiceAccountsRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListRepoServiceAccountsRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ListRepoServiceAccountsRoleReader:
+		return []byte(s), nil
+	case ListRepoServiceAccountsRoleWriter:
+		return []byte(s), nil
+	case ListRepoServiceAccountsRoleAdmin:
+		return []byte(s), nil
+	case ListRepoServiceAccountsRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListRepoServiceAccountsRole) UnmarshalText(data []byte) error {
+	switch ListRepoServiceAccountsRole(data) {
+	case ListRepoServiceAccountsRoleReader:
+		*s = ListRepoServiceAccountsRoleReader
+		return nil
+	case ListRepoServiceAccountsRoleWriter:
+		*s = ListRepoServiceAccountsRoleWriter
+		return nil
+	case ListRepoServiceAccountsRoleAdmin:
+		*s = ListRepoServiceAccountsRoleAdmin
+		return nil
+	case ListRepoServiceAccountsRoleMirrorSourceAdmin:
+		*s = ListRepoServiceAccountsRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Only accounts with a source of this kind: direct is a grant on the repository, project is a grant
+// on the owning project.
+type ListRepoServiceAccountsSource string
+
+const (
+	ListRepoServiceAccountsSourceDirect  ListRepoServiceAccountsSource = "direct"
+	ListRepoServiceAccountsSourceProject ListRepoServiceAccountsSource = "project"
+)
+
+// AllValues returns all ListRepoServiceAccountsSource values.
+func (ListRepoServiceAccountsSource) AllValues() []ListRepoServiceAccountsSource {
+	return []ListRepoServiceAccountsSource{
+		ListRepoServiceAccountsSourceDirect,
+		ListRepoServiceAccountsSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListRepoServiceAccountsSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ListRepoServiceAccountsSourceDirect:
+		return []byte(s), nil
+	case ListRepoServiceAccountsSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListRepoServiceAccountsSource) UnmarshalText(data []byte) error {
+	switch ListRepoServiceAccountsSource(data) {
+	case ListRepoServiceAccountsSourceDirect:
+		*s = ListRepoServiceAccountsSourceDirect
+		return nil
+	case ListRepoServiceAccountsSourceProject:
+		*s = ListRepoServiceAccountsSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ListRepoTeamsOutputBody
+type ListRepoTeamsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI       `json:"$schema"`
+	Items  []TeamAccess `json:"items"`
+	// Present only when more teams remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Teams matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
+	AdditionalProps ListRepoTeamsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListRepoTeamsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *ListRepoTeamsOutputBody) GetItems() []TeamAccess {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListRepoTeamsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListRepoTeamsOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListRepoTeamsOutputBody) GetAdditionalProps() ListRepoTeamsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListRepoTeamsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *ListRepoTeamsOutputBody) SetItems(val []TeamAccess) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListRepoTeamsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListRepoTeamsOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListRepoTeamsOutputBody) SetAdditionalProps(val ListRepoTeamsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListRepoTeamsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListRepoTeamsOutputBodyAdditional) init() ListRepoTeamsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Exact effective role.
+type ListRepoTeamsRole string
+
+const (
+	ListRepoTeamsRoleReader            ListRepoTeamsRole = "reader"
+	ListRepoTeamsRoleWriter            ListRepoTeamsRole = "writer"
+	ListRepoTeamsRoleAdmin             ListRepoTeamsRole = "admin"
+	ListRepoTeamsRoleMirrorSourceAdmin ListRepoTeamsRole = "mirror_source_admin"
+)
+
+// AllValues returns all ListRepoTeamsRole values.
+func (ListRepoTeamsRole) AllValues() []ListRepoTeamsRole {
+	return []ListRepoTeamsRole{
+		ListRepoTeamsRoleReader,
+		ListRepoTeamsRoleWriter,
+		ListRepoTeamsRoleAdmin,
+		ListRepoTeamsRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListRepoTeamsRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ListRepoTeamsRoleReader:
+		return []byte(s), nil
+	case ListRepoTeamsRoleWriter:
+		return []byte(s), nil
+	case ListRepoTeamsRoleAdmin:
+		return []byte(s), nil
+	case ListRepoTeamsRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListRepoTeamsRole) UnmarshalText(data []byte) error {
+	switch ListRepoTeamsRole(data) {
+	case ListRepoTeamsRoleReader:
+		*s = ListRepoTeamsRoleReader
+		return nil
+	case ListRepoTeamsRoleWriter:
+		*s = ListRepoTeamsRoleWriter
+		return nil
+	case ListRepoTeamsRoleAdmin:
+		*s = ListRepoTeamsRoleAdmin
+		return nil
+	case ListRepoTeamsRoleMirrorSourceAdmin:
+		*s = ListRepoTeamsRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Only teams with a source of this kind: direct is a grant on the repository, project is a grant on
+// the owning project.
+type ListRepoTeamsSource string
+
+const (
+	ListRepoTeamsSourceDirect  ListRepoTeamsSource = "direct"
+	ListRepoTeamsSourceProject ListRepoTeamsSource = "project"
+)
+
+// AllValues returns all ListRepoTeamsSource values.
+func (ListRepoTeamsSource) AllValues() []ListRepoTeamsSource {
+	return []ListRepoTeamsSource{
+		ListRepoTeamsSourceDirect,
+		ListRepoTeamsSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListRepoTeamsSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ListRepoTeamsSourceDirect:
+		return []byte(s), nil
+	case ListRepoTeamsSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListRepoTeamsSource) UnmarshalText(data []byte) error {
+	switch ListRepoTeamsSource(data) {
+	case ListRepoTeamsSourceDirect:
+		*s = ListRepoTeamsSourceDirect
+		return nil
+	case ListRepoTeamsSourceProject:
+		*s = ListRepoTeamsSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Filter on repo_facts.archived.
 type ListReposArchived string
 
@@ -10981,8 +16867,8 @@ func (s *ListReposOrder) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/ListReposOutputBody
 type ListReposOutputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema               OptURI  `json:"$schema"`
-	CandidatesIncomplete OptBool `json:"candidatesIncomplete"`
+	Schema               OptURI `json:"$schema"`
+	CandidatesIncomplete bool   `json:"candidatesIncomplete"`
 	// Pass back to fetch the next page; empty when no more entries.
 	NextPageToken   OptString        `json:"nextPageToken"`
 	Repos           []RepoIndexEntry `json:"repos"`
@@ -10996,7 +16882,7 @@ func (s *ListReposOutputBody) GetSchema() OptURI {
 }
 
 // GetCandidatesIncomplete returns the value of CandidatesIncomplete.
-func (s *ListReposOutputBody) GetCandidatesIncomplete() OptBool {
+func (s *ListReposOutputBody) GetCandidatesIncomplete() bool {
 	return s.CandidatesIncomplete
 }
 
@@ -11026,7 +16912,7 @@ func (s *ListReposOutputBody) SetSchema(val OptURI) {
 }
 
 // SetCandidatesIncomplete sets the value of CandidatesIncomplete.
-func (s *ListReposOutputBody) SetCandidatesIncomplete(val OptBool) {
+func (s *ListReposOutputBody) SetCandidatesIncomplete(val bool) {
 	s.CandidatesIncomplete = val
 }
 
@@ -11252,8 +17138,12 @@ type ListResourceInvitationsOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema      OptURI               `json:"$schema"`
 	Invitations []ResourceInvitation `json:"invitations"`
-	// Pass back to fetch the next page; empty when no more entries.
-	NextPageToken   OptString `json:"nextPageToken"`
+	// Deprecated: use next_cursor. Sunset 14 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	NextPageToken OptString `json:"nextPageToken"`
+	// Present only when more entries remain.
+	NextCursor      OptString `json:"next_cursor"`
 	AdditionalProps ListResourceInvitationsOutputBodyAdditional
 }
 
@@ -11270,6 +17160,11 @@ func (s *ListResourceInvitationsOutputBody) GetInvitations() []ResourceInvitatio
 // GetNextPageToken returns the value of NextPageToken.
 func (s *ListResourceInvitationsOutputBody) GetNextPageToken() OptString {
 	return s.NextPageToken
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ListResourceInvitationsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -11290,6 +17185,11 @@ func (s *ListResourceInvitationsOutputBody) SetInvitations(val []ResourceInvitat
 // SetNextPageToken sets the value of NextPageToken.
 func (s *ListResourceInvitationsOutputBody) SetNextPageToken(val OptString) {
 	s.NextPageToken = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ListResourceInvitationsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -11361,6 +17261,56 @@ func (s *ListServiceAccountGrantsOutputBody) SetAdditionalProps(val ListServiceA
 type ListServiceAccountGrantsOutputBodyAdditional map[string]jx.Raw
 
 func (s *ListServiceAccountGrantsOutputBodyAdditional) init() ListServiceAccountGrantsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ListServiceAccountPermissionsOutputBody
+type ListServiceAccountPermissionsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Resources in display order.
+	Resources       []ServiceAccountPermissionResource `json:"resources"`
+	AdditionalProps ListServiceAccountPermissionsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ListServiceAccountPermissionsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetResources returns the value of Resources.
+func (s *ListServiceAccountPermissionsOutputBody) GetResources() []ServiceAccountPermissionResource {
+	return s.Resources
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ListServiceAccountPermissionsOutputBody) GetAdditionalProps() ListServiceAccountPermissionsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ListServiceAccountPermissionsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetResources sets the value of Resources.
+func (s *ListServiceAccountPermissionsOutputBody) SetResources(val []ServiceAccountPermissionResource) {
+	s.Resources = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ListServiceAccountPermissionsOutputBody) SetAdditionalProps(val ListServiceAccountPermissionsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ListServiceAccountPermissionsOutputBodyAdditional map[string]jx.Raw
+
+func (s *ListServiceAccountPermissionsOutputBodyAdditional) init() ListServiceAccountPermissionsOutputBodyAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -11497,7 +17447,9 @@ type ListTeamMembersOutputBody struct {
 	Schema  OptURI       `json:"$schema"`
 	Members []TeamMember `json:"members"`
 	// Present only when more members remain.
-	NextCursor      OptString `json:"next_cursor"`
+	NextCursor OptString `json:"next_cursor"`
+	// Members matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
 	AdditionalProps ListTeamMembersOutputBodyAdditional
 }
 
@@ -11514,6 +17466,11 @@ func (s *ListTeamMembersOutputBody) GetMembers() []TeamMember {
 // GetNextCursor returns the value of NextCursor.
 func (s *ListTeamMembersOutputBody) GetNextCursor() OptString {
 	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListTeamMembersOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -11536,6 +17493,11 @@ func (s *ListTeamMembersOutputBody) SetNextCursor(val OptString) {
 	s.NextCursor = val
 }
 
+// SetTotalCount sets the value of TotalCount.
+func (s *ListTeamMembersOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *ListTeamMembersOutputBody) SetAdditionalProps(val ListTeamMembersOutputBodyAdditional) {
 	s.AdditionalProps = val
@@ -11552,13 +17514,106 @@ func (s *ListTeamMembersOutputBodyAdditional) init() ListTeamMembersOutputBodyAd
 	return m
 }
 
+// Organization membership status.
+type ListTeamMembersStatus string
+
+const (
+	ListTeamMembersStatusActive   ListTeamMembersStatus = "active"
+	ListTeamMembersStatusInactive ListTeamMembersStatus = "inactive"
+	ListTeamMembersStatusPending  ListTeamMembersStatus = "pending"
+)
+
+// AllValues returns all ListTeamMembersStatus values.
+func (ListTeamMembersStatus) AllValues() []ListTeamMembersStatus {
+	return []ListTeamMembersStatus{
+		ListTeamMembersStatusActive,
+		ListTeamMembersStatusInactive,
+		ListTeamMembersStatusPending,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListTeamMembersStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case ListTeamMembersStatusActive:
+		return []byte(s), nil
+	case ListTeamMembersStatusInactive:
+		return []byte(s), nil
+	case ListTeamMembersStatusPending:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListTeamMembersStatus) UnmarshalText(data []byte) error {
+	switch ListTeamMembersStatus(data) {
+	case ListTeamMembersStatusActive:
+		*s = ListTeamMembersStatusActive
+		return nil
+	case ListTeamMembersStatusInactive:
+		*s = ListTeamMembersStatusInactive
+		return nil
+	case ListTeamMembersStatusPending:
+		*s = ListTeamMembersStatusPending
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// True lists only directory-sync teams, false only the others. Omitted lists both.
+type ListTeamsDirectoryManaged string
+
+const (
+	ListTeamsDirectoryManagedTrue  ListTeamsDirectoryManaged = "true"
+	ListTeamsDirectoryManagedFalse ListTeamsDirectoryManaged = "false"
+)
+
+// AllValues returns all ListTeamsDirectoryManaged values.
+func (ListTeamsDirectoryManaged) AllValues() []ListTeamsDirectoryManaged {
+	return []ListTeamsDirectoryManaged{
+		ListTeamsDirectoryManagedTrue,
+		ListTeamsDirectoryManagedFalse,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ListTeamsDirectoryManaged) MarshalText() ([]byte, error) {
+	switch s {
+	case ListTeamsDirectoryManagedTrue:
+		return []byte(s), nil
+	case ListTeamsDirectoryManagedFalse:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ListTeamsDirectoryManaged) UnmarshalText(data []byte) error {
+	switch ListTeamsDirectoryManaged(data) {
+	case ListTeamsDirectoryManagedTrue:
+		*s = ListTeamsDirectoryManagedTrue
+		return nil
+	case ListTeamsDirectoryManagedFalse:
+		*s = ListTeamsDirectoryManagedFalse
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ListTeamsOutputBody
 type ListTeamsOutputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema OptURI `json:"$schema"`
 	// Present only when more teams remain.
-	NextCursor      OptString `json:"next_cursor"`
-	Teams           []Team    `json:"teams"`
+	NextCursor OptString `json:"next_cursor"`
+	Teams      []Team    `json:"teams"`
+	// Teams matching the filters that the caller can view, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
 	AdditionalProps ListTeamsOutputBodyAdditional
 }
 
@@ -11575,6 +17630,11 @@ func (s *ListTeamsOutputBody) GetNextCursor() OptString {
 // GetTeams returns the value of Teams.
 func (s *ListTeamsOutputBody) GetTeams() []Team {
 	return s.Teams
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *ListTeamsOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -11595,6 +17655,11 @@ func (s *ListTeamsOutputBody) SetNextCursor(val OptString) {
 // SetTeams sets the value of Teams.
 func (s *ListTeamsOutputBody) SetTeams(val []Team) {
 	s.Teams = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *ListTeamsOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -11621,6 +17686,7 @@ type LookupBySlugOutputBody struct {
 	Jurisdiction    string `json:"jurisdiction"`
 	Owner           string `json:"owner"`
 	Repo            string `json:"repo"`
+	RepoGroupId     string `json:"repoGroupId"`
 	RepoId          string `json:"repoId"`
 	AdditionalProps LookupBySlugOutputBodyAdditional
 }
@@ -11648,6 +17714,11 @@ func (s *LookupBySlugOutputBody) GetOwner() string {
 // GetRepo returns the value of Repo.
 func (s *LookupBySlugOutputBody) GetRepo() string {
 	return s.Repo
+}
+
+// GetRepoGroupId returns the value of RepoGroupId.
+func (s *LookupBySlugOutputBody) GetRepoGroupId() string {
+	return s.RepoGroupId
 }
 
 // GetRepoId returns the value of RepoId.
@@ -11685,6 +17756,11 @@ func (s *LookupBySlugOutputBody) SetRepo(val string) {
 	s.Repo = val
 }
 
+// SetRepoGroupId sets the value of RepoGroupId.
+func (s *LookupBySlugOutputBody) SetRepoGroupId(val string) {
+	s.RepoGroupId = val
+}
+
 // SetRepoId sets the value of RepoId.
 func (s *LookupBySlugOutputBody) SetRepoId(val string) {
 	s.RepoId = val
@@ -11704,6 +17780,140 @@ func (s *LookupBySlugOutputBodyAdditional) init() LookupBySlugOutputBodyAddition
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/LookupProjectBySlugOutputBody
+type LookupProjectBySlugOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI                            `json:"$schema"`
+	Cell            string                            `json:"cell"`
+	Host            LookupProjectBySlugOutputBodyHost `json:"host"`
+	Jurisdiction    string                            `json:"jurisdiction"`
+	Project         string                            `json:"project"`
+	ProjectID       string                            `json:"project_id"`
+	AdditionalProps LookupProjectBySlugOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *LookupProjectBySlugOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetCell returns the value of Cell.
+func (s *LookupProjectBySlugOutputBody) GetCell() string {
+	return s.Cell
+}
+
+// GetHost returns the value of Host.
+func (s *LookupProjectBySlugOutputBody) GetHost() LookupProjectBySlugOutputBodyHost {
+	return s.Host
+}
+
+// GetJurisdiction returns the value of Jurisdiction.
+func (s *LookupProjectBySlugOutputBody) GetJurisdiction() string {
+	return s.Jurisdiction
+}
+
+// GetProject returns the value of Project.
+func (s *LookupProjectBySlugOutputBody) GetProject() string {
+	return s.Project
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *LookupProjectBySlugOutputBody) GetProjectID() string {
+	return s.ProjectID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *LookupProjectBySlugOutputBody) GetAdditionalProps() LookupProjectBySlugOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *LookupProjectBySlugOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetCell sets the value of Cell.
+func (s *LookupProjectBySlugOutputBody) SetCell(val string) {
+	s.Cell = val
+}
+
+// SetHost sets the value of Host.
+func (s *LookupProjectBySlugOutputBody) SetHost(val LookupProjectBySlugOutputBodyHost) {
+	s.Host = val
+}
+
+// SetJurisdiction sets the value of Jurisdiction.
+func (s *LookupProjectBySlugOutputBody) SetJurisdiction(val string) {
+	s.Jurisdiction = val
+}
+
+// SetProject sets the value of Project.
+func (s *LookupProjectBySlugOutputBody) SetProject(val string) {
+	s.Project = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *LookupProjectBySlugOutputBody) SetProjectID(val string) {
+	s.ProjectID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *LookupProjectBySlugOutputBody) SetAdditionalProps(val LookupProjectBySlugOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type LookupProjectBySlugOutputBodyAdditional map[string]jx.Raw
+
+func (s *LookupProjectBySlugOutputBodyAdditional) init() LookupProjectBySlugOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type LookupProjectBySlugOutputBodyHost string
+
+const (
+	LookupProjectBySlugOutputBodyHostEt LookupProjectBySlugOutputBodyHost = "et"
+	LookupProjectBySlugOutputBodyHostGh LookupProjectBySlugOutputBodyHost = "gh"
+)
+
+// AllValues returns all LookupProjectBySlugOutputBodyHost values.
+func (LookupProjectBySlugOutputBodyHost) AllValues() []LookupProjectBySlugOutputBodyHost {
+	return []LookupProjectBySlugOutputBodyHost{
+		LookupProjectBySlugOutputBodyHostEt,
+		LookupProjectBySlugOutputBodyHostGh,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s LookupProjectBySlugOutputBodyHost) MarshalText() ([]byte, error) {
+	switch s {
+	case LookupProjectBySlugOutputBodyHostEt:
+		return []byte(s), nil
+	case LookupProjectBySlugOutputBodyHostGh:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *LookupProjectBySlugOutputBodyHost) UnmarshalText(data []byte) error {
+	switch LookupProjectBySlugOutputBodyHost(data) {
+	case LookupProjectBySlugOutputBodyHostEt:
+		*s = LookupProjectBySlugOutputBodyHostEt
+		return nil
+	case LookupProjectBySlugOutputBodyHostGh:
+		*s = LookupProjectBySlugOutputBodyHostGh
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/MeAuth
@@ -11812,16 +18022,32 @@ type MeGlobal struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// The account-level Display Name: provider-asserted, not user-editable. Null until seeded. Distinct
 	// from regional.displayName, the free-editable provider-login mirror.
-	DisplayName OptString          `json:"displayName"`
-	Handle      OptString          `json:"handle"`
-	Handles     []MeIdentityHandle `json:"handles"`
+	DisplayName OptString `json:"displayName"`
+	// The account's contact email: a verified provider email, else the public email of a handle that
+	// signs in. Absent when it has none.
+	Email   OptString          `json:"email"`
+	Handle  OptString          `json:"handle"`
+	Handles []MeIdentityHandle `json:"handles"`
 	// The account's home jurisdiction. For a service account it is the jurisdiction of the owning
 	// project, and absent when no project owns it.
 	HomeJurisdiction OptString `json:"homeJurisdiction"`
 	// The kind of account that the credential authenticates.
-	Kind OptString `json:"kind"`
+	Kind string `json:"kind"`
+	// The providers the account may link a handle of now. Absent when none.
+	LinkableProviders []string `json:"linkable_providers"`
+	// The organization that manages the account. Absent when the account has no recorded managing
+	// organization.
+	ManagingOrg OptMeManagingOrg `json:"managing_org"`
+	// The primary verified email of each linked sign-in provider other than GitHub, keyed by provider.
+	// Absent when none has one.
+	ProviderEmails OptMeGlobalProviderEmails `json:"provider_emails"`
 	// Present only for a service account.
-	ServiceAccount  OptMeServiceAccount `json:"service_account"`
+	ServiceAccount OptMeServiceAccount `json:"service_account"`
+	// True when the organization's identity provider manages the account: a WorkOS handle is the only
+	// handle that signs in. A linked handle does not change it. DELETE /me refuses such an account.
+	SSOManaged bool `json:"sso_managed"`
+	// The account's Entire username. Empty until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps MeGlobalAdditional
 }
 
@@ -11845,6 +18071,11 @@ func (s *MeGlobal) GetDisplayName() OptString {
 	return s.DisplayName
 }
 
+// GetEmail returns the value of Email.
+func (s *MeGlobal) GetEmail() OptString {
+	return s.Email
+}
+
 // GetHandle returns the value of Handle.
 func (s *MeGlobal) GetHandle() OptString {
 	return s.Handle
@@ -11861,13 +18092,38 @@ func (s *MeGlobal) GetHomeJurisdiction() OptString {
 }
 
 // GetKind returns the value of Kind.
-func (s *MeGlobal) GetKind() OptString {
+func (s *MeGlobal) GetKind() string {
 	return s.Kind
+}
+
+// GetLinkableProviders returns the value of LinkableProviders.
+func (s *MeGlobal) GetLinkableProviders() []string {
+	return s.LinkableProviders
+}
+
+// GetManagingOrg returns the value of ManagingOrg.
+func (s *MeGlobal) GetManagingOrg() OptMeManagingOrg {
+	return s.ManagingOrg
+}
+
+// GetProviderEmails returns the value of ProviderEmails.
+func (s *MeGlobal) GetProviderEmails() OptMeGlobalProviderEmails {
+	return s.ProviderEmails
 }
 
 // GetServiceAccount returns the value of ServiceAccount.
 func (s *MeGlobal) GetServiceAccount() OptMeServiceAccount {
 	return s.ServiceAccount
+}
+
+// GetSSOManaged returns the value of SSOManaged.
+func (s *MeGlobal) GetSSOManaged() bool {
+	return s.SSOManaged
+}
+
+// GetUsername returns the value of Username.
+func (s *MeGlobal) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -11895,6 +18151,11 @@ func (s *MeGlobal) SetDisplayName(val OptString) {
 	s.DisplayName = val
 }
 
+// SetEmail sets the value of Email.
+func (s *MeGlobal) SetEmail(val OptString) {
+	s.Email = val
+}
+
 // SetHandle sets the value of Handle.
 func (s *MeGlobal) SetHandle(val OptString) {
 	s.Handle = val
@@ -11911,13 +18172,38 @@ func (s *MeGlobal) SetHomeJurisdiction(val OptString) {
 }
 
 // SetKind sets the value of Kind.
-func (s *MeGlobal) SetKind(val OptString) {
+func (s *MeGlobal) SetKind(val string) {
 	s.Kind = val
+}
+
+// SetLinkableProviders sets the value of LinkableProviders.
+func (s *MeGlobal) SetLinkableProviders(val []string) {
+	s.LinkableProviders = val
+}
+
+// SetManagingOrg sets the value of ManagingOrg.
+func (s *MeGlobal) SetManagingOrg(val OptMeManagingOrg) {
+	s.ManagingOrg = val
+}
+
+// SetProviderEmails sets the value of ProviderEmails.
+func (s *MeGlobal) SetProviderEmails(val OptMeGlobalProviderEmails) {
+	s.ProviderEmails = val
 }
 
 // SetServiceAccount sets the value of ServiceAccount.
 func (s *MeGlobal) SetServiceAccount(val OptMeServiceAccount) {
 	s.ServiceAccount = val
+}
+
+// SetSSOManaged sets the value of SSOManaged.
+func (s *MeGlobal) SetSSOManaged(val bool) {
+	s.SSOManaged = val
+}
+
+// SetUsername sets the value of Username.
+func (s *MeGlobal) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -11936,15 +18222,42 @@ func (s *MeGlobalAdditional) init() MeGlobalAdditional {
 	return m
 }
 
+// The primary verified email of each linked sign-in provider other than GitHub, keyed by provider.
+// Absent when none has one.
+type MeGlobalProviderEmails map[string]string
+
+func (s *MeGlobalProviderEmails) init() MeGlobalProviderEmails {
+	m := *s
+	if m == nil {
+		m = map[string]string{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/MeIdentityHandle
 type MeIdentityHandle struct {
+	// The email domain of a WorkOS handle. Clients pass it as login_hint to start SSO sign-in. Absent
+	// for other providers.
+	Domain OptString `json:"domain"`
 	// The provider's publicly-visible profile email (from the provider at login; may be empty). NOT the
 	// account's contact email.
-	Email           OptString `json:"email"`
-	Handle          string    `json:"handle"`
-	Provider        string    `json:"provider"`
-	ProviderUserId  string    `json:"providerUserId"`
+	Email  OptString `json:"email"`
+	Handle string    `json:"handle"`
+	// True for a GitHub handle whose authorization has expired. The client should offer to authorize
+	// GitHub again. Absent otherwise.
+	NeedsRelink    OptBool `json:"needs_relink"`
+	Provider       string  `json:"provider"`
+	ProviderUserId string  `json:"providerUserId"`
+	// False for a linked handle, which never signs in to the account. Clients that predate this field
+	// treat a handle as signing in.
+	SignsIn         bool `json:"signs_in"`
 	AdditionalProps MeIdentityHandleAdditional
+}
+
+// GetDomain returns the value of Domain.
+func (s *MeIdentityHandle) GetDomain() OptString {
+	return s.Domain
 }
 
 // GetEmail returns the value of Email.
@@ -11957,6 +18270,11 @@ func (s *MeIdentityHandle) GetHandle() string {
 	return s.Handle
 }
 
+// GetNeedsRelink returns the value of NeedsRelink.
+func (s *MeIdentityHandle) GetNeedsRelink() OptBool {
+	return s.NeedsRelink
+}
+
 // GetProvider returns the value of Provider.
 func (s *MeIdentityHandle) GetProvider() string {
 	return s.Provider
@@ -11967,9 +18285,19 @@ func (s *MeIdentityHandle) GetProviderUserId() string {
 	return s.ProviderUserId
 }
 
+// GetSignsIn returns the value of SignsIn.
+func (s *MeIdentityHandle) GetSignsIn() bool {
+	return s.SignsIn
+}
+
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *MeIdentityHandle) GetAdditionalProps() MeIdentityHandleAdditional {
 	return s.AdditionalProps
+}
+
+// SetDomain sets the value of Domain.
+func (s *MeIdentityHandle) SetDomain(val OptString) {
+	s.Domain = val
 }
 
 // SetEmail sets the value of Email.
@@ -11982,6 +18310,11 @@ func (s *MeIdentityHandle) SetHandle(val string) {
 	s.Handle = val
 }
 
+// SetNeedsRelink sets the value of NeedsRelink.
+func (s *MeIdentityHandle) SetNeedsRelink(val OptBool) {
+	s.NeedsRelink = val
+}
+
 // SetProvider sets the value of Provider.
 func (s *MeIdentityHandle) SetProvider(val string) {
 	s.Provider = val
@@ -11990,6 +18323,11 @@ func (s *MeIdentityHandle) SetProvider(val string) {
 // SetProviderUserId sets the value of ProviderUserId.
 func (s *MeIdentityHandle) SetProviderUserId(val string) {
 	s.ProviderUserId = val
+}
+
+// SetSignsIn sets the value of SignsIn.
+func (s *MeIdentityHandle) SetSignsIn(val bool) {
+	s.SignsIn = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -12008,13 +18346,341 @@ func (s *MeIdentityHandleAdditional) init() MeIdentityHandleAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/MeInvitation
+type MeInvitation struct {
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	ID        string    `json:"id"`
+	// Account ID of the inviter. Empty when that account has been erased.
+	InvitedBy string `json:"invitedBy"`
+	// Resolved identity for InvitedBy. Absent when it cannot be resolved.
+	InvitedByIdentity OptAccountIdentity `json:"invitedByIdentity"`
+	// The owning organization, when the scope has one.
+	OrgId     OptString              `json:"orgId"`
+	OrgName   OptString              `json:"orgName"`
+	Reference OptInvitationReference `json:"reference"`
+	Role      MeInvitationRole       `json:"role"`
+	Scope     MeInvitationScope      `json:"scope"`
+	// Org, project, or repository ID.
+	ScopeId         string `json:"scopeId"`
+	ScopeName       string `json:"scopeName"`
+	AdditionalProps MeInvitationAdditional
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *MeInvitation) GetCreatedAt() time.Time {
+	return s.CreatedAt
+}
+
+// GetExpiresAt returns the value of ExpiresAt.
+func (s *MeInvitation) GetExpiresAt() time.Time {
+	return s.ExpiresAt
+}
+
+// GetID returns the value of ID.
+func (s *MeInvitation) GetID() string {
+	return s.ID
+}
+
+// GetInvitedBy returns the value of InvitedBy.
+func (s *MeInvitation) GetInvitedBy() string {
+	return s.InvitedBy
+}
+
+// GetInvitedByIdentity returns the value of InvitedByIdentity.
+func (s *MeInvitation) GetInvitedByIdentity() OptAccountIdentity {
+	return s.InvitedByIdentity
+}
+
+// GetOrgId returns the value of OrgId.
+func (s *MeInvitation) GetOrgId() OptString {
+	return s.OrgId
+}
+
+// GetOrgName returns the value of OrgName.
+func (s *MeInvitation) GetOrgName() OptString {
+	return s.OrgName
+}
+
+// GetReference returns the value of Reference.
+func (s *MeInvitation) GetReference() OptInvitationReference {
+	return s.Reference
+}
+
+// GetRole returns the value of Role.
+func (s *MeInvitation) GetRole() MeInvitationRole {
+	return s.Role
+}
+
+// GetScope returns the value of Scope.
+func (s *MeInvitation) GetScope() MeInvitationScope {
+	return s.Scope
+}
+
+// GetScopeId returns the value of ScopeId.
+func (s *MeInvitation) GetScopeId() string {
+	return s.ScopeId
+}
+
+// GetScopeName returns the value of ScopeName.
+func (s *MeInvitation) GetScopeName() string {
+	return s.ScopeName
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MeInvitation) GetAdditionalProps() MeInvitationAdditional {
+	return s.AdditionalProps
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *MeInvitation) SetCreatedAt(val time.Time) {
+	s.CreatedAt = val
+}
+
+// SetExpiresAt sets the value of ExpiresAt.
+func (s *MeInvitation) SetExpiresAt(val time.Time) {
+	s.ExpiresAt = val
+}
+
+// SetID sets the value of ID.
+func (s *MeInvitation) SetID(val string) {
+	s.ID = val
+}
+
+// SetInvitedBy sets the value of InvitedBy.
+func (s *MeInvitation) SetInvitedBy(val string) {
+	s.InvitedBy = val
+}
+
+// SetInvitedByIdentity sets the value of InvitedByIdentity.
+func (s *MeInvitation) SetInvitedByIdentity(val OptAccountIdentity) {
+	s.InvitedByIdentity = val
+}
+
+// SetOrgId sets the value of OrgId.
+func (s *MeInvitation) SetOrgId(val OptString) {
+	s.OrgId = val
+}
+
+// SetOrgName sets the value of OrgName.
+func (s *MeInvitation) SetOrgName(val OptString) {
+	s.OrgName = val
+}
+
+// SetReference sets the value of Reference.
+func (s *MeInvitation) SetReference(val OptInvitationReference) {
+	s.Reference = val
+}
+
+// SetRole sets the value of Role.
+func (s *MeInvitation) SetRole(val MeInvitationRole) {
+	s.Role = val
+}
+
+// SetScope sets the value of Scope.
+func (s *MeInvitation) SetScope(val MeInvitationScope) {
+	s.Scope = val
+}
+
+// SetScopeId sets the value of ScopeId.
+func (s *MeInvitation) SetScopeId(val string) {
+	s.ScopeId = val
+}
+
+// SetScopeName sets the value of ScopeName.
+func (s *MeInvitation) SetScopeName(val string) {
+	s.ScopeName = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MeInvitation) SetAdditionalProps(val MeInvitationAdditional) {
+	s.AdditionalProps = val
+}
+
+type MeInvitationAdditional map[string]jx.Raw
+
+func (s *MeInvitationAdditional) init() MeInvitationAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type MeInvitationRole string
+
+const (
+	MeInvitationRoleOwner  MeInvitationRole = "owner"
+	MeInvitationRoleAdmin  MeInvitationRole = "admin"
+	MeInvitationRoleMember MeInvitationRole = "member"
+	MeInvitationRoleReader MeInvitationRole = "reader"
+	MeInvitationRoleWriter MeInvitationRole = "writer"
+)
+
+// AllValues returns all MeInvitationRole values.
+func (MeInvitationRole) AllValues() []MeInvitationRole {
+	return []MeInvitationRole{
+		MeInvitationRoleOwner,
+		MeInvitationRoleAdmin,
+		MeInvitationRoleMember,
+		MeInvitationRoleReader,
+		MeInvitationRoleWriter,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MeInvitationRole) MarshalText() ([]byte, error) {
+	switch s {
+	case MeInvitationRoleOwner:
+		return []byte(s), nil
+	case MeInvitationRoleAdmin:
+		return []byte(s), nil
+	case MeInvitationRoleMember:
+		return []byte(s), nil
+	case MeInvitationRoleReader:
+		return []byte(s), nil
+	case MeInvitationRoleWriter:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MeInvitationRole) UnmarshalText(data []byte) error {
+	switch MeInvitationRole(data) {
+	case MeInvitationRoleOwner:
+		*s = MeInvitationRoleOwner
+		return nil
+	case MeInvitationRoleAdmin:
+		*s = MeInvitationRoleAdmin
+		return nil
+	case MeInvitationRoleMember:
+		*s = MeInvitationRoleMember
+		return nil
+	case MeInvitationRoleReader:
+		*s = MeInvitationRoleReader
+		return nil
+	case MeInvitationRoleWriter:
+		*s = MeInvitationRoleWriter
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type MeInvitationScope string
+
+const (
+	MeInvitationScopeOrg     MeInvitationScope = "org"
+	MeInvitationScopeProject MeInvitationScope = "project"
+	MeInvitationScopeRepo    MeInvitationScope = "repo"
+)
+
+// AllValues returns all MeInvitationScope values.
+func (MeInvitationScope) AllValues() []MeInvitationScope {
+	return []MeInvitationScope{
+		MeInvitationScopeOrg,
+		MeInvitationScopeProject,
+		MeInvitationScopeRepo,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s MeInvitationScope) MarshalText() ([]byte, error) {
+	switch s {
+	case MeInvitationScopeOrg:
+		return []byte(s), nil
+	case MeInvitationScopeProject:
+		return []byte(s), nil
+	case MeInvitationScopeRepo:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *MeInvitationScope) UnmarshalText(data []byte) error {
+	switch MeInvitationScope(data) {
+	case MeInvitationScopeOrg:
+		*s = MeInvitationScopeOrg
+		return nil
+	case MeInvitationScopeProject:
+		*s = MeInvitationScopeProject
+		return nil
+	case MeInvitationScopeRepo:
+		*s = MeInvitationScopeRepo
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/MeManagingOrg
+type MeManagingOrg struct {
+	// The ID of the organization.
+	ID string `json:"id"`
+	// The name of the organization.
+	Name            string `json:"name"`
+	AdditionalProps MeManagingOrgAdditional
+}
+
+// GetID returns the value of ID.
+func (s *MeManagingOrg) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *MeManagingOrg) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MeManagingOrg) GetAdditionalProps() MeManagingOrgAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *MeManagingOrg) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *MeManagingOrg) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MeManagingOrg) SetAdditionalProps(val MeManagingOrgAdditional) {
+	s.AdditionalProps = val
+}
+
+type MeManagingOrgAdditional map[string]jx.Raw
+
+func (s *MeManagingOrgAdditional) init() MeManagingOrgAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/MeRegional
 type MeRegional struct {
-	Bio             OptString                   `json:"bio"`
-	Company         OptString                   `json:"company"`
-	DisplayName     OptString                   `json:"displayName"`
-	Email           OptString                   `json:"email"`
-	Location        OptString                   `json:"location"`
+	Bio         OptString `json:"bio"`
+	Company     OptString `json:"company"`
+	DisplayName OptString `json:"displayName"`
+	// Deprecated: use global.email. Sunset 30 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	Email    OptString `json:"email"`
+	Location OptString `json:"location"`
+	// Deprecated: use global.provider_emails. Sunset 30 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
 	ProviderEmails  OptMeRegionalProviderEmails `json:"providerEmails"`
 	AdditionalProps MeRegionalAdditional
 }
@@ -12100,6 +18766,9 @@ func (s *MeRegionalAdditional) init() MeRegionalAdditional {
 	return m
 }
 
+// Deprecated: use global.provider_emails. Sunset 30 June 2027. Same value.
+//
+// Deprecated: schema marks this type as deprecated.
 type MeRegionalProviderEmails map[string]string
 
 func (s *MeRegionalProviderEmails) init() MeRegionalProviderEmails {
@@ -12283,7 +18952,9 @@ type Membership struct {
 	Provider  OptString `json:"provider"`
 	Role      string    `json:"role"`
 	// Membership lifecycle status.
-	Status                string    `json:"status"`
+	Status string `json:"status"`
+	// The member's Entire username. Omitted until claimed.
+	Username              OptString `json:"username"`
 	WorkosOrgMembershipId OptString `json:"workosOrgMembershipId"`
 	AdditionalProps       MembershipAdditional
 }
@@ -12331,6 +19002,11 @@ func (s *Membership) GetRole() string {
 // GetStatus returns the value of Status.
 func (s *Membership) GetStatus() string {
 	return s.Status
+}
+
+// GetUsername returns the value of Username.
+func (s *Membership) GetUsername() OptString {
+	return s.Username
 }
 
 // GetWorkosOrgMembershipId returns the value of WorkosOrgMembershipId.
@@ -12388,6 +19064,11 @@ func (s *Membership) SetStatus(val string) {
 	s.Status = val
 }
 
+// SetUsername sets the value of Username.
+func (s *Membership) SetUsername(val OptString) {
+	s.Username = val
+}
+
 // SetWorkosOrgMembershipId sets the value of WorkosOrgMembershipId.
 func (s *Membership) SetWorkosOrgMembershipId(val OptString) {
 	s.WorkosOrgMembershipId = val
@@ -12403,69 +19084,6 @@ func (*Membership) addOrgMemberRes() {}
 type MembershipAdditional map[string]jx.Raw
 
 func (s *MembershipAdditional) init() MembershipAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/MintOrgCIGitHubActionsCredentialInputBody
-type MintOrgCIGitHubActionsCredentialInputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema OptURI `json:"$schema"`
-	// GitHub login (user or organization) whose webhooks this credential verifies.
-	Account string `json:"account"`
-	// GitHub API token for outbound workflow dispatch. Optional: omit for an inbound-only credential. On
-	// an existing github-actions row this stores/rotates the token instead of conflicting.
-	APIToken        OptString `json:"api_token"`
-	AdditionalProps MintOrgCIGitHubActionsCredentialInputBodyAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetAccount returns the value of Account.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) GetAccount() string {
-	return s.Account
-}
-
-// GetAPIToken returns the value of APIToken.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) GetAPIToken() OptString {
-	return s.APIToken
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) GetAdditionalProps() MintOrgCIGitHubActionsCredentialInputBodyAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetAccount sets the value of Account.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) SetAccount(val string) {
-	s.Account = val
-}
-
-// SetAPIToken sets the value of APIToken.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) SetAPIToken(val OptString) {
-	s.APIToken = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *MintOrgCIGitHubActionsCredentialInputBody) SetAdditionalProps(val MintOrgCIGitHubActionsCredentialInputBodyAdditional) {
-	s.AdditionalProps = val
-}
-
-type MintOrgCIGitHubActionsCredentialInputBodyAdditional map[string]jx.Raw
-
-func (s *MintOrgCIGitHubActionsCredentialInputBodyAdditional) init() MintOrgCIGitHubActionsCredentialInputBodyAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -12680,7 +19298,9 @@ type MirrorCollaborator struct {
 	// Primary handle (provider:label), empty if none resolves.
 	Handle OptString `json:"handle"`
 	// Reader (pull) or writer (pull+push).
-	Role            string `json:"role"`
+	Role string `json:"role"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps MirrorCollaboratorAdditional
 }
 
@@ -12697,6 +19317,11 @@ func (s *MirrorCollaborator) GetHandle() OptString {
 // GetRole returns the value of Role.
 func (s *MirrorCollaborator) GetRole() string {
 	return s.Role
+}
+
+// GetUsername returns the value of Username.
+func (s *MirrorCollaborator) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -12717,6 +19342,11 @@ func (s *MirrorCollaborator) SetHandle(val OptString) {
 // SetRole sets the value of Role.
 func (s *MirrorCollaborator) SetRole(val string) {
 	s.Role = val
+}
+
+// SetUsername sets the value of Username.
+func (s *MirrorCollaborator) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -13455,6 +20085,67 @@ func (s *NativeMirrorPlacementStatus) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/NativeMirrorTarget
+type NativeMirrorTarget struct {
+	// Region id, matching a topology region's id.
+	Cell        string `json:"cell"`
+	ClusterSlug string `json:"clusterSlug"`
+	// Jurisdiction id, matching a topology jurisdiction's id.
+	Jurisdiction    string `json:"jurisdiction"`
+	AdditionalProps NativeMirrorTargetAdditional
+}
+
+// GetCell returns the value of Cell.
+func (s *NativeMirrorTarget) GetCell() string {
+	return s.Cell
+}
+
+// GetClusterSlug returns the value of ClusterSlug.
+func (s *NativeMirrorTarget) GetClusterSlug() string {
+	return s.ClusterSlug
+}
+
+// GetJurisdiction returns the value of Jurisdiction.
+func (s *NativeMirrorTarget) GetJurisdiction() string {
+	return s.Jurisdiction
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *NativeMirrorTarget) GetAdditionalProps() NativeMirrorTargetAdditional {
+	return s.AdditionalProps
+}
+
+// SetCell sets the value of Cell.
+func (s *NativeMirrorTarget) SetCell(val string) {
+	s.Cell = val
+}
+
+// SetClusterSlug sets the value of ClusterSlug.
+func (s *NativeMirrorTarget) SetClusterSlug(val string) {
+	s.ClusterSlug = val
+}
+
+// SetJurisdiction sets the value of Jurisdiction.
+func (s *NativeMirrorTarget) SetJurisdiction(val string) {
+	s.Jurisdiction = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *NativeMirrorTarget) SetAdditionalProps(val NativeMirrorTargetAdditional) {
+	s.AdditionalProps = val
+}
+
+type NativeMirrorTargetAdditional map[string]jx.Raw
+
+func (s *NativeMirrorTargetAdditional) init() NativeMirrorTargetAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // NewNilResourcePersonDirectGrant returns new NilResourcePersonDirectGrant with value set to v.
 func NewNilResourcePersonDirectGrant(v ResourcePersonDirectGrant) NilResourcePersonDirectGrant {
 	return NilResourcePersonDirectGrant{
@@ -13505,18 +20196,21 @@ type OIDCProvider struct {
 	// Attributes a binding filter can pin.
 	Attributes  []OIDCProviderAttribute `json:"attributes"`
 	Description OptString               `json:"description"`
-	// Deprecated: use name for the slug and label for the human label. Removal after 2027-05-01.
+	// Deprecated: use name for the slug and label for the human label. Removal after 2027-06-01.
 	//
 	// Deprecated: schema marks this property as deprecated.
 	DisplayName OptString `json:"displayName"`
 	// The provider's OIDC setup guide.
 	DocsURL OptString `json:"docs_url"`
 	ID      string    `json:"id"`
-	Issuer  string    `json:"issuer"`
+	// Issuer URL, or a template like https://host/{team}.
+	Issuer string `json:"issuer"`
 	// Human label, such as GitHub Actions.
 	Label OptString `json:"label"`
 	// Stable slug, such as github-actions.
 	Name OptString `json:"name"`
+	// A filter must pin at least one of these.
+	RequireOneOf []string `json:"require_one_of"`
 	// True when a project manager can bind this provider.
 	SelfServe       OptBool `json:"self_serve"`
 	AdditionalProps OIDCProviderAdditional
@@ -13560,6 +20254,11 @@ func (s *OIDCProvider) GetLabel() OptString {
 // GetName returns the value of Name.
 func (s *OIDCProvider) GetName() OptString {
 	return s.Name
+}
+
+// GetRequireOneOf returns the value of RequireOneOf.
+func (s *OIDCProvider) GetRequireOneOf() []string {
+	return s.RequireOneOf
 }
 
 // GetSelfServe returns the value of SelfServe.
@@ -13610,6 +20309,11 @@ func (s *OIDCProvider) SetLabel(val OptString) {
 // SetName sets the value of Name.
 func (s *OIDCProvider) SetName(val OptString) {
 	s.Name = val
+}
+
+// SetRequireOneOf sets the value of RequireOneOf.
+func (s *OIDCProvider) SetRequireOneOf(val []string) {
+	s.RequireOneOf = val
 }
 
 // SetSelfServe sets the value of SelfServe.
@@ -13867,6 +20571,650 @@ func (o OptAuditEventMetadata) Or(d AuditEventMetadata) AuditEventMetadata {
 	return d
 }
 
+// NewOptBillingAutomaticTopUp returns new OptBillingAutomaticTopUp with value set to v.
+func NewOptBillingAutomaticTopUp(v BillingAutomaticTopUp) OptBillingAutomaticTopUp {
+	return OptBillingAutomaticTopUp{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingAutomaticTopUp is optional BillingAutomaticTopUp.
+type OptBillingAutomaticTopUp struct {
+	Value BillingAutomaticTopUp
+	Set   bool
+}
+
+// IsSet returns true if OptBillingAutomaticTopUp was set.
+func (o OptBillingAutomaticTopUp) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingAutomaticTopUp) Reset() {
+	var v BillingAutomaticTopUp
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingAutomaticTopUp) SetTo(v BillingAutomaticTopUp) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingAutomaticTopUp) Get() (v BillingAutomaticTopUp, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingAutomaticTopUp) Or(d BillingAutomaticTopUp) BillingAutomaticTopUp {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingAutomaticTopUpPatch returns new OptBillingAutomaticTopUpPatch with value set to v.
+func NewOptBillingAutomaticTopUpPatch(v BillingAutomaticTopUpPatch) OptBillingAutomaticTopUpPatch {
+	return OptBillingAutomaticTopUpPatch{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingAutomaticTopUpPatch is optional BillingAutomaticTopUpPatch.
+type OptBillingAutomaticTopUpPatch struct {
+	Value BillingAutomaticTopUpPatch
+	Set   bool
+}
+
+// IsSet returns true if OptBillingAutomaticTopUpPatch was set.
+func (o OptBillingAutomaticTopUpPatch) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingAutomaticTopUpPatch) Reset() {
+	var v BillingAutomaticTopUpPatch
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingAutomaticTopUpPatch) SetTo(v BillingAutomaticTopUpPatch) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingAutomaticTopUpPatch) Get() (v BillingAutomaticTopUpPatch, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingAutomaticTopUpPatch) Or(d BillingAutomaticTopUpPatch) BillingAutomaticTopUpPatch {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingBalance returns new OptBillingBalance with value set to v.
+func NewOptBillingBalance(v BillingBalance) OptBillingBalance {
+	return OptBillingBalance{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingBalance is optional BillingBalance.
+type OptBillingBalance struct {
+	Value BillingBalance
+	Set   bool
+}
+
+// IsSet returns true if OptBillingBalance was set.
+func (o OptBillingBalance) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingBalance) Reset() {
+	var v BillingBalance
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingBalance) SetTo(v BillingBalance) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingBalance) Get() (v BillingBalance, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingBalance) Or(d BillingBalance) BillingBalance {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingCard returns new OptBillingCard with value set to v.
+func NewOptBillingCard(v BillingCard) OptBillingCard {
+	return OptBillingCard{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingCard is optional BillingCard.
+type OptBillingCard struct {
+	Value BillingCard
+	Set   bool
+}
+
+// IsSet returns true if OptBillingCard was set.
+func (o OptBillingCard) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingCard) Reset() {
+	var v BillingCard
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingCard) SetTo(v BillingCard) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingCard) Get() (v BillingCard, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingCard) Or(d BillingCard) BillingCard {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingChargePurchaseMethod returns new OptBillingChargePurchaseMethod with value set to v.
+func NewOptBillingChargePurchaseMethod(v BillingChargePurchaseMethod) OptBillingChargePurchaseMethod {
+	return OptBillingChargePurchaseMethod{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingChargePurchaseMethod is optional BillingChargePurchaseMethod.
+type OptBillingChargePurchaseMethod struct {
+	Value BillingChargePurchaseMethod
+	Set   bool
+}
+
+// IsSet returns true if OptBillingChargePurchaseMethod was set.
+func (o OptBillingChargePurchaseMethod) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingChargePurchaseMethod) Reset() {
+	var v BillingChargePurchaseMethod
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingChargePurchaseMethod) SetTo(v BillingChargePurchaseMethod) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingChargePurchaseMethod) Get() (v BillingChargePurchaseMethod, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingChargePurchaseMethod) Or(d BillingChargePurchaseMethod) BillingChargePurchaseMethod {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingCreditExpiry returns new OptBillingCreditExpiry with value set to v.
+func NewOptBillingCreditExpiry(v BillingCreditExpiry) OptBillingCreditExpiry {
+	return OptBillingCreditExpiry{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingCreditExpiry is optional BillingCreditExpiry.
+type OptBillingCreditExpiry struct {
+	Value BillingCreditExpiry
+	Set   bool
+}
+
+// IsSet returns true if OptBillingCreditExpiry was set.
+func (o OptBillingCreditExpiry) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingCreditExpiry) Reset() {
+	var v BillingCreditExpiry
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingCreditExpiry) SetTo(v BillingCreditExpiry) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingCreditExpiry) Get() (v BillingCreditExpiry, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingCreditExpiry) Or(d BillingCreditExpiry) BillingCreditExpiry {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingOverage returns new OptBillingOverage with value set to v.
+func NewOptBillingOverage(v BillingOverage) OptBillingOverage {
+	return OptBillingOverage{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingOverage is optional BillingOverage.
+type OptBillingOverage struct {
+	Value BillingOverage
+	Set   bool
+}
+
+// IsSet returns true if OptBillingOverage was set.
+func (o OptBillingOverage) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingOverage) Reset() {
+	var v BillingOverage
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingOverage) SetTo(v BillingOverage) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingOverage) Get() (v BillingOverage, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingOverage) Or(d BillingOverage) BillingOverage {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingPaymentMethod returns new OptBillingPaymentMethod with value set to v.
+func NewOptBillingPaymentMethod(v BillingPaymentMethod) OptBillingPaymentMethod {
+	return OptBillingPaymentMethod{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingPaymentMethod is optional BillingPaymentMethod.
+type OptBillingPaymentMethod struct {
+	Value BillingPaymentMethod
+	Set   bool
+}
+
+// IsSet returns true if OptBillingPaymentMethod was set.
+func (o OptBillingPaymentMethod) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingPaymentMethod) Reset() {
+	var v BillingPaymentMethod
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingPaymentMethod) SetTo(v BillingPaymentMethod) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingPaymentMethod) Get() (v BillingPaymentMethod, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingPaymentMethod) Or(d BillingPaymentMethod) BillingPaymentMethod {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingPurchaseFailureCode returns new OptBillingPurchaseFailureCode with value set to v.
+func NewOptBillingPurchaseFailureCode(v BillingPurchaseFailureCode) OptBillingPurchaseFailureCode {
+	return OptBillingPurchaseFailureCode{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingPurchaseFailureCode is optional BillingPurchaseFailureCode.
+type OptBillingPurchaseFailureCode struct {
+	Value BillingPurchaseFailureCode
+	Set   bool
+}
+
+// IsSet returns true if OptBillingPurchaseFailureCode was set.
+func (o OptBillingPurchaseFailureCode) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingPurchaseFailureCode) Reset() {
+	var v BillingPurchaseFailureCode
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingPurchaseFailureCode) SetTo(v BillingPurchaseFailureCode) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingPurchaseFailureCode) Get() (v BillingPurchaseFailureCode, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingPurchaseFailureCode) Or(d BillingPurchaseFailureCode) BillingPurchaseFailureCode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingPurchaseProgress returns new OptBillingPurchaseProgress with value set to v.
+func NewOptBillingPurchaseProgress(v BillingPurchaseProgress) OptBillingPurchaseProgress {
+	return OptBillingPurchaseProgress{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingPurchaseProgress is optional BillingPurchaseProgress.
+type OptBillingPurchaseProgress struct {
+	Value BillingPurchaseProgress
+	Set   bool
+}
+
+// IsSet returns true if OptBillingPurchaseProgress was set.
+func (o OptBillingPurchaseProgress) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingPurchaseProgress) Reset() {
+	var v BillingPurchaseProgress
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingPurchaseProgress) SetTo(v BillingPurchaseProgress) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingPurchaseProgress) Get() (v BillingPurchaseProgress, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingPurchaseProgress) Or(d BillingPurchaseProgress) BillingPurchaseProgress {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingPurchasePurchaseMethod returns new OptBillingPurchasePurchaseMethod with value set to v.
+func NewOptBillingPurchasePurchaseMethod(v BillingPurchasePurchaseMethod) OptBillingPurchasePurchaseMethod {
+	return OptBillingPurchasePurchaseMethod{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingPurchasePurchaseMethod is optional BillingPurchasePurchaseMethod.
+type OptBillingPurchasePurchaseMethod struct {
+	Value BillingPurchasePurchaseMethod
+	Set   bool
+}
+
+// IsSet returns true if OptBillingPurchasePurchaseMethod was set.
+func (o OptBillingPurchasePurchaseMethod) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingPurchasePurchaseMethod) Reset() {
+	var v BillingPurchasePurchaseMethod
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingPurchasePurchaseMethod) SetTo(v BillingPurchasePurchaseMethod) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingPurchasePurchaseMethod) Get() (v BillingPurchasePurchaseMethod, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingPurchasePurchaseMethod) Or(d BillingPurchasePurchaseMethod) BillingPurchasePurchaseMethod {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingRunsPaused returns new OptBillingRunsPaused with value set to v.
+func NewOptBillingRunsPaused(v BillingRunsPaused) OptBillingRunsPaused {
+	return OptBillingRunsPaused{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingRunsPaused is optional BillingRunsPaused.
+type OptBillingRunsPaused struct {
+	Value BillingRunsPaused
+	Set   bool
+}
+
+// IsSet returns true if OptBillingRunsPaused was set.
+func (o OptBillingRunsPaused) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingRunsPaused) Reset() {
+	var v BillingRunsPaused
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingRunsPaused) SetTo(v BillingRunsPaused) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingRunsPaused) Get() (v BillingRunsPaused, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingRunsPaused) Or(d BillingRunsPaused) BillingRunsPaused {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingRunsPausedReason returns new OptBillingRunsPausedReason with value set to v.
+func NewOptBillingRunsPausedReason(v BillingRunsPausedReason) OptBillingRunsPausedReason {
+	return OptBillingRunsPausedReason{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingRunsPausedReason is optional BillingRunsPausedReason.
+type OptBillingRunsPausedReason struct {
+	Value BillingRunsPausedReason
+	Set   bool
+}
+
+// IsSet returns true if OptBillingRunsPausedReason was set.
+func (o OptBillingRunsPausedReason) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingRunsPausedReason) Reset() {
+	var v BillingRunsPausedReason
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingRunsPausedReason) SetTo(v BillingRunsPausedReason) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingRunsPausedReason) Get() (v BillingRunsPausedReason, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingRunsPausedReason) Or(d BillingRunsPausedReason) BillingRunsPausedReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptBillingTrial returns new OptBillingTrial with value set to v.
+func NewOptBillingTrial(v BillingTrial) OptBillingTrial {
+	return OptBillingTrial{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBillingTrial is optional BillingTrial.
+type OptBillingTrial struct {
+	Value BillingTrial
+	Set   bool
+}
+
+// IsSet returns true if OptBillingTrial was set.
+func (o OptBillingTrial) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBillingTrial) Reset() {
+	var v BillingTrial
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBillingTrial) SetTo(v BillingTrial) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBillingTrial) Get() (v BillingTrial, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBillingTrial) Or(d BillingTrial) BillingTrial {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptBool returns new OptBool with value set to v.
 func NewOptBool(v bool) OptBool {
 	return OptBool{
@@ -13913,38 +21261,38 @@ func (o OptBool) Or(d bool) bool {
 	return d
 }
 
-// NewOptCIDeliveryPayloadView returns new OptCIDeliveryPayloadView with value set to v.
-func NewOptCIDeliveryPayloadView(v CIDeliveryPayloadView) OptCIDeliveryPayloadView {
-	return OptCIDeliveryPayloadView{
+// NewOptCodeAccess returns new OptCodeAccess with value set to v.
+func NewOptCodeAccess(v CodeAccess) OptCodeAccess {
+	return OptCodeAccess{
 		Value: v,
 		Set:   true,
 	}
 }
 
-// OptCIDeliveryPayloadView is optional CIDeliveryPayloadView.
-type OptCIDeliveryPayloadView struct {
-	Value CIDeliveryPayloadView
+// OptCodeAccess is optional CodeAccess.
+type OptCodeAccess struct {
+	Value CodeAccess
 	Set   bool
 }
 
-// IsSet returns true if OptCIDeliveryPayloadView was set.
-func (o OptCIDeliveryPayloadView) IsSet() bool { return o.Set }
+// IsSet returns true if OptCodeAccess was set.
+func (o OptCodeAccess) IsSet() bool { return o.Set }
 
 // Reset unsets value.
-func (o *OptCIDeliveryPayloadView) Reset() {
-	var v CIDeliveryPayloadView
+func (o *OptCodeAccess) Reset() {
+	var v CodeAccess
 	o.Value = v
 	o.Set = false
 }
 
 // SetTo sets value to v.
-func (o *OptCIDeliveryPayloadView) SetTo(v CIDeliveryPayloadView) {
+func (o *OptCodeAccess) SetTo(v CodeAccess) {
 	o.Set = true
 	o.Value = v
 }
 
 // Get returns value and boolean that denotes whether value was set.
-func (o OptCIDeliveryPayloadView) Get() (v CIDeliveryPayloadView, ok bool) {
+func (o OptCodeAccess) Get() (v CodeAccess, ok bool) {
 	if !o.Set {
 		return v, false
 	}
@@ -13952,45 +21300,45 @@ func (o OptCIDeliveryPayloadView) Get() (v CIDeliveryPayloadView, ok bool) {
 }
 
 // Or returns value if set, or given parameter if does not.
-func (o OptCIDeliveryPayloadView) Or(d CIDeliveryPayloadView) CIDeliveryPayloadView {
+func (o OptCodeAccess) Or(d CodeAccess) CodeAccess {
 	if v, ok := o.Get(); ok {
 		return v
 	}
 	return d
 }
 
-// NewOptCIWebhookAuditEventViewMetadata returns new OptCIWebhookAuditEventViewMetadata with value set to v.
-func NewOptCIWebhookAuditEventViewMetadata(v CIWebhookAuditEventViewMetadata) OptCIWebhookAuditEventViewMetadata {
-	return OptCIWebhookAuditEventViewMetadata{
+// NewOptCodeWriteAccessBlockedReason returns new OptCodeWriteAccessBlockedReason with value set to v.
+func NewOptCodeWriteAccessBlockedReason(v CodeWriteAccessBlockedReason) OptCodeWriteAccessBlockedReason {
+	return OptCodeWriteAccessBlockedReason{
 		Value: v,
 		Set:   true,
 	}
 }
 
-// OptCIWebhookAuditEventViewMetadata is optional CIWebhookAuditEventViewMetadata.
-type OptCIWebhookAuditEventViewMetadata struct {
-	Value CIWebhookAuditEventViewMetadata
+// OptCodeWriteAccessBlockedReason is optional CodeWriteAccessBlockedReason.
+type OptCodeWriteAccessBlockedReason struct {
+	Value CodeWriteAccessBlockedReason
 	Set   bool
 }
 
-// IsSet returns true if OptCIWebhookAuditEventViewMetadata was set.
-func (o OptCIWebhookAuditEventViewMetadata) IsSet() bool { return o.Set }
+// IsSet returns true if OptCodeWriteAccessBlockedReason was set.
+func (o OptCodeWriteAccessBlockedReason) IsSet() bool { return o.Set }
 
 // Reset unsets value.
-func (o *OptCIWebhookAuditEventViewMetadata) Reset() {
-	var v CIWebhookAuditEventViewMetadata
+func (o *OptCodeWriteAccessBlockedReason) Reset() {
+	var v CodeWriteAccessBlockedReason
 	o.Value = v
 	o.Set = false
 }
 
 // SetTo sets value to v.
-func (o *OptCIWebhookAuditEventViewMetadata) SetTo(v CIWebhookAuditEventViewMetadata) {
+func (o *OptCodeWriteAccessBlockedReason) SetTo(v CodeWriteAccessBlockedReason) {
 	o.Set = true
 	o.Value = v
 }
 
 // Get returns value and boolean that denotes whether value was set.
-func (o OptCIWebhookAuditEventViewMetadata) Get() (v CIWebhookAuditEventViewMetadata, ok bool) {
+func (o OptCodeWriteAccessBlockedReason) Get() (v CodeWriteAccessBlockedReason, ok bool) {
 	if !o.Set {
 		return v, false
 	}
@@ -13998,7 +21346,53 @@ func (o OptCIWebhookAuditEventViewMetadata) Get() (v CIWebhookAuditEventViewMeta
 }
 
 // Or returns value if set, or given parameter if does not.
-func (o OptCIWebhookAuditEventViewMetadata) Or(d CIWebhookAuditEventViewMetadata) CIWebhookAuditEventViewMetadata {
+func (o OptCodeWriteAccessBlockedReason) Or(d CodeWriteAccessBlockedReason) CodeWriteAccessBlockedReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCodeWriteIdentity returns new OptCodeWriteIdentity with value set to v.
+func NewOptCodeWriteIdentity(v CodeWriteIdentity) OptCodeWriteIdentity {
+	return OptCodeWriteIdentity{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCodeWriteIdentity is optional CodeWriteIdentity.
+type OptCodeWriteIdentity struct {
+	Value CodeWriteIdentity
+	Set   bool
+}
+
+// IsSet returns true if OptCodeWriteIdentity was set.
+func (o OptCodeWriteIdentity) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCodeWriteIdentity) Reset() {
+	var v CodeWriteIdentity
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCodeWriteIdentity) SetTo(v CodeWriteIdentity) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCodeWriteIdentity) Get() (v CodeWriteIdentity, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCodeWriteIdentity) Or(d CodeWriteIdentity) CodeWriteIdentity {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -14143,6 +21537,98 @@ func (o OptCreateServiceAccountSecretBody) Or(d CreateServiceAccountSecretBody) 
 	return d
 }
 
+// NewOptCreatedOrgDirectorySync returns new OptCreatedOrgDirectorySync with value set to v.
+func NewOptCreatedOrgDirectorySync(v CreatedOrgDirectorySync) OptCreatedOrgDirectorySync {
+	return OptCreatedOrgDirectorySync{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreatedOrgDirectorySync is optional CreatedOrgDirectorySync.
+type OptCreatedOrgDirectorySync struct {
+	Value CreatedOrgDirectorySync
+	Set   bool
+}
+
+// IsSet returns true if OptCreatedOrgDirectorySync was set.
+func (o OptCreatedOrgDirectorySync) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreatedOrgDirectorySync) Reset() {
+	var v CreatedOrgDirectorySync
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreatedOrgDirectorySync) SetTo(v CreatedOrgDirectorySync) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreatedOrgDirectorySync) Get() (v CreatedOrgDirectorySync, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreatedOrgDirectorySync) Or(d CreatedOrgDirectorySync) CreatedOrgDirectorySync {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCreatedOrgProvider returns new OptCreatedOrgProvider with value set to v.
+func NewOptCreatedOrgProvider(v CreatedOrgProvider) OptCreatedOrgProvider {
+	return OptCreatedOrgProvider{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCreatedOrgProvider is optional CreatedOrgProvider.
+type OptCreatedOrgProvider struct {
+	Value CreatedOrgProvider
+	Set   bool
+}
+
+// IsSet returns true if OptCreatedOrgProvider was set.
+func (o OptCreatedOrgProvider) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCreatedOrgProvider) Reset() {
+	var v CreatedOrgProvider
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCreatedOrgProvider) SetTo(v CreatedOrgProvider) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCreatedOrgProvider) Get() (v CreatedOrgProvider, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCreatedOrgProvider) Or(d CreatedOrgProvider) CreatedOrgProvider {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptDateTime returns new OptDateTime with value set to v.
 func NewOptDateTime(v time.Time) OptDateTime {
 	return OptDateTime{
@@ -14281,6 +21767,52 @@ func (o OptForgeRepoIdentity) Or(d ForgeRepoIdentity) ForgeRepoIdentity {
 	return d
 }
 
+// NewOptGetAccountBillingRefresh returns new OptGetAccountBillingRefresh with value set to v.
+func NewOptGetAccountBillingRefresh(v GetAccountBillingRefresh) OptGetAccountBillingRefresh {
+	return OptGetAccountBillingRefresh{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetAccountBillingRefresh is optional GetAccountBillingRefresh.
+type OptGetAccountBillingRefresh struct {
+	Value GetAccountBillingRefresh
+	Set   bool
+}
+
+// IsSet returns true if OptGetAccountBillingRefresh was set.
+func (o OptGetAccountBillingRefresh) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetAccountBillingRefresh) Reset() {
+	var v GetAccountBillingRefresh
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetAccountBillingRefresh) SetTo(v GetAccountBillingRefresh) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetAccountBillingRefresh) Get() (v GetAccountBillingRefresh, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetAccountBillingRefresh) Or(d GetAccountBillingRefresh) GetAccountBillingRefresh {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptGetMeOutputBodyMode returns new OptGetMeOutputBodyMode with value set to v.
 func NewOptGetMeOutputBodyMode(v GetMeOutputBodyMode) OptGetMeOutputBodyMode {
 	return OptGetMeOutputBodyMode{
@@ -14321,6 +21853,282 @@ func (o OptGetMeOutputBodyMode) Get() (v GetMeOutputBodyMode, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptGetMeOutputBodyMode) Or(d GetMeOutputBodyMode) GetMeOutputBodyMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptGetOrgBillingRefresh returns new OptGetOrgBillingRefresh with value set to v.
+func NewOptGetOrgBillingRefresh(v GetOrgBillingRefresh) OptGetOrgBillingRefresh {
+	return OptGetOrgBillingRefresh{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetOrgBillingRefresh is optional GetOrgBillingRefresh.
+type OptGetOrgBillingRefresh struct {
+	Value GetOrgBillingRefresh
+	Set   bool
+}
+
+// IsSet returns true if OptGetOrgBillingRefresh was set.
+func (o OptGetOrgBillingRefresh) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetOrgBillingRefresh) Reset() {
+	var v GetOrgBillingRefresh
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetOrgBillingRefresh) SetTo(v GetOrgBillingRefresh) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetOrgBillingRefresh) Get() (v GetOrgBillingRefresh, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetOrgBillingRefresh) Or(d GetOrgBillingRefresh) GetOrgBillingRefresh {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptGetOrgTeamAccessResourceType returns new OptGetOrgTeamAccessResourceType with value set to v.
+func NewOptGetOrgTeamAccessResourceType(v GetOrgTeamAccessResourceType) OptGetOrgTeamAccessResourceType {
+	return OptGetOrgTeamAccessResourceType{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetOrgTeamAccessResourceType is optional GetOrgTeamAccessResourceType.
+type OptGetOrgTeamAccessResourceType struct {
+	Value GetOrgTeamAccessResourceType
+	Set   bool
+}
+
+// IsSet returns true if OptGetOrgTeamAccessResourceType was set.
+func (o OptGetOrgTeamAccessResourceType) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetOrgTeamAccessResourceType) Reset() {
+	var v GetOrgTeamAccessResourceType
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetOrgTeamAccessResourceType) SetTo(v GetOrgTeamAccessResourceType) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetOrgTeamAccessResourceType) Get() (v GetOrgTeamAccessResourceType, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetOrgTeamAccessResourceType) Or(d GetOrgTeamAccessResourceType) GetOrgTeamAccessResourceType {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptGetPluginInstallationOutputBodySuspendedBy returns new OptGetPluginInstallationOutputBodySuspendedBy with value set to v.
+func NewOptGetPluginInstallationOutputBodySuspendedBy(v GetPluginInstallationOutputBodySuspendedBy) OptGetPluginInstallationOutputBodySuspendedBy {
+	return OptGetPluginInstallationOutputBodySuspendedBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetPluginInstallationOutputBodySuspendedBy is optional GetPluginInstallationOutputBodySuspendedBy.
+type OptGetPluginInstallationOutputBodySuspendedBy struct {
+	Value GetPluginInstallationOutputBodySuspendedBy
+	Set   bool
+}
+
+// IsSet returns true if OptGetPluginInstallationOutputBodySuspendedBy was set.
+func (o OptGetPluginInstallationOutputBodySuspendedBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetPluginInstallationOutputBodySuspendedBy) Reset() {
+	var v GetPluginInstallationOutputBodySuspendedBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetPluginInstallationOutputBodySuspendedBy) SetTo(v GetPluginInstallationOutputBodySuspendedBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetPluginInstallationOutputBodySuspendedBy) Get() (v GetPluginInstallationOutputBodySuspendedBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetPluginInstallationOutputBodySuspendedBy) Or(d GetPluginInstallationOutputBodySuspendedBy) GetPluginInstallationOutputBodySuspendedBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptGetProjectCapabilities returns new OptGetProjectCapabilities with value set to v.
+func NewOptGetProjectCapabilities(v GetProjectCapabilities) OptGetProjectCapabilities {
+	return OptGetProjectCapabilities{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetProjectCapabilities is optional GetProjectCapabilities.
+type OptGetProjectCapabilities struct {
+	Value GetProjectCapabilities
+	Set   bool
+}
+
+// IsSet returns true if OptGetProjectCapabilities was set.
+func (o OptGetProjectCapabilities) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetProjectCapabilities) Reset() {
+	var v GetProjectCapabilities
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetProjectCapabilities) SetTo(v GetProjectCapabilities) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetProjectCapabilities) Get() (v GetProjectCapabilities, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetProjectCapabilities) Or(d GetProjectCapabilities) GetProjectCapabilities {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptGetProjectTeamAccessResourceType returns new OptGetProjectTeamAccessResourceType with value set to v.
+func NewOptGetProjectTeamAccessResourceType(v GetProjectTeamAccessResourceType) OptGetProjectTeamAccessResourceType {
+	return OptGetProjectTeamAccessResourceType{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetProjectTeamAccessResourceType is optional GetProjectTeamAccessResourceType.
+type OptGetProjectTeamAccessResourceType struct {
+	Value GetProjectTeamAccessResourceType
+	Set   bool
+}
+
+// IsSet returns true if OptGetProjectTeamAccessResourceType was set.
+func (o OptGetProjectTeamAccessResourceType) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetProjectTeamAccessResourceType) Reset() {
+	var v GetProjectTeamAccessResourceType
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetProjectTeamAccessResourceType) SetTo(v GetProjectTeamAccessResourceType) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetProjectTeamAccessResourceType) Get() (v GetProjectTeamAccessResourceType, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetProjectTeamAccessResourceType) Or(d GetProjectTeamAccessResourceType) GetProjectTeamAccessResourceType {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptGetRepoCapabilities returns new OptGetRepoCapabilities with value set to v.
+func NewOptGetRepoCapabilities(v GetRepoCapabilities) OptGetRepoCapabilities {
+	return OptGetRepoCapabilities{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptGetRepoCapabilities is optional GetRepoCapabilities.
+type OptGetRepoCapabilities struct {
+	Value GetRepoCapabilities
+	Set   bool
+}
+
+// IsSet returns true if OptGetRepoCapabilities was set.
+func (o OptGetRepoCapabilities) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptGetRepoCapabilities) Reset() {
+	var v GetRepoCapabilities
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptGetRepoCapabilities) SetTo(v GetRepoCapabilities) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptGetRepoCapabilities) Get() (v GetRepoCapabilities, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptGetRepoCapabilities) Or(d GetRepoCapabilities) GetRepoCapabilities {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -14511,6 +22319,144 @@ func (o OptInt64) Or(d int64) int64 {
 	return d
 }
 
+// NewOptInvitationReference returns new OptInvitationReference with value set to v.
+func NewOptInvitationReference(v InvitationReference) OptInvitationReference {
+	return OptInvitationReference{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInvitationReference is optional InvitationReference.
+type OptInvitationReference struct {
+	Value InvitationReference
+	Set   bool
+}
+
+// IsSet returns true if OptInvitationReference was set.
+func (o OptInvitationReference) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInvitationReference) Reset() {
+	var v InvitationReference
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInvitationReference) SetTo(v InvitationReference) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInvitationReference) Get() (v InvitationReference, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInvitationReference) Or(d InvitationReference) InvitationReference {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptLimitValue returns new OptLimitValue with value set to v.
+func NewOptLimitValue(v LimitValue) OptLimitValue {
+	return OptLimitValue{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptLimitValue is optional LimitValue.
+type OptLimitValue struct {
+	Value LimitValue
+	Set   bool
+}
+
+// IsSet returns true if OptLimitValue was set.
+func (o OptLimitValue) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptLimitValue) Reset() {
+	var v LimitValue
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptLimitValue) SetTo(v LimitValue) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptLimitValue) Get() (v LimitValue, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptLimitValue) Or(d LimitValue) LimitValue {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListManagedPluginInstallationsLifecycleState returns new OptListManagedPluginInstallationsLifecycleState with value set to v.
+func NewOptListManagedPluginInstallationsLifecycleState(v ListManagedPluginInstallationsLifecycleState) OptListManagedPluginInstallationsLifecycleState {
+	return OptListManagedPluginInstallationsLifecycleState{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListManagedPluginInstallationsLifecycleState is optional ListManagedPluginInstallationsLifecycleState.
+type OptListManagedPluginInstallationsLifecycleState struct {
+	Value ListManagedPluginInstallationsLifecycleState
+	Set   bool
+}
+
+// IsSet returns true if OptListManagedPluginInstallationsLifecycleState was set.
+func (o OptListManagedPluginInstallationsLifecycleState) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListManagedPluginInstallationsLifecycleState) Reset() {
+	var v ListManagedPluginInstallationsLifecycleState
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListManagedPluginInstallationsLifecycleState) SetTo(v ListManagedPluginInstallationsLifecycleState) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListManagedPluginInstallationsLifecycleState) Get() (v ListManagedPluginInstallationsLifecycleState, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListManagedPluginInstallationsLifecycleState) Or(d ListManagedPluginInstallationsLifecycleState) ListManagedPluginInstallationsLifecycleState {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptListOrgInvitationsStatus returns new OptListOrgInvitationsStatus with value set to v.
 func NewOptListOrgInvitationsStatus(v ListOrgInvitationsStatus) OptListOrgInvitationsStatus {
 	return OptListOrgInvitationsStatus{
@@ -14689,6 +22635,52 @@ func (o OptListOrgPeopleMembership) Get() (v ListOrgPeopleMembership, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptListOrgPeopleMembership) Or(d ListOrgPeopleMembership) ListOrgPeopleMembership {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListOrgPeopleMembershipRole returns new OptListOrgPeopleMembershipRole with value set to v.
+func NewOptListOrgPeopleMembershipRole(v ListOrgPeopleMembershipRole) OptListOrgPeopleMembershipRole {
+	return OptListOrgPeopleMembershipRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListOrgPeopleMembershipRole is optional ListOrgPeopleMembershipRole.
+type OptListOrgPeopleMembershipRole struct {
+	Value ListOrgPeopleMembershipRole
+	Set   bool
+}
+
+// IsSet returns true if OptListOrgPeopleMembershipRole was set.
+func (o OptListOrgPeopleMembershipRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListOrgPeopleMembershipRole) Reset() {
+	var v ListOrgPeopleMembershipRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListOrgPeopleMembershipRole) SetTo(v ListOrgPeopleMembershipRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListOrgPeopleMembershipRole) Get() (v ListOrgPeopleMembershipRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListOrgPeopleMembershipRole) Or(d ListOrgPeopleMembershipRole) ListOrgPeopleMembershipRole {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -14925,6 +22917,98 @@ func (o OptListOrgPeopleStatus) Or(d ListOrgPeopleStatus) ListOrgPeopleStatus {
 	return d
 }
 
+// NewOptListOrgTeamAccessScope returns new OptListOrgTeamAccessScope with value set to v.
+func NewOptListOrgTeamAccessScope(v ListOrgTeamAccessScope) OptListOrgTeamAccessScope {
+	return OptListOrgTeamAccessScope{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListOrgTeamAccessScope is optional ListOrgTeamAccessScope.
+type OptListOrgTeamAccessScope struct {
+	Value ListOrgTeamAccessScope
+	Set   bool
+}
+
+// IsSet returns true if OptListOrgTeamAccessScope was set.
+func (o OptListOrgTeamAccessScope) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListOrgTeamAccessScope) Reset() {
+	var v ListOrgTeamAccessScope
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListOrgTeamAccessScope) SetTo(v ListOrgTeamAccessScope) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListOrgTeamAccessScope) Get() (v ListOrgTeamAccessScope, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListOrgTeamAccessScope) Or(d ListOrgTeamAccessScope) ListOrgTeamAccessScope {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListPluginsListing returns new OptListPluginsListing with value set to v.
+func NewOptListPluginsListing(v ListPluginsListing) OptListPluginsListing {
+	return OptListPluginsListing{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListPluginsListing is optional ListPluginsListing.
+type OptListPluginsListing struct {
+	Value ListPluginsListing
+	Set   bool
+}
+
+// IsSet returns true if OptListPluginsListing was set.
+func (o OptListPluginsListing) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListPluginsListing) Reset() {
+	var v ListPluginsListing
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListPluginsListing) SetTo(v ListPluginsListing) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListPluginsListing) Get() (v ListPluginsListing, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListPluginsListing) Or(d ListPluginsListing) ListPluginsListing {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptListProjectInvitationsStatus returns new OptListProjectInvitationsStatus with value set to v.
 func NewOptListProjectInvitationsStatus(v ListProjectInvitationsStatus) OptListProjectInvitationsStatus {
 	return OptListProjectInvitationsStatus{
@@ -15109,6 +23193,52 @@ func (o OptListProjectPeopleSort) Or(d ListProjectPeopleSort) ListProjectPeopleS
 	return d
 }
 
+// NewOptListProjectReposCapabilities returns new OptListProjectReposCapabilities with value set to v.
+func NewOptListProjectReposCapabilities(v ListProjectReposCapabilities) OptListProjectReposCapabilities {
+	return OptListProjectReposCapabilities{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListProjectReposCapabilities is optional ListProjectReposCapabilities.
+type OptListProjectReposCapabilities struct {
+	Value ListProjectReposCapabilities
+	Set   bool
+}
+
+// IsSet returns true if OptListProjectReposCapabilities was set.
+func (o OptListProjectReposCapabilities) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListProjectReposCapabilities) Reset() {
+	var v ListProjectReposCapabilities
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListProjectReposCapabilities) SetTo(v ListProjectReposCapabilities) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListProjectReposCapabilities) Get() (v ListProjectReposCapabilities, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListProjectReposCapabilities) Or(d ListProjectReposCapabilities) ListProjectReposCapabilities {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptListProjectReposScope returns new OptListProjectReposScope with value set to v.
 func NewOptListProjectReposScope(v ListProjectReposScope) OptListProjectReposScope {
 	return OptListProjectReposScope{
@@ -15155,38 +23285,38 @@ func (o OptListProjectReposScope) Or(d ListProjectReposScope) ListProjectReposSc
 	return d
 }
 
-// NewOptListRepoCIDeliveriesDirection returns new OptListRepoCIDeliveriesDirection with value set to v.
-func NewOptListRepoCIDeliveriesDirection(v ListRepoCIDeliveriesDirection) OptListRepoCIDeliveriesDirection {
-	return OptListRepoCIDeliveriesDirection{
+// NewOptListProjectTeamsRole returns new OptListProjectTeamsRole with value set to v.
+func NewOptListProjectTeamsRole(v ListProjectTeamsRole) OptListProjectTeamsRole {
+	return OptListProjectTeamsRole{
 		Value: v,
 		Set:   true,
 	}
 }
 
-// OptListRepoCIDeliveriesDirection is optional ListRepoCIDeliveriesDirection.
-type OptListRepoCIDeliveriesDirection struct {
-	Value ListRepoCIDeliveriesDirection
+// OptListProjectTeamsRole is optional ListProjectTeamsRole.
+type OptListProjectTeamsRole struct {
+	Value ListProjectTeamsRole
 	Set   bool
 }
 
-// IsSet returns true if OptListRepoCIDeliveriesDirection was set.
-func (o OptListRepoCIDeliveriesDirection) IsSet() bool { return o.Set }
+// IsSet returns true if OptListProjectTeamsRole was set.
+func (o OptListProjectTeamsRole) IsSet() bool { return o.Set }
 
 // Reset unsets value.
-func (o *OptListRepoCIDeliveriesDirection) Reset() {
-	var v ListRepoCIDeliveriesDirection
+func (o *OptListProjectTeamsRole) Reset() {
+	var v ListProjectTeamsRole
 	o.Value = v
 	o.Set = false
 }
 
 // SetTo sets value to v.
-func (o *OptListRepoCIDeliveriesDirection) SetTo(v ListRepoCIDeliveriesDirection) {
+func (o *OptListProjectTeamsRole) SetTo(v ListProjectTeamsRole) {
 	o.Set = true
 	o.Value = v
 }
 
 // Get returns value and boolean that denotes whether value was set.
-func (o OptListRepoCIDeliveriesDirection) Get() (v ListRepoCIDeliveriesDirection, ok bool) {
+func (o OptListProjectTeamsRole) Get() (v ListProjectTeamsRole, ok bool) {
 	if !o.Set {
 		return v, false
 	}
@@ -15194,7 +23324,99 @@ func (o OptListRepoCIDeliveriesDirection) Get() (v ListRepoCIDeliveriesDirection
 }
 
 // Or returns value if set, or given parameter if does not.
-func (o OptListRepoCIDeliveriesDirection) Or(d ListRepoCIDeliveriesDirection) ListRepoCIDeliveriesDirection {
+func (o OptListProjectTeamsRole) Or(d ListProjectTeamsRole) ListProjectTeamsRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListProjectTeamsSource returns new OptListProjectTeamsSource with value set to v.
+func NewOptListProjectTeamsSource(v ListProjectTeamsSource) OptListProjectTeamsSource {
+	return OptListProjectTeamsSource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListProjectTeamsSource is optional ListProjectTeamsSource.
+type OptListProjectTeamsSource struct {
+	Value ListProjectTeamsSource
+	Set   bool
+}
+
+// IsSet returns true if OptListProjectTeamsSource was set.
+func (o OptListProjectTeamsSource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListProjectTeamsSource) Reset() {
+	var v ListProjectTeamsSource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListProjectTeamsSource) SetTo(v ListProjectTeamsSource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListProjectTeamsSource) Get() (v ListProjectTeamsSource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListProjectTeamsSource) Or(d ListProjectTeamsSource) ListProjectTeamsSource {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListProjectsCapabilities returns new OptListProjectsCapabilities with value set to v.
+func NewOptListProjectsCapabilities(v ListProjectsCapabilities) OptListProjectsCapabilities {
+	return OptListProjectsCapabilities{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListProjectsCapabilities is optional ListProjectsCapabilities.
+type OptListProjectsCapabilities struct {
+	Value ListProjectsCapabilities
+	Set   bool
+}
+
+// IsSet returns true if OptListProjectsCapabilities was set.
+func (o OptListProjectsCapabilities) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListProjectsCapabilities) Reset() {
+	var v ListProjectsCapabilities
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListProjectsCapabilities) SetTo(v ListProjectsCapabilities) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListProjectsCapabilities) Get() (v ListProjectsCapabilities, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListProjectsCapabilities) Or(d ListProjectsCapabilities) ListProjectsCapabilities {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -15379,6 +23601,190 @@ func (o OptListRepoPeopleSort) Get() (v ListRepoPeopleSort, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptListRepoPeopleSort) Or(d ListRepoPeopleSort) ListRepoPeopleSort {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListRepoServiceAccountsRole returns new OptListRepoServiceAccountsRole with value set to v.
+func NewOptListRepoServiceAccountsRole(v ListRepoServiceAccountsRole) OptListRepoServiceAccountsRole {
+	return OptListRepoServiceAccountsRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListRepoServiceAccountsRole is optional ListRepoServiceAccountsRole.
+type OptListRepoServiceAccountsRole struct {
+	Value ListRepoServiceAccountsRole
+	Set   bool
+}
+
+// IsSet returns true if OptListRepoServiceAccountsRole was set.
+func (o OptListRepoServiceAccountsRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListRepoServiceAccountsRole) Reset() {
+	var v ListRepoServiceAccountsRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListRepoServiceAccountsRole) SetTo(v ListRepoServiceAccountsRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListRepoServiceAccountsRole) Get() (v ListRepoServiceAccountsRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListRepoServiceAccountsRole) Or(d ListRepoServiceAccountsRole) ListRepoServiceAccountsRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListRepoServiceAccountsSource returns new OptListRepoServiceAccountsSource with value set to v.
+func NewOptListRepoServiceAccountsSource(v ListRepoServiceAccountsSource) OptListRepoServiceAccountsSource {
+	return OptListRepoServiceAccountsSource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListRepoServiceAccountsSource is optional ListRepoServiceAccountsSource.
+type OptListRepoServiceAccountsSource struct {
+	Value ListRepoServiceAccountsSource
+	Set   bool
+}
+
+// IsSet returns true if OptListRepoServiceAccountsSource was set.
+func (o OptListRepoServiceAccountsSource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListRepoServiceAccountsSource) Reset() {
+	var v ListRepoServiceAccountsSource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListRepoServiceAccountsSource) SetTo(v ListRepoServiceAccountsSource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListRepoServiceAccountsSource) Get() (v ListRepoServiceAccountsSource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListRepoServiceAccountsSource) Or(d ListRepoServiceAccountsSource) ListRepoServiceAccountsSource {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListRepoTeamsRole returns new OptListRepoTeamsRole with value set to v.
+func NewOptListRepoTeamsRole(v ListRepoTeamsRole) OptListRepoTeamsRole {
+	return OptListRepoTeamsRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListRepoTeamsRole is optional ListRepoTeamsRole.
+type OptListRepoTeamsRole struct {
+	Value ListRepoTeamsRole
+	Set   bool
+}
+
+// IsSet returns true if OptListRepoTeamsRole was set.
+func (o OptListRepoTeamsRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListRepoTeamsRole) Reset() {
+	var v ListRepoTeamsRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListRepoTeamsRole) SetTo(v ListRepoTeamsRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListRepoTeamsRole) Get() (v ListRepoTeamsRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListRepoTeamsRole) Or(d ListRepoTeamsRole) ListRepoTeamsRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListRepoTeamsSource returns new OptListRepoTeamsSource with value set to v.
+func NewOptListRepoTeamsSource(v ListRepoTeamsSource) OptListRepoTeamsSource {
+	return OptListRepoTeamsSource{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListRepoTeamsSource is optional ListRepoTeamsSource.
+type OptListRepoTeamsSource struct {
+	Value ListRepoTeamsSource
+	Set   bool
+}
+
+// IsSet returns true if OptListRepoTeamsSource was set.
+func (o OptListRepoTeamsSource) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListRepoTeamsSource) Reset() {
+	var v ListRepoTeamsSource
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListRepoTeamsSource) SetTo(v ListRepoTeamsSource) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListRepoTeamsSource) Get() (v ListRepoTeamsSource, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListRepoTeamsSource) Or(d ListRepoTeamsSource) ListRepoTeamsSource {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -15707,6 +24113,98 @@ func (o OptListReposVisibility) Or(d ListReposVisibility) ListReposVisibility {
 	return d
 }
 
+// NewOptListTeamMembersStatus returns new OptListTeamMembersStatus with value set to v.
+func NewOptListTeamMembersStatus(v ListTeamMembersStatus) OptListTeamMembersStatus {
+	return OptListTeamMembersStatus{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListTeamMembersStatus is optional ListTeamMembersStatus.
+type OptListTeamMembersStatus struct {
+	Value ListTeamMembersStatus
+	Set   bool
+}
+
+// IsSet returns true if OptListTeamMembersStatus was set.
+func (o OptListTeamMembersStatus) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListTeamMembersStatus) Reset() {
+	var v ListTeamMembersStatus
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListTeamMembersStatus) SetTo(v ListTeamMembersStatus) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListTeamMembersStatus) Get() (v ListTeamMembersStatus, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListTeamMembersStatus) Or(d ListTeamMembersStatus) ListTeamMembersStatus {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptListTeamsDirectoryManaged returns new OptListTeamsDirectoryManaged with value set to v.
+func NewOptListTeamsDirectoryManaged(v ListTeamsDirectoryManaged) OptListTeamsDirectoryManaged {
+	return OptListTeamsDirectoryManaged{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptListTeamsDirectoryManaged is optional ListTeamsDirectoryManaged.
+type OptListTeamsDirectoryManaged struct {
+	Value ListTeamsDirectoryManaged
+	Set   bool
+}
+
+// IsSet returns true if OptListTeamsDirectoryManaged was set.
+func (o OptListTeamsDirectoryManaged) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptListTeamsDirectoryManaged) Reset() {
+	var v ListTeamsDirectoryManaged
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptListTeamsDirectoryManaged) SetTo(v ListTeamsDirectoryManaged) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptListTeamsDirectoryManaged) Get() (v ListTeamsDirectoryManaged, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptListTeamsDirectoryManaged) Or(d ListTeamsDirectoryManaged) ListTeamsDirectoryManaged {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptMeDeletion returns new OptMeDeletion with value set to v.
 func NewOptMeDeletion(v MeDeletion) OptMeDeletion {
 	return OptMeDeletion{
@@ -15747,6 +24245,98 @@ func (o OptMeDeletion) Get() (v MeDeletion, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptMeDeletion) Or(d MeDeletion) MeDeletion {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMeGlobalProviderEmails returns new OptMeGlobalProviderEmails with value set to v.
+func NewOptMeGlobalProviderEmails(v MeGlobalProviderEmails) OptMeGlobalProviderEmails {
+	return OptMeGlobalProviderEmails{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMeGlobalProviderEmails is optional MeGlobalProviderEmails.
+type OptMeGlobalProviderEmails struct {
+	Value MeGlobalProviderEmails
+	Set   bool
+}
+
+// IsSet returns true if OptMeGlobalProviderEmails was set.
+func (o OptMeGlobalProviderEmails) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMeGlobalProviderEmails) Reset() {
+	var v MeGlobalProviderEmails
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMeGlobalProviderEmails) SetTo(v MeGlobalProviderEmails) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMeGlobalProviderEmails) Get() (v MeGlobalProviderEmails, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMeGlobalProviderEmails) Or(d MeGlobalProviderEmails) MeGlobalProviderEmails {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMeManagingOrg returns new OptMeManagingOrg with value set to v.
+func NewOptMeManagingOrg(v MeManagingOrg) OptMeManagingOrg {
+	return OptMeManagingOrg{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMeManagingOrg is optional MeManagingOrg.
+type OptMeManagingOrg struct {
+	Value MeManagingOrg
+	Set   bool
+}
+
+// IsSet returns true if OptMeManagingOrg was set.
+func (o OptMeManagingOrg) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMeManagingOrg) Reset() {
+	var v MeManagingOrg
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMeManagingOrg) SetTo(v MeManagingOrg) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMeManagingOrg) Get() (v MeManagingOrg, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMeManagingOrg) Or(d MeManagingOrg) MeManagingOrg {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -15931,6 +24521,52 @@ func (o OptMeServiceAccount) Get() (v MeServiceAccount, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptMeServiceAccount) Or(d MeServiceAccount) MeServiceAccount {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMembership returns new OptMembership with value set to v.
+func NewOptMembership(v Membership) OptMembership {
+	return OptMembership{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMembership is optional Membership.
+type OptMembership struct {
+	Value Membership
+	Set   bool
+}
+
+// IsSet returns true if OptMembership was set.
+func (o OptMembership) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMembership) Reset() {
+	var v Membership
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMembership) SetTo(v Membership) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMembership) Get() (v Membership, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMembership) Or(d Membership) Membership {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -16167,38 +24803,38 @@ func (o OptOrg) Or(d Org) Org {
 	return d
 }
 
-// NewOptOrgCapabilities returns new OptOrgCapabilities with value set to v.
-func NewOptOrgCapabilities(v OrgCapabilities) OptOrgCapabilities {
-	return OptOrgCapabilities{
+// NewOptOrgDirectorySync returns new OptOrgDirectorySync with value set to v.
+func NewOptOrgDirectorySync(v OrgDirectorySync) OptOrgDirectorySync {
+	return OptOrgDirectorySync{
 		Value: v,
 		Set:   true,
 	}
 }
 
-// OptOrgCapabilities is optional OrgCapabilities.
-type OptOrgCapabilities struct {
-	Value OrgCapabilities
+// OptOrgDirectorySync is optional OrgDirectorySync.
+type OptOrgDirectorySync struct {
+	Value OrgDirectorySync
 	Set   bool
 }
 
-// IsSet returns true if OptOrgCapabilities was set.
-func (o OptOrgCapabilities) IsSet() bool { return o.Set }
+// IsSet returns true if OptOrgDirectorySync was set.
+func (o OptOrgDirectorySync) IsSet() bool { return o.Set }
 
 // Reset unsets value.
-func (o *OptOrgCapabilities) Reset() {
-	var v OrgCapabilities
+func (o *OptOrgDirectorySync) Reset() {
+	var v OrgDirectorySync
 	o.Value = v
 	o.Set = false
 }
 
 // SetTo sets value to v.
-func (o *OptOrgCapabilities) SetTo(v OrgCapabilities) {
+func (o *OptOrgDirectorySync) SetTo(v OrgDirectorySync) {
 	o.Set = true
 	o.Value = v
 }
 
 // Get returns value and boolean that denotes whether value was set.
-func (o OptOrgCapabilities) Get() (v OrgCapabilities, ok bool) {
+func (o OptOrgDirectorySync) Get() (v OrgDirectorySync, ok bool) {
 	if !o.Set {
 		return v, false
 	}
@@ -16206,7 +24842,283 @@ func (o OptOrgCapabilities) Get() (v OrgCapabilities, ok bool) {
 }
 
 // Or returns value if set, or given parameter if does not.
-func (o OptOrgCapabilities) Or(d OrgCapabilities) OrgCapabilities {
+func (o OptOrgDirectorySync) Or(d OrgDirectorySync) OrgDirectorySync {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptOrgProvider returns new OptOrgProvider with value set to v.
+func NewOptOrgProvider(v OrgProvider) OptOrgProvider {
+	return OptOrgProvider{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrgProvider is optional OrgProvider.
+type OptOrgProvider struct {
+	Value OrgProvider
+	Set   bool
+}
+
+// IsSet returns true if OptOrgProvider was set.
+func (o OptOrgProvider) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrgProvider) Reset() {
+	var v OrgProvider
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrgProvider) SetTo(v OrgProvider) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrgProvider) Get() (v OrgProvider, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrgProvider) Or(d OrgProvider) OrgProvider {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPersonGrantTeam returns new OptPersonGrantTeam with value set to v.
+func NewOptPersonGrantTeam(v PersonGrantTeam) OptPersonGrantTeam {
+	return OptPersonGrantTeam{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPersonGrantTeam is optional PersonGrantTeam.
+type OptPersonGrantTeam struct {
+	Value PersonGrantTeam
+	Set   bool
+}
+
+// IsSet returns true if OptPersonGrantTeam was set.
+func (o OptPersonGrantTeam) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPersonGrantTeam) Reset() {
+	var v PersonGrantTeam
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPersonGrantTeam) SetTo(v PersonGrantTeam) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPersonGrantTeam) Get() (v PersonGrantTeam, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPersonGrantTeam) Or(d PersonGrantTeam) PersonGrantTeam {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPlugin returns new OptPlugin with value set to v.
+func NewOptPlugin(v Plugin) OptPlugin {
+	return OptPlugin{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPlugin is optional Plugin.
+type OptPlugin struct {
+	Value Plugin
+	Set   bool
+}
+
+// IsSet returns true if OptPlugin was set.
+func (o OptPlugin) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPlugin) Reset() {
+	var v Plugin
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPlugin) SetTo(v Plugin) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPlugin) Get() (v Plugin, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPlugin) Or(d Plugin) Plugin {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPluginInstallationViewSuspendedBy returns new OptPluginInstallationViewSuspendedBy with value set to v.
+func NewOptPluginInstallationViewSuspendedBy(v PluginInstallationViewSuspendedBy) OptPluginInstallationViewSuspendedBy {
+	return OptPluginInstallationViewSuspendedBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPluginInstallationViewSuspendedBy is optional PluginInstallationViewSuspendedBy.
+type OptPluginInstallationViewSuspendedBy struct {
+	Value PluginInstallationViewSuspendedBy
+	Set   bool
+}
+
+// IsSet returns true if OptPluginInstallationViewSuspendedBy was set.
+func (o OptPluginInstallationViewSuspendedBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPluginInstallationViewSuspendedBy) Reset() {
+	var v PluginInstallationViewSuspendedBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPluginInstallationViewSuspendedBy) SetTo(v PluginInstallationViewSuspendedBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPluginInstallationViewSuspendedBy) Get() (v PluginInstallationViewSuspendedBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPluginInstallationViewSuspendedBy) Or(d PluginInstallationViewSuspendedBy) PluginInstallationViewSuspendedBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPluginProject returns new OptPluginProject with value set to v.
+func NewOptPluginProject(v PluginProject) OptPluginProject {
+	return OptPluginProject{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPluginProject is optional PluginProject.
+type OptPluginProject struct {
+	Value PluginProject
+	Set   bool
+}
+
+// IsSet returns true if OptPluginProject was set.
+func (o OptPluginProject) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPluginProject) Reset() {
+	var v PluginProject
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPluginProject) SetTo(v PluginProject) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPluginProject) Get() (v PluginProject, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPluginProject) Or(d PluginProject) PluginProject {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPreviewInvitationOKScope returns new OptPreviewInvitationOKScope with value set to v.
+func NewOptPreviewInvitationOKScope(v PreviewInvitationOKScope) OptPreviewInvitationOKScope {
+	return OptPreviewInvitationOKScope{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPreviewInvitationOKScope is optional PreviewInvitationOKScope.
+type OptPreviewInvitationOKScope struct {
+	Value PreviewInvitationOKScope
+	Set   bool
+}
+
+// IsSet returns true if OptPreviewInvitationOKScope was set.
+func (o OptPreviewInvitationOKScope) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPreviewInvitationOKScope) Reset() {
+	var v PreviewInvitationOKScope
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPreviewInvitationOKScope) SetTo(v PreviewInvitationOKScope) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPreviewInvitationOKScope) Get() (v PreviewInvitationOKScope, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPreviewInvitationOKScope) Or(d PreviewInvitationOKScope) PreviewInvitationOKScope {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -16259,38 +25171,38 @@ func (o OptProject) Or(d Project) Project {
 	return d
 }
 
-// NewOptProjectCapabilities returns new OptProjectCapabilities with value set to v.
-func NewOptProjectCapabilities(v ProjectCapabilities) OptProjectCapabilities {
-	return OptProjectCapabilities{
+// NewOptProjectPersonRepositoryDirectRole returns new OptProjectPersonRepositoryDirectRole with value set to v.
+func NewOptProjectPersonRepositoryDirectRole(v ProjectPersonRepositoryDirectRole) OptProjectPersonRepositoryDirectRole {
+	return OptProjectPersonRepositoryDirectRole{
 		Value: v,
 		Set:   true,
 	}
 }
 
-// OptProjectCapabilities is optional ProjectCapabilities.
-type OptProjectCapabilities struct {
-	Value ProjectCapabilities
+// OptProjectPersonRepositoryDirectRole is optional ProjectPersonRepositoryDirectRole.
+type OptProjectPersonRepositoryDirectRole struct {
+	Value ProjectPersonRepositoryDirectRole
 	Set   bool
 }
 
-// IsSet returns true if OptProjectCapabilities was set.
-func (o OptProjectCapabilities) IsSet() bool { return o.Set }
+// IsSet returns true if OptProjectPersonRepositoryDirectRole was set.
+func (o OptProjectPersonRepositoryDirectRole) IsSet() bool { return o.Set }
 
 // Reset unsets value.
-func (o *OptProjectCapabilities) Reset() {
-	var v ProjectCapabilities
+func (o *OptProjectPersonRepositoryDirectRole) Reset() {
+	var v ProjectPersonRepositoryDirectRole
 	o.Value = v
 	o.Set = false
 }
 
 // SetTo sets value to v.
-func (o *OptProjectCapabilities) SetTo(v ProjectCapabilities) {
+func (o *OptProjectPersonRepositoryDirectRole) SetTo(v ProjectPersonRepositoryDirectRole) {
 	o.Set = true
 	o.Value = v
 }
 
 // Get returns value and boolean that denotes whether value was set.
-func (o OptProjectCapabilities) Get() (v ProjectCapabilities, ok bool) {
+func (o OptProjectPersonRepositoryDirectRole) Get() (v ProjectPersonRepositoryDirectRole, ok bool) {
 	if !o.Set {
 		return v, false
 	}
@@ -16298,7 +25210,421 @@ func (o OptProjectCapabilities) Get() (v ProjectCapabilities, ok bool) {
 }
 
 // Or returns value if set, or given parameter if does not.
-func (o OptProjectCapabilities) Or(d ProjectCapabilities) ProjectCapabilities {
+func (o OptProjectPersonRepositoryDirectRole) Or(d ProjectPersonRepositoryDirectRole) ProjectPersonRepositoryDirectRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectPersonRepositoryEffectiveRole returns new OptProjectPersonRepositoryEffectiveRole with value set to v.
+func NewOptProjectPersonRepositoryEffectiveRole(v ProjectPersonRepositoryEffectiveRole) OptProjectPersonRepositoryEffectiveRole {
+	return OptProjectPersonRepositoryEffectiveRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectPersonRepositoryEffectiveRole is optional ProjectPersonRepositoryEffectiveRole.
+type OptProjectPersonRepositoryEffectiveRole struct {
+	Value ProjectPersonRepositoryEffectiveRole
+	Set   bool
+}
+
+// IsSet returns true if OptProjectPersonRepositoryEffectiveRole was set.
+func (o OptProjectPersonRepositoryEffectiveRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectPersonRepositoryEffectiveRole) Reset() {
+	var v ProjectPersonRepositoryEffectiveRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectPersonRepositoryEffectiveRole) SetTo(v ProjectPersonRepositoryEffectiveRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectPersonRepositoryEffectiveRole) Get() (v ProjectPersonRepositoryEffectiveRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectPersonRepositoryEffectiveRole) Or(d ProjectPersonRepositoryEffectiveRole) ProjectPersonRepositoryEffectiveRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectPersonRepositoryEffectiveRoleWithoutDirect returns new OptProjectPersonRepositoryEffectiveRoleWithoutDirect with value set to v.
+func NewOptProjectPersonRepositoryEffectiveRoleWithoutDirect(v ProjectPersonRepositoryEffectiveRoleWithoutDirect) OptProjectPersonRepositoryEffectiveRoleWithoutDirect {
+	return OptProjectPersonRepositoryEffectiveRoleWithoutDirect{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectPersonRepositoryEffectiveRoleWithoutDirect is optional ProjectPersonRepositoryEffectiveRoleWithoutDirect.
+type OptProjectPersonRepositoryEffectiveRoleWithoutDirect struct {
+	Value ProjectPersonRepositoryEffectiveRoleWithoutDirect
+	Set   bool
+}
+
+// IsSet returns true if OptProjectPersonRepositoryEffectiveRoleWithoutDirect was set.
+func (o OptProjectPersonRepositoryEffectiveRoleWithoutDirect) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectPersonRepositoryEffectiveRoleWithoutDirect) Reset() {
+	var v ProjectPersonRepositoryEffectiveRoleWithoutDirect
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectPersonRepositoryEffectiveRoleWithoutDirect) SetTo(v ProjectPersonRepositoryEffectiveRoleWithoutDirect) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectPersonRepositoryEffectiveRoleWithoutDirect) Get() (v ProjectPersonRepositoryEffectiveRoleWithoutDirect, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectPersonRepositoryEffectiveRoleWithoutDirect) Or(d ProjectPersonRepositoryEffectiveRoleWithoutDirect) ProjectPersonRepositoryEffectiveRoleWithoutDirect {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectPluginInstallationSuspendedBy returns new OptProjectPluginInstallationSuspendedBy with value set to v.
+func NewOptProjectPluginInstallationSuspendedBy(v ProjectPluginInstallationSuspendedBy) OptProjectPluginInstallationSuspendedBy {
+	return OptProjectPluginInstallationSuspendedBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectPluginInstallationSuspendedBy is optional ProjectPluginInstallationSuspendedBy.
+type OptProjectPluginInstallationSuspendedBy struct {
+	Value ProjectPluginInstallationSuspendedBy
+	Set   bool
+}
+
+// IsSet returns true if OptProjectPluginInstallationSuspendedBy was set.
+func (o OptProjectPluginInstallationSuspendedBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectPluginInstallationSuspendedBy) Reset() {
+	var v ProjectPluginInstallationSuspendedBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectPluginInstallationSuspendedBy) SetTo(v ProjectPluginInstallationSuspendedBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectPluginInstallationSuspendedBy) Get() (v ProjectPluginInstallationSuspendedBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectPluginInstallationSuspendedBy) Or(d ProjectPluginInstallationSuspendedBy) ProjectPluginInstallationSuspendedBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectReference returns new OptProjectReference with value set to v.
+func NewOptProjectReference(v ProjectReference) OptProjectReference {
+	return OptProjectReference{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectReference is optional ProjectReference.
+type OptProjectReference struct {
+	Value ProjectReference
+	Set   bool
+}
+
+// IsSet returns true if OptProjectReference was set.
+func (o OptProjectReference) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectReference) Reset() {
+	var v ProjectReference
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectReference) SetTo(v ProjectReference) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectReference) Get() (v ProjectReference, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectReference) Or(d ProjectReference) ProjectReference {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectRepositoryCandidateInheritedRole returns new OptProjectRepositoryCandidateInheritedRole with value set to v.
+func NewOptProjectRepositoryCandidateInheritedRole(v ProjectRepositoryCandidateInheritedRole) OptProjectRepositoryCandidateInheritedRole {
+	return OptProjectRepositoryCandidateInheritedRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectRepositoryCandidateInheritedRole is optional ProjectRepositoryCandidateInheritedRole.
+type OptProjectRepositoryCandidateInheritedRole struct {
+	Value ProjectRepositoryCandidateInheritedRole
+	Set   bool
+}
+
+// IsSet returns true if OptProjectRepositoryCandidateInheritedRole was set.
+func (o OptProjectRepositoryCandidateInheritedRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectRepositoryCandidateInheritedRole) Reset() {
+	var v ProjectRepositoryCandidateInheritedRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectRepositoryCandidateInheritedRole) SetTo(v ProjectRepositoryCandidateInheritedRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectRepositoryCandidateInheritedRole) Get() (v ProjectRepositoryCandidateInheritedRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectRepositoryCandidateInheritedRole) Or(d ProjectRepositoryCandidateInheritedRole) ProjectRepositoryCandidateInheritedRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectTeamAccessRole returns new OptProjectTeamAccessRole with value set to v.
+func NewOptProjectTeamAccessRole(v ProjectTeamAccessRole) OptProjectTeamAccessRole {
+	return OptProjectTeamAccessRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectTeamAccessRole is optional ProjectTeamAccessRole.
+type OptProjectTeamAccessRole struct {
+	Value ProjectTeamAccessRole
+	Set   bool
+}
+
+// IsSet returns true if OptProjectTeamAccessRole was set.
+func (o OptProjectTeamAccessRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectTeamAccessRole) Reset() {
+	var v ProjectTeamAccessRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectTeamAccessRole) SetTo(v ProjectTeamAccessRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectTeamAccessRole) Get() (v ProjectTeamAccessRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectTeamAccessRole) Or(d ProjectTeamAccessRole) ProjectTeamAccessRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectTeamRepositoryDirectRole returns new OptProjectTeamRepositoryDirectRole with value set to v.
+func NewOptProjectTeamRepositoryDirectRole(v ProjectTeamRepositoryDirectRole) OptProjectTeamRepositoryDirectRole {
+	return OptProjectTeamRepositoryDirectRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectTeamRepositoryDirectRole is optional ProjectTeamRepositoryDirectRole.
+type OptProjectTeamRepositoryDirectRole struct {
+	Value ProjectTeamRepositoryDirectRole
+	Set   bool
+}
+
+// IsSet returns true if OptProjectTeamRepositoryDirectRole was set.
+func (o OptProjectTeamRepositoryDirectRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectTeamRepositoryDirectRole) Reset() {
+	var v ProjectTeamRepositoryDirectRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectTeamRepositoryDirectRole) SetTo(v ProjectTeamRepositoryDirectRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectTeamRepositoryDirectRole) Get() (v ProjectTeamRepositoryDirectRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectTeamRepositoryDirectRole) Or(d ProjectTeamRepositoryDirectRole) ProjectTeamRepositoryDirectRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectTeamRepositoryEffectiveRole returns new OptProjectTeamRepositoryEffectiveRole with value set to v.
+func NewOptProjectTeamRepositoryEffectiveRole(v ProjectTeamRepositoryEffectiveRole) OptProjectTeamRepositoryEffectiveRole {
+	return OptProjectTeamRepositoryEffectiveRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectTeamRepositoryEffectiveRole is optional ProjectTeamRepositoryEffectiveRole.
+type OptProjectTeamRepositoryEffectiveRole struct {
+	Value ProjectTeamRepositoryEffectiveRole
+	Set   bool
+}
+
+// IsSet returns true if OptProjectTeamRepositoryEffectiveRole was set.
+func (o OptProjectTeamRepositoryEffectiveRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectTeamRepositoryEffectiveRole) Reset() {
+	var v ProjectTeamRepositoryEffectiveRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectTeamRepositoryEffectiveRole) SetTo(v ProjectTeamRepositoryEffectiveRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectTeamRepositoryEffectiveRole) Get() (v ProjectTeamRepositoryEffectiveRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectTeamRepositoryEffectiveRole) Or(d ProjectTeamRepositoryEffectiveRole) ProjectTeamRepositoryEffectiveRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptProjectTeamRepositoryEffectiveRoleWithoutDirect returns new OptProjectTeamRepositoryEffectiveRoleWithoutDirect with value set to v.
+func NewOptProjectTeamRepositoryEffectiveRoleWithoutDirect(v ProjectTeamRepositoryEffectiveRoleWithoutDirect) OptProjectTeamRepositoryEffectiveRoleWithoutDirect {
+	return OptProjectTeamRepositoryEffectiveRoleWithoutDirect{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptProjectTeamRepositoryEffectiveRoleWithoutDirect is optional ProjectTeamRepositoryEffectiveRoleWithoutDirect.
+type OptProjectTeamRepositoryEffectiveRoleWithoutDirect struct {
+	Value ProjectTeamRepositoryEffectiveRoleWithoutDirect
+	Set   bool
+}
+
+// IsSet returns true if OptProjectTeamRepositoryEffectiveRoleWithoutDirect was set.
+func (o OptProjectTeamRepositoryEffectiveRoleWithoutDirect) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptProjectTeamRepositoryEffectiveRoleWithoutDirect) Reset() {
+	var v ProjectTeamRepositoryEffectiveRoleWithoutDirect
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptProjectTeamRepositoryEffectiveRoleWithoutDirect) SetTo(v ProjectTeamRepositoryEffectiveRoleWithoutDirect) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptProjectTeamRepositoryEffectiveRoleWithoutDirect) Get() (v ProjectTeamRepositoryEffectiveRoleWithoutDirect, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptProjectTeamRepositoryEffectiveRoleWithoutDirect) Or(d ProjectTeamRepositoryEffectiveRoleWithoutDirect) ProjectTeamRepositoryEffectiveRoleWithoutDirect {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -16397,38 +25723,38 @@ func (o OptRepoCandidate) Or(d RepoCandidate) RepoCandidate {
 	return d
 }
 
-// NewOptRepoCapabilities returns new OptRepoCapabilities with value set to v.
-func NewOptRepoCapabilities(v RepoCapabilities) OptRepoCapabilities {
-	return OptRepoCapabilities{
+// NewOptRepoCandidateVisibility returns new OptRepoCandidateVisibility with value set to v.
+func NewOptRepoCandidateVisibility(v RepoCandidateVisibility) OptRepoCandidateVisibility {
+	return OptRepoCandidateVisibility{
 		Value: v,
 		Set:   true,
 	}
 }
 
-// OptRepoCapabilities is optional RepoCapabilities.
-type OptRepoCapabilities struct {
-	Value RepoCapabilities
+// OptRepoCandidateVisibility is optional RepoCandidateVisibility.
+type OptRepoCandidateVisibility struct {
+	Value RepoCandidateVisibility
 	Set   bool
 }
 
-// IsSet returns true if OptRepoCapabilities was set.
-func (o OptRepoCapabilities) IsSet() bool { return o.Set }
+// IsSet returns true if OptRepoCandidateVisibility was set.
+func (o OptRepoCandidateVisibility) IsSet() bool { return o.Set }
 
 // Reset unsets value.
-func (o *OptRepoCapabilities) Reset() {
-	var v RepoCapabilities
+func (o *OptRepoCandidateVisibility) Reset() {
+	var v RepoCandidateVisibility
 	o.Value = v
 	o.Set = false
 }
 
 // SetTo sets value to v.
-func (o *OptRepoCapabilities) SetTo(v RepoCapabilities) {
+func (o *OptRepoCandidateVisibility) SetTo(v RepoCandidateVisibility) {
 	o.Set = true
 	o.Value = v
 }
 
 // Get returns value and boolean that denotes whether value was set.
-func (o OptRepoCapabilities) Get() (v RepoCapabilities, ok bool) {
+func (o OptRepoCandidateVisibility) Get() (v RepoCandidateVisibility, ok bool) {
 	if !o.Set {
 		return v, false
 	}
@@ -16436,7 +25762,7 @@ func (o OptRepoCapabilities) Get() (v RepoCapabilities, ok bool) {
 }
 
 // Or returns value if set, or given parameter if does not.
-func (o OptRepoCapabilities) Or(d RepoCapabilities) RepoCapabilities {
+func (o OptRepoCandidateVisibility) Or(d RepoCandidateVisibility) RepoCandidateVisibility {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -16489,6 +25815,52 @@ func (o OptRepoPrimaries) Or(d RepoPrimaries) RepoPrimaries {
 	return d
 }
 
+// NewOptRepoProviderRepo returns new OptRepoProviderRepo with value set to v.
+func NewOptRepoProviderRepo(v RepoProviderRepo) OptRepoProviderRepo {
+	return OptRepoProviderRepo{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptRepoProviderRepo is optional RepoProviderRepo.
+type OptRepoProviderRepo struct {
+	Value RepoProviderRepo
+	Set   bool
+}
+
+// IsSet returns true if OptRepoProviderRepo was set.
+func (o OptRepoProviderRepo) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptRepoProviderRepo) Reset() {
+	var v RepoProviderRepo
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptRepoProviderRepo) SetTo(v RepoProviderRepo) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptRepoProviderRepo) Get() (v RepoProviderRepo, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptRepoProviderRepo) Or(d RepoProviderRepo) RepoProviderRepo {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptRepoReference returns new OptRepoReference with value set to v.
 func NewOptRepoReference(v RepoReference) OptRepoReference {
 	return OptRepoReference{
@@ -16529,6 +25901,98 @@ func (o OptRepoReference) Get() (v RepoReference, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptRepoReference) Or(d RepoReference) RepoReference {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptRepoServiceAccountCandidateInheritedRole returns new OptRepoServiceAccountCandidateInheritedRole with value set to v.
+func NewOptRepoServiceAccountCandidateInheritedRole(v RepoServiceAccountCandidateInheritedRole) OptRepoServiceAccountCandidateInheritedRole {
+	return OptRepoServiceAccountCandidateInheritedRole{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptRepoServiceAccountCandidateInheritedRole is optional RepoServiceAccountCandidateInheritedRole.
+type OptRepoServiceAccountCandidateInheritedRole struct {
+	Value RepoServiceAccountCandidateInheritedRole
+	Set   bool
+}
+
+// IsSet returns true if OptRepoServiceAccountCandidateInheritedRole was set.
+func (o OptRepoServiceAccountCandidateInheritedRole) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptRepoServiceAccountCandidateInheritedRole) Reset() {
+	var v RepoServiceAccountCandidateInheritedRole
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptRepoServiceAccountCandidateInheritedRole) SetTo(v RepoServiceAccountCandidateInheritedRole) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptRepoServiceAccountCandidateInheritedRole) Get() (v RepoServiceAccountCandidateInheritedRole, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptRepoServiceAccountCandidateInheritedRole) Or(d RepoServiceAccountCandidateInheritedRole) RepoServiceAccountCandidateInheritedRole {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptRepoServiceAccountDirectGrant returns new OptRepoServiceAccountDirectGrant with value set to v.
+func NewOptRepoServiceAccountDirectGrant(v RepoServiceAccountDirectGrant) OptRepoServiceAccountDirectGrant {
+	return OptRepoServiceAccountDirectGrant{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptRepoServiceAccountDirectGrant is optional RepoServiceAccountDirectGrant.
+type OptRepoServiceAccountDirectGrant struct {
+	Value RepoServiceAccountDirectGrant
+	Set   bool
+}
+
+// IsSet returns true if OptRepoServiceAccountDirectGrant was set.
+func (o OptRepoServiceAccountDirectGrant) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptRepoServiceAccountDirectGrant) Reset() {
+	var v RepoServiceAccountDirectGrant
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptRepoServiceAccountDirectGrant) SetTo(v RepoServiceAccountDirectGrant) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptRepoServiceAccountDirectGrant) Get() (v RepoServiceAccountDirectGrant, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptRepoServiceAccountDirectGrant) Or(d RepoServiceAccountDirectGrant) RepoServiceAccountDirectGrant {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -16581,6 +26045,52 @@ func (o OptResolveProjectCapabilities) Or(d ResolveProjectCapabilities) ResolveP
 	return d
 }
 
+// NewOptResourcePersonSourceCapabilities returns new OptResourcePersonSourceCapabilities with value set to v.
+func NewOptResourcePersonSourceCapabilities(v ResourcePersonSourceCapabilities) OptResourcePersonSourceCapabilities {
+	return OptResourcePersonSourceCapabilities{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptResourcePersonSourceCapabilities is optional ResourcePersonSourceCapabilities.
+type OptResourcePersonSourceCapabilities struct {
+	Value ResourcePersonSourceCapabilities
+	Set   bool
+}
+
+// IsSet returns true if OptResourcePersonSourceCapabilities was set.
+func (o OptResourcePersonSourceCapabilities) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptResourcePersonSourceCapabilities) Reset() {
+	var v ResourcePersonSourceCapabilities
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptResourcePersonSourceCapabilities) SetTo(v ResourcePersonSourceCapabilities) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptResourcePersonSourceCapabilities) Get() (v ResourcePersonSourceCapabilities, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptResourcePersonSourceCapabilities) Or(d ResourcePersonSourceCapabilities) ResourcePersonSourceCapabilities {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -16621,6 +26131,52 @@ func (o OptString) Get() (v string, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptString) Or(d string) string {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptTeamAccessDirectGrant returns new OptTeamAccessDirectGrant with value set to v.
+func NewOptTeamAccessDirectGrant(v TeamAccessDirectGrant) OptTeamAccessDirectGrant {
+	return OptTeamAccessDirectGrant{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptTeamAccessDirectGrant is optional TeamAccessDirectGrant.
+type OptTeamAccessDirectGrant struct {
+	Value TeamAccessDirectGrant
+	Set   bool
+}
+
+// IsSet returns true if OptTeamAccessDirectGrant was set.
+func (o OptTeamAccessDirectGrant) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptTeamAccessDirectGrant) Reset() {
+	var v TeamAccessDirectGrant
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptTeamAccessDirectGrant) SetTo(v TeamAccessDirectGrant) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptTeamAccessDirectGrant) Get() (v TeamAccessDirectGrant, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptTeamAccessDirectGrant) Or(d TeamAccessDirectGrant) TeamAccessDirectGrant {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -16673,16 +26229,119 @@ func (o OptURI) Or(d url.URL) url.URL {
 	return d
 }
 
+// NewOptUpdatePluginInstallationInputBodyRepositorySelection returns new OptUpdatePluginInstallationInputBodyRepositorySelection with value set to v.
+func NewOptUpdatePluginInstallationInputBodyRepositorySelection(v UpdatePluginInstallationInputBodyRepositorySelection) OptUpdatePluginInstallationInputBodyRepositorySelection {
+	return OptUpdatePluginInstallationInputBodyRepositorySelection{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptUpdatePluginInstallationInputBodyRepositorySelection is optional UpdatePluginInstallationInputBodyRepositorySelection.
+type OptUpdatePluginInstallationInputBodyRepositorySelection struct {
+	Value UpdatePluginInstallationInputBodyRepositorySelection
+	Set   bool
+}
+
+// IsSet returns true if OptUpdatePluginInstallationInputBodyRepositorySelection was set.
+func (o OptUpdatePluginInstallationInputBodyRepositorySelection) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptUpdatePluginInstallationInputBodyRepositorySelection) Reset() {
+	var v UpdatePluginInstallationInputBodyRepositorySelection
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptUpdatePluginInstallationInputBodyRepositorySelection) SetTo(v UpdatePluginInstallationInputBodyRepositorySelection) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptUpdatePluginInstallationInputBodyRepositorySelection) Get() (v UpdatePluginInstallationInputBodyRepositorySelection, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptUpdatePluginInstallationInputBodyRepositorySelection) Or(d UpdatePluginInstallationInputBodyRepositorySelection) UpdatePluginInstallationInputBodyRepositorySelection {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptUpdatePluginInstallationOutputBodySuspendedBy returns new OptUpdatePluginInstallationOutputBodySuspendedBy with value set to v.
+func NewOptUpdatePluginInstallationOutputBodySuspendedBy(v UpdatePluginInstallationOutputBodySuspendedBy) OptUpdatePluginInstallationOutputBodySuspendedBy {
+	return OptUpdatePluginInstallationOutputBodySuspendedBy{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptUpdatePluginInstallationOutputBodySuspendedBy is optional UpdatePluginInstallationOutputBodySuspendedBy.
+type OptUpdatePluginInstallationOutputBodySuspendedBy struct {
+	Value UpdatePluginInstallationOutputBodySuspendedBy
+	Set   bool
+}
+
+// IsSet returns true if OptUpdatePluginInstallationOutputBodySuspendedBy was set.
+func (o OptUpdatePluginInstallationOutputBodySuspendedBy) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptUpdatePluginInstallationOutputBodySuspendedBy) Reset() {
+	var v UpdatePluginInstallationOutputBodySuspendedBy
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptUpdatePluginInstallationOutputBodySuspendedBy) SetTo(v UpdatePluginInstallationOutputBodySuspendedBy) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptUpdatePluginInstallationOutputBodySuspendedBy) Get() (v UpdatePluginInstallationOutputBodySuspendedBy, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptUpdatePluginInstallationOutputBodySuspendedBy) Or(d UpdatePluginInstallationOutputBodySuspendedBy) UpdatePluginInstallationOutputBodySuspendedBy {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // Ref: #/components/schemas/Org
 type Org struct {
 	// A URL to the JSON Schema for this object.
-	Schema               OptURI             `json:"$schema"`
-	Capabilities         OptOrgCapabilities `json:"capabilities"`
-	CreatedAt            time.Time          `json:"createdAt"`
-	ID                   string             `json:"id"`
-	Name                 string             `json:"name"`
-	Region               string             `json:"region"`
-	WorkosOrganizationId OptString          `json:"workosOrganizationId"`
+	Schema OptURI `json:"$schema"`
+	// Whether an organization that enforces single sign-on still admits accounts by invitation.
+	AllowExternalInvitations bool            `json:"allow_external_invitations"`
+	Capabilities             OrgCapabilities `json:"capabilities"`
+	CreatedAt                time.Time       `json:"createdAt"`
+	// Whether the organization has a linked directory for directory sync. linked: at least one directory
+	// is linked now. not_linked: no directory is linked, including an organization without single
+	// sign-on; a directory can still be configured but unable to sync. unknown: the status is not
+	// currently known. Returned only by GET /orgs/{orgId}, and only to a caller who can view the
+	// organization; absent otherwise, which is not the same as unknown. The status can lag a change in
+	// the identity provider by about a day. Clients must tolerate statuses added later.
+	DirectorySync OptOrgDirectorySync `json:"directory_sync"`
+	ID            string              `json:"id"`
+	Name          string              `json:"name"`
+	// Set when the org is linked to an external source, e.g. a GitHub organization.
+	Provider             OptOrgProvider `json:"provider"`
+	Region               string         `json:"region"`
+	WorkosOrganizationId OptString      `json:"workosOrganizationId"`
 	AdditionalProps      OrgAdditional
 }
 
@@ -16691,14 +26350,24 @@ func (s *Org) GetSchema() OptURI {
 	return s.Schema
 }
 
+// GetAllowExternalInvitations returns the value of AllowExternalInvitations.
+func (s *Org) GetAllowExternalInvitations() bool {
+	return s.AllowExternalInvitations
+}
+
 // GetCapabilities returns the value of Capabilities.
-func (s *Org) GetCapabilities() OptOrgCapabilities {
+func (s *Org) GetCapabilities() OrgCapabilities {
 	return s.Capabilities
 }
 
 // GetCreatedAt returns the value of CreatedAt.
 func (s *Org) GetCreatedAt() time.Time {
 	return s.CreatedAt
+}
+
+// GetDirectorySync returns the value of DirectorySync.
+func (s *Org) GetDirectorySync() OptOrgDirectorySync {
+	return s.DirectorySync
 }
 
 // GetID returns the value of ID.
@@ -16709,6 +26378,11 @@ func (s *Org) GetID() string {
 // GetName returns the value of Name.
 func (s *Org) GetName() string {
 	return s.Name
+}
+
+// GetProvider returns the value of Provider.
+func (s *Org) GetProvider() OptOrgProvider {
+	return s.Provider
 }
 
 // GetRegion returns the value of Region.
@@ -16731,14 +26405,24 @@ func (s *Org) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
+// SetAllowExternalInvitations sets the value of AllowExternalInvitations.
+func (s *Org) SetAllowExternalInvitations(val bool) {
+	s.AllowExternalInvitations = val
+}
+
 // SetCapabilities sets the value of Capabilities.
-func (s *Org) SetCapabilities(val OptOrgCapabilities) {
+func (s *Org) SetCapabilities(val OrgCapabilities) {
 	s.Capabilities = val
 }
 
 // SetCreatedAt sets the value of CreatedAt.
 func (s *Org) SetCreatedAt(val time.Time) {
 	s.CreatedAt = val
+}
+
+// SetDirectorySync sets the value of DirectorySync.
+func (s *Org) SetDirectorySync(val OptOrgDirectorySync) {
+	s.DirectorySync = val
 }
 
 // SetID sets the value of ID.
@@ -16749,6 +26433,11 @@ func (s *Org) SetID(val string) {
 // SetName sets the value of Name.
 func (s *Org) SetName(val string) {
 	s.Name = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *Org) SetProvider(val OptOrgProvider) {
+	s.Provider = val
 }
 
 // SetRegion sets the value of Region.
@@ -16777,214 +26466,6 @@ func (s *OrgAdditional) init() OrgAdditional {
 	return m
 }
 
-// Ref: #/components/schemas/OrgCIDepotConnectionView
-type OrgCIDepotConnectionView struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI      `json:"$schema"`
-	Account         string      `json:"account"`
-	ConnectedAt     OptDateTime `json:"connected_at"`
-	Owner           string      `json:"owner"`
-	Provider        string      `json:"provider"`
-	AdditionalProps OrgCIDepotConnectionViewAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *OrgCIDepotConnectionView) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetAccount returns the value of Account.
-func (s *OrgCIDepotConnectionView) GetAccount() string {
-	return s.Account
-}
-
-// GetConnectedAt returns the value of ConnectedAt.
-func (s *OrgCIDepotConnectionView) GetConnectedAt() OptDateTime {
-	return s.ConnectedAt
-}
-
-// GetOwner returns the value of Owner.
-func (s *OrgCIDepotConnectionView) GetOwner() string {
-	return s.Owner
-}
-
-// GetProvider returns the value of Provider.
-func (s *OrgCIDepotConnectionView) GetProvider() string {
-	return s.Provider
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *OrgCIDepotConnectionView) GetAdditionalProps() OrgCIDepotConnectionViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *OrgCIDepotConnectionView) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetAccount sets the value of Account.
-func (s *OrgCIDepotConnectionView) SetAccount(val string) {
-	s.Account = val
-}
-
-// SetConnectedAt sets the value of ConnectedAt.
-func (s *OrgCIDepotConnectionView) SetConnectedAt(val OptDateTime) {
-	s.ConnectedAt = val
-}
-
-// SetOwner sets the value of Owner.
-func (s *OrgCIDepotConnectionView) SetOwner(val string) {
-	s.Owner = val
-}
-
-// SetProvider sets the value of Provider.
-func (s *OrgCIDepotConnectionView) SetProvider(val string) {
-	s.Provider = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *OrgCIDepotConnectionView) SetAdditionalProps(val OrgCIDepotConnectionViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type OrgCIDepotConnectionViewAdditional map[string]jx.Raw
-
-func (s *OrgCIDepotConnectionViewAdditional) init() OrgCIDepotConnectionViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
-// Ref: #/components/schemas/OrgCIGitHubActionsCredentialView
-type OrgCIGitHubActionsCredentialView struct {
-	// A URL to the JSON Schema for this object.
-	Schema              OptURI    `json:"$schema"`
-	Account             string    `json:"account"`
-	HasAPIToken         OptBool   `json:"has_api_token"`
-	InboundEndpointID   OptString `json:"inbound_endpoint_id"`
-	InboundEndpointPath OptString `json:"inbound_endpoint_path"`
-	InboundEndpointURL  OptString `json:"inbound_endpoint_url"`
-	InboundSecret       OptString `json:"inbound_secret"`
-	Owner               string    `json:"owner"`
-	Provider            string    `json:"provider"`
-	AdditionalProps     OrgCIGitHubActionsCredentialViewAdditional
-}
-
-// GetSchema returns the value of Schema.
-func (s *OrgCIGitHubActionsCredentialView) GetSchema() OptURI {
-	return s.Schema
-}
-
-// GetAccount returns the value of Account.
-func (s *OrgCIGitHubActionsCredentialView) GetAccount() string {
-	return s.Account
-}
-
-// GetHasAPIToken returns the value of HasAPIToken.
-func (s *OrgCIGitHubActionsCredentialView) GetHasAPIToken() OptBool {
-	return s.HasAPIToken
-}
-
-// GetInboundEndpointID returns the value of InboundEndpointID.
-func (s *OrgCIGitHubActionsCredentialView) GetInboundEndpointID() OptString {
-	return s.InboundEndpointID
-}
-
-// GetInboundEndpointPath returns the value of InboundEndpointPath.
-func (s *OrgCIGitHubActionsCredentialView) GetInboundEndpointPath() OptString {
-	return s.InboundEndpointPath
-}
-
-// GetInboundEndpointURL returns the value of InboundEndpointURL.
-func (s *OrgCIGitHubActionsCredentialView) GetInboundEndpointURL() OptString {
-	return s.InboundEndpointURL
-}
-
-// GetInboundSecret returns the value of InboundSecret.
-func (s *OrgCIGitHubActionsCredentialView) GetInboundSecret() OptString {
-	return s.InboundSecret
-}
-
-// GetOwner returns the value of Owner.
-func (s *OrgCIGitHubActionsCredentialView) GetOwner() string {
-	return s.Owner
-}
-
-// GetProvider returns the value of Provider.
-func (s *OrgCIGitHubActionsCredentialView) GetProvider() string {
-	return s.Provider
-}
-
-// GetAdditionalProps returns the value of AdditionalProps.
-func (s *OrgCIGitHubActionsCredentialView) GetAdditionalProps() OrgCIGitHubActionsCredentialViewAdditional {
-	return s.AdditionalProps
-}
-
-// SetSchema sets the value of Schema.
-func (s *OrgCIGitHubActionsCredentialView) SetSchema(val OptURI) {
-	s.Schema = val
-}
-
-// SetAccount sets the value of Account.
-func (s *OrgCIGitHubActionsCredentialView) SetAccount(val string) {
-	s.Account = val
-}
-
-// SetHasAPIToken sets the value of HasAPIToken.
-func (s *OrgCIGitHubActionsCredentialView) SetHasAPIToken(val OptBool) {
-	s.HasAPIToken = val
-}
-
-// SetInboundEndpointID sets the value of InboundEndpointID.
-func (s *OrgCIGitHubActionsCredentialView) SetInboundEndpointID(val OptString) {
-	s.InboundEndpointID = val
-}
-
-// SetInboundEndpointPath sets the value of InboundEndpointPath.
-func (s *OrgCIGitHubActionsCredentialView) SetInboundEndpointPath(val OptString) {
-	s.InboundEndpointPath = val
-}
-
-// SetInboundEndpointURL sets the value of InboundEndpointURL.
-func (s *OrgCIGitHubActionsCredentialView) SetInboundEndpointURL(val OptString) {
-	s.InboundEndpointURL = val
-}
-
-// SetInboundSecret sets the value of InboundSecret.
-func (s *OrgCIGitHubActionsCredentialView) SetInboundSecret(val OptString) {
-	s.InboundSecret = val
-}
-
-// SetOwner sets the value of Owner.
-func (s *OrgCIGitHubActionsCredentialView) SetOwner(val string) {
-	s.Owner = val
-}
-
-// SetProvider sets the value of Provider.
-func (s *OrgCIGitHubActionsCredentialView) SetProvider(val string) {
-	s.Provider = val
-}
-
-// SetAdditionalProps sets the value of AdditionalProps.
-func (s *OrgCIGitHubActionsCredentialView) SetAdditionalProps(val OrgCIGitHubActionsCredentialViewAdditional) {
-	s.AdditionalProps = val
-}
-
-type OrgCIGitHubActionsCredentialViewAdditional map[string]jx.Raw
-
-func (s *OrgCIGitHubActionsCredentialViewAdditional) init() OrgCIGitHubActionsCredentialViewAdditional {
-	m := *s
-	if m == nil {
-		m = map[string]jx.Raw{}
-		*s = m
-	}
-	return m
-}
-
 // Ref: #/components/schemas/OrgCapabilities
 type OrgCapabilities struct {
 	// Whether this surface permits the caller to change organization owners. Individual mutations still
@@ -16992,8 +26473,14 @@ type OrgCapabilities struct {
 	CanChangeOwners  bool `json:"canChangeOwners"`
 	CanCreateProject bool `json:"canCreateProject"`
 	CanDelete        bool `json:"canDelete"`
+	// Whether the caller may list this org's projects.
+	CanListProjects bool `json:"canListProjects"`
+	// Whether the caller may view and manage this org's billing.
+	CanManageBilling bool `json:"canManageBilling"`
 	CanManageMembers bool `json:"canManageMembers"`
-	AdditionalProps  OrgCapabilitiesAdditional
+	// Whether the caller may see this org's projects and members.
+	CanView         bool `json:"canView"`
+	AdditionalProps OrgCapabilitiesAdditional
 }
 
 // GetCanChangeOwners returns the value of CanChangeOwners.
@@ -17011,9 +26498,24 @@ func (s *OrgCapabilities) GetCanDelete() bool {
 	return s.CanDelete
 }
 
+// GetCanListProjects returns the value of CanListProjects.
+func (s *OrgCapabilities) GetCanListProjects() bool {
+	return s.CanListProjects
+}
+
+// GetCanManageBilling returns the value of CanManageBilling.
+func (s *OrgCapabilities) GetCanManageBilling() bool {
+	return s.CanManageBilling
+}
+
 // GetCanManageMembers returns the value of CanManageMembers.
 func (s *OrgCapabilities) GetCanManageMembers() bool {
 	return s.CanManageMembers
+}
+
+// GetCanView returns the value of CanView.
+func (s *OrgCapabilities) GetCanView() bool {
+	return s.CanView
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -17036,9 +26538,24 @@ func (s *OrgCapabilities) SetCanDelete(val bool) {
 	s.CanDelete = val
 }
 
+// SetCanListProjects sets the value of CanListProjects.
+func (s *OrgCapabilities) SetCanListProjects(val bool) {
+	s.CanListProjects = val
+}
+
+// SetCanManageBilling sets the value of CanManageBilling.
+func (s *OrgCapabilities) SetCanManageBilling(val bool) {
+	s.CanManageBilling = val
+}
+
 // SetCanManageMembers sets the value of CanManageMembers.
 func (s *OrgCapabilities) SetCanManageMembers(val bool) {
 	s.CanManageMembers = val
+}
+
+// SetCanView sets the value of CanView.
+func (s *OrgCapabilities) SetCanView(val bool) {
+	s.CanView = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -17057,6 +26574,60 @@ func (s *OrgCapabilitiesAdditional) init() OrgCapabilitiesAdditional {
 	return m
 }
 
+// Whether the organization has a linked directory for directory sync. linked: at least one directory
+// is linked now. not_linked: no directory is linked, including an organization without single
+// sign-on; a directory can still be configured but unable to sync. unknown: the status is not
+// currently known. Returned only by GET /orgs/{orgId}, and only to a caller who can view the
+// organization; absent otherwise, which is not the same as unknown. The status can lag a change in
+// the identity provider by about a day. Clients must tolerate statuses added later.
+type OrgDirectorySync string
+
+const (
+	OrgDirectorySyncLinked    OrgDirectorySync = "linked"
+	OrgDirectorySyncNotLinked OrgDirectorySync = "not_linked"
+	OrgDirectorySyncUnknown   OrgDirectorySync = "unknown"
+)
+
+// AllValues returns all OrgDirectorySync values.
+func (OrgDirectorySync) AllValues() []OrgDirectorySync {
+	return []OrgDirectorySync{
+		OrgDirectorySyncLinked,
+		OrgDirectorySyncNotLinked,
+		OrgDirectorySyncUnknown,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrgDirectorySync) MarshalText() ([]byte, error) {
+	switch s {
+	case OrgDirectorySyncLinked:
+		return []byte(s), nil
+	case OrgDirectorySyncNotLinked:
+		return []byte(s), nil
+	case OrgDirectorySyncUnknown:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrgDirectorySync) UnmarshalText(data []byte) error {
+	switch OrgDirectorySync(data) {
+	case OrgDirectorySyncLinked:
+		*s = OrgDirectorySyncLinked
+		return nil
+	case OrgDirectorySyncNotLinked:
+		*s = OrgDirectorySyncNotLinked
+		return nil
+	case OrgDirectorySyncUnknown:
+		*s = OrgDirectorySyncUnknown
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/OrgMemberListItem
 type OrgMemberListItem struct {
 	AccountId string `json:"accountId"`
@@ -17071,7 +26642,9 @@ type OrgMemberListItem struct {
 	Provider    OptString `json:"provider"`
 	Role        string    `json:"role"`
 	// Membership lifecycle status.
-	Status                string    `json:"status"`
+	Status string `json:"status"`
+	// The member's Entire username. Omitted until claimed.
+	Username              OptString `json:"username"`
 	WorkosOrgMembershipId OptString `json:"workosOrgMembershipId"`
 	AdditionalProps       OrgMemberListItemAdditional
 }
@@ -17124,6 +26697,11 @@ func (s *OrgMemberListItem) GetRole() string {
 // GetStatus returns the value of Status.
 func (s *OrgMemberListItem) GetStatus() string {
 	return s.Status
+}
+
+// GetUsername returns the value of Username.
+func (s *OrgMemberListItem) GetUsername() OptString {
+	return s.Username
 }
 
 // GetWorkosOrgMembershipId returns the value of WorkosOrgMembershipId.
@@ -17186,6 +26764,11 @@ func (s *OrgMemberListItem) SetStatus(val string) {
 	s.Status = val
 }
 
+// SetUsername sets the value of Username.
+func (s *OrgMemberListItem) SetUsername(val OptString) {
+	s.Username = val
+}
+
 // SetWorkosOrgMembershipId sets the value of WorkosOrgMembershipId.
 func (s *OrgMemberListItem) SetWorkosOrgMembershipId(val OptString) {
 	s.WorkosOrgMembershipId = val
@@ -17210,14 +26793,16 @@ func (s *OrgMemberListItemAdditional) init() OrgMemberListItemAdditional {
 // Ref: #/components/schemas/OrgPerson
 type OrgPerson struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI              `json:"$schema"`
-	AccountId       string              `json:"accountId"`
-	AvatarUrl       OptString           `json:"avatarUrl"`
-	DisplayName     OptString           `json:"displayName"`
-	Grants          []OrgPersonGrant    `json:"grants"`
-	Handle          OptString           `json:"handle"`
-	Membership      OrgPersonMembership `json:"membership"`
-	Provider        OptString           `json:"provider"`
+	Schema      OptURI              `json:"$schema"`
+	AccountId   string              `json:"accountId"`
+	AvatarUrl   OptString           `json:"avatarUrl"`
+	DisplayName OptString           `json:"displayName"`
+	Grants      []OrgPersonGrant    `json:"grants"`
+	Handle      OptString           `json:"handle"`
+	Membership  OrgPersonMembership `json:"membership"`
+	Provider    OptString           `json:"provider"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps OrgPersonAdditional
 }
 
@@ -17259,6 +26844,11 @@ func (s *OrgPerson) GetMembership() OrgPersonMembership {
 // GetProvider returns the value of Provider.
 func (s *OrgPerson) GetProvider() OptString {
 	return s.Provider
+}
+
+// GetUsername returns the value of Username.
+func (s *OrgPerson) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -17306,6 +26896,11 @@ func (s *OrgPerson) SetProvider(val OptString) {
 	s.Provider = val
 }
 
+// SetUsername sets the value of Username.
+func (s *OrgPerson) SetUsername(val OptString) {
+	s.Username = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *OrgPerson) SetAdditionalProps(val OrgPersonAdditional) {
 	s.AdditionalProps = val
@@ -17331,7 +26926,10 @@ type OrgPersonGrant struct {
 	ResourceType OrgPersonGrantResourceType `json:"resourceType"`
 	Role         OrgPersonGrantRole         `json:"role"`
 	// Origin at this resource level; inherited access is not included.
-	Source          OrgPersonGrantSource `json:"source"`
+	Source OrgPersonGrantSource `json:"source"`
+	// The team that holds the grant. Present only when source is team. Each team that gives the same
+	// role on the same resource has its own grant.
+	Team            OptPersonGrantTeam `json:"team"`
 	AdditionalProps OrgPersonGrantAdditional
 }
 
@@ -17363,6 +26961,11 @@ func (s *OrgPersonGrant) GetRole() OrgPersonGrantRole {
 // GetSource returns the value of Source.
 func (s *OrgPersonGrant) GetSource() OrgPersonGrantSource {
 	return s.Source
+}
+
+// GetTeam returns the value of Team.
+func (s *OrgPersonGrant) GetTeam() OptPersonGrantTeam {
+	return s.Team
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -17398,6 +27001,11 @@ func (s *OrgPersonGrant) SetRole(val OrgPersonGrantRole) {
 // SetSource sets the value of Source.
 func (s *OrgPersonGrant) SetSource(val OrgPersonGrantSource) {
 	s.Source = val
+}
+
+// SetTeam sets the value of Team.
+func (s *OrgPersonGrant) SetTeam(val OptPersonGrantTeam) {
+	s.Team = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -17730,10 +27338,13 @@ func (s *OrgPersonHeaders) SetResponse(val OrgPerson) {
 
 // Ref: #/components/schemas/OrgPersonMembership
 type OrgPersonMembership struct {
-	CreatedAt       time.Time `json:"createdAt"`
-	ID              string    `json:"id"`
-	Role            string    `json:"role"`
-	Status          string    `json:"status"`
+	CreatedAt time.Time `json:"createdAt"`
+	ID        string    `json:"id"`
+	// The organization's identity provider owns this membership. Removing it answers 409 with problem
+	// type org-member/idp-managed.
+	IdpManaged      OptBool `json:"idp_managed"`
+	Role            string  `json:"role"`
+	Status          string  `json:"status"`
 	AdditionalProps OrgPersonMembershipAdditional
 }
 
@@ -17745,6 +27356,11 @@ func (s *OrgPersonMembership) GetCreatedAt() time.Time {
 // GetID returns the value of ID.
 func (s *OrgPersonMembership) GetID() string {
 	return s.ID
+}
+
+// GetIdpManaged returns the value of IdpManaged.
+func (s *OrgPersonMembership) GetIdpManaged() OptBool {
+	return s.IdpManaged
 }
 
 // GetRole returns the value of Role.
@@ -17770,6 +27386,11 @@ func (s *OrgPersonMembership) SetCreatedAt(val time.Time) {
 // SetID sets the value of ID.
 func (s *OrgPersonMembership) SetID(val string) {
 	s.ID = val
+}
+
+// SetIdpManaged sets the value of IdpManaged.
+func (s *OrgPersonMembership) SetIdpManaged(val OptBool) {
+	s.IdpManaged = val
 }
 
 // SetRole sets the value of Role.
@@ -17801,13 +27422,15 @@ func (s *OrgPersonMembershipAdditional) init() OrgPersonMembershipAdditional {
 // Ref: #/components/schemas/OrgPersonSummary
 type OrgPersonSummary struct {
 	// Recorded grant levels, not effective permissions.
-	AccessScopes    []OrgPersonSummaryAccessScopesItem `json:"accessScopes"`
-	AccountId       string                             `json:"accountId"`
-	AvatarUrl       OptString                          `json:"avatarUrl"`
-	DisplayName     OptString                          `json:"displayName"`
-	Handle          OptString                          `json:"handle"`
-	Membership      OrgPersonMembership                `json:"membership"`
-	Provider        OptString                          `json:"provider"`
+	AccessScopes []OrgPersonSummaryAccessScopesItem `json:"accessScopes"`
+	AccountId    string                             `json:"accountId"`
+	AvatarUrl    OptString                          `json:"avatarUrl"`
+	DisplayName  OptString                          `json:"displayName"`
+	Handle       OptString                          `json:"handle"`
+	Membership   OrgPersonMembership                `json:"membership"`
+	Provider     OptString                          `json:"provider"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps OrgPersonSummaryAdditional
 }
 
@@ -17844,6 +27467,11 @@ func (s *OrgPersonSummary) GetMembership() OrgPersonMembership {
 // GetProvider returns the value of Provider.
 func (s *OrgPersonSummary) GetProvider() OptString {
 	return s.Provider
+}
+
+// GetUsername returns the value of Username.
+func (s *OrgPersonSummary) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -17884,6 +27512,11 @@ func (s *OrgPersonSummary) SetMembership(val OrgPersonMembership) {
 // SetProvider sets the value of Provider.
 func (s *OrgPersonSummary) SetProvider(val OptString) {
 	s.Provider = val
+}
+
+// SetUsername sets the value of Username.
+func (s *OrgPersonSummary) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -17950,108 +27583,660 @@ func (s *OrgPersonSummaryAdditional) init() OrgPersonSummaryAdditional {
 	return m
 }
 
-// Ref: #/components/schemas/PatchRepoCIWebhookInputBody
-type PatchRepoCIWebhookInputBody struct {
-	// A URL to the JSON Schema for this object.
-	Schema          OptURI    `json:"$schema"`
-	DisplayName     OptString `json:"display_name"`
-	Enabled         OptBool   `json:"enabled"`
-	Events          []string  `json:"events"`
-	PublishChecks   OptBool   `json:"publish_checks"`
-	RefFilter       OptString `json:"ref_filter"`
-	RepoWrite       OptBool   `json:"repo_write"`
-	AdditionalProps PatchRepoCIWebhookInputBodyAdditional
+// Set when the org is linked to an external source, e.g. a GitHub organization.
+type OrgProvider string
+
+const (
+	OrgProviderGithub OrgProvider = "github"
+)
+
+// AllValues returns all OrgProvider values.
+func (OrgProvider) AllValues() []OrgProvider {
+	return []OrgProvider{
+		OrgProviderGithub,
+	}
 }
 
-// GetSchema returns the value of Schema.
-func (s *PatchRepoCIWebhookInputBody) GetSchema() OptURI {
-	return s.Schema
+// MarshalText implements encoding.TextMarshaler.
+func (s OrgProvider) MarshalText() ([]byte, error) {
+	switch s {
+	case OrgProviderGithub:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
 }
 
-// GetDisplayName returns the value of DisplayName.
-func (s *PatchRepoCIWebhookInputBody) GetDisplayName() OptString {
-	return s.DisplayName
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrgProvider) UnmarshalText(data []byte) error {
+	switch OrgProvider(data) {
+	case OrgProviderGithub:
+		*s = OrgProviderGithub
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
-// GetEnabled returns the value of Enabled.
-func (s *PatchRepoCIWebhookInputBody) GetEnabled() OptBool {
-	return s.Enabled
+// Ref: #/components/schemas/OrgTeamAccessSummary
+type OrgTeamAccessSummary struct {
+	// Recorded grant levels.
+	AccessScopes    []OrgTeamAccessSummaryAccessScopesItem `json:"access_scopes"`
+	Name            string                                 `json:"name"`
+	TeamID          string                                 `json:"team_id"`
+	AdditionalProps OrgTeamAccessSummaryAdditional
 }
 
-// GetEvents returns the value of Events.
-func (s *PatchRepoCIWebhookInputBody) GetEvents() []string {
-	return s.Events
+// GetAccessScopes returns the value of AccessScopes.
+func (s *OrgTeamAccessSummary) GetAccessScopes() []OrgTeamAccessSummaryAccessScopesItem {
+	return s.AccessScopes
 }
 
-// GetPublishChecks returns the value of PublishChecks.
-func (s *PatchRepoCIWebhookInputBody) GetPublishChecks() OptBool {
-	return s.PublishChecks
+// GetName returns the value of Name.
+func (s *OrgTeamAccessSummary) GetName() string {
+	return s.Name
 }
 
-// GetRefFilter returns the value of RefFilter.
-func (s *PatchRepoCIWebhookInputBody) GetRefFilter() OptString {
-	return s.RefFilter
-}
-
-// GetRepoWrite returns the value of RepoWrite.
-func (s *PatchRepoCIWebhookInputBody) GetRepoWrite() OptBool {
-	return s.RepoWrite
+// GetTeamID returns the value of TeamID.
+func (s *OrgTeamAccessSummary) GetTeamID() string {
+	return s.TeamID
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
-func (s *PatchRepoCIWebhookInputBody) GetAdditionalProps() PatchRepoCIWebhookInputBodyAdditional {
+func (s *OrgTeamAccessSummary) GetAdditionalProps() OrgTeamAccessSummaryAdditional {
 	return s.AdditionalProps
 }
 
-// SetSchema sets the value of Schema.
-func (s *PatchRepoCIWebhookInputBody) SetSchema(val OptURI) {
-	s.Schema = val
+// SetAccessScopes sets the value of AccessScopes.
+func (s *OrgTeamAccessSummary) SetAccessScopes(val []OrgTeamAccessSummaryAccessScopesItem) {
+	s.AccessScopes = val
 }
 
-// SetDisplayName sets the value of DisplayName.
-func (s *PatchRepoCIWebhookInputBody) SetDisplayName(val OptString) {
-	s.DisplayName = val
+// SetName sets the value of Name.
+func (s *OrgTeamAccessSummary) SetName(val string) {
+	s.Name = val
 }
 
-// SetEnabled sets the value of Enabled.
-func (s *PatchRepoCIWebhookInputBody) SetEnabled(val OptBool) {
-	s.Enabled = val
-}
-
-// SetEvents sets the value of Events.
-func (s *PatchRepoCIWebhookInputBody) SetEvents(val []string) {
-	s.Events = val
-}
-
-// SetPublishChecks sets the value of PublishChecks.
-func (s *PatchRepoCIWebhookInputBody) SetPublishChecks(val OptBool) {
-	s.PublishChecks = val
-}
-
-// SetRefFilter sets the value of RefFilter.
-func (s *PatchRepoCIWebhookInputBody) SetRefFilter(val OptString) {
-	s.RefFilter = val
-}
-
-// SetRepoWrite sets the value of RepoWrite.
-func (s *PatchRepoCIWebhookInputBody) SetRepoWrite(val OptBool) {
-	s.RepoWrite = val
+// SetTeamID sets the value of TeamID.
+func (s *OrgTeamAccessSummary) SetTeamID(val string) {
+	s.TeamID = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
-func (s *PatchRepoCIWebhookInputBody) SetAdditionalProps(val PatchRepoCIWebhookInputBodyAdditional) {
+func (s *OrgTeamAccessSummary) SetAdditionalProps(val OrgTeamAccessSummaryAdditional) {
 	s.AdditionalProps = val
 }
 
-type PatchRepoCIWebhookInputBodyAdditional map[string]jx.Raw
+type OrgTeamAccessSummaryAccessScopesItem string
 
-func (s *PatchRepoCIWebhookInputBodyAdditional) init() PatchRepoCIWebhookInputBodyAdditional {
+const (
+	OrgTeamAccessSummaryAccessScopesItemProject    OrgTeamAccessSummaryAccessScopesItem = "project"
+	OrgTeamAccessSummaryAccessScopesItemRepository OrgTeamAccessSummaryAccessScopesItem = "repository"
+)
+
+// AllValues returns all OrgTeamAccessSummaryAccessScopesItem values.
+func (OrgTeamAccessSummaryAccessScopesItem) AllValues() []OrgTeamAccessSummaryAccessScopesItem {
+	return []OrgTeamAccessSummaryAccessScopesItem{
+		OrgTeamAccessSummaryAccessScopesItemProject,
+		OrgTeamAccessSummaryAccessScopesItemRepository,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrgTeamAccessSummaryAccessScopesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case OrgTeamAccessSummaryAccessScopesItemProject:
+		return []byte(s), nil
+	case OrgTeamAccessSummaryAccessScopesItemRepository:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrgTeamAccessSummaryAccessScopesItem) UnmarshalText(data []byte) error {
+	switch OrgTeamAccessSummaryAccessScopesItem(data) {
+	case OrgTeamAccessSummaryAccessScopesItemProject:
+		*s = OrgTeamAccessSummaryAccessScopesItemProject
+		return nil
+	case OrgTeamAccessSummaryAccessScopesItemRepository:
+		*s = OrgTeamAccessSummaryAccessScopesItemRepository
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type OrgTeamAccessSummaryAdditional map[string]jx.Raw
+
+func (s *OrgTeamAccessSummaryAdditional) init() OrgTeamAccessSummaryAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/PersonGrantTeam
+type PersonGrantTeam struct {
+	Capabilities    PersonGrantTeamCaps `json:"capabilities"`
+	Name            string              `json:"name"`
+	TeamID          string              `json:"team_id"`
+	AdditionalProps PersonGrantTeamAdditional
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *PersonGrantTeam) GetCapabilities() PersonGrantTeamCaps {
+	return s.Capabilities
+}
+
+// GetName returns the value of Name.
+func (s *PersonGrantTeam) GetName() string {
+	return s.Name
+}
+
+// GetTeamID returns the value of TeamID.
+func (s *PersonGrantTeam) GetTeamID() string {
+	return s.TeamID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PersonGrantTeam) GetAdditionalProps() PersonGrantTeamAdditional {
+	return s.AdditionalProps
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *PersonGrantTeam) SetCapabilities(val PersonGrantTeamCaps) {
+	s.Capabilities = val
+}
+
+// SetName sets the value of Name.
+func (s *PersonGrantTeam) SetName(val string) {
+	s.Name = val
+}
+
+// SetTeamID sets the value of TeamID.
+func (s *PersonGrantTeam) SetTeamID(val string) {
+	s.TeamID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PersonGrantTeam) SetAdditionalProps(val PersonGrantTeamAdditional) {
+	s.AdditionalProps = val
+}
+
+type PersonGrantTeamAdditional map[string]jx.Raw
+
+func (s *PersonGrantTeamAdditional) init() PersonGrantTeamAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PersonGrantTeamCaps
+type PersonGrantTeamCaps struct {
+	// Whether the caller can view the team.
+	CanView         bool `json:"can_view"`
+	AdditionalProps PersonGrantTeamCapsAdditional
+}
+
+// GetCanView returns the value of CanView.
+func (s *PersonGrantTeamCaps) GetCanView() bool {
+	return s.CanView
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PersonGrantTeamCaps) GetAdditionalProps() PersonGrantTeamCapsAdditional {
+	return s.AdditionalProps
+}
+
+// SetCanView sets the value of CanView.
+func (s *PersonGrantTeamCaps) SetCanView(val bool) {
+	s.CanView = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PersonGrantTeamCaps) SetAdditionalProps(val PersonGrantTeamCapsAdditional) {
+	s.AdditionalProps = val
+}
+
+type PersonGrantTeamCapsAdditional map[string]jx.Raw
+
+func (s *PersonGrantTeamCapsAdditional) init() PersonGrantTeamCapsAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/Plugin
+type Plugin struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Display description.
+	Description OptString `json:"description"`
+	// Plugin id (plugin_<ULID>).
+	ID string `json:"id"`
+	// Where the plugin installs.
+	InstallLevels []PluginInstallLevelsItem `json:"install_levels"`
+	// Where Install in Entire sends a customer. Absent installs directly.
+	InstallURL OptString `json:"install_url"`
+	// The only project that can install the plugin. Absent when any project can.
+	InstallableProjectID OptString `json:"installable_project_id"`
+	// Platform-managed catalog level.
+	Listing PluginListing `json:"listing"`
+	// Logo URL for dark backgrounds, as logo_url. Absent uses logo_url.
+	LogoDarkURL OptString `json:"logo_dark_url"`
+	// Logo URL. A path without a host is on the web app's origin.
+	LogoURL string `json:"logo_url"`
+	// Display name.
+	Name string `json:"name"`
+	// True when the caller sees only the id, slug, name, logo and installable project.
+	Partial OptBool `json:"partial"`
+	// Repository access an installation grants. A project installation also reads itself.
+	Permissions []PluginPermission `json:"permissions"`
+	// Project that publishes the plugin. Absent when its name cannot be shown.
+	PublisherProject OptPluginProject `json:"publisher_project"`
+	// Plugin slug, the {plugin} in plugin paths.
+	Slug string `json:"slug"`
+	// The template the plugin was connected from, in its partial form. Absent for any other plugin,
+	// after the template's delete, and in a partial plugin.
+	Template        *Plugin `json:"template"`
+	AdditionalProps PluginAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *Plugin) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetDescription returns the value of Description.
+func (s *Plugin) GetDescription() OptString {
+	return s.Description
+}
+
+// GetID returns the value of ID.
+func (s *Plugin) GetID() string {
+	return s.ID
+}
+
+// GetInstallLevels returns the value of InstallLevels.
+func (s *Plugin) GetInstallLevels() []PluginInstallLevelsItem {
+	return s.InstallLevels
+}
+
+// GetInstallURL returns the value of InstallURL.
+func (s *Plugin) GetInstallURL() OptString {
+	return s.InstallURL
+}
+
+// GetInstallableProjectID returns the value of InstallableProjectID.
+func (s *Plugin) GetInstallableProjectID() OptString {
+	return s.InstallableProjectID
+}
+
+// GetListing returns the value of Listing.
+func (s *Plugin) GetListing() PluginListing {
+	return s.Listing
+}
+
+// GetLogoDarkURL returns the value of LogoDarkURL.
+func (s *Plugin) GetLogoDarkURL() OptString {
+	return s.LogoDarkURL
+}
+
+// GetLogoURL returns the value of LogoURL.
+func (s *Plugin) GetLogoURL() string {
+	return s.LogoURL
+}
+
+// GetName returns the value of Name.
+func (s *Plugin) GetName() string {
+	return s.Name
+}
+
+// GetPartial returns the value of Partial.
+func (s *Plugin) GetPartial() OptBool {
+	return s.Partial
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *Plugin) GetPermissions() []PluginPermission {
+	return s.Permissions
+}
+
+// GetPublisherProject returns the value of PublisherProject.
+func (s *Plugin) GetPublisherProject() OptPluginProject {
+	return s.PublisherProject
+}
+
+// GetSlug returns the value of Slug.
+func (s *Plugin) GetSlug() string {
+	return s.Slug
+}
+
+// GetTemplate returns the value of Template.
+func (s *Plugin) GetTemplate() *Plugin {
+	return s.Template
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *Plugin) GetAdditionalProps() PluginAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *Plugin) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetDescription sets the value of Description.
+func (s *Plugin) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetID sets the value of ID.
+func (s *Plugin) SetID(val string) {
+	s.ID = val
+}
+
+// SetInstallLevels sets the value of InstallLevels.
+func (s *Plugin) SetInstallLevels(val []PluginInstallLevelsItem) {
+	s.InstallLevels = val
+}
+
+// SetInstallURL sets the value of InstallURL.
+func (s *Plugin) SetInstallURL(val OptString) {
+	s.InstallURL = val
+}
+
+// SetInstallableProjectID sets the value of InstallableProjectID.
+func (s *Plugin) SetInstallableProjectID(val OptString) {
+	s.InstallableProjectID = val
+}
+
+// SetListing sets the value of Listing.
+func (s *Plugin) SetListing(val PluginListing) {
+	s.Listing = val
+}
+
+// SetLogoDarkURL sets the value of LogoDarkURL.
+func (s *Plugin) SetLogoDarkURL(val OptString) {
+	s.LogoDarkURL = val
+}
+
+// SetLogoURL sets the value of LogoURL.
+func (s *Plugin) SetLogoURL(val string) {
+	s.LogoURL = val
+}
+
+// SetName sets the value of Name.
+func (s *Plugin) SetName(val string) {
+	s.Name = val
+}
+
+// SetPartial sets the value of Partial.
+func (s *Plugin) SetPartial(val OptBool) {
+	s.Partial = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *Plugin) SetPermissions(val []PluginPermission) {
+	s.Permissions = val
+}
+
+// SetPublisherProject sets the value of PublisherProject.
+func (s *Plugin) SetPublisherProject(val OptPluginProject) {
+	s.PublisherProject = val
+}
+
+// SetSlug sets the value of Slug.
+func (s *Plugin) SetSlug(val string) {
+	s.Slug = val
+}
+
+// SetTemplate sets the value of Template.
+func (s *Plugin) SetTemplate(val *Plugin) {
+	s.Template = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *Plugin) SetAdditionalProps(val PluginAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginAdditional map[string]jx.Raw
+
+func (s *PluginAdditional) init() PluginAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PluginAuthorization
+type PluginAuthorization struct {
+	// The plugin's account permissions that the account accepted.
+	AccountPermissions []string  `json:"account_permissions"`
+	CreatedAt          time.Time `json:"created_at"`
+	// Logo for dark backgrounds. Absent uses logo_url.
+	LogoDarkURL OptString `json:"logo_dark_url"`
+	LogoURL     OptString `json:"logo_url"`
+	// Empty when the plugin no longer exists.
+	Name OptString `json:"name"`
+	// Plugin_ followed by a ULID. It is also the plugin's OAuth client_id.
+	PluginID string `json:"plugin_id"`
+	// Empty when the plugin no longer exists.
+	Slug            OptString `json:"slug"`
+	AdditionalProps PluginAuthorizationAdditional
+}
+
+// GetAccountPermissions returns the value of AccountPermissions.
+func (s *PluginAuthorization) GetAccountPermissions() []string {
+	return s.AccountPermissions
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *PluginAuthorization) GetCreatedAt() time.Time {
+	return s.CreatedAt
+}
+
+// GetLogoDarkURL returns the value of LogoDarkURL.
+func (s *PluginAuthorization) GetLogoDarkURL() OptString {
+	return s.LogoDarkURL
+}
+
+// GetLogoURL returns the value of LogoURL.
+func (s *PluginAuthorization) GetLogoURL() OptString {
+	return s.LogoURL
+}
+
+// GetName returns the value of Name.
+func (s *PluginAuthorization) GetName() OptString {
+	return s.Name
+}
+
+// GetPluginID returns the value of PluginID.
+func (s *PluginAuthorization) GetPluginID() string {
+	return s.PluginID
+}
+
+// GetSlug returns the value of Slug.
+func (s *PluginAuthorization) GetSlug() OptString {
+	return s.Slug
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginAuthorization) GetAdditionalProps() PluginAuthorizationAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccountPermissions sets the value of AccountPermissions.
+func (s *PluginAuthorization) SetAccountPermissions(val []string) {
+	s.AccountPermissions = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *PluginAuthorization) SetCreatedAt(val time.Time) {
+	s.CreatedAt = val
+}
+
+// SetLogoDarkURL sets the value of LogoDarkURL.
+func (s *PluginAuthorization) SetLogoDarkURL(val OptString) {
+	s.LogoDarkURL = val
+}
+
+// SetLogoURL sets the value of LogoURL.
+func (s *PluginAuthorization) SetLogoURL(val OptString) {
+	s.LogoURL = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginAuthorization) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetPluginID sets the value of PluginID.
+func (s *PluginAuthorization) SetPluginID(val string) {
+	s.PluginID = val
+}
+
+// SetSlug sets the value of Slug.
+func (s *PluginAuthorization) SetSlug(val OptString) {
+	s.Slug = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginAuthorization) SetAdditionalProps(val PluginAuthorizationAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginAuthorizationAdditional map[string]jx.Raw
+
+func (s *PluginAuthorizationAdditional) init() PluginAuthorizationAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PluginEventGroup
+type PluginEventGroup struct {
+	// A plugin that subscribes keeps the group. No plugin can newly subscribe to it.
+	Deprecated bool `json:"deprecated"`
+	// The events the group carries.
+	Description string `json:"description"`
+	// Name, as event_groups on a plugin names it.
+	Name string `json:"name"`
+	// Permissions that let a plugin subscribe. It needs any one.
+	Permissions     []string `json:"permissions"`
+	AdditionalProps PluginEventGroupAdditional
+}
+
+// GetDeprecated returns the value of Deprecated.
+func (s *PluginEventGroup) GetDeprecated() bool {
+	return s.Deprecated
+}
+
+// GetDescription returns the value of Description.
+func (s *PluginEventGroup) GetDescription() string {
+	return s.Description
+}
+
+// GetName returns the value of Name.
+func (s *PluginEventGroup) GetName() string {
+	return s.Name
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *PluginEventGroup) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginEventGroup) GetAdditionalProps() PluginEventGroupAdditional {
+	return s.AdditionalProps
+}
+
+// SetDeprecated sets the value of Deprecated.
+func (s *PluginEventGroup) SetDeprecated(val bool) {
+	s.Deprecated = val
+}
+
+// SetDescription sets the value of Description.
+func (s *PluginEventGroup) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginEventGroup) SetName(val string) {
+	s.Name = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *PluginEventGroup) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginEventGroup) SetAdditionalProps(val PluginEventGroupAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginEventGroupAdditional map[string]jx.Raw
+
+func (s *PluginEventGroupAdditional) init() PluginEventGroupAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type PluginInstallLevelsItem string
+
+const (
+	PluginInstallLevelsItemProject PluginInstallLevelsItem = "project"
+)
+
+// AllValues returns all PluginInstallLevelsItem values.
+func (PluginInstallLevelsItem) AllValues() []PluginInstallLevelsItem {
+	return []PluginInstallLevelsItem{
+		PluginInstallLevelsItemProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginInstallLevelsItem) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginInstallLevelsItemProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginInstallLevelsItem) UnmarshalText(data []byte) error {
+	switch PluginInstallLevelsItem(data) {
+	case PluginInstallLevelsItemProject:
+		*s = PluginInstallLevelsItemProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/PluginInstallation
@@ -18062,13 +28247,16 @@ type PluginInstallation struct {
 	Account string `json:"account"`
 	// Installation id (ins_<ULID>) the plugin stores.
 	InstallationID string `json:"installation_id"`
-	// Entire org that owns the installation, or the project's owning org.
+	// Web app page where the customer manages a project installation.
+	ManageURL OptString `json:"manage_url"`
+	// The project's owning org, when it has one.
 	OrgID OptString `json:"org_id"`
 	// Opaque output from the selected static plugin profile.
 	Profile PluginInstallationProfile `json:"profile"`
+	Project OptPluginProject          `json:"project"`
 	// Entire project the installation belongs to.
 	ProjectID OptString `json:"project_id"`
-	// All or selected; empty for an org installation.
+	// All or selected.
 	RepositorySelection OptString `json:"repository_selection"`
 	AdditionalProps     PluginInstallationAdditional
 }
@@ -18088,6 +28276,11 @@ func (s *PluginInstallation) GetInstallationID() string {
 	return s.InstallationID
 }
 
+// GetManageURL returns the value of ManageURL.
+func (s *PluginInstallation) GetManageURL() OptString {
+	return s.ManageURL
+}
+
 // GetOrgID returns the value of OrgID.
 func (s *PluginInstallation) GetOrgID() OptString {
 	return s.OrgID
@@ -18096,6 +28289,11 @@ func (s *PluginInstallation) GetOrgID() OptString {
 // GetProfile returns the value of Profile.
 func (s *PluginInstallation) GetProfile() PluginInstallationProfile {
 	return s.Profile
+}
+
+// GetProject returns the value of Project.
+func (s *PluginInstallation) GetProject() OptPluginProject {
+	return s.Project
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -18128,6 +28326,11 @@ func (s *PluginInstallation) SetInstallationID(val string) {
 	s.InstallationID = val
 }
 
+// SetManageURL sets the value of ManageURL.
+func (s *PluginInstallation) SetManageURL(val OptString) {
+	s.ManageURL = val
+}
+
 // SetOrgID sets the value of OrgID.
 func (s *PluginInstallation) SetOrgID(val OptString) {
 	s.OrgID = val
@@ -18136,6 +28339,11 @@ func (s *PluginInstallation) SetOrgID(val OptString) {
 // SetProfile sets the value of Profile.
 func (s *PluginInstallation) SetProfile(val PluginInstallationProfile) {
 	s.Profile = val
+}
+
+// SetProject sets the value of Project.
+func (s *PluginInstallation) SetProject(val OptPluginProject) {
+	s.Project = val
 }
 
 // SetProjectID sets the value of ProjectID.
@@ -18229,14 +28437,27 @@ func (s *PluginInstallationRepositoryAdditional) init() PluginInstallationReposi
 // Ref: #/components/schemas/PluginInstallationView
 type PluginInstallationView struct {
 	// A URL to the JSON Schema for this object.
-	Schema              OptURI    `json:"$schema"`
-	Account             string    `json:"account"`
-	CreatedAt           time.Time `json:"created_at"`
-	InstallationID      string    `json:"installation_id"`
-	OrgID               OptString `json:"org_id"`
-	ProjectID           OptString `json:"project_id"`
-	RepositorySelection OptString `json:"repository_selection"`
-	AdditionalProps     PluginInstallationViewAdditional
+	Schema         OptURI    `json:"$schema"`
+	Account        string    `json:"account"`
+	CreatedAt      time.Time `json:"created_at"`
+	InstallationID string    `json:"installation_id"`
+	// Active, suspended, or deleting.
+	LifecycleState PluginInstallationViewLifecycleState `json:"lifecycle_state"`
+	// Web app page where the customer manages a project installation.
+	ManageURL OptString `json:"manage_url"`
+	OrgID     OptString `json:"org_id"`
+	// Plugin permissions that wait for a project manager to accept them.
+	PendingPermissions []string `json:"pending_permissions"`
+	// Plugin permissions the project installation holds, as resource:access.
+	Permissions         []string         `json:"permissions"`
+	Project             OptPluginProject `json:"project"`
+	ProjectID           OptString        `json:"project_id"`
+	RepositorySelection OptString        `json:"repository_selection"`
+	// While suspended: when the suspension started.
+	SuspendedAt OptDateTime `json:"suspended_at"`
+	// While suspended: plugin or customer. Only that side resumes.
+	SuspendedBy     OptPluginInstallationViewSuspendedBy `json:"suspended_by"`
+	AdditionalProps PluginInstallationViewAdditional
 }
 
 // GetSchema returns the value of Schema.
@@ -18259,9 +28480,34 @@ func (s *PluginInstallationView) GetInstallationID() string {
 	return s.InstallationID
 }
 
+// GetLifecycleState returns the value of LifecycleState.
+func (s *PluginInstallationView) GetLifecycleState() PluginInstallationViewLifecycleState {
+	return s.LifecycleState
+}
+
+// GetManageURL returns the value of ManageURL.
+func (s *PluginInstallationView) GetManageURL() OptString {
+	return s.ManageURL
+}
+
 // GetOrgID returns the value of OrgID.
 func (s *PluginInstallationView) GetOrgID() OptString {
 	return s.OrgID
+}
+
+// GetPendingPermissions returns the value of PendingPermissions.
+func (s *PluginInstallationView) GetPendingPermissions() []string {
+	return s.PendingPermissions
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *PluginInstallationView) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetProject returns the value of Project.
+func (s *PluginInstallationView) GetProject() OptPluginProject {
+	return s.Project
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -18272,6 +28518,16 @@ func (s *PluginInstallationView) GetProjectID() OptString {
 // GetRepositorySelection returns the value of RepositorySelection.
 func (s *PluginInstallationView) GetRepositorySelection() OptString {
 	return s.RepositorySelection
+}
+
+// GetSuspendedAt returns the value of SuspendedAt.
+func (s *PluginInstallationView) GetSuspendedAt() OptDateTime {
+	return s.SuspendedAt
+}
+
+// GetSuspendedBy returns the value of SuspendedBy.
+func (s *PluginInstallationView) GetSuspendedBy() OptPluginInstallationViewSuspendedBy {
+	return s.SuspendedBy
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -18299,9 +28555,34 @@ func (s *PluginInstallationView) SetInstallationID(val string) {
 	s.InstallationID = val
 }
 
+// SetLifecycleState sets the value of LifecycleState.
+func (s *PluginInstallationView) SetLifecycleState(val PluginInstallationViewLifecycleState) {
+	s.LifecycleState = val
+}
+
+// SetManageURL sets the value of ManageURL.
+func (s *PluginInstallationView) SetManageURL(val OptString) {
+	s.ManageURL = val
+}
+
 // SetOrgID sets the value of OrgID.
 func (s *PluginInstallationView) SetOrgID(val OptString) {
 	s.OrgID = val
+}
+
+// SetPendingPermissions sets the value of PendingPermissions.
+func (s *PluginInstallationView) SetPendingPermissions(val []string) {
+	s.PendingPermissions = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *PluginInstallationView) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetProject sets the value of Project.
+func (s *PluginInstallationView) SetProject(val OptPluginProject) {
+	s.Project = val
 }
 
 // SetProjectID sets the value of ProjectID.
@@ -18312,6 +28593,16 @@ func (s *PluginInstallationView) SetProjectID(val OptString) {
 // SetRepositorySelection sets the value of RepositorySelection.
 func (s *PluginInstallationView) SetRepositorySelection(val OptString) {
 	s.RepositorySelection = val
+}
+
+// SetSuspendedAt sets the value of SuspendedAt.
+func (s *PluginInstallationView) SetSuspendedAt(val OptDateTime) {
+	s.SuspendedAt = val
+}
+
+// SetSuspendedBy sets the value of SuspendedBy.
+func (s *PluginInstallationView) SetSuspendedBy(val OptPluginInstallationViewSuspendedBy) {
+	s.SuspendedBy = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -18328,6 +28619,1184 @@ func (s *PluginInstallationViewAdditional) init() PluginInstallationViewAddition
 		*s = m
 	}
 	return m
+}
+
+// Active, suspended, or deleting.
+type PluginInstallationViewLifecycleState string
+
+const (
+	PluginInstallationViewLifecycleStateActive    PluginInstallationViewLifecycleState = "active"
+	PluginInstallationViewLifecycleStateSuspended PluginInstallationViewLifecycleState = "suspended"
+	PluginInstallationViewLifecycleStateDeleting  PluginInstallationViewLifecycleState = "deleting"
+)
+
+// AllValues returns all PluginInstallationViewLifecycleState values.
+func (PluginInstallationViewLifecycleState) AllValues() []PluginInstallationViewLifecycleState {
+	return []PluginInstallationViewLifecycleState{
+		PluginInstallationViewLifecycleStateActive,
+		PluginInstallationViewLifecycleStateSuspended,
+		PluginInstallationViewLifecycleStateDeleting,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginInstallationViewLifecycleState) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginInstallationViewLifecycleStateActive:
+		return []byte(s), nil
+	case PluginInstallationViewLifecycleStateSuspended:
+		return []byte(s), nil
+	case PluginInstallationViewLifecycleStateDeleting:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginInstallationViewLifecycleState) UnmarshalText(data []byte) error {
+	switch PluginInstallationViewLifecycleState(data) {
+	case PluginInstallationViewLifecycleStateActive:
+		*s = PluginInstallationViewLifecycleStateActive
+		return nil
+	case PluginInstallationViewLifecycleStateSuspended:
+		*s = PluginInstallationViewLifecycleStateSuspended
+		return nil
+	case PluginInstallationViewLifecycleStateDeleting:
+		*s = PluginInstallationViewLifecycleStateDeleting
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// While suspended: plugin or customer. Only that side resumes.
+type PluginInstallationViewSuspendedBy string
+
+const (
+	PluginInstallationViewSuspendedByPlugin   PluginInstallationViewSuspendedBy = "plugin"
+	PluginInstallationViewSuspendedByCustomer PluginInstallationViewSuspendedBy = "customer"
+)
+
+// AllValues returns all PluginInstallationViewSuspendedBy values.
+func (PluginInstallationViewSuspendedBy) AllValues() []PluginInstallationViewSuspendedBy {
+	return []PluginInstallationViewSuspendedBy{
+		PluginInstallationViewSuspendedByPlugin,
+		PluginInstallationViewSuspendedByCustomer,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginInstallationViewSuspendedBy) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginInstallationViewSuspendedByPlugin:
+		return []byte(s), nil
+	case PluginInstallationViewSuspendedByCustomer:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginInstallationViewSuspendedBy) UnmarshalText(data []byte) error {
+	switch PluginInstallationViewSuspendedBy(data) {
+	case PluginInstallationViewSuspendedByPlugin:
+		*s = PluginInstallationViewSuspendedByPlugin
+		return nil
+	case PluginInstallationViewSuspendedByCustomer:
+		*s = PluginInstallationViewSuspendedByCustomer
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Platform-managed catalog level.
+type PluginListing string
+
+const (
+	PluginListingUnlisted PluginListing = "unlisted"
+	PluginListingListed   PluginListing = "listed"
+	PluginListingFeatured PluginListing = "featured"
+)
+
+// AllValues returns all PluginListing values.
+func (PluginListing) AllValues() []PluginListing {
+	return []PluginListing{
+		PluginListingUnlisted,
+		PluginListingListed,
+		PluginListingFeatured,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginListing) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginListingUnlisted:
+		return []byte(s), nil
+	case PluginListingListed:
+		return []byte(s), nil
+	case PluginListingFeatured:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginListing) UnmarshalText(data []byte) error {
+	switch PluginListing(data) {
+	case PluginListingUnlisted:
+		*s = PluginListingUnlisted
+		return nil
+	case PluginListingListed:
+		*s = PluginListingListed
+		return nil
+	case PluginListingFeatured:
+		*s = PluginListingFeatured
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PluginPermission
+type PluginPermission struct {
+	// Access, such as read.
+	Access string `json:"access"`
+	// The permission as an installer reads it.
+	Description string `json:"description"`
+	// Resource, such as contents.
+	Resource        string `json:"resource"`
+	AdditionalProps PluginPermissionAdditional
+}
+
+// GetAccess returns the value of Access.
+func (s *PluginPermission) GetAccess() string {
+	return s.Access
+}
+
+// GetDescription returns the value of Description.
+func (s *PluginPermission) GetDescription() string {
+	return s.Description
+}
+
+// GetResource returns the value of Resource.
+func (s *PluginPermission) GetResource() string {
+	return s.Resource
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginPermission) GetAdditionalProps() PluginPermissionAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccess sets the value of Access.
+func (s *PluginPermission) SetAccess(val string) {
+	s.Access = val
+}
+
+// SetDescription sets the value of Description.
+func (s *PluginPermission) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetResource sets the value of Resource.
+func (s *PluginPermission) SetResource(val string) {
+	s.Resource = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginPermission) SetAdditionalProps(val PluginPermissionAdditional) {
+	s.AdditionalProps = val
+}
+
+// Ref: #/components/schemas/PluginPermissionAccess
+type PluginPermissionAccess struct {
+	// Access, such as read. The permission is resource:access.
+	Access string `json:"access"`
+	// The permission as an installer reads it.
+	Description string `json:"description"`
+	// Display name, such as Read and write.
+	Name            string `json:"name"`
+	AdditionalProps PluginPermissionAccessAdditional
+}
+
+// GetAccess returns the value of Access.
+func (s *PluginPermissionAccess) GetAccess() string {
+	return s.Access
+}
+
+// GetDescription returns the value of Description.
+func (s *PluginPermissionAccess) GetDescription() string {
+	return s.Description
+}
+
+// GetName returns the value of Name.
+func (s *PluginPermissionAccess) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginPermissionAccess) GetAdditionalProps() PluginPermissionAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccess sets the value of Access.
+func (s *PluginPermissionAccess) SetAccess(val string) {
+	s.Access = val
+}
+
+// SetDescription sets the value of Description.
+func (s *PluginPermissionAccess) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginPermissionAccess) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginPermissionAccess) SetAdditionalProps(val PluginPermissionAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginPermissionAccessAdditional map[string]jx.Raw
+
+func (s *PluginPermissionAccessAdditional) init() PluginPermissionAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type PluginPermissionAdditional map[string]jx.Raw
+
+func (s *PluginPermissionAdditional) init() PluginPermissionAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PluginPermissionResource
+type PluginPermissionResource struct {
+	// Access levels from narrowest to widest. A plugin holds at most one. Each wider level includes the
+	// narrower ones.
+	Accesses []PluginPermissionAccess `json:"accesses"`
+	// What the resource covers.
+	Description string `json:"description"`
+	// Display name, such as Repository contents.
+	Name string `json:"name"`
+	// Resource, such as contents.
+	Resource string `json:"resource"`
+	// Where an installation holds the access: on each covered repository, or on its project.
+	Scope           PluginPermissionResourceScope `json:"scope"`
+	AdditionalProps PluginPermissionResourceAdditional
+}
+
+// GetAccesses returns the value of Accesses.
+func (s *PluginPermissionResource) GetAccesses() []PluginPermissionAccess {
+	return s.Accesses
+}
+
+// GetDescription returns the value of Description.
+func (s *PluginPermissionResource) GetDescription() string {
+	return s.Description
+}
+
+// GetName returns the value of Name.
+func (s *PluginPermissionResource) GetName() string {
+	return s.Name
+}
+
+// GetResource returns the value of Resource.
+func (s *PluginPermissionResource) GetResource() string {
+	return s.Resource
+}
+
+// GetScope returns the value of Scope.
+func (s *PluginPermissionResource) GetScope() PluginPermissionResourceScope {
+	return s.Scope
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginPermissionResource) GetAdditionalProps() PluginPermissionResourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccesses sets the value of Accesses.
+func (s *PluginPermissionResource) SetAccesses(val []PluginPermissionAccess) {
+	s.Accesses = val
+}
+
+// SetDescription sets the value of Description.
+func (s *PluginPermissionResource) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginPermissionResource) SetName(val string) {
+	s.Name = val
+}
+
+// SetResource sets the value of Resource.
+func (s *PluginPermissionResource) SetResource(val string) {
+	s.Resource = val
+}
+
+// SetScope sets the value of Scope.
+func (s *PluginPermissionResource) SetScope(val PluginPermissionResourceScope) {
+	s.Scope = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginPermissionResource) SetAdditionalProps(val PluginPermissionResourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginPermissionResourceAdditional map[string]jx.Raw
+
+func (s *PluginPermissionResourceAdditional) init() PluginPermissionResourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Where an installation holds the access: on each covered repository, or on its project.
+type PluginPermissionResourceScope string
+
+const (
+	PluginPermissionResourceScopeRepositories PluginPermissionResourceScope = "repositories"
+	PluginPermissionResourceScopeProject      PluginPermissionResourceScope = "project"
+)
+
+// AllValues returns all PluginPermissionResourceScope values.
+func (PluginPermissionResourceScope) AllValues() []PluginPermissionResourceScope {
+	return []PluginPermissionResourceScope{
+		PluginPermissionResourceScopeRepositories,
+		PluginPermissionResourceScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginPermissionResourceScope) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginPermissionResourceScopeRepositories:
+		return []byte(s), nil
+	case PluginPermissionResourceScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginPermissionResourceScope) UnmarshalText(data []byte) error {
+	switch PluginPermissionResourceScope(data) {
+	case PluginPermissionResourceScopeRepositories:
+		*s = PluginPermissionResourceScopeRepositories
+		return nil
+	case PluginPermissionResourceScopeProject:
+		*s = PluginPermissionResourceScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PluginProject
+type PluginProject struct {
+	Forge           PluginProjectForge `json:"forge"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	AdditionalProps PluginProjectAdditional
+}
+
+// GetForge returns the value of Forge.
+func (s *PluginProject) GetForge() PluginProjectForge {
+	return s.Forge
+}
+
+// GetID returns the value of ID.
+func (s *PluginProject) GetID() string {
+	return s.ID
+}
+
+// GetName returns the value of Name.
+func (s *PluginProject) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginProject) GetAdditionalProps() PluginProjectAdditional {
+	return s.AdditionalProps
+}
+
+// SetForge sets the value of Forge.
+func (s *PluginProject) SetForge(val PluginProjectForge) {
+	s.Forge = val
+}
+
+// SetID sets the value of ID.
+func (s *PluginProject) SetID(val string) {
+	s.ID = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginProject) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginProject) SetAdditionalProps(val PluginProjectAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginProjectAdditional map[string]jx.Raw
+
+func (s *PluginProjectAdditional) init() PluginProjectAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type PluginProjectForge string
+
+const (
+	PluginProjectForgeEntire PluginProjectForge = "entire"
+	PluginProjectForgeGithub PluginProjectForge = "github"
+)
+
+// AllValues returns all PluginProjectForge values.
+func (PluginProjectForge) AllValues() []PluginProjectForge {
+	return []PluginProjectForge{
+		PluginProjectForgeEntire,
+		PluginProjectForgeGithub,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginProjectForge) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginProjectForgeEntire:
+		return []byte(s), nil
+	case PluginProjectForgeGithub:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginProjectForge) UnmarshalText(data []byte) error {
+	switch PluginProjectForge(data) {
+	case PluginProjectForgeEntire:
+		*s = PluginProjectForgeEntire
+		return nil
+	case PluginProjectForgeGithub:
+		*s = PluginProjectForgeGithub
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PluginRegistration
+type PluginRegistration struct {
+	// A URL to the JSON Schema for this object.
+	Schema      OptURI    `json:"$schema"`
+	Description OptString `json:"description"`
+	// Event groups the webhook receives. Omit on create for installation events only. A replace that
+	// omits it keeps them.
+	EventGroups []string `json:"event_groups"`
+	// Plugin_ followed by a ULID.
+	ID string `json:"id"`
+	// HTTPS URL that Install in Entire's catalog opens, so the plugin starts the install. May be a deep
+	// link. Empty installs directly.
+	InstallURL OptString `json:"install_url"`
+	// Projects that can install the plugin.
+	InstallableBy PluginRegistrationInstallableBy `json:"installable_by"`
+	// Iss claim of the plugin's tokens: urn:entire:plugin:<slug>, or an older plugin's own value. Omit
+	// to keep, or set the standard.
+	Issuer OptString `json:"issuer"`
+	// HTTPS URL serving the keys that sign the plugin's tokens. Core fetches a new value before saving
+	// it.
+	JwksURL OptString `json:"jwks_url"`
+	// Platform-managed catalog level. Requires installable_by any unless unlisted.
+	Listing PluginRegistrationListing `json:"listing"`
+	// Logo for dark backgrounds, as logo_url. A replace that omits it keeps the stored one. Empty shows
+	// logo_url on dark.
+	LogoDarkURL OptString `json:"logo_dark_url"`
+	// HTTPS URL, or a path on the web app's origin.
+	LogoURL string `json:"logo_url"`
+	Name    string `json:"name"`
+	// Exact redirect_uri values of the plugin's user OAuth flow. Empty means the plugin is not an OAuth
+	// client.
+	OAuthRedirectUris []string `json:"oauth_redirect_uris"`
+	// Project that publishes the plugin.
+	OwnerProjectID string `json:"owner_project_id"`
+	// Accesses a project installation's token carries, such as contents:read.
+	Permissions []string `json:"permissions"`
+	// Exact redirect_uri values an install may return its receipt to.
+	PostInstallUrls []string `json:"post_install_urls"`
+	// PEM-encoded public keys that sign the plugin's tokens. Ed25519 keys sign EdDSA. RSA keys of 3072
+	// to 8192 bits, exponent 65537, sign RS256, RS384, RS512, PS256, PS384 or PS512. ML-DSA-87 keys sign
+	// ML-DSA-87.
+	PublicKeys []string `json:"public_keys"`
+	// Aud claim of core's install receipts: urn:entire:plugin:<slug>, or an older plugin's own value.
+	// Omit to keep, or set the standard.
+	ReceiptAudience OptString `json:"receipt_audience"`
+	// Repositories one installation may create in a rolling 24 hours. 0 uses the default of 100.
+	RepoCreateDailyLimit OptInt64 `json:"repo_create_daily_limit"`
+	// Permanent URL name. The plugin's tokens and webhook deliveries carry it, so a replace must repeat
+	// it.
+	Slug string `json:"slug"`
+	// The template, in its partial form. Absent for any other plugin and after the template's delete.
+	Template OptPlugin `json:"template"`
+	// The template the plugin was connected from, as plugin_ followed by a ULID. Absent for any other
+	// plugin.
+	TemplateID OptString `json:"template_id"`
+	// Makes the plugin a template that self-hosted servers connect from. Nobody installs a template. A
+	// replace that omits it keeps the stored value.
+	Templateable OptBool `json:"templateable"`
+	// HTTPS URL receiving the plugin's event deliveries. Empty delivers nothing.
+	WebhookURL OptString `json:"webhook_url"`
+}
+
+// GetSchema returns the value of Schema.
+func (s *PluginRegistration) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetDescription returns the value of Description.
+func (s *PluginRegistration) GetDescription() OptString {
+	return s.Description
+}
+
+// GetEventGroups returns the value of EventGroups.
+func (s *PluginRegistration) GetEventGroups() []string {
+	return s.EventGroups
+}
+
+// GetID returns the value of ID.
+func (s *PluginRegistration) GetID() string {
+	return s.ID
+}
+
+// GetInstallURL returns the value of InstallURL.
+func (s *PluginRegistration) GetInstallURL() OptString {
+	return s.InstallURL
+}
+
+// GetInstallableBy returns the value of InstallableBy.
+func (s *PluginRegistration) GetInstallableBy() PluginRegistrationInstallableBy {
+	return s.InstallableBy
+}
+
+// GetIssuer returns the value of Issuer.
+func (s *PluginRegistration) GetIssuer() OptString {
+	return s.Issuer
+}
+
+// GetJwksURL returns the value of JwksURL.
+func (s *PluginRegistration) GetJwksURL() OptString {
+	return s.JwksURL
+}
+
+// GetListing returns the value of Listing.
+func (s *PluginRegistration) GetListing() PluginRegistrationListing {
+	return s.Listing
+}
+
+// GetLogoDarkURL returns the value of LogoDarkURL.
+func (s *PluginRegistration) GetLogoDarkURL() OptString {
+	return s.LogoDarkURL
+}
+
+// GetLogoURL returns the value of LogoURL.
+func (s *PluginRegistration) GetLogoURL() string {
+	return s.LogoURL
+}
+
+// GetName returns the value of Name.
+func (s *PluginRegistration) GetName() string {
+	return s.Name
+}
+
+// GetOAuthRedirectUris returns the value of OAuthRedirectUris.
+func (s *PluginRegistration) GetOAuthRedirectUris() []string {
+	return s.OAuthRedirectUris
+}
+
+// GetOwnerProjectID returns the value of OwnerProjectID.
+func (s *PluginRegistration) GetOwnerProjectID() string {
+	return s.OwnerProjectID
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *PluginRegistration) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetPostInstallUrls returns the value of PostInstallUrls.
+func (s *PluginRegistration) GetPostInstallUrls() []string {
+	return s.PostInstallUrls
+}
+
+// GetPublicKeys returns the value of PublicKeys.
+func (s *PluginRegistration) GetPublicKeys() []string {
+	return s.PublicKeys
+}
+
+// GetReceiptAudience returns the value of ReceiptAudience.
+func (s *PluginRegistration) GetReceiptAudience() OptString {
+	return s.ReceiptAudience
+}
+
+// GetRepoCreateDailyLimit returns the value of RepoCreateDailyLimit.
+func (s *PluginRegistration) GetRepoCreateDailyLimit() OptInt64 {
+	return s.RepoCreateDailyLimit
+}
+
+// GetSlug returns the value of Slug.
+func (s *PluginRegistration) GetSlug() string {
+	return s.Slug
+}
+
+// GetTemplate returns the value of Template.
+func (s *PluginRegistration) GetTemplate() OptPlugin {
+	return s.Template
+}
+
+// GetTemplateID returns the value of TemplateID.
+func (s *PluginRegistration) GetTemplateID() OptString {
+	return s.TemplateID
+}
+
+// GetTemplateable returns the value of Templateable.
+func (s *PluginRegistration) GetTemplateable() OptBool {
+	return s.Templateable
+}
+
+// GetWebhookURL returns the value of WebhookURL.
+func (s *PluginRegistration) GetWebhookURL() OptString {
+	return s.WebhookURL
+}
+
+// SetSchema sets the value of Schema.
+func (s *PluginRegistration) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetDescription sets the value of Description.
+func (s *PluginRegistration) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetEventGroups sets the value of EventGroups.
+func (s *PluginRegistration) SetEventGroups(val []string) {
+	s.EventGroups = val
+}
+
+// SetID sets the value of ID.
+func (s *PluginRegistration) SetID(val string) {
+	s.ID = val
+}
+
+// SetInstallURL sets the value of InstallURL.
+func (s *PluginRegistration) SetInstallURL(val OptString) {
+	s.InstallURL = val
+}
+
+// SetInstallableBy sets the value of InstallableBy.
+func (s *PluginRegistration) SetInstallableBy(val PluginRegistrationInstallableBy) {
+	s.InstallableBy = val
+}
+
+// SetIssuer sets the value of Issuer.
+func (s *PluginRegistration) SetIssuer(val OptString) {
+	s.Issuer = val
+}
+
+// SetJwksURL sets the value of JwksURL.
+func (s *PluginRegistration) SetJwksURL(val OptString) {
+	s.JwksURL = val
+}
+
+// SetListing sets the value of Listing.
+func (s *PluginRegistration) SetListing(val PluginRegistrationListing) {
+	s.Listing = val
+}
+
+// SetLogoDarkURL sets the value of LogoDarkURL.
+func (s *PluginRegistration) SetLogoDarkURL(val OptString) {
+	s.LogoDarkURL = val
+}
+
+// SetLogoURL sets the value of LogoURL.
+func (s *PluginRegistration) SetLogoURL(val string) {
+	s.LogoURL = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginRegistration) SetName(val string) {
+	s.Name = val
+}
+
+// SetOAuthRedirectUris sets the value of OAuthRedirectUris.
+func (s *PluginRegistration) SetOAuthRedirectUris(val []string) {
+	s.OAuthRedirectUris = val
+}
+
+// SetOwnerProjectID sets the value of OwnerProjectID.
+func (s *PluginRegistration) SetOwnerProjectID(val string) {
+	s.OwnerProjectID = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *PluginRegistration) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetPostInstallUrls sets the value of PostInstallUrls.
+func (s *PluginRegistration) SetPostInstallUrls(val []string) {
+	s.PostInstallUrls = val
+}
+
+// SetPublicKeys sets the value of PublicKeys.
+func (s *PluginRegistration) SetPublicKeys(val []string) {
+	s.PublicKeys = val
+}
+
+// SetReceiptAudience sets the value of ReceiptAudience.
+func (s *PluginRegistration) SetReceiptAudience(val OptString) {
+	s.ReceiptAudience = val
+}
+
+// SetRepoCreateDailyLimit sets the value of RepoCreateDailyLimit.
+func (s *PluginRegistration) SetRepoCreateDailyLimit(val OptInt64) {
+	s.RepoCreateDailyLimit = val
+}
+
+// SetSlug sets the value of Slug.
+func (s *PluginRegistration) SetSlug(val string) {
+	s.Slug = val
+}
+
+// SetTemplate sets the value of Template.
+func (s *PluginRegistration) SetTemplate(val OptPlugin) {
+	s.Template = val
+}
+
+// SetTemplateID sets the value of TemplateID.
+func (s *PluginRegistration) SetTemplateID(val OptString) {
+	s.TemplateID = val
+}
+
+// SetTemplateable sets the value of Templateable.
+func (s *PluginRegistration) SetTemplateable(val OptBool) {
+	s.Templateable = val
+}
+
+// SetWebhookURL sets the value of WebhookURL.
+func (s *PluginRegistration) SetWebhookURL(val OptString) {
+	s.WebhookURL = val
+}
+
+// Projects that can install the plugin.
+type PluginRegistrationInstallableBy string
+
+const (
+	PluginRegistrationInstallableByOwnerProject PluginRegistrationInstallableBy = "owner_project"
+	PluginRegistrationInstallableByAny          PluginRegistrationInstallableBy = "any"
+)
+
+// AllValues returns all PluginRegistrationInstallableBy values.
+func (PluginRegistrationInstallableBy) AllValues() []PluginRegistrationInstallableBy {
+	return []PluginRegistrationInstallableBy{
+		PluginRegistrationInstallableByOwnerProject,
+		PluginRegistrationInstallableByAny,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginRegistrationInstallableBy) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginRegistrationInstallableByOwnerProject:
+		return []byte(s), nil
+	case PluginRegistrationInstallableByAny:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginRegistrationInstallableBy) UnmarshalText(data []byte) error {
+	switch PluginRegistrationInstallableBy(data) {
+	case PluginRegistrationInstallableByOwnerProject:
+		*s = PluginRegistrationInstallableByOwnerProject
+		return nil
+	case PluginRegistrationInstallableByAny:
+		*s = PluginRegistrationInstallableByAny
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Platform-managed catalog level. Requires installable_by any unless unlisted.
+type PluginRegistrationListing string
+
+const (
+	PluginRegistrationListingUnlisted PluginRegistrationListing = "unlisted"
+	PluginRegistrationListingListed   PluginRegistrationListing = "listed"
+	PluginRegistrationListingFeatured PluginRegistrationListing = "featured"
+)
+
+// AllValues returns all PluginRegistrationListing values.
+func (PluginRegistrationListing) AllValues() []PluginRegistrationListing {
+	return []PluginRegistrationListing{
+		PluginRegistrationListingUnlisted,
+		PluginRegistrationListingListed,
+		PluginRegistrationListingFeatured,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginRegistrationListing) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginRegistrationListingUnlisted:
+		return []byte(s), nil
+	case PluginRegistrationListingListed:
+		return []byte(s), nil
+	case PluginRegistrationListingFeatured:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginRegistrationListing) UnmarshalText(data []byte) error {
+	switch PluginRegistrationListing(data) {
+	case PluginRegistrationListingUnlisted:
+		*s = PluginRegistrationListingUnlisted
+		return nil
+	case PluginRegistrationListingListed:
+		*s = PluginRegistrationListingListed
+		return nil
+	case PluginRegistrationListingFeatured:
+		*s = PluginRegistrationListingFeatured
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/PluginRegistrationOwnerFields
+type PluginRegistrationOwnerFields struct {
+	// A URL to the JSON Schema for this object.
+	Schema      OptURI    `json:"$schema"`
+	Description OptString `json:"description"`
+	// Event groups the webhook receives. Omit on create for installation events only. A replace that
+	// omits it keeps them.
+	EventGroups []string `json:"event_groups"`
+	// HTTPS URL that Install in Entire's catalog opens, so the plugin starts the install. May be a deep
+	// link. Empty installs directly.
+	InstallURL OptString `json:"install_url"`
+	// Projects that can install the plugin.
+	InstallableBy PluginRegistrationOwnerFieldsInstallableBy `json:"installable_by"`
+	// Iss claim of the plugin's tokens: urn:entire:plugin:<slug>, or an older plugin's own value. Omit
+	// to keep, or set the standard.
+	Issuer OptString `json:"issuer"`
+	// HTTPS URL serving the keys that sign the plugin's tokens. Core fetches a new value before saving
+	// it.
+	JwksURL OptString `json:"jwks_url"`
+	// Logo for dark backgrounds, as logo_url. A replace that omits it keeps the stored one. Empty shows
+	// logo_url on dark.
+	LogoDarkURL OptString `json:"logo_dark_url"`
+	// HTTPS URL, or a path on the web app's origin.
+	LogoURL string `json:"logo_url"`
+	Name    string `json:"name"`
+	// Exact redirect_uri values of the plugin's user OAuth flow. Empty means the plugin is not an OAuth
+	// client.
+	OAuthRedirectUris []string `json:"oauth_redirect_uris"`
+	// Project that publishes the plugin.
+	OwnerProjectID string `json:"owner_project_id"`
+	// Accesses a project installation's token carries, such as contents:read.
+	Permissions []string `json:"permissions"`
+	// Exact redirect_uri values an install may return its receipt to.
+	PostInstallUrls []string `json:"post_install_urls"`
+	// PEM-encoded public keys that sign the plugin's tokens. Ed25519 keys sign EdDSA. RSA keys of 3072
+	// to 8192 bits, exponent 65537, sign RS256, RS384, RS512, PS256, PS384 or PS512. ML-DSA-87 keys sign
+	// ML-DSA-87.
+	PublicKeys []string `json:"public_keys"`
+	// Aud claim of core's install receipts: urn:entire:plugin:<slug>, or an older plugin's own value.
+	// Omit to keep, or set the standard.
+	ReceiptAudience OptString `json:"receipt_audience"`
+	// Permanent URL name. The plugin's tokens and webhook deliveries carry it, so a replace must repeat
+	// it.
+	Slug string `json:"slug"`
+	// HTTPS URL receiving the plugin's event deliveries. Empty delivers nothing.
+	WebhookURL      OptString `json:"webhook_url"`
+	AdditionalProps PluginRegistrationOwnerFieldsAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *PluginRegistrationOwnerFields) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetDescription returns the value of Description.
+func (s *PluginRegistrationOwnerFields) GetDescription() OptString {
+	return s.Description
+}
+
+// GetEventGroups returns the value of EventGroups.
+func (s *PluginRegistrationOwnerFields) GetEventGroups() []string {
+	return s.EventGroups
+}
+
+// GetInstallURL returns the value of InstallURL.
+func (s *PluginRegistrationOwnerFields) GetInstallURL() OptString {
+	return s.InstallURL
+}
+
+// GetInstallableBy returns the value of InstallableBy.
+func (s *PluginRegistrationOwnerFields) GetInstallableBy() PluginRegistrationOwnerFieldsInstallableBy {
+	return s.InstallableBy
+}
+
+// GetIssuer returns the value of Issuer.
+func (s *PluginRegistrationOwnerFields) GetIssuer() OptString {
+	return s.Issuer
+}
+
+// GetJwksURL returns the value of JwksURL.
+func (s *PluginRegistrationOwnerFields) GetJwksURL() OptString {
+	return s.JwksURL
+}
+
+// GetLogoDarkURL returns the value of LogoDarkURL.
+func (s *PluginRegistrationOwnerFields) GetLogoDarkURL() OptString {
+	return s.LogoDarkURL
+}
+
+// GetLogoURL returns the value of LogoURL.
+func (s *PluginRegistrationOwnerFields) GetLogoURL() string {
+	return s.LogoURL
+}
+
+// GetName returns the value of Name.
+func (s *PluginRegistrationOwnerFields) GetName() string {
+	return s.Name
+}
+
+// GetOAuthRedirectUris returns the value of OAuthRedirectUris.
+func (s *PluginRegistrationOwnerFields) GetOAuthRedirectUris() []string {
+	return s.OAuthRedirectUris
+}
+
+// GetOwnerProjectID returns the value of OwnerProjectID.
+func (s *PluginRegistrationOwnerFields) GetOwnerProjectID() string {
+	return s.OwnerProjectID
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *PluginRegistrationOwnerFields) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetPostInstallUrls returns the value of PostInstallUrls.
+func (s *PluginRegistrationOwnerFields) GetPostInstallUrls() []string {
+	return s.PostInstallUrls
+}
+
+// GetPublicKeys returns the value of PublicKeys.
+func (s *PluginRegistrationOwnerFields) GetPublicKeys() []string {
+	return s.PublicKeys
+}
+
+// GetReceiptAudience returns the value of ReceiptAudience.
+func (s *PluginRegistrationOwnerFields) GetReceiptAudience() OptString {
+	return s.ReceiptAudience
+}
+
+// GetSlug returns the value of Slug.
+func (s *PluginRegistrationOwnerFields) GetSlug() string {
+	return s.Slug
+}
+
+// GetWebhookURL returns the value of WebhookURL.
+func (s *PluginRegistrationOwnerFields) GetWebhookURL() OptString {
+	return s.WebhookURL
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PluginRegistrationOwnerFields) GetAdditionalProps() PluginRegistrationOwnerFieldsAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *PluginRegistrationOwnerFields) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetDescription sets the value of Description.
+func (s *PluginRegistrationOwnerFields) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetEventGroups sets the value of EventGroups.
+func (s *PluginRegistrationOwnerFields) SetEventGroups(val []string) {
+	s.EventGroups = val
+}
+
+// SetInstallURL sets the value of InstallURL.
+func (s *PluginRegistrationOwnerFields) SetInstallURL(val OptString) {
+	s.InstallURL = val
+}
+
+// SetInstallableBy sets the value of InstallableBy.
+func (s *PluginRegistrationOwnerFields) SetInstallableBy(val PluginRegistrationOwnerFieldsInstallableBy) {
+	s.InstallableBy = val
+}
+
+// SetIssuer sets the value of Issuer.
+func (s *PluginRegistrationOwnerFields) SetIssuer(val OptString) {
+	s.Issuer = val
+}
+
+// SetJwksURL sets the value of JwksURL.
+func (s *PluginRegistrationOwnerFields) SetJwksURL(val OptString) {
+	s.JwksURL = val
+}
+
+// SetLogoDarkURL sets the value of LogoDarkURL.
+func (s *PluginRegistrationOwnerFields) SetLogoDarkURL(val OptString) {
+	s.LogoDarkURL = val
+}
+
+// SetLogoURL sets the value of LogoURL.
+func (s *PluginRegistrationOwnerFields) SetLogoURL(val string) {
+	s.LogoURL = val
+}
+
+// SetName sets the value of Name.
+func (s *PluginRegistrationOwnerFields) SetName(val string) {
+	s.Name = val
+}
+
+// SetOAuthRedirectUris sets the value of OAuthRedirectUris.
+func (s *PluginRegistrationOwnerFields) SetOAuthRedirectUris(val []string) {
+	s.OAuthRedirectUris = val
+}
+
+// SetOwnerProjectID sets the value of OwnerProjectID.
+func (s *PluginRegistrationOwnerFields) SetOwnerProjectID(val string) {
+	s.OwnerProjectID = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *PluginRegistrationOwnerFields) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetPostInstallUrls sets the value of PostInstallUrls.
+func (s *PluginRegistrationOwnerFields) SetPostInstallUrls(val []string) {
+	s.PostInstallUrls = val
+}
+
+// SetPublicKeys sets the value of PublicKeys.
+func (s *PluginRegistrationOwnerFields) SetPublicKeys(val []string) {
+	s.PublicKeys = val
+}
+
+// SetReceiptAudience sets the value of ReceiptAudience.
+func (s *PluginRegistrationOwnerFields) SetReceiptAudience(val OptString) {
+	s.ReceiptAudience = val
+}
+
+// SetSlug sets the value of Slug.
+func (s *PluginRegistrationOwnerFields) SetSlug(val string) {
+	s.Slug = val
+}
+
+// SetWebhookURL sets the value of WebhookURL.
+func (s *PluginRegistrationOwnerFields) SetWebhookURL(val OptString) {
+	s.WebhookURL = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PluginRegistrationOwnerFields) SetAdditionalProps(val PluginRegistrationOwnerFieldsAdditional) {
+	s.AdditionalProps = val
+}
+
+type PluginRegistrationOwnerFieldsAdditional map[string]jx.Raw
+
+func (s *PluginRegistrationOwnerFieldsAdditional) init() PluginRegistrationOwnerFieldsAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Projects that can install the plugin.
+type PluginRegistrationOwnerFieldsInstallableBy string
+
+const (
+	PluginRegistrationOwnerFieldsInstallableByOwnerProject PluginRegistrationOwnerFieldsInstallableBy = "owner_project"
+	PluginRegistrationOwnerFieldsInstallableByAny          PluginRegistrationOwnerFieldsInstallableBy = "any"
+)
+
+// AllValues returns all PluginRegistrationOwnerFieldsInstallableBy values.
+func (PluginRegistrationOwnerFieldsInstallableBy) AllValues() []PluginRegistrationOwnerFieldsInstallableBy {
+	return []PluginRegistrationOwnerFieldsInstallableBy{
+		PluginRegistrationOwnerFieldsInstallableByOwnerProject,
+		PluginRegistrationOwnerFieldsInstallableByAny,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PluginRegistrationOwnerFieldsInstallableBy) MarshalText() ([]byte, error) {
+	switch s {
+	case PluginRegistrationOwnerFieldsInstallableByOwnerProject:
+		return []byte(s), nil
+	case PluginRegistrationOwnerFieldsInstallableByAny:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PluginRegistrationOwnerFieldsInstallableBy) UnmarshalText(data []byte) error {
+	switch PluginRegistrationOwnerFieldsInstallableBy(data) {
+	case PluginRegistrationOwnerFieldsInstallableByOwnerProject:
+		*s = PluginRegistrationOwnerFieldsInstallableByOwnerProject
+		return nil
+	case PluginRegistrationOwnerFieldsInstallableByAny:
+		*s = PluginRegistrationOwnerFieldsInstallableByAny
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/PreviewInvitationInputBody
@@ -18380,10 +29849,37 @@ func (s *PreviewInvitationInputBodyAdditional) init() PreviewInvitationInputBody
 }
 
 type PreviewInvitationOK struct {
-	InviterHandle   string                  `json:"inviterHandle"`
-	OrgName         string                  `json:"orgName"`
-	Role            PreviewInvitationOKRole `json:"role"`
+	Expired OptBool `json:"expired"`
+	// The inviter's avatar URL. Absent when unseeded.
+	InviterAvatarUrl OptString `json:"inviterAvatarUrl"`
+	// The inviter's Display Name. Absent when unseeded.
+	InviterDisplayName OptString `json:"inviterDisplayName"`
+	InviterHandle      string    `json:"inviterHandle"`
+	// The inviter's Entire username. Omitted until claimed.
+	InviterUsername OptString                   `json:"inviterUsername"`
+	OrgName         string                      `json:"orgName"`
+	ProjectId       OptString                   `json:"projectId"`
+	ProjectName     OptString                   `json:"projectName"`
+	RepoId          OptString                   `json:"repoId"`
+	RepoName        OptString                   `json:"repoName"`
+	Role            PreviewInvitationOKRole     `json:"role"`
+	Scope           OptPreviewInvitationOKScope `json:"scope"`
 	AdditionalProps PreviewInvitationOKAdditional
+}
+
+// GetExpired returns the value of Expired.
+func (s *PreviewInvitationOK) GetExpired() OptBool {
+	return s.Expired
+}
+
+// GetInviterAvatarUrl returns the value of InviterAvatarUrl.
+func (s *PreviewInvitationOK) GetInviterAvatarUrl() OptString {
+	return s.InviterAvatarUrl
+}
+
+// GetInviterDisplayName returns the value of InviterDisplayName.
+func (s *PreviewInvitationOK) GetInviterDisplayName() OptString {
+	return s.InviterDisplayName
 }
 
 // GetInviterHandle returns the value of InviterHandle.
@@ -18391,9 +29887,34 @@ func (s *PreviewInvitationOK) GetInviterHandle() string {
 	return s.InviterHandle
 }
 
+// GetInviterUsername returns the value of InviterUsername.
+func (s *PreviewInvitationOK) GetInviterUsername() OptString {
+	return s.InviterUsername
+}
+
 // GetOrgName returns the value of OrgName.
 func (s *PreviewInvitationOK) GetOrgName() string {
 	return s.OrgName
+}
+
+// GetProjectId returns the value of ProjectId.
+func (s *PreviewInvitationOK) GetProjectId() OptString {
+	return s.ProjectId
+}
+
+// GetProjectName returns the value of ProjectName.
+func (s *PreviewInvitationOK) GetProjectName() OptString {
+	return s.ProjectName
+}
+
+// GetRepoId returns the value of RepoId.
+func (s *PreviewInvitationOK) GetRepoId() OptString {
+	return s.RepoId
+}
+
+// GetRepoName returns the value of RepoName.
+func (s *PreviewInvitationOK) GetRepoName() OptString {
+	return s.RepoName
 }
 
 // GetRole returns the value of Role.
@@ -18401,9 +29922,29 @@ func (s *PreviewInvitationOK) GetRole() PreviewInvitationOKRole {
 	return s.Role
 }
 
+// GetScope returns the value of Scope.
+func (s *PreviewInvitationOK) GetScope() OptPreviewInvitationOKScope {
+	return s.Scope
+}
+
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *PreviewInvitationOK) GetAdditionalProps() PreviewInvitationOKAdditional {
 	return s.AdditionalProps
+}
+
+// SetExpired sets the value of Expired.
+func (s *PreviewInvitationOK) SetExpired(val OptBool) {
+	s.Expired = val
+}
+
+// SetInviterAvatarUrl sets the value of InviterAvatarUrl.
+func (s *PreviewInvitationOK) SetInviterAvatarUrl(val OptString) {
+	s.InviterAvatarUrl = val
+}
+
+// SetInviterDisplayName sets the value of InviterDisplayName.
+func (s *PreviewInvitationOK) SetInviterDisplayName(val OptString) {
+	s.InviterDisplayName = val
 }
 
 // SetInviterHandle sets the value of InviterHandle.
@@ -18411,14 +29952,44 @@ func (s *PreviewInvitationOK) SetInviterHandle(val string) {
 	s.InviterHandle = val
 }
 
+// SetInviterUsername sets the value of InviterUsername.
+func (s *PreviewInvitationOK) SetInviterUsername(val OptString) {
+	s.InviterUsername = val
+}
+
 // SetOrgName sets the value of OrgName.
 func (s *PreviewInvitationOK) SetOrgName(val string) {
 	s.OrgName = val
 }
 
+// SetProjectId sets the value of ProjectId.
+func (s *PreviewInvitationOK) SetProjectId(val OptString) {
+	s.ProjectId = val
+}
+
+// SetProjectName sets the value of ProjectName.
+func (s *PreviewInvitationOK) SetProjectName(val OptString) {
+	s.ProjectName = val
+}
+
+// SetRepoId sets the value of RepoId.
+func (s *PreviewInvitationOK) SetRepoId(val OptString) {
+	s.RepoId = val
+}
+
+// SetRepoName sets the value of RepoName.
+func (s *PreviewInvitationOK) SetRepoName(val OptString) {
+	s.RepoName = val
+}
+
 // SetRole sets the value of Role.
 func (s *PreviewInvitationOK) SetRole(val PreviewInvitationOKRole) {
 	s.Role = val
+}
+
+// SetScope sets the value of Scope.
+func (s *PreviewInvitationOK) SetScope(val OptPreviewInvitationOKScope) {
+	s.Scope = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -18469,6 +30040,8 @@ const (
 	PreviewInvitationOKRoleOwner  PreviewInvitationOKRole = "owner"
 	PreviewInvitationOKRoleAdmin  PreviewInvitationOKRole = "admin"
 	PreviewInvitationOKRoleMember PreviewInvitationOKRole = "member"
+	PreviewInvitationOKRoleReader PreviewInvitationOKRole = "reader"
+	PreviewInvitationOKRoleWriter PreviewInvitationOKRole = "writer"
 )
 
 // AllValues returns all PreviewInvitationOKRole values.
@@ -18477,6 +30050,8 @@ func (PreviewInvitationOKRole) AllValues() []PreviewInvitationOKRole {
 		PreviewInvitationOKRoleOwner,
 		PreviewInvitationOKRoleAdmin,
 		PreviewInvitationOKRoleMember,
+		PreviewInvitationOKRoleReader,
+		PreviewInvitationOKRoleWriter,
 	}
 }
 
@@ -18488,6 +30063,10 @@ func (s PreviewInvitationOKRole) MarshalText() ([]byte, error) {
 	case PreviewInvitationOKRoleAdmin:
 		return []byte(s), nil
 	case PreviewInvitationOKRoleMember:
+		return []byte(s), nil
+	case PreviewInvitationOKRoleReader:
+		return []byte(s), nil
+	case PreviewInvitationOKRoleWriter:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -18506,6 +30085,60 @@ func (s *PreviewInvitationOKRole) UnmarshalText(data []byte) error {
 	case PreviewInvitationOKRoleMember:
 		*s = PreviewInvitationOKRoleMember
 		return nil
+	case PreviewInvitationOKRoleReader:
+		*s = PreviewInvitationOKRoleReader
+		return nil
+	case PreviewInvitationOKRoleWriter:
+		*s = PreviewInvitationOKRoleWriter
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type PreviewInvitationOKScope string
+
+const (
+	PreviewInvitationOKScopeOrg     PreviewInvitationOKScope = "org"
+	PreviewInvitationOKScopeProject PreviewInvitationOKScope = "project"
+	PreviewInvitationOKScopeRepo    PreviewInvitationOKScope = "repo"
+)
+
+// AllValues returns all PreviewInvitationOKScope values.
+func (PreviewInvitationOKScope) AllValues() []PreviewInvitationOKScope {
+	return []PreviewInvitationOKScope{
+		PreviewInvitationOKScopeOrg,
+		PreviewInvitationOKScopeProject,
+		PreviewInvitationOKScopeRepo,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PreviewInvitationOKScope) MarshalText() ([]byte, error) {
+	switch s {
+	case PreviewInvitationOKScopeOrg:
+		return []byte(s), nil
+	case PreviewInvitationOKScopeProject:
+		return []byte(s), nil
+	case PreviewInvitationOKScopeRepo:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PreviewInvitationOKScope) UnmarshalText(data []byte) error {
+	switch PreviewInvitationOKScope(data) {
+	case PreviewInvitationOKScopeOrg:
+		*s = PreviewInvitationOKScopeOrg
+		return nil
+	case PreviewInvitationOKScopeProject:
+		*s = PreviewInvitationOKScopeProject
+		return nil
+	case PreviewInvitationOKScopeRepo:
+		*s = PreviewInvitationOKScopeRepo
+		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
@@ -18517,17 +30150,33 @@ type Project struct {
 	Schema OptURI `json:"$schema"`
 	// Public entire-api base URL for the assigned cell. Empty when unassigned or routing is unavailable;
 	// do not fall back to another cell.
-	ApiUrl       OptString              `json:"apiUrl"`
-	Capabilities OptProjectCapabilities `json:"capabilities"`
-	CreatedAt    time.Time              `json:"createdAt"`
-	ID           string                 `json:"id"`
-	Name         string                 `json:"name"`
-	OwnerId      string                 `json:"ownerId"`
-	OwnerName    OptString              `json:"ownerName"`
-	OwnerType    ProjectOwnerType       `json:"ownerType"`
+	ApiUrl       OptString           `json:"apiUrl"`
+	Capabilities ProjectCapabilities `json:"capabilities"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	ID           string              `json:"id"`
+	// Stored name. For a GitHub project it is an internal key: read reference.project for the public
+	// name.
+	Name    string `json:"name"`
+	OwnerId string `json:"ownerId"`
+	// The owner label of a native project, the GitHub namespace of a GitHub project. Prefer owner_label
+	// and reference.
+	OwnerName OptString        `json:"ownerName"`
+	OwnerType ProjectOwnerType `json:"ownerType"`
+	// The owning organization's name, or the owning account's handle. Omitted when the owner is a
+	// GitHub-linked system organization and when no label resolves.
+	OwnerLabel OptString `json:"owner_label"`
+	// Plugins with an active installation on the project, ordered by slug. Present on project resolve
+	// and get, and [] when none is installed. Omitted from project lists, when the caller lacks project
+	// read, manage, or GitHub namespace admin, and when the installations are unavailable.
+	Plugins []ProjectPlugin `json:"plugins"`
 	// Stored processing cell ID, not a cluster slug. Empty when the project is unassigned.
 	PrimaryProcessingCell OptString `json:"primaryProcessingCell"`
-	Region                string    `json:"region"`
+	// The project's forge. Clients must tolerate providers added later.
+	Provider ProjectProvider `json:"provider"`
+	// Public route. Omitted when the project has no public name, for example a GitHub project with no
+	// live GitHub App installation.
+	Reference OptProjectReference `json:"reference"`
+	Region    string              `json:"region"`
 	// Published logical repositories in paginated project listings. Omitted without project inspect
 	// permission or when unavailable.
 	RepositoryCount OptInt64 `json:"repositoryCount"`
@@ -18545,7 +30194,7 @@ func (s *Project) GetApiUrl() OptString {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *Project) GetCapabilities() OptProjectCapabilities {
+func (s *Project) GetCapabilities() ProjectCapabilities {
 	return s.Capabilities
 }
 
@@ -18579,9 +30228,29 @@ func (s *Project) GetOwnerType() ProjectOwnerType {
 	return s.OwnerType
 }
 
+// GetOwnerLabel returns the value of OwnerLabel.
+func (s *Project) GetOwnerLabel() OptString {
+	return s.OwnerLabel
+}
+
+// GetPlugins returns the value of Plugins.
+func (s *Project) GetPlugins() []ProjectPlugin {
+	return s.Plugins
+}
+
 // GetPrimaryProcessingCell returns the value of PrimaryProcessingCell.
 func (s *Project) GetPrimaryProcessingCell() OptString {
 	return s.PrimaryProcessingCell
+}
+
+// GetProvider returns the value of Provider.
+func (s *Project) GetProvider() ProjectProvider {
+	return s.Provider
+}
+
+// GetReference returns the value of Reference.
+func (s *Project) GetReference() OptProjectReference {
+	return s.Reference
 }
 
 // GetRegion returns the value of Region.
@@ -18610,7 +30279,7 @@ func (s *Project) SetApiUrl(val OptString) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *Project) SetCapabilities(val OptProjectCapabilities) {
+func (s *Project) SetCapabilities(val ProjectCapabilities) {
 	s.Capabilities = val
 }
 
@@ -18644,9 +30313,29 @@ func (s *Project) SetOwnerType(val ProjectOwnerType) {
 	s.OwnerType = val
 }
 
+// SetOwnerLabel sets the value of OwnerLabel.
+func (s *Project) SetOwnerLabel(val OptString) {
+	s.OwnerLabel = val
+}
+
+// SetPlugins sets the value of Plugins.
+func (s *Project) SetPlugins(val []ProjectPlugin) {
+	s.Plugins = val
+}
+
 // SetPrimaryProcessingCell sets the value of PrimaryProcessingCell.
 func (s *Project) SetPrimaryProcessingCell(val OptString) {
 	s.PrimaryProcessingCell = val
+}
+
+// SetProvider sets the value of Provider.
+func (s *Project) SetProvider(val ProjectProvider) {
+	s.Provider = val
+}
+
+// SetReference sets the value of Reference.
+func (s *Project) SetReference(val OptProjectReference) {
+	s.Reference = val
 }
 
 // SetRegion sets the value of Region.
@@ -18677,11 +30366,14 @@ func (s *ProjectAdditional) init() ProjectAdditional {
 
 // Ref: #/components/schemas/ProjectCapabilities
 type ProjectCapabilities struct {
-	CanCreateRepository bool `json:"canCreateRepository"`
-	CanDelete           bool `json:"canDelete"`
-	CanManageAccess     bool `json:"canManageAccess"`
-	CanManageTrails     bool `json:"canManageTrails"`
-	AdditionalProps     ProjectCapabilitiesAdditional
+	CanCreateRepository      bool    `json:"canCreateRepository"`
+	CanDelete                bool    `json:"canDelete"`
+	CanManageAccess          bool    `json:"canManageAccess"`
+	CanManageAgents          OptBool `json:"canManageAgents"`
+	CanManagePlugins         bool    `json:"canManagePlugins"`
+	CanManageTrails          bool    `json:"canManageTrails"`
+	CanManageServiceAccounts OptBool `json:"can_manage_service_accounts"`
+	AdditionalProps          ProjectCapabilitiesAdditional
 }
 
 // GetCanCreateRepository returns the value of CanCreateRepository.
@@ -18699,9 +30391,24 @@ func (s *ProjectCapabilities) GetCanManageAccess() bool {
 	return s.CanManageAccess
 }
 
+// GetCanManageAgents returns the value of CanManageAgents.
+func (s *ProjectCapabilities) GetCanManageAgents() OptBool {
+	return s.CanManageAgents
+}
+
+// GetCanManagePlugins returns the value of CanManagePlugins.
+func (s *ProjectCapabilities) GetCanManagePlugins() bool {
+	return s.CanManagePlugins
+}
+
 // GetCanManageTrails returns the value of CanManageTrails.
 func (s *ProjectCapabilities) GetCanManageTrails() bool {
 	return s.CanManageTrails
+}
+
+// GetCanManageServiceAccounts returns the value of CanManageServiceAccounts.
+func (s *ProjectCapabilities) GetCanManageServiceAccounts() OptBool {
+	return s.CanManageServiceAccounts
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -18724,9 +30431,24 @@ func (s *ProjectCapabilities) SetCanManageAccess(val bool) {
 	s.CanManageAccess = val
 }
 
+// SetCanManageAgents sets the value of CanManageAgents.
+func (s *ProjectCapabilities) SetCanManageAgents(val OptBool) {
+	s.CanManageAgents = val
+}
+
+// SetCanManagePlugins sets the value of CanManagePlugins.
+func (s *ProjectCapabilities) SetCanManagePlugins(val bool) {
+	s.CanManagePlugins = val
+}
+
 // SetCanManageTrails sets the value of CanManageTrails.
 func (s *ProjectCapabilities) SetCanManageTrails(val bool) {
 	s.CanManageTrails = val
+}
+
+// SetCanManageServiceAccounts sets the value of CanManageServiceAccounts.
+func (s *ProjectCapabilities) SetCanManageServiceAccounts(val OptBool) {
+	s.CanManageServiceAccounts = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -18747,10 +30469,12 @@ func (s *ProjectCapabilitiesAdditional) init() ProjectCapabilitiesAdditional {
 
 // Ref: #/components/schemas/ProjectCollaborator
 type ProjectCollaborator struct {
-	AccountId       string    `json:"accountId"`
-	AvatarUrl       OptString `json:"avatarUrl"`
-	DisplayName     OptString `json:"displayName"`
-	Handle          OptString `json:"handle"`
+	AccountId   string    `json:"accountId"`
+	AvatarUrl   OptString `json:"avatarUrl"`
+	DisplayName OptString `json:"displayName"`
+	Handle      OptString `json:"handle"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps ProjectCollaboratorAdditional
 }
 
@@ -18772,6 +30496,11 @@ func (s *ProjectCollaborator) GetDisplayName() OptString {
 // GetHandle returns the value of Handle.
 func (s *ProjectCollaborator) GetHandle() OptString {
 	return s.Handle
+}
+
+// GetUsername returns the value of Username.
+func (s *ProjectCollaborator) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -18799,6 +30528,11 @@ func (s *ProjectCollaborator) SetHandle(val OptString) {
 	s.Handle = val
 }
 
+// SetUsername sets the value of Username.
+func (s *ProjectCollaborator) SetUsername(val OptString) {
+	s.Username = val
+}
+
 // SetAdditionalProps sets the value of AdditionalProps.
 func (s *ProjectCollaborator) SetAdditionalProps(val ProjectCollaboratorAdditional) {
 	s.AdditionalProps = val
@@ -18818,10 +30552,12 @@ func (s *ProjectCollaboratorAdditional) init() ProjectCollaboratorAdditional {
 // Ref: #/components/schemas/ProjectGrant
 type ProjectGrant struct {
 	// The account's public display name, when it has one. Absent for non-account grantees.
-	DisplayName     OptString `json:"displayName"`
-	GranteeId       string    `json:"granteeId"`
-	GranteeName     OptString `json:"granteeName"`
-	GranteeType     string    `json:"granteeType"`
+	DisplayName OptString `json:"displayName"`
+	GranteeId   string    `json:"granteeId"`
+	GranteeName OptString `json:"granteeName"`
+	GranteeType string    `json:"granteeType"`
+	// The account's Entire username. Omitted until claimed and for non-account grantees.
+	GranteeUsername OptString `json:"granteeUsername"`
 	Role            string    `json:"role"`
 	Source          string    `json:"source"`
 	AdditionalProps ProjectGrantAdditional
@@ -18845,6 +30581,11 @@ func (s *ProjectGrant) GetGranteeName() OptString {
 // GetGranteeType returns the value of GranteeType.
 func (s *ProjectGrant) GetGranteeType() string {
 	return s.GranteeType
+}
+
+// GetGranteeUsername returns the value of GranteeUsername.
+func (s *ProjectGrant) GetGranteeUsername() OptString {
+	return s.GranteeUsername
 }
 
 // GetRole returns the value of Role.
@@ -18880,6 +30621,11 @@ func (s *ProjectGrant) SetGranteeName(val OptString) {
 // SetGranteeType sets the value of GranteeType.
 func (s *ProjectGrant) SetGranteeType(val string) {
 	s.GranteeType = val
+}
+
+// SetGranteeUsername sets the value of GranteeUsername.
+func (s *ProjectGrant) SetGranteeUsername(val OptString) {
+	s.GranteeUsername = val
 }
 
 // SetRole sets the value of Role.
@@ -18949,16 +30695,1474 @@ func (s *ProjectOwnerType) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/ProjectPersonGrant
+type ProjectPersonGrant struct {
+	Capabilities ProjectPersonGrantCapabilities `json:"capabilities"`
+	// Logical repository group ID.
+	ResourceID   string                         `json:"resource_id"`
+	ResourceName string                         `json:"resource_name"`
+	ResourceType ProjectPersonGrantResourceType `json:"resource_type"`
+	Role         ProjectPersonGrantRole         `json:"role"`
+	// Direct is a grant to the account. team is a grant to a team that the account is in. github is the
+	// role that GitHub gives.
+	Source ProjectPersonGrantSource `json:"source"`
+	// The team that holds the grant. Present only when source is team. Each team that gives the same
+	// role on the same repository has its own row.
+	Team            OptPersonGrantTeam `json:"team"`
+	AdditionalProps ProjectPersonGrantAdditional
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *ProjectPersonGrant) GetCapabilities() ProjectPersonGrantCapabilities {
+	return s.Capabilities
+}
+
+// GetResourceID returns the value of ResourceID.
+func (s *ProjectPersonGrant) GetResourceID() string {
+	return s.ResourceID
+}
+
+// GetResourceName returns the value of ResourceName.
+func (s *ProjectPersonGrant) GetResourceName() string {
+	return s.ResourceName
+}
+
+// GetResourceType returns the value of ResourceType.
+func (s *ProjectPersonGrant) GetResourceType() ProjectPersonGrantResourceType {
+	return s.ResourceType
+}
+
+// GetRole returns the value of Role.
+func (s *ProjectPersonGrant) GetRole() ProjectPersonGrantRole {
+	return s.Role
+}
+
+// GetSource returns the value of Source.
+func (s *ProjectPersonGrant) GetSource() ProjectPersonGrantSource {
+	return s.Source
+}
+
+// GetTeam returns the value of Team.
+func (s *ProjectPersonGrant) GetTeam() OptPersonGrantTeam {
+	return s.Team
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPersonGrant) GetAdditionalProps() ProjectPersonGrantAdditional {
+	return s.AdditionalProps
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *ProjectPersonGrant) SetCapabilities(val ProjectPersonGrantCapabilities) {
+	s.Capabilities = val
+}
+
+// SetResourceID sets the value of ResourceID.
+func (s *ProjectPersonGrant) SetResourceID(val string) {
+	s.ResourceID = val
+}
+
+// SetResourceName sets the value of ResourceName.
+func (s *ProjectPersonGrant) SetResourceName(val string) {
+	s.ResourceName = val
+}
+
+// SetResourceType sets the value of ResourceType.
+func (s *ProjectPersonGrant) SetResourceType(val ProjectPersonGrantResourceType) {
+	s.ResourceType = val
+}
+
+// SetRole sets the value of Role.
+func (s *ProjectPersonGrant) SetRole(val ProjectPersonGrantRole) {
+	s.Role = val
+}
+
+// SetSource sets the value of Source.
+func (s *ProjectPersonGrant) SetSource(val ProjectPersonGrantSource) {
+	s.Source = val
+}
+
+// SetTeam sets the value of Team.
+func (s *ProjectPersonGrant) SetTeam(val OptPersonGrantTeam) {
+	s.Team = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPersonGrant) SetAdditionalProps(val ProjectPersonGrantAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPersonGrantAdditional map[string]jx.Raw
+
+func (s *ProjectPersonGrantAdditional) init() ProjectPersonGrantAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectPersonGrantCapabilities
+type ProjectPersonGrantCapabilities struct {
+	// Roles the caller may request. An empty array means read-only.
+	AllowedRoles []ProjectPersonGrantCapabilitiesAllowedRolesItem `json:"allowed_roles"`
+	// ID used by the existing role mutation. Present only when roles are editable.
+	TargetID        OptString `json:"target_id"`
+	AdditionalProps ProjectPersonGrantCapabilitiesAdditional
+}
+
+// GetAllowedRoles returns the value of AllowedRoles.
+func (s *ProjectPersonGrantCapabilities) GetAllowedRoles() []ProjectPersonGrantCapabilitiesAllowedRolesItem {
+	return s.AllowedRoles
+}
+
+// GetTargetID returns the value of TargetID.
+func (s *ProjectPersonGrantCapabilities) GetTargetID() OptString {
+	return s.TargetID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPersonGrantCapabilities) GetAdditionalProps() ProjectPersonGrantCapabilitiesAdditional {
+	return s.AdditionalProps
+}
+
+// SetAllowedRoles sets the value of AllowedRoles.
+func (s *ProjectPersonGrantCapabilities) SetAllowedRoles(val []ProjectPersonGrantCapabilitiesAllowedRolesItem) {
+	s.AllowedRoles = val
+}
+
+// SetTargetID sets the value of TargetID.
+func (s *ProjectPersonGrantCapabilities) SetTargetID(val OptString) {
+	s.TargetID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPersonGrantCapabilities) SetAdditionalProps(val ProjectPersonGrantCapabilitiesAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPersonGrantCapabilitiesAdditional map[string]jx.Raw
+
+func (s *ProjectPersonGrantCapabilitiesAdditional) init() ProjectPersonGrantCapabilitiesAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectPersonGrantCapabilitiesAllowedRolesItem string
+
+const (
+	ProjectPersonGrantCapabilitiesAllowedRolesItemAdmin  ProjectPersonGrantCapabilitiesAllowedRolesItem = "admin"
+	ProjectPersonGrantCapabilitiesAllowedRolesItemWriter ProjectPersonGrantCapabilitiesAllowedRolesItem = "writer"
+	ProjectPersonGrantCapabilitiesAllowedRolesItemReader ProjectPersonGrantCapabilitiesAllowedRolesItem = "reader"
+)
+
+// AllValues returns all ProjectPersonGrantCapabilitiesAllowedRolesItem values.
+func (ProjectPersonGrantCapabilitiesAllowedRolesItem) AllValues() []ProjectPersonGrantCapabilitiesAllowedRolesItem {
+	return []ProjectPersonGrantCapabilitiesAllowedRolesItem{
+		ProjectPersonGrantCapabilitiesAllowedRolesItemAdmin,
+		ProjectPersonGrantCapabilitiesAllowedRolesItemWriter,
+		ProjectPersonGrantCapabilitiesAllowedRolesItemReader,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonGrantCapabilitiesAllowedRolesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonGrantCapabilitiesAllowedRolesItemAdmin:
+		return []byte(s), nil
+	case ProjectPersonGrantCapabilitiesAllowedRolesItemWriter:
+		return []byte(s), nil
+	case ProjectPersonGrantCapabilitiesAllowedRolesItemReader:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonGrantCapabilitiesAllowedRolesItem) UnmarshalText(data []byte) error {
+	switch ProjectPersonGrantCapabilitiesAllowedRolesItem(data) {
+	case ProjectPersonGrantCapabilitiesAllowedRolesItemAdmin:
+		*s = ProjectPersonGrantCapabilitiesAllowedRolesItemAdmin
+		return nil
+	case ProjectPersonGrantCapabilitiesAllowedRolesItemWriter:
+		*s = ProjectPersonGrantCapabilitiesAllowedRolesItemWriter
+		return nil
+	case ProjectPersonGrantCapabilitiesAllowedRolesItemReader:
+		*s = ProjectPersonGrantCapabilitiesAllowedRolesItemReader
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type ProjectPersonGrantResourceType string
+
+const (
+	ProjectPersonGrantResourceTypeRepository ProjectPersonGrantResourceType = "repository"
+)
+
+// AllValues returns all ProjectPersonGrantResourceType values.
+func (ProjectPersonGrantResourceType) AllValues() []ProjectPersonGrantResourceType {
+	return []ProjectPersonGrantResourceType{
+		ProjectPersonGrantResourceTypeRepository,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonGrantResourceType) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonGrantResourceTypeRepository:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonGrantResourceType) UnmarshalText(data []byte) error {
+	switch ProjectPersonGrantResourceType(data) {
+	case ProjectPersonGrantResourceTypeRepository:
+		*s = ProjectPersonGrantResourceTypeRepository
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type ProjectPersonGrantRole string
+
+const (
+	ProjectPersonGrantRoleReader            ProjectPersonGrantRole = "reader"
+	ProjectPersonGrantRoleWriter            ProjectPersonGrantRole = "writer"
+	ProjectPersonGrantRoleAdmin             ProjectPersonGrantRole = "admin"
+	ProjectPersonGrantRoleMirrorSourceAdmin ProjectPersonGrantRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectPersonGrantRole values.
+func (ProjectPersonGrantRole) AllValues() []ProjectPersonGrantRole {
+	return []ProjectPersonGrantRole{
+		ProjectPersonGrantRoleReader,
+		ProjectPersonGrantRoleWriter,
+		ProjectPersonGrantRoleAdmin,
+		ProjectPersonGrantRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonGrantRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonGrantRoleReader:
+		return []byte(s), nil
+	case ProjectPersonGrantRoleWriter:
+		return []byte(s), nil
+	case ProjectPersonGrantRoleAdmin:
+		return []byte(s), nil
+	case ProjectPersonGrantRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonGrantRole) UnmarshalText(data []byte) error {
+	switch ProjectPersonGrantRole(data) {
+	case ProjectPersonGrantRoleReader:
+		*s = ProjectPersonGrantRoleReader
+		return nil
+	case ProjectPersonGrantRoleWriter:
+		*s = ProjectPersonGrantRoleWriter
+		return nil
+	case ProjectPersonGrantRoleAdmin:
+		*s = ProjectPersonGrantRoleAdmin
+		return nil
+	case ProjectPersonGrantRoleMirrorSourceAdmin:
+		*s = ProjectPersonGrantRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Direct is a grant to the account. team is a grant to a team that the account is in. github is the
+// role that GitHub gives.
+type ProjectPersonGrantSource string
+
+const (
+	ProjectPersonGrantSourceDirect ProjectPersonGrantSource = "direct"
+	ProjectPersonGrantSourceTeam   ProjectPersonGrantSource = "team"
+	ProjectPersonGrantSourceGithub ProjectPersonGrantSource = "github"
+)
+
+// AllValues returns all ProjectPersonGrantSource values.
+func (ProjectPersonGrantSource) AllValues() []ProjectPersonGrantSource {
+	return []ProjectPersonGrantSource{
+		ProjectPersonGrantSourceDirect,
+		ProjectPersonGrantSourceTeam,
+		ProjectPersonGrantSourceGithub,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonGrantSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonGrantSourceDirect:
+		return []byte(s), nil
+	case ProjectPersonGrantSourceTeam:
+		return []byte(s), nil
+	case ProjectPersonGrantSourceGithub:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonGrantSource) UnmarshalText(data []byte) error {
+	switch ProjectPersonGrantSource(data) {
+	case ProjectPersonGrantSourceDirect:
+		*s = ProjectPersonGrantSourceDirect
+		return nil
+	case ProjectPersonGrantSourceTeam:
+		*s = ProjectPersonGrantSourceTeam
+		return nil
+	case ProjectPersonGrantSourceGithub:
+		*s = ProjectPersonGrantSourceGithub
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectPersonRepoSource
+type ProjectPersonRepoSource struct {
+	// The role the source gives. owner and an organization role of owner or admin manage the repository.
+	Role ProjectPersonRepoSourceRole `json:"role"`
+	// Direct is a grant to the account on the repository. project is a grant on the project, to the
+	// account or to a team of the account. team is a grant on the repository to a team of the account.
+	// owner is ownership of a personal project. organization is an owner or admin role in the
+	// organization that owns the project. github is the role that GitHub gives.
+	Source ProjectPersonRepoSourceSource `json:"source"`
+	// The team that holds the grant. Present only when the role reaches the person through a team. Each
+	// team has its own row.
+	Team            OptPersonGrantTeam `json:"team"`
+	AdditionalProps ProjectPersonRepoSourceAdditional
+}
+
+// GetRole returns the value of Role.
+func (s *ProjectPersonRepoSource) GetRole() ProjectPersonRepoSourceRole {
+	return s.Role
+}
+
+// GetSource returns the value of Source.
+func (s *ProjectPersonRepoSource) GetSource() ProjectPersonRepoSourceSource {
+	return s.Source
+}
+
+// GetTeam returns the value of Team.
+func (s *ProjectPersonRepoSource) GetTeam() OptPersonGrantTeam {
+	return s.Team
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPersonRepoSource) GetAdditionalProps() ProjectPersonRepoSourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetRole sets the value of Role.
+func (s *ProjectPersonRepoSource) SetRole(val ProjectPersonRepoSourceRole) {
+	s.Role = val
+}
+
+// SetSource sets the value of Source.
+func (s *ProjectPersonRepoSource) SetSource(val ProjectPersonRepoSourceSource) {
+	s.Source = val
+}
+
+// SetTeam sets the value of Team.
+func (s *ProjectPersonRepoSource) SetTeam(val OptPersonGrantTeam) {
+	s.Team = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPersonRepoSource) SetAdditionalProps(val ProjectPersonRepoSourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPersonRepoSourceAdditional map[string]jx.Raw
+
+func (s *ProjectPersonRepoSourceAdditional) init() ProjectPersonRepoSourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role the source gives. owner and an organization role of owner or admin manage the repository.
+type ProjectPersonRepoSourceRole string
+
+const (
+	ProjectPersonRepoSourceRoleReader            ProjectPersonRepoSourceRole = "reader"
+	ProjectPersonRepoSourceRoleWriter            ProjectPersonRepoSourceRole = "writer"
+	ProjectPersonRepoSourceRoleAdmin             ProjectPersonRepoSourceRole = "admin"
+	ProjectPersonRepoSourceRoleMirrorSourceAdmin ProjectPersonRepoSourceRole = "mirror_source_admin"
+	ProjectPersonRepoSourceRoleOwner             ProjectPersonRepoSourceRole = "owner"
+)
+
+// AllValues returns all ProjectPersonRepoSourceRole values.
+func (ProjectPersonRepoSourceRole) AllValues() []ProjectPersonRepoSourceRole {
+	return []ProjectPersonRepoSourceRole{
+		ProjectPersonRepoSourceRoleReader,
+		ProjectPersonRepoSourceRoleWriter,
+		ProjectPersonRepoSourceRoleAdmin,
+		ProjectPersonRepoSourceRoleMirrorSourceAdmin,
+		ProjectPersonRepoSourceRoleOwner,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepoSourceRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepoSourceRoleReader:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceRoleWriter:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceRoleAdmin:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceRoleOwner:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepoSourceRole) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepoSourceRole(data) {
+	case ProjectPersonRepoSourceRoleReader:
+		*s = ProjectPersonRepoSourceRoleReader
+		return nil
+	case ProjectPersonRepoSourceRoleWriter:
+		*s = ProjectPersonRepoSourceRoleWriter
+		return nil
+	case ProjectPersonRepoSourceRoleAdmin:
+		*s = ProjectPersonRepoSourceRoleAdmin
+		return nil
+	case ProjectPersonRepoSourceRoleMirrorSourceAdmin:
+		*s = ProjectPersonRepoSourceRoleMirrorSourceAdmin
+		return nil
+	case ProjectPersonRepoSourceRoleOwner:
+		*s = ProjectPersonRepoSourceRoleOwner
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Direct is a grant to the account on the repository. project is a grant on the project, to the
+// account or to a team of the account. team is a grant on the repository to a team of the account.
+// owner is ownership of a personal project. organization is an owner or admin role in the
+// organization that owns the project. github is the role that GitHub gives.
+type ProjectPersonRepoSourceSource string
+
+const (
+	ProjectPersonRepoSourceSourceDirect       ProjectPersonRepoSourceSource = "direct"
+	ProjectPersonRepoSourceSourceProject      ProjectPersonRepoSourceSource = "project"
+	ProjectPersonRepoSourceSourceTeam         ProjectPersonRepoSourceSource = "team"
+	ProjectPersonRepoSourceSourceOwner        ProjectPersonRepoSourceSource = "owner"
+	ProjectPersonRepoSourceSourceOrganization ProjectPersonRepoSourceSource = "organization"
+	ProjectPersonRepoSourceSourceGithub       ProjectPersonRepoSourceSource = "github"
+)
+
+// AllValues returns all ProjectPersonRepoSourceSource values.
+func (ProjectPersonRepoSourceSource) AllValues() []ProjectPersonRepoSourceSource {
+	return []ProjectPersonRepoSourceSource{
+		ProjectPersonRepoSourceSourceDirect,
+		ProjectPersonRepoSourceSourceProject,
+		ProjectPersonRepoSourceSourceTeam,
+		ProjectPersonRepoSourceSourceOwner,
+		ProjectPersonRepoSourceSourceOrganization,
+		ProjectPersonRepoSourceSourceGithub,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepoSourceSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepoSourceSourceDirect:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceSourceProject:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceSourceTeam:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceSourceOwner:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceSourceOrganization:
+		return []byte(s), nil
+	case ProjectPersonRepoSourceSourceGithub:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepoSourceSource) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepoSourceSource(data) {
+	case ProjectPersonRepoSourceSourceDirect:
+		*s = ProjectPersonRepoSourceSourceDirect
+		return nil
+	case ProjectPersonRepoSourceSourceProject:
+		*s = ProjectPersonRepoSourceSourceProject
+		return nil
+	case ProjectPersonRepoSourceSourceTeam:
+		*s = ProjectPersonRepoSourceSourceTeam
+		return nil
+	case ProjectPersonRepoSourceSourceOwner:
+		*s = ProjectPersonRepoSourceSourceOwner
+		return nil
+	case ProjectPersonRepoSourceSourceOrganization:
+		*s = ProjectPersonRepoSourceSourceOrganization
+		return nil
+	case ProjectPersonRepoSourceSourceGithub:
+		*s = ProjectPersonRepoSourceSourceGithub
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectPersonRepository
+type ProjectPersonRepository struct {
+	Direct ProjectPersonRepositoryDirect `json:"direct"`
+	// The strongest role of every source. Absent when the person holds no role. The person can still
+	// read a repository with public_read.
+	EffectiveRole OptProjectPersonRepositoryEffectiveRole `json:"effective_role"`
+	// The strongest role of every source except direct. It is the role the person keeps when the direct
+	// role is removed, when state is editable. Absent when the person would hold no role.
+	EffectiveRoleWithoutDirect OptProjectPersonRepositoryEffectiveRoleWithoutDirect `json:"effective_role_without_direct"`
+	// The current repository name.
+	Name string `json:"name"`
+	// True when the repository is public and not suspended, so every account can read it. It is context
+	// only: it is not a role, not a source, and not in either effective role. It stays true when the
+	// direct role is removed.
+	PublicRead bool `json:"public_read"`
+	// The repository ID, repo_ followed by the logical repository ULID. Pass it as repoId to
+	// grantRepoAccess and revokeRepoAccess.
+	RepoID string `json:"repo_id"`
+	// Every source of access, strongest first. Equal roles from different sources each have a row.
+	Sources         []ProjectPersonRepoSource `json:"sources"`
+	AdditionalProps ProjectPersonRepositoryAdditional
+}
+
+// GetDirect returns the value of Direct.
+func (s *ProjectPersonRepository) GetDirect() ProjectPersonRepositoryDirect {
+	return s.Direct
+}
+
+// GetEffectiveRole returns the value of EffectiveRole.
+func (s *ProjectPersonRepository) GetEffectiveRole() OptProjectPersonRepositoryEffectiveRole {
+	return s.EffectiveRole
+}
+
+// GetEffectiveRoleWithoutDirect returns the value of EffectiveRoleWithoutDirect.
+func (s *ProjectPersonRepository) GetEffectiveRoleWithoutDirect() OptProjectPersonRepositoryEffectiveRoleWithoutDirect {
+	return s.EffectiveRoleWithoutDirect
+}
+
+// GetName returns the value of Name.
+func (s *ProjectPersonRepository) GetName() string {
+	return s.Name
+}
+
+// GetPublicRead returns the value of PublicRead.
+func (s *ProjectPersonRepository) GetPublicRead() bool {
+	return s.PublicRead
+}
+
+// GetRepoID returns the value of RepoID.
+func (s *ProjectPersonRepository) GetRepoID() string {
+	return s.RepoID
+}
+
+// GetSources returns the value of Sources.
+func (s *ProjectPersonRepository) GetSources() []ProjectPersonRepoSource {
+	return s.Sources
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPersonRepository) GetAdditionalProps() ProjectPersonRepositoryAdditional {
+	return s.AdditionalProps
+}
+
+// SetDirect sets the value of Direct.
+func (s *ProjectPersonRepository) SetDirect(val ProjectPersonRepositoryDirect) {
+	s.Direct = val
+}
+
+// SetEffectiveRole sets the value of EffectiveRole.
+func (s *ProjectPersonRepository) SetEffectiveRole(val OptProjectPersonRepositoryEffectiveRole) {
+	s.EffectiveRole = val
+}
+
+// SetEffectiveRoleWithoutDirect sets the value of EffectiveRoleWithoutDirect.
+func (s *ProjectPersonRepository) SetEffectiveRoleWithoutDirect(val OptProjectPersonRepositoryEffectiveRoleWithoutDirect) {
+	s.EffectiveRoleWithoutDirect = val
+}
+
+// SetName sets the value of Name.
+func (s *ProjectPersonRepository) SetName(val string) {
+	s.Name = val
+}
+
+// SetPublicRead sets the value of PublicRead.
+func (s *ProjectPersonRepository) SetPublicRead(val bool) {
+	s.PublicRead = val
+}
+
+// SetRepoID sets the value of RepoID.
+func (s *ProjectPersonRepository) SetRepoID(val string) {
+	s.RepoID = val
+}
+
+// SetSources sets the value of Sources.
+func (s *ProjectPersonRepository) SetSources(val []ProjectPersonRepoSource) {
+	s.Sources = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPersonRepository) SetAdditionalProps(val ProjectPersonRepositoryAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPersonRepositoryAdditional map[string]jx.Raw
+
+func (s *ProjectPersonRepositoryAdditional) init() ProjectPersonRepositoryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectPersonRepositoryDirect
+type ProjectPersonRepositoryDirect struct {
+	Capabilities ProjectPersonRepositoryDirectCapabilities `json:"capabilities"`
+	// The role on the repository's own grant, or the strongest direct role of another placement when
+	// that grant is absent. Absent when state is none or unavailable.
+	Role OptProjectPersonRepositoryDirectRole `json:"role"`
+	// None: the person has no direct role and the caller may grant one. editable: the person has a
+	// direct role that the caller may change or remove. read_only: the person has a direct role that the
+	// caller cannot change here. unavailable: the person has no direct role and a direct role cannot be
+	// granted here.
+	State           ProjectPersonRepositoryDirectState `json:"state"`
+	AdditionalProps ProjectPersonRepositoryDirectAdditional
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *ProjectPersonRepositoryDirect) GetCapabilities() ProjectPersonRepositoryDirectCapabilities {
+	return s.Capabilities
+}
+
+// GetRole returns the value of Role.
+func (s *ProjectPersonRepositoryDirect) GetRole() OptProjectPersonRepositoryDirectRole {
+	return s.Role
+}
+
+// GetState returns the value of State.
+func (s *ProjectPersonRepositoryDirect) GetState() ProjectPersonRepositoryDirectState {
+	return s.State
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPersonRepositoryDirect) GetAdditionalProps() ProjectPersonRepositoryDirectAdditional {
+	return s.AdditionalProps
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *ProjectPersonRepositoryDirect) SetCapabilities(val ProjectPersonRepositoryDirectCapabilities) {
+	s.Capabilities = val
+}
+
+// SetRole sets the value of Role.
+func (s *ProjectPersonRepositoryDirect) SetRole(val OptProjectPersonRepositoryDirectRole) {
+	s.Role = val
+}
+
+// SetState sets the value of State.
+func (s *ProjectPersonRepositoryDirect) SetState(val ProjectPersonRepositoryDirectState) {
+	s.State = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPersonRepositoryDirect) SetAdditionalProps(val ProjectPersonRepositoryDirectAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPersonRepositoryDirectAdditional map[string]jx.Raw
+
+func (s *ProjectPersonRepositoryDirectAdditional) init() ProjectPersonRepositoryDirectAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectPersonRepositoryDirectCapabilities
+type ProjectPersonRepositoryDirectCapabilities struct {
+	// Roles the caller may request on the repository grant operations. An empty array means the caller
+	// cannot write the direct role.
+	AllowedRoles    []ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem `json:"allowed_roles"`
+	AdditionalProps ProjectPersonRepositoryDirectCapabilitiesAdditional
+}
+
+// GetAllowedRoles returns the value of AllowedRoles.
+func (s *ProjectPersonRepositoryDirectCapabilities) GetAllowedRoles() []ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem {
+	return s.AllowedRoles
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPersonRepositoryDirectCapabilities) GetAdditionalProps() ProjectPersonRepositoryDirectCapabilitiesAdditional {
+	return s.AdditionalProps
+}
+
+// SetAllowedRoles sets the value of AllowedRoles.
+func (s *ProjectPersonRepositoryDirectCapabilities) SetAllowedRoles(val []ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem) {
+	s.AllowedRoles = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPersonRepositoryDirectCapabilities) SetAdditionalProps(val ProjectPersonRepositoryDirectCapabilitiesAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPersonRepositoryDirectCapabilitiesAdditional map[string]jx.Raw
+
+func (s *ProjectPersonRepositoryDirectCapabilitiesAdditional) init() ProjectPersonRepositoryDirectCapabilitiesAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem string
+
+const (
+	ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemAdmin  ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem = "admin"
+	ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemWriter ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem = "writer"
+	ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemReader ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem = "reader"
+)
+
+// AllValues returns all ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem values.
+func (ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem) AllValues() []ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem {
+	return []ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem{
+		ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemAdmin,
+		ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemWriter,
+		ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemReader,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemAdmin:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemWriter:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemReader:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItem(data) {
+	case ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemAdmin:
+		*s = ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemAdmin
+		return nil
+	case ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemWriter:
+		*s = ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemWriter
+		return nil
+	case ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemReader:
+		*s = ProjectPersonRepositoryDirectCapabilitiesAllowedRolesItemReader
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The role on the repository's own grant, or the strongest direct role of another placement when
+// that grant is absent. Absent when state is none or unavailable.
+type ProjectPersonRepositoryDirectRole string
+
+const (
+	ProjectPersonRepositoryDirectRoleReader            ProjectPersonRepositoryDirectRole = "reader"
+	ProjectPersonRepositoryDirectRoleWriter            ProjectPersonRepositoryDirectRole = "writer"
+	ProjectPersonRepositoryDirectRoleAdmin             ProjectPersonRepositoryDirectRole = "admin"
+	ProjectPersonRepositoryDirectRoleMirrorSourceAdmin ProjectPersonRepositoryDirectRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectPersonRepositoryDirectRole values.
+func (ProjectPersonRepositoryDirectRole) AllValues() []ProjectPersonRepositoryDirectRole {
+	return []ProjectPersonRepositoryDirectRole{
+		ProjectPersonRepositoryDirectRoleReader,
+		ProjectPersonRepositoryDirectRoleWriter,
+		ProjectPersonRepositoryDirectRoleAdmin,
+		ProjectPersonRepositoryDirectRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepositoryDirectRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepositoryDirectRoleReader:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectRoleWriter:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectRoleAdmin:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepositoryDirectRole) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepositoryDirectRole(data) {
+	case ProjectPersonRepositoryDirectRoleReader:
+		*s = ProjectPersonRepositoryDirectRoleReader
+		return nil
+	case ProjectPersonRepositoryDirectRoleWriter:
+		*s = ProjectPersonRepositoryDirectRoleWriter
+		return nil
+	case ProjectPersonRepositoryDirectRoleAdmin:
+		*s = ProjectPersonRepositoryDirectRoleAdmin
+		return nil
+	case ProjectPersonRepositoryDirectRoleMirrorSourceAdmin:
+		*s = ProjectPersonRepositoryDirectRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// None: the person has no direct role and the caller may grant one. editable: the person has a
+// direct role that the caller may change or remove. read_only: the person has a direct role that the
+// caller cannot change here. unavailable: the person has no direct role and a direct role cannot be
+// granted here.
+type ProjectPersonRepositoryDirectState string
+
+const (
+	ProjectPersonRepositoryDirectStateNone        ProjectPersonRepositoryDirectState = "none"
+	ProjectPersonRepositoryDirectStateEditable    ProjectPersonRepositoryDirectState = "editable"
+	ProjectPersonRepositoryDirectStateReadOnly    ProjectPersonRepositoryDirectState = "read_only"
+	ProjectPersonRepositoryDirectStateUnavailable ProjectPersonRepositoryDirectState = "unavailable"
+)
+
+// AllValues returns all ProjectPersonRepositoryDirectState values.
+func (ProjectPersonRepositoryDirectState) AllValues() []ProjectPersonRepositoryDirectState {
+	return []ProjectPersonRepositoryDirectState{
+		ProjectPersonRepositoryDirectStateNone,
+		ProjectPersonRepositoryDirectStateEditable,
+		ProjectPersonRepositoryDirectStateReadOnly,
+		ProjectPersonRepositoryDirectStateUnavailable,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepositoryDirectState) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepositoryDirectStateNone:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectStateEditable:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectStateReadOnly:
+		return []byte(s), nil
+	case ProjectPersonRepositoryDirectStateUnavailable:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepositoryDirectState) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepositoryDirectState(data) {
+	case ProjectPersonRepositoryDirectStateNone:
+		*s = ProjectPersonRepositoryDirectStateNone
+		return nil
+	case ProjectPersonRepositoryDirectStateEditable:
+		*s = ProjectPersonRepositoryDirectStateEditable
+		return nil
+	case ProjectPersonRepositoryDirectStateReadOnly:
+		*s = ProjectPersonRepositoryDirectStateReadOnly
+		return nil
+	case ProjectPersonRepositoryDirectStateUnavailable:
+		*s = ProjectPersonRepositoryDirectStateUnavailable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The strongest role of every source. Absent when the person holds no role. The person can still
+// read a repository with public_read.
+type ProjectPersonRepositoryEffectiveRole string
+
+const (
+	ProjectPersonRepositoryEffectiveRoleReader            ProjectPersonRepositoryEffectiveRole = "reader"
+	ProjectPersonRepositoryEffectiveRoleWriter            ProjectPersonRepositoryEffectiveRole = "writer"
+	ProjectPersonRepositoryEffectiveRoleAdmin             ProjectPersonRepositoryEffectiveRole = "admin"
+	ProjectPersonRepositoryEffectiveRoleMirrorSourceAdmin ProjectPersonRepositoryEffectiveRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectPersonRepositoryEffectiveRole values.
+func (ProjectPersonRepositoryEffectiveRole) AllValues() []ProjectPersonRepositoryEffectiveRole {
+	return []ProjectPersonRepositoryEffectiveRole{
+		ProjectPersonRepositoryEffectiveRoleReader,
+		ProjectPersonRepositoryEffectiveRoleWriter,
+		ProjectPersonRepositoryEffectiveRoleAdmin,
+		ProjectPersonRepositoryEffectiveRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepositoryEffectiveRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepositoryEffectiveRoleReader:
+		return []byte(s), nil
+	case ProjectPersonRepositoryEffectiveRoleWriter:
+		return []byte(s), nil
+	case ProjectPersonRepositoryEffectiveRoleAdmin:
+		return []byte(s), nil
+	case ProjectPersonRepositoryEffectiveRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepositoryEffectiveRole) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepositoryEffectiveRole(data) {
+	case ProjectPersonRepositoryEffectiveRoleReader:
+		*s = ProjectPersonRepositoryEffectiveRoleReader
+		return nil
+	case ProjectPersonRepositoryEffectiveRoleWriter:
+		*s = ProjectPersonRepositoryEffectiveRoleWriter
+		return nil
+	case ProjectPersonRepositoryEffectiveRoleAdmin:
+		*s = ProjectPersonRepositoryEffectiveRoleAdmin
+		return nil
+	case ProjectPersonRepositoryEffectiveRoleMirrorSourceAdmin:
+		*s = ProjectPersonRepositoryEffectiveRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The strongest role of every source except direct. It is the role the person keeps when the direct
+// role is removed, when state is editable. Absent when the person would hold no role.
+type ProjectPersonRepositoryEffectiveRoleWithoutDirect string
+
+const (
+	ProjectPersonRepositoryEffectiveRoleWithoutDirectReader            ProjectPersonRepositoryEffectiveRoleWithoutDirect = "reader"
+	ProjectPersonRepositoryEffectiveRoleWithoutDirectWriter            ProjectPersonRepositoryEffectiveRoleWithoutDirect = "writer"
+	ProjectPersonRepositoryEffectiveRoleWithoutDirectAdmin             ProjectPersonRepositoryEffectiveRoleWithoutDirect = "admin"
+	ProjectPersonRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin ProjectPersonRepositoryEffectiveRoleWithoutDirect = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectPersonRepositoryEffectiveRoleWithoutDirect values.
+func (ProjectPersonRepositoryEffectiveRoleWithoutDirect) AllValues() []ProjectPersonRepositoryEffectiveRoleWithoutDirect {
+	return []ProjectPersonRepositoryEffectiveRoleWithoutDirect{
+		ProjectPersonRepositoryEffectiveRoleWithoutDirectReader,
+		ProjectPersonRepositoryEffectiveRoleWithoutDirectWriter,
+		ProjectPersonRepositoryEffectiveRoleWithoutDirectAdmin,
+		ProjectPersonRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPersonRepositoryEffectiveRoleWithoutDirect) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectReader:
+		return []byte(s), nil
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectWriter:
+		return []byte(s), nil
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectAdmin:
+		return []byte(s), nil
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPersonRepositoryEffectiveRoleWithoutDirect) UnmarshalText(data []byte) error {
+	switch ProjectPersonRepositoryEffectiveRoleWithoutDirect(data) {
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectReader:
+		*s = ProjectPersonRepositoryEffectiveRoleWithoutDirectReader
+		return nil
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectWriter:
+		*s = ProjectPersonRepositoryEffectiveRoleWithoutDirectWriter
+		return nil
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectAdmin:
+		*s = ProjectPersonRepositoryEffectiveRoleWithoutDirectAdmin
+		return nil
+	case ProjectPersonRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin:
+		*s = ProjectPersonRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectPlugin
+type ProjectPlugin struct {
+	RepositorySelection ProjectPluginRepositorySelection `json:"repository_selection"`
+	Slug                string                           `json:"slug"`
+	AdditionalProps     ProjectPluginAdditional
+}
+
+// GetRepositorySelection returns the value of RepositorySelection.
+func (s *ProjectPlugin) GetRepositorySelection() ProjectPluginRepositorySelection {
+	return s.RepositorySelection
+}
+
+// GetSlug returns the value of Slug.
+func (s *ProjectPlugin) GetSlug() string {
+	return s.Slug
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPlugin) GetAdditionalProps() ProjectPluginAdditional {
+	return s.AdditionalProps
+}
+
+// SetRepositorySelection sets the value of RepositorySelection.
+func (s *ProjectPlugin) SetRepositorySelection(val ProjectPluginRepositorySelection) {
+	s.RepositorySelection = val
+}
+
+// SetSlug sets the value of Slug.
+func (s *ProjectPlugin) SetSlug(val string) {
+	s.Slug = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPlugin) SetAdditionalProps(val ProjectPluginAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPluginAdditional map[string]jx.Raw
+
+func (s *ProjectPluginAdditional) init() ProjectPluginAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectPluginInstallation
+type ProjectPluginInstallation struct {
+	Account        string    `json:"account"`
+	CreatedAt      time.Time `json:"created_at"`
+	InstallationID string    `json:"installation_id"`
+	// Active, suspended, or deleting.
+	LifecycleState ProjectPluginInstallationLifecycleState `json:"lifecycle_state"`
+	// Web app page where the customer manages a project installation.
+	ManageURL OptString `json:"manage_url"`
+	OrgID     OptString `json:"org_id"`
+	// Plugin permissions that wait for a project manager to accept them.
+	PendingPermissions []string `json:"pending_permissions"`
+	// Plugin permissions the project installation holds, as resource:access.
+	Permissions         []string         `json:"permissions"`
+	Plugin              Plugin           `json:"plugin"`
+	Project             OptPluginProject `json:"project"`
+	ProjectID           OptString        `json:"project_id"`
+	RepositorySelection OptString        `json:"repository_selection"`
+	// While suspended: when the suspension started.
+	SuspendedAt OptDateTime `json:"suspended_at"`
+	// While suspended: plugin or customer. Only that side resumes.
+	SuspendedBy     OptProjectPluginInstallationSuspendedBy `json:"suspended_by"`
+	AdditionalProps ProjectPluginInstallationAdditional
+}
+
+// GetAccount returns the value of Account.
+func (s *ProjectPluginInstallation) GetAccount() string {
+	return s.Account
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *ProjectPluginInstallation) GetCreatedAt() time.Time {
+	return s.CreatedAt
+}
+
+// GetInstallationID returns the value of InstallationID.
+func (s *ProjectPluginInstallation) GetInstallationID() string {
+	return s.InstallationID
+}
+
+// GetLifecycleState returns the value of LifecycleState.
+func (s *ProjectPluginInstallation) GetLifecycleState() ProjectPluginInstallationLifecycleState {
+	return s.LifecycleState
+}
+
+// GetManageURL returns the value of ManageURL.
+func (s *ProjectPluginInstallation) GetManageURL() OptString {
+	return s.ManageURL
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *ProjectPluginInstallation) GetOrgID() OptString {
+	return s.OrgID
+}
+
+// GetPendingPermissions returns the value of PendingPermissions.
+func (s *ProjectPluginInstallation) GetPendingPermissions() []string {
+	return s.PendingPermissions
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *ProjectPluginInstallation) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetPlugin returns the value of Plugin.
+func (s *ProjectPluginInstallation) GetPlugin() Plugin {
+	return s.Plugin
+}
+
+// GetProject returns the value of Project.
+func (s *ProjectPluginInstallation) GetProject() OptPluginProject {
+	return s.Project
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *ProjectPluginInstallation) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetRepositorySelection returns the value of RepositorySelection.
+func (s *ProjectPluginInstallation) GetRepositorySelection() OptString {
+	return s.RepositorySelection
+}
+
+// GetSuspendedAt returns the value of SuspendedAt.
+func (s *ProjectPluginInstallation) GetSuspendedAt() OptDateTime {
+	return s.SuspendedAt
+}
+
+// GetSuspendedBy returns the value of SuspendedBy.
+func (s *ProjectPluginInstallation) GetSuspendedBy() OptProjectPluginInstallationSuspendedBy {
+	return s.SuspendedBy
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectPluginInstallation) GetAdditionalProps() ProjectPluginInstallationAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccount sets the value of Account.
+func (s *ProjectPluginInstallation) SetAccount(val string) {
+	s.Account = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *ProjectPluginInstallation) SetCreatedAt(val time.Time) {
+	s.CreatedAt = val
+}
+
+// SetInstallationID sets the value of InstallationID.
+func (s *ProjectPluginInstallation) SetInstallationID(val string) {
+	s.InstallationID = val
+}
+
+// SetLifecycleState sets the value of LifecycleState.
+func (s *ProjectPluginInstallation) SetLifecycleState(val ProjectPluginInstallationLifecycleState) {
+	s.LifecycleState = val
+}
+
+// SetManageURL sets the value of ManageURL.
+func (s *ProjectPluginInstallation) SetManageURL(val OptString) {
+	s.ManageURL = val
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *ProjectPluginInstallation) SetOrgID(val OptString) {
+	s.OrgID = val
+}
+
+// SetPendingPermissions sets the value of PendingPermissions.
+func (s *ProjectPluginInstallation) SetPendingPermissions(val []string) {
+	s.PendingPermissions = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *ProjectPluginInstallation) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetPlugin sets the value of Plugin.
+func (s *ProjectPluginInstallation) SetPlugin(val Plugin) {
+	s.Plugin = val
+}
+
+// SetProject sets the value of Project.
+func (s *ProjectPluginInstallation) SetProject(val OptPluginProject) {
+	s.Project = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *ProjectPluginInstallation) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetRepositorySelection sets the value of RepositorySelection.
+func (s *ProjectPluginInstallation) SetRepositorySelection(val OptString) {
+	s.RepositorySelection = val
+}
+
+// SetSuspendedAt sets the value of SuspendedAt.
+func (s *ProjectPluginInstallation) SetSuspendedAt(val OptDateTime) {
+	s.SuspendedAt = val
+}
+
+// SetSuspendedBy sets the value of SuspendedBy.
+func (s *ProjectPluginInstallation) SetSuspendedBy(val OptProjectPluginInstallationSuspendedBy) {
+	s.SuspendedBy = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectPluginInstallation) SetAdditionalProps(val ProjectPluginInstallationAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectPluginInstallationAdditional map[string]jx.Raw
+
+func (s *ProjectPluginInstallationAdditional) init() ProjectPluginInstallationAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Active, suspended, or deleting.
+type ProjectPluginInstallationLifecycleState string
+
+const (
+	ProjectPluginInstallationLifecycleStateActive    ProjectPluginInstallationLifecycleState = "active"
+	ProjectPluginInstallationLifecycleStateSuspended ProjectPluginInstallationLifecycleState = "suspended"
+	ProjectPluginInstallationLifecycleStateDeleting  ProjectPluginInstallationLifecycleState = "deleting"
+)
+
+// AllValues returns all ProjectPluginInstallationLifecycleState values.
+func (ProjectPluginInstallationLifecycleState) AllValues() []ProjectPluginInstallationLifecycleState {
+	return []ProjectPluginInstallationLifecycleState{
+		ProjectPluginInstallationLifecycleStateActive,
+		ProjectPluginInstallationLifecycleStateSuspended,
+		ProjectPluginInstallationLifecycleStateDeleting,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPluginInstallationLifecycleState) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPluginInstallationLifecycleStateActive:
+		return []byte(s), nil
+	case ProjectPluginInstallationLifecycleStateSuspended:
+		return []byte(s), nil
+	case ProjectPluginInstallationLifecycleStateDeleting:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPluginInstallationLifecycleState) UnmarshalText(data []byte) error {
+	switch ProjectPluginInstallationLifecycleState(data) {
+	case ProjectPluginInstallationLifecycleStateActive:
+		*s = ProjectPluginInstallationLifecycleStateActive
+		return nil
+	case ProjectPluginInstallationLifecycleStateSuspended:
+		*s = ProjectPluginInstallationLifecycleStateSuspended
+		return nil
+	case ProjectPluginInstallationLifecycleStateDeleting:
+		*s = ProjectPluginInstallationLifecycleStateDeleting
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// While suspended: plugin or customer. Only that side resumes.
+type ProjectPluginInstallationSuspendedBy string
+
+const (
+	ProjectPluginInstallationSuspendedByPlugin   ProjectPluginInstallationSuspendedBy = "plugin"
+	ProjectPluginInstallationSuspendedByCustomer ProjectPluginInstallationSuspendedBy = "customer"
+)
+
+// AllValues returns all ProjectPluginInstallationSuspendedBy values.
+func (ProjectPluginInstallationSuspendedBy) AllValues() []ProjectPluginInstallationSuspendedBy {
+	return []ProjectPluginInstallationSuspendedBy{
+		ProjectPluginInstallationSuspendedByPlugin,
+		ProjectPluginInstallationSuspendedByCustomer,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPluginInstallationSuspendedBy) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPluginInstallationSuspendedByPlugin:
+		return []byte(s), nil
+	case ProjectPluginInstallationSuspendedByCustomer:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPluginInstallationSuspendedBy) UnmarshalText(data []byte) error {
+	switch ProjectPluginInstallationSuspendedBy(data) {
+	case ProjectPluginInstallationSuspendedByPlugin:
+		*s = ProjectPluginInstallationSuspendedByPlugin
+		return nil
+	case ProjectPluginInstallationSuspendedByCustomer:
+		*s = ProjectPluginInstallationSuspendedByCustomer
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type ProjectPluginRepositorySelection string
+
+const (
+	ProjectPluginRepositorySelectionAll      ProjectPluginRepositorySelection = "all"
+	ProjectPluginRepositorySelectionSelected ProjectPluginRepositorySelection = "selected"
+)
+
+// AllValues returns all ProjectPluginRepositorySelection values.
+func (ProjectPluginRepositorySelection) AllValues() []ProjectPluginRepositorySelection {
+	return []ProjectPluginRepositorySelection{
+		ProjectPluginRepositorySelectionAll,
+		ProjectPluginRepositorySelectionSelected,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectPluginRepositorySelection) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectPluginRepositorySelectionAll:
+		return []byte(s), nil
+	case ProjectPluginRepositorySelectionSelected:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectPluginRepositorySelection) UnmarshalText(data []byte) error {
+	switch ProjectPluginRepositorySelection(data) {
+	case ProjectPluginRepositorySelectionAll:
+		*s = ProjectPluginRepositorySelectionAll
+		return nil
+	case ProjectPluginRepositorySelectionSelected:
+		*s = ProjectPluginRepositorySelectionSelected
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The project's forge. Clients must tolerate providers added later.
+type ProjectProvider string
+
+const (
+	ProjectProviderEntire ProjectProvider = "entire"
+	ProjectProviderGithub ProjectProvider = "github"
+	ProjectProviderGitlab ProjectProvider = "gitlab"
+)
+
+// AllValues returns all ProjectProvider values.
+func (ProjectProvider) AllValues() []ProjectProvider {
+	return []ProjectProvider{
+		ProjectProviderEntire,
+		ProjectProviderGithub,
+		ProjectProviderGitlab,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectProvider) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectProviderEntire:
+		return []byte(s), nil
+	case ProjectProviderGithub:
+		return []byte(s), nil
+	case ProjectProviderGitlab:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectProvider) UnmarshalText(data []byte) error {
+	switch ProjectProvider(data) {
+	case ProjectProviderEntire:
+		*s = ProjectProviderEntire
+		return nil
+	case ProjectProviderGithub:
+		*s = ProjectProviderGithub
+		return nil
+	case ProjectProviderGitlab:
+		*s = ProjectProviderGitlab
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ProjectReference
 type ProjectReference struct {
-	Host            ProjectReferenceHost `json:"host"`
-	Project         string               `json:"project"`
+	ForgePrefix     ProjectReferenceForgePrefix `json:"forge_prefix"`
+	Project         string                      `json:"project"`
 	AdditionalProps ProjectReferenceAdditional
 }
 
-// GetHost returns the value of Host.
-func (s *ProjectReference) GetHost() ProjectReferenceHost {
-	return s.Host
+// GetForgePrefix returns the value of ForgePrefix.
+func (s *ProjectReference) GetForgePrefix() ProjectReferenceForgePrefix {
+	return s.ForgePrefix
 }
 
 // GetProject returns the value of Project.
@@ -18971,9 +32175,9 @@ func (s *ProjectReference) GetAdditionalProps() ProjectReferenceAdditional {
 	return s.AdditionalProps
 }
 
-// SetHost sets the value of Host.
-func (s *ProjectReference) SetHost(val ProjectReferenceHost) {
-	s.Host = val
+// SetForgePrefix sets the value of ForgePrefix.
+func (s *ProjectReference) SetForgePrefix(val ProjectReferenceForgePrefix) {
+	s.ForgePrefix = val
 }
 
 // SetProject sets the value of Project.
@@ -18997,27 +32201,27 @@ func (s *ProjectReferenceAdditional) init() ProjectReferenceAdditional {
 	return m
 }
 
-type ProjectReferenceHost string
+type ProjectReferenceForgePrefix string
 
 const (
-	ProjectReferenceHostEt ProjectReferenceHost = "et"
-	ProjectReferenceHostGh ProjectReferenceHost = "gh"
+	ProjectReferenceForgePrefixEt ProjectReferenceForgePrefix = "et"
+	ProjectReferenceForgePrefixGh ProjectReferenceForgePrefix = "gh"
 )
 
-// AllValues returns all ProjectReferenceHost values.
-func (ProjectReferenceHost) AllValues() []ProjectReferenceHost {
-	return []ProjectReferenceHost{
-		ProjectReferenceHostEt,
-		ProjectReferenceHostGh,
+// AllValues returns all ProjectReferenceForgePrefix values.
+func (ProjectReferenceForgePrefix) AllValues() []ProjectReferenceForgePrefix {
+	return []ProjectReferenceForgePrefix{
+		ProjectReferenceForgePrefixEt,
+		ProjectReferenceForgePrefixGh,
 	}
 }
 
 // MarshalText implements encoding.TextMarshaler.
-func (s ProjectReferenceHost) MarshalText() ([]byte, error) {
+func (s ProjectReferenceForgePrefix) MarshalText() ([]byte, error) {
 	switch s {
-	case ProjectReferenceHostEt:
+	case ProjectReferenceForgePrefixEt:
 		return []byte(s), nil
-	case ProjectReferenceHostGh:
+	case ProjectReferenceForgePrefixGh:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -19025,13 +32229,972 @@ func (s ProjectReferenceHost) MarshalText() ([]byte, error) {
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
-func (s *ProjectReferenceHost) UnmarshalText(data []byte) error {
-	switch ProjectReferenceHost(data) {
-	case ProjectReferenceHostEt:
-		*s = ProjectReferenceHostEt
+func (s *ProjectReferenceForgePrefix) UnmarshalText(data []byte) error {
+	switch ProjectReferenceForgePrefix(data) {
+	case ProjectReferenceForgePrefixEt:
+		*s = ProjectReferenceForgePrefixEt
 		return nil
-	case ProjectReferenceHostGh:
-		*s = ProjectReferenceHostGh
+	case ProjectReferenceForgePrefixGh:
+		*s = ProjectReferenceForgePrefixGh
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectRepositoryCandidate
+type ProjectRepositoryCandidate struct {
+	// Roles the caller may request on the repository grant operations. An empty array means the caller
+	// cannot grant a direct role on this repository.
+	AllowedRoles []ProjectRepositoryCandidateAllowedRolesItem `json:"allowed_roles"`
+	// The strongest role that the subject holds from any source. Absent when it holds none. The subject
+	// can still read a public repository without a role.
+	InheritedRole OptProjectRepositoryCandidateInheritedRole `json:"inherited_role"`
+	// The current repository name.
+	Name string `json:"name"`
+	// The repository ID, repo_ followed by the logical repository ULID. Pass it as repoId to
+	// grantRepoAccess.
+	RepoID          string `json:"repo_id"`
+	AdditionalProps ProjectRepositoryCandidateAdditional
+}
+
+// GetAllowedRoles returns the value of AllowedRoles.
+func (s *ProjectRepositoryCandidate) GetAllowedRoles() []ProjectRepositoryCandidateAllowedRolesItem {
+	return s.AllowedRoles
+}
+
+// GetInheritedRole returns the value of InheritedRole.
+func (s *ProjectRepositoryCandidate) GetInheritedRole() OptProjectRepositoryCandidateInheritedRole {
+	return s.InheritedRole
+}
+
+// GetName returns the value of Name.
+func (s *ProjectRepositoryCandidate) GetName() string {
+	return s.Name
+}
+
+// GetRepoID returns the value of RepoID.
+func (s *ProjectRepositoryCandidate) GetRepoID() string {
+	return s.RepoID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectRepositoryCandidate) GetAdditionalProps() ProjectRepositoryCandidateAdditional {
+	return s.AdditionalProps
+}
+
+// SetAllowedRoles sets the value of AllowedRoles.
+func (s *ProjectRepositoryCandidate) SetAllowedRoles(val []ProjectRepositoryCandidateAllowedRolesItem) {
+	s.AllowedRoles = val
+}
+
+// SetInheritedRole sets the value of InheritedRole.
+func (s *ProjectRepositoryCandidate) SetInheritedRole(val OptProjectRepositoryCandidateInheritedRole) {
+	s.InheritedRole = val
+}
+
+// SetName sets the value of Name.
+func (s *ProjectRepositoryCandidate) SetName(val string) {
+	s.Name = val
+}
+
+// SetRepoID sets the value of RepoID.
+func (s *ProjectRepositoryCandidate) SetRepoID(val string) {
+	s.RepoID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectRepositoryCandidate) SetAdditionalProps(val ProjectRepositoryCandidateAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectRepositoryCandidateAdditional map[string]jx.Raw
+
+func (s *ProjectRepositoryCandidateAdditional) init() ProjectRepositoryCandidateAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectRepositoryCandidateAllowedRolesItem string
+
+const (
+	ProjectRepositoryCandidateAllowedRolesItemAdmin  ProjectRepositoryCandidateAllowedRolesItem = "admin"
+	ProjectRepositoryCandidateAllowedRolesItemWriter ProjectRepositoryCandidateAllowedRolesItem = "writer"
+	ProjectRepositoryCandidateAllowedRolesItemReader ProjectRepositoryCandidateAllowedRolesItem = "reader"
+)
+
+// AllValues returns all ProjectRepositoryCandidateAllowedRolesItem values.
+func (ProjectRepositoryCandidateAllowedRolesItem) AllValues() []ProjectRepositoryCandidateAllowedRolesItem {
+	return []ProjectRepositoryCandidateAllowedRolesItem{
+		ProjectRepositoryCandidateAllowedRolesItemAdmin,
+		ProjectRepositoryCandidateAllowedRolesItemWriter,
+		ProjectRepositoryCandidateAllowedRolesItemReader,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectRepositoryCandidateAllowedRolesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectRepositoryCandidateAllowedRolesItemAdmin:
+		return []byte(s), nil
+	case ProjectRepositoryCandidateAllowedRolesItemWriter:
+		return []byte(s), nil
+	case ProjectRepositoryCandidateAllowedRolesItemReader:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectRepositoryCandidateAllowedRolesItem) UnmarshalText(data []byte) error {
+	switch ProjectRepositoryCandidateAllowedRolesItem(data) {
+	case ProjectRepositoryCandidateAllowedRolesItemAdmin:
+		*s = ProjectRepositoryCandidateAllowedRolesItemAdmin
+		return nil
+	case ProjectRepositoryCandidateAllowedRolesItemWriter:
+		*s = ProjectRepositoryCandidateAllowedRolesItemWriter
+		return nil
+	case ProjectRepositoryCandidateAllowedRolesItemReader:
+		*s = ProjectRepositoryCandidateAllowedRolesItemReader
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The strongest role that the subject holds from any source. Absent when it holds none. The subject
+// can still read a public repository without a role.
+type ProjectRepositoryCandidateInheritedRole string
+
+const (
+	ProjectRepositoryCandidateInheritedRoleReader            ProjectRepositoryCandidateInheritedRole = "reader"
+	ProjectRepositoryCandidateInheritedRoleWriter            ProjectRepositoryCandidateInheritedRole = "writer"
+	ProjectRepositoryCandidateInheritedRoleAdmin             ProjectRepositoryCandidateInheritedRole = "admin"
+	ProjectRepositoryCandidateInheritedRoleMirrorSourceAdmin ProjectRepositoryCandidateInheritedRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectRepositoryCandidateInheritedRole values.
+func (ProjectRepositoryCandidateInheritedRole) AllValues() []ProjectRepositoryCandidateInheritedRole {
+	return []ProjectRepositoryCandidateInheritedRole{
+		ProjectRepositoryCandidateInheritedRoleReader,
+		ProjectRepositoryCandidateInheritedRoleWriter,
+		ProjectRepositoryCandidateInheritedRoleAdmin,
+		ProjectRepositoryCandidateInheritedRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectRepositoryCandidateInheritedRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectRepositoryCandidateInheritedRoleReader:
+		return []byte(s), nil
+	case ProjectRepositoryCandidateInheritedRoleWriter:
+		return []byte(s), nil
+	case ProjectRepositoryCandidateInheritedRoleAdmin:
+		return []byte(s), nil
+	case ProjectRepositoryCandidateInheritedRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectRepositoryCandidateInheritedRole) UnmarshalText(data []byte) error {
+	switch ProjectRepositoryCandidateInheritedRole(data) {
+	case ProjectRepositoryCandidateInheritedRoleReader:
+		*s = ProjectRepositoryCandidateInheritedRoleReader
+		return nil
+	case ProjectRepositoryCandidateInheritedRoleWriter:
+		*s = ProjectRepositoryCandidateInheritedRoleWriter
+		return nil
+	case ProjectRepositoryCandidateInheritedRoleAdmin:
+		*s = ProjectRepositoryCandidateInheritedRoleAdmin
+		return nil
+	case ProjectRepositoryCandidateInheritedRoleMirrorSourceAdmin:
+		*s = ProjectRepositoryCandidateInheritedRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectTeamAccess
+type ProjectTeamAccess struct {
+	// The grant on the project itself. Absent when access is only on a repository.
+	DirectGrant OptTeamAccessDirectGrant `json:"direct_grant"`
+	// The team's name.
+	Name string `json:"name"`
+	// The strongest role across sources.
+	Role            OptProjectTeamAccessRole `json:"role"`
+	Sources         []TeamAccessSource       `json:"sources"`
+	TeamID          string                   `json:"team_id"`
+	AdditionalProps ProjectTeamAccessAdditional
+}
+
+// GetDirectGrant returns the value of DirectGrant.
+func (s *ProjectTeamAccess) GetDirectGrant() OptTeamAccessDirectGrant {
+	return s.DirectGrant
+}
+
+// GetName returns the value of Name.
+func (s *ProjectTeamAccess) GetName() string {
+	return s.Name
+}
+
+// GetRole returns the value of Role.
+func (s *ProjectTeamAccess) GetRole() OptProjectTeamAccessRole {
+	return s.Role
+}
+
+// GetSources returns the value of Sources.
+func (s *ProjectTeamAccess) GetSources() []TeamAccessSource {
+	return s.Sources
+}
+
+// GetTeamID returns the value of TeamID.
+func (s *ProjectTeamAccess) GetTeamID() string {
+	return s.TeamID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectTeamAccess) GetAdditionalProps() ProjectTeamAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetDirectGrant sets the value of DirectGrant.
+func (s *ProjectTeamAccess) SetDirectGrant(val OptTeamAccessDirectGrant) {
+	s.DirectGrant = val
+}
+
+// SetName sets the value of Name.
+func (s *ProjectTeamAccess) SetName(val string) {
+	s.Name = val
+}
+
+// SetRole sets the value of Role.
+func (s *ProjectTeamAccess) SetRole(val OptProjectTeamAccessRole) {
+	s.Role = val
+}
+
+// SetSources sets the value of Sources.
+func (s *ProjectTeamAccess) SetSources(val []TeamAccessSource) {
+	s.Sources = val
+}
+
+// SetTeamID sets the value of TeamID.
+func (s *ProjectTeamAccess) SetTeamID(val string) {
+	s.TeamID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectTeamAccess) SetAdditionalProps(val ProjectTeamAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectTeamAccessAdditional map[string]jx.Raw
+
+func (s *ProjectTeamAccessAdditional) init() ProjectTeamAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The strongest role across sources.
+type ProjectTeamAccessRole string
+
+const (
+	ProjectTeamAccessRoleReader ProjectTeamAccessRole = "reader"
+	ProjectTeamAccessRoleWriter ProjectTeamAccessRole = "writer"
+	ProjectTeamAccessRoleAdmin  ProjectTeamAccessRole = "admin"
+)
+
+// AllValues returns all ProjectTeamAccessRole values.
+func (ProjectTeamAccessRole) AllValues() []ProjectTeamAccessRole {
+	return []ProjectTeamAccessRole{
+		ProjectTeamAccessRoleReader,
+		ProjectTeamAccessRoleWriter,
+		ProjectTeamAccessRoleAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamAccessRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamAccessRoleReader:
+		return []byte(s), nil
+	case ProjectTeamAccessRoleWriter:
+		return []byte(s), nil
+	case ProjectTeamAccessRoleAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamAccessRole) UnmarshalText(data []byte) error {
+	switch ProjectTeamAccessRole(data) {
+	case ProjectTeamAccessRoleReader:
+		*s = ProjectTeamAccessRoleReader
+		return nil
+	case ProjectTeamAccessRoleWriter:
+		*s = ProjectTeamAccessRoleWriter
+		return nil
+	case ProjectTeamAccessRoleAdmin:
+		*s = ProjectTeamAccessRoleAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectTeamRepoSource
+type ProjectTeamRepoSource struct {
+	// The role the source gives.
+	Role ProjectTeamRepoSourceRole `json:"role"`
+	// Direct is a grant on the repository to the team. project is a grant on the project to the team.
+	Source          ProjectTeamRepoSourceSource `json:"source"`
+	AdditionalProps ProjectTeamRepoSourceAdditional
+}
+
+// GetRole returns the value of Role.
+func (s *ProjectTeamRepoSource) GetRole() ProjectTeamRepoSourceRole {
+	return s.Role
+}
+
+// GetSource returns the value of Source.
+func (s *ProjectTeamRepoSource) GetSource() ProjectTeamRepoSourceSource {
+	return s.Source
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectTeamRepoSource) GetAdditionalProps() ProjectTeamRepoSourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetRole sets the value of Role.
+func (s *ProjectTeamRepoSource) SetRole(val ProjectTeamRepoSourceRole) {
+	s.Role = val
+}
+
+// SetSource sets the value of Source.
+func (s *ProjectTeamRepoSource) SetSource(val ProjectTeamRepoSourceSource) {
+	s.Source = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectTeamRepoSource) SetAdditionalProps(val ProjectTeamRepoSourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectTeamRepoSourceAdditional map[string]jx.Raw
+
+func (s *ProjectTeamRepoSourceAdditional) init() ProjectTeamRepoSourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role the source gives.
+type ProjectTeamRepoSourceRole string
+
+const (
+	ProjectTeamRepoSourceRoleReader            ProjectTeamRepoSourceRole = "reader"
+	ProjectTeamRepoSourceRoleWriter            ProjectTeamRepoSourceRole = "writer"
+	ProjectTeamRepoSourceRoleAdmin             ProjectTeamRepoSourceRole = "admin"
+	ProjectTeamRepoSourceRoleMirrorSourceAdmin ProjectTeamRepoSourceRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectTeamRepoSourceRole values.
+func (ProjectTeamRepoSourceRole) AllValues() []ProjectTeamRepoSourceRole {
+	return []ProjectTeamRepoSourceRole{
+		ProjectTeamRepoSourceRoleReader,
+		ProjectTeamRepoSourceRoleWriter,
+		ProjectTeamRepoSourceRoleAdmin,
+		ProjectTeamRepoSourceRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepoSourceRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepoSourceRoleReader:
+		return []byte(s), nil
+	case ProjectTeamRepoSourceRoleWriter:
+		return []byte(s), nil
+	case ProjectTeamRepoSourceRoleAdmin:
+		return []byte(s), nil
+	case ProjectTeamRepoSourceRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepoSourceRole) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepoSourceRole(data) {
+	case ProjectTeamRepoSourceRoleReader:
+		*s = ProjectTeamRepoSourceRoleReader
+		return nil
+	case ProjectTeamRepoSourceRoleWriter:
+		*s = ProjectTeamRepoSourceRoleWriter
+		return nil
+	case ProjectTeamRepoSourceRoleAdmin:
+		*s = ProjectTeamRepoSourceRoleAdmin
+		return nil
+	case ProjectTeamRepoSourceRoleMirrorSourceAdmin:
+		*s = ProjectTeamRepoSourceRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Direct is a grant on the repository to the team. project is a grant on the project to the team.
+type ProjectTeamRepoSourceSource string
+
+const (
+	ProjectTeamRepoSourceSourceDirect  ProjectTeamRepoSourceSource = "direct"
+	ProjectTeamRepoSourceSourceProject ProjectTeamRepoSourceSource = "project"
+)
+
+// AllValues returns all ProjectTeamRepoSourceSource values.
+func (ProjectTeamRepoSourceSource) AllValues() []ProjectTeamRepoSourceSource {
+	return []ProjectTeamRepoSourceSource{
+		ProjectTeamRepoSourceSourceDirect,
+		ProjectTeamRepoSourceSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepoSourceSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepoSourceSourceDirect:
+		return []byte(s), nil
+	case ProjectTeamRepoSourceSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepoSourceSource) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepoSourceSource(data) {
+	case ProjectTeamRepoSourceSourceDirect:
+		*s = ProjectTeamRepoSourceSourceDirect
+		return nil
+	case ProjectTeamRepoSourceSourceProject:
+		*s = ProjectTeamRepoSourceSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ProjectTeamRepository
+type ProjectTeamRepository struct {
+	Direct ProjectTeamRepositoryDirect `json:"direct"`
+	// The strongest role of every source. Absent when the team holds no role. Members of the team can
+	// still read a repository with public_read.
+	EffectiveRole OptProjectTeamRepositoryEffectiveRole `json:"effective_role"`
+	// The strongest role of every source except direct. It is the role the team keeps when the direct
+	// role is removed, when state is editable. Absent when the team would hold no role.
+	EffectiveRoleWithoutDirect OptProjectTeamRepositoryEffectiveRoleWithoutDirect `json:"effective_role_without_direct"`
+	// The current repository name.
+	Name string `json:"name"`
+	// True when the repository is public and not suspended, so every account can read it. It is context
+	// only: it is not a role, not a source, and not in either effective role. It stays true when the
+	// direct role is removed.
+	PublicRead bool `json:"public_read"`
+	// The repository ID, repo_ followed by the logical repository ULID. Pass it as repoId to
+	// grantRepoAccess and revokeRepoAccess.
+	RepoID string `json:"repo_id"`
+	// Every source of access, strongest first. Equal roles from different sources each have a row.
+	Sources         []ProjectTeamRepoSource `json:"sources"`
+	AdditionalProps ProjectTeamRepositoryAdditional
+}
+
+// GetDirect returns the value of Direct.
+func (s *ProjectTeamRepository) GetDirect() ProjectTeamRepositoryDirect {
+	return s.Direct
+}
+
+// GetEffectiveRole returns the value of EffectiveRole.
+func (s *ProjectTeamRepository) GetEffectiveRole() OptProjectTeamRepositoryEffectiveRole {
+	return s.EffectiveRole
+}
+
+// GetEffectiveRoleWithoutDirect returns the value of EffectiveRoleWithoutDirect.
+func (s *ProjectTeamRepository) GetEffectiveRoleWithoutDirect() OptProjectTeamRepositoryEffectiveRoleWithoutDirect {
+	return s.EffectiveRoleWithoutDirect
+}
+
+// GetName returns the value of Name.
+func (s *ProjectTeamRepository) GetName() string {
+	return s.Name
+}
+
+// GetPublicRead returns the value of PublicRead.
+func (s *ProjectTeamRepository) GetPublicRead() bool {
+	return s.PublicRead
+}
+
+// GetRepoID returns the value of RepoID.
+func (s *ProjectTeamRepository) GetRepoID() string {
+	return s.RepoID
+}
+
+// GetSources returns the value of Sources.
+func (s *ProjectTeamRepository) GetSources() []ProjectTeamRepoSource {
+	return s.Sources
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectTeamRepository) GetAdditionalProps() ProjectTeamRepositoryAdditional {
+	return s.AdditionalProps
+}
+
+// SetDirect sets the value of Direct.
+func (s *ProjectTeamRepository) SetDirect(val ProjectTeamRepositoryDirect) {
+	s.Direct = val
+}
+
+// SetEffectiveRole sets the value of EffectiveRole.
+func (s *ProjectTeamRepository) SetEffectiveRole(val OptProjectTeamRepositoryEffectiveRole) {
+	s.EffectiveRole = val
+}
+
+// SetEffectiveRoleWithoutDirect sets the value of EffectiveRoleWithoutDirect.
+func (s *ProjectTeamRepository) SetEffectiveRoleWithoutDirect(val OptProjectTeamRepositoryEffectiveRoleWithoutDirect) {
+	s.EffectiveRoleWithoutDirect = val
+}
+
+// SetName sets the value of Name.
+func (s *ProjectTeamRepository) SetName(val string) {
+	s.Name = val
+}
+
+// SetPublicRead sets the value of PublicRead.
+func (s *ProjectTeamRepository) SetPublicRead(val bool) {
+	s.PublicRead = val
+}
+
+// SetRepoID sets the value of RepoID.
+func (s *ProjectTeamRepository) SetRepoID(val string) {
+	s.RepoID = val
+}
+
+// SetSources sets the value of Sources.
+func (s *ProjectTeamRepository) SetSources(val []ProjectTeamRepoSource) {
+	s.Sources = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectTeamRepository) SetAdditionalProps(val ProjectTeamRepositoryAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectTeamRepositoryAdditional map[string]jx.Raw
+
+func (s *ProjectTeamRepositoryAdditional) init() ProjectTeamRepositoryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectTeamRepositoryDirect
+type ProjectTeamRepositoryDirect struct {
+	Capabilities ProjectTeamRepositoryDirectCapabilities `json:"capabilities"`
+	// The role on the repository's own grant, or the strongest direct role of another placement when
+	// that grant is absent. Absent when state is none or unavailable.
+	Role OptProjectTeamRepositoryDirectRole `json:"role"`
+	// None: the team has no direct role and the caller may grant one. editable: the team has a direct
+	// role that the caller may change or remove. read_only: the team has a direct role that the caller
+	// cannot change here. unavailable: the team has no direct role and a direct role cannot be granted
+	// here.
+	State           ProjectTeamRepositoryDirectState `json:"state"`
+	AdditionalProps ProjectTeamRepositoryDirectAdditional
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *ProjectTeamRepositoryDirect) GetCapabilities() ProjectTeamRepositoryDirectCapabilities {
+	return s.Capabilities
+}
+
+// GetRole returns the value of Role.
+func (s *ProjectTeamRepositoryDirect) GetRole() OptProjectTeamRepositoryDirectRole {
+	return s.Role
+}
+
+// GetState returns the value of State.
+func (s *ProjectTeamRepositoryDirect) GetState() ProjectTeamRepositoryDirectState {
+	return s.State
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectTeamRepositoryDirect) GetAdditionalProps() ProjectTeamRepositoryDirectAdditional {
+	return s.AdditionalProps
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *ProjectTeamRepositoryDirect) SetCapabilities(val ProjectTeamRepositoryDirectCapabilities) {
+	s.Capabilities = val
+}
+
+// SetRole sets the value of Role.
+func (s *ProjectTeamRepositoryDirect) SetRole(val OptProjectTeamRepositoryDirectRole) {
+	s.Role = val
+}
+
+// SetState sets the value of State.
+func (s *ProjectTeamRepositoryDirect) SetState(val ProjectTeamRepositoryDirectState) {
+	s.State = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectTeamRepositoryDirect) SetAdditionalProps(val ProjectTeamRepositoryDirectAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectTeamRepositoryDirectAdditional map[string]jx.Raw
+
+func (s *ProjectTeamRepositoryDirectAdditional) init() ProjectTeamRepositoryDirectAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ProjectTeamRepositoryDirectCapabilities
+type ProjectTeamRepositoryDirectCapabilities struct {
+	// Roles the caller may request on the repository grant operations. An empty array means the caller
+	// cannot write the direct role.
+	AllowedRoles    []ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem `json:"allowed_roles"`
+	AdditionalProps ProjectTeamRepositoryDirectCapabilitiesAdditional
+}
+
+// GetAllowedRoles returns the value of AllowedRoles.
+func (s *ProjectTeamRepositoryDirectCapabilities) GetAllowedRoles() []ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem {
+	return s.AllowedRoles
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ProjectTeamRepositoryDirectCapabilities) GetAdditionalProps() ProjectTeamRepositoryDirectCapabilitiesAdditional {
+	return s.AdditionalProps
+}
+
+// SetAllowedRoles sets the value of AllowedRoles.
+func (s *ProjectTeamRepositoryDirectCapabilities) SetAllowedRoles(val []ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem) {
+	s.AllowedRoles = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ProjectTeamRepositoryDirectCapabilities) SetAdditionalProps(val ProjectTeamRepositoryDirectCapabilitiesAdditional) {
+	s.AdditionalProps = val
+}
+
+type ProjectTeamRepositoryDirectCapabilitiesAdditional map[string]jx.Raw
+
+func (s *ProjectTeamRepositoryDirectCapabilitiesAdditional) init() ProjectTeamRepositoryDirectCapabilitiesAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem string
+
+const (
+	ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemAdmin  ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem = "admin"
+	ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemWriter ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem = "writer"
+	ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemReader ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem = "reader"
+)
+
+// AllValues returns all ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem values.
+func (ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem) AllValues() []ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem {
+	return []ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem{
+		ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemAdmin,
+		ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemWriter,
+		ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemReader,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemAdmin:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemWriter:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemReader:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItem(data) {
+	case ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemAdmin:
+		*s = ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemAdmin
+		return nil
+	case ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemWriter:
+		*s = ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemWriter
+		return nil
+	case ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemReader:
+		*s = ProjectTeamRepositoryDirectCapabilitiesAllowedRolesItemReader
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The role on the repository's own grant, or the strongest direct role of another placement when
+// that grant is absent. Absent when state is none or unavailable.
+type ProjectTeamRepositoryDirectRole string
+
+const (
+	ProjectTeamRepositoryDirectRoleReader            ProjectTeamRepositoryDirectRole = "reader"
+	ProjectTeamRepositoryDirectRoleWriter            ProjectTeamRepositoryDirectRole = "writer"
+	ProjectTeamRepositoryDirectRoleAdmin             ProjectTeamRepositoryDirectRole = "admin"
+	ProjectTeamRepositoryDirectRoleMirrorSourceAdmin ProjectTeamRepositoryDirectRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectTeamRepositoryDirectRole values.
+func (ProjectTeamRepositoryDirectRole) AllValues() []ProjectTeamRepositoryDirectRole {
+	return []ProjectTeamRepositoryDirectRole{
+		ProjectTeamRepositoryDirectRoleReader,
+		ProjectTeamRepositoryDirectRoleWriter,
+		ProjectTeamRepositoryDirectRoleAdmin,
+		ProjectTeamRepositoryDirectRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepositoryDirectRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepositoryDirectRoleReader:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectRoleWriter:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectRoleAdmin:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepositoryDirectRole) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepositoryDirectRole(data) {
+	case ProjectTeamRepositoryDirectRoleReader:
+		*s = ProjectTeamRepositoryDirectRoleReader
+		return nil
+	case ProjectTeamRepositoryDirectRoleWriter:
+		*s = ProjectTeamRepositoryDirectRoleWriter
+		return nil
+	case ProjectTeamRepositoryDirectRoleAdmin:
+		*s = ProjectTeamRepositoryDirectRoleAdmin
+		return nil
+	case ProjectTeamRepositoryDirectRoleMirrorSourceAdmin:
+		*s = ProjectTeamRepositoryDirectRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// None: the team has no direct role and the caller may grant one. editable: the team has a direct
+// role that the caller may change or remove. read_only: the team has a direct role that the caller
+// cannot change here. unavailable: the team has no direct role and a direct role cannot be granted
+// here.
+type ProjectTeamRepositoryDirectState string
+
+const (
+	ProjectTeamRepositoryDirectStateNone        ProjectTeamRepositoryDirectState = "none"
+	ProjectTeamRepositoryDirectStateEditable    ProjectTeamRepositoryDirectState = "editable"
+	ProjectTeamRepositoryDirectStateReadOnly    ProjectTeamRepositoryDirectState = "read_only"
+	ProjectTeamRepositoryDirectStateUnavailable ProjectTeamRepositoryDirectState = "unavailable"
+)
+
+// AllValues returns all ProjectTeamRepositoryDirectState values.
+func (ProjectTeamRepositoryDirectState) AllValues() []ProjectTeamRepositoryDirectState {
+	return []ProjectTeamRepositoryDirectState{
+		ProjectTeamRepositoryDirectStateNone,
+		ProjectTeamRepositoryDirectStateEditable,
+		ProjectTeamRepositoryDirectStateReadOnly,
+		ProjectTeamRepositoryDirectStateUnavailable,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepositoryDirectState) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepositoryDirectStateNone:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectStateEditable:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectStateReadOnly:
+		return []byte(s), nil
+	case ProjectTeamRepositoryDirectStateUnavailable:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepositoryDirectState) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepositoryDirectState(data) {
+	case ProjectTeamRepositoryDirectStateNone:
+		*s = ProjectTeamRepositoryDirectStateNone
+		return nil
+	case ProjectTeamRepositoryDirectStateEditable:
+		*s = ProjectTeamRepositoryDirectStateEditable
+		return nil
+	case ProjectTeamRepositoryDirectStateReadOnly:
+		*s = ProjectTeamRepositoryDirectStateReadOnly
+		return nil
+	case ProjectTeamRepositoryDirectStateUnavailable:
+		*s = ProjectTeamRepositoryDirectStateUnavailable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The strongest role of every source. Absent when the team holds no role. Members of the team can
+// still read a repository with public_read.
+type ProjectTeamRepositoryEffectiveRole string
+
+const (
+	ProjectTeamRepositoryEffectiveRoleReader            ProjectTeamRepositoryEffectiveRole = "reader"
+	ProjectTeamRepositoryEffectiveRoleWriter            ProjectTeamRepositoryEffectiveRole = "writer"
+	ProjectTeamRepositoryEffectiveRoleAdmin             ProjectTeamRepositoryEffectiveRole = "admin"
+	ProjectTeamRepositoryEffectiveRoleMirrorSourceAdmin ProjectTeamRepositoryEffectiveRole = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectTeamRepositoryEffectiveRole values.
+func (ProjectTeamRepositoryEffectiveRole) AllValues() []ProjectTeamRepositoryEffectiveRole {
+	return []ProjectTeamRepositoryEffectiveRole{
+		ProjectTeamRepositoryEffectiveRoleReader,
+		ProjectTeamRepositoryEffectiveRoleWriter,
+		ProjectTeamRepositoryEffectiveRoleAdmin,
+		ProjectTeamRepositoryEffectiveRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepositoryEffectiveRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepositoryEffectiveRoleReader:
+		return []byte(s), nil
+	case ProjectTeamRepositoryEffectiveRoleWriter:
+		return []byte(s), nil
+	case ProjectTeamRepositoryEffectiveRoleAdmin:
+		return []byte(s), nil
+	case ProjectTeamRepositoryEffectiveRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepositoryEffectiveRole) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepositoryEffectiveRole(data) {
+	case ProjectTeamRepositoryEffectiveRoleReader:
+		*s = ProjectTeamRepositoryEffectiveRoleReader
+		return nil
+	case ProjectTeamRepositoryEffectiveRoleWriter:
+		*s = ProjectTeamRepositoryEffectiveRoleWriter
+		return nil
+	case ProjectTeamRepositoryEffectiveRoleAdmin:
+		*s = ProjectTeamRepositoryEffectiveRoleAdmin
+		return nil
+	case ProjectTeamRepositoryEffectiveRoleMirrorSourceAdmin:
+		*s = ProjectTeamRepositoryEffectiveRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The strongest role of every source except direct. It is the role the team keeps when the direct
+// role is removed, when state is editable. Absent when the team would hold no role.
+type ProjectTeamRepositoryEffectiveRoleWithoutDirect string
+
+const (
+	ProjectTeamRepositoryEffectiveRoleWithoutDirectReader            ProjectTeamRepositoryEffectiveRoleWithoutDirect = "reader"
+	ProjectTeamRepositoryEffectiveRoleWithoutDirectWriter            ProjectTeamRepositoryEffectiveRoleWithoutDirect = "writer"
+	ProjectTeamRepositoryEffectiveRoleWithoutDirectAdmin             ProjectTeamRepositoryEffectiveRoleWithoutDirect = "admin"
+	ProjectTeamRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin ProjectTeamRepositoryEffectiveRoleWithoutDirect = "mirror_source_admin"
+)
+
+// AllValues returns all ProjectTeamRepositoryEffectiveRoleWithoutDirect values.
+func (ProjectTeamRepositoryEffectiveRoleWithoutDirect) AllValues() []ProjectTeamRepositoryEffectiveRoleWithoutDirect {
+	return []ProjectTeamRepositoryEffectiveRoleWithoutDirect{
+		ProjectTeamRepositoryEffectiveRoleWithoutDirectReader,
+		ProjectTeamRepositoryEffectiveRoleWithoutDirectWriter,
+		ProjectTeamRepositoryEffectiveRoleWithoutDirectAdmin,
+		ProjectTeamRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ProjectTeamRepositoryEffectiveRoleWithoutDirect) MarshalText() ([]byte, error) {
+	switch s {
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectReader:
+		return []byte(s), nil
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectWriter:
+		return []byte(s), nil
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectAdmin:
+		return []byte(s), nil
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ProjectTeamRepositoryEffectiveRoleWithoutDirect) UnmarshalText(data []byte) error {
+	switch ProjectTeamRepositoryEffectiveRoleWithoutDirect(data) {
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectReader:
+		*s = ProjectTeamRepositoryEffectiveRoleWithoutDirectReader
+		return nil
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectWriter:
+		*s = ProjectTeamRepositoryEffectiveRoleWithoutDirectWriter
+		return nil
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectAdmin:
+		*s = ProjectTeamRepositoryEffectiveRoleWithoutDirectAdmin
+		return nil
+	case ProjectTeamRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin:
+		*s = ProjectTeamRepositoryEffectiveRoleWithoutDirectMirrorSourceAdmin
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -19044,38 +33207,38 @@ type RemoveOrgMemberByMembershipIDNoContent struct{}
 // RemoveOrgMemberNoContent is response for RemoveOrgMember operation.
 type RemoveOrgMemberNoContent struct{}
 
-// RemovePluginInstallationRepositoryNoContent is response for RemovePluginInstallationRepository operation.
-type RemovePluginInstallationRepositoryNoContent struct{}
-
 // RemoveTeamMemberNoContent is response for RemoveTeamMember operation.
 type RemoveTeamMemberNoContent struct{}
 
 // Ref: #/components/schemas/Repo
 type Repo struct {
 	// A URL to the JSON Schema for this object.
-	Schema            OptURI              `json:"$schema"`
-	Candidate         OptRepoCandidate    `json:"candidate"`
-	Capabilities      OptRepoCapabilities `json:"capabilities"`
-	ClusterHost       OptString           `json:"clusterHost"`
-	ClusterSlug       OptString           `json:"clusterSlug"`
-	DetachedAt        OptDateTime         `json:"detachedAt"`
-	Foreign           OptBool             `json:"foreign"`
-	FullName          OptString           `json:"fullName"`
-	ID                string              `json:"id"`
-	Jurisdiction      OptString           `json:"jurisdiction"`
-	LastPushedAt      OptDateTime         `json:"lastPushedAt"`
-	MirrorSuspended   OptBool             `json:"mirrorSuspended"`
-	MirrorSuspendedAt OptString           `json:"mirrorSuspendedAt"`
-	Name              string              `json:"name"`
-	ObjectFormat      OptString           `json:"objectFormat"`
-	OwningProjectId   string              `json:"owningProjectId"`
-	Path              OptString           `json:"path"`
-	Placements        []RepoPlacement     `json:"placements"`
-	Primaries         OptRepoPrimaries    `json:"primaries"`
-	Provider          OptString           `json:"provider"`
-	ProvisionAttempts OptInt64            `json:"provisionAttempts"`
-	ProvisionReason   OptString           `json:"provisionReason"`
-	RepoGroupId       OptString           `json:"repoGroupId"`
+	Schema            OptURI           `json:"$schema"`
+	Candidate         OptRepoCandidate `json:"candidate"`
+	Capabilities      RepoCapabilities `json:"capabilities"`
+	ClusterHost       OptString        `json:"clusterHost"`
+	ClusterSlug       OptString        `json:"clusterSlug"`
+	DetachedAt        OptDateTime      `json:"detachedAt"`
+	Foreign           OptBool          `json:"foreign"`
+	FullName          OptString        `json:"fullName"`
+	ID                string           `json:"id"`
+	Jurisdiction      OptString        `json:"jurisdiction"`
+	LastPushedAt      OptDateTime      `json:"lastPushedAt"`
+	MirrorSuspended   OptBool          `json:"mirrorSuspended"`
+	MirrorSuspendedAt OptString        `json:"mirrorSuspendedAt"`
+	Name              string           `json:"name"`
+	ObjectFormat      OptString        `json:"objectFormat"`
+	OwningProjectId   string           `json:"owningProjectId"`
+	Path              OptString        `json:"path"`
+	Placements        []RepoPlacement  `json:"placements"`
+	Primaries         OptRepoPrimaries `json:"primaries"`
+	// Web app page of the repo's project. Set on a single-repo read. Absent when the project has no web
+	// route.
+	ProjectURL        OptString `json:"project_url"`
+	Provider          string    `json:"provider"`
+	ProvisionAttempts OptInt64  `json:"provisionAttempts"`
+	ProvisionReason   OptString `json:"provisionReason"`
+	RepoGroupId       OptString `json:"repoGroupId"`
 	// Provisioning lifecycle. A mirror is active from creation, before its initial clone completes. A
 	// native primary reports deleting while a cascade delete removes its native mirrors; poll until 404.
 	State           OptString `json:"state"`
@@ -19094,7 +33257,7 @@ func (s *Repo) GetCandidate() OptRepoCandidate {
 }
 
 // GetCapabilities returns the value of Capabilities.
-func (s *Repo) GetCapabilities() OptRepoCapabilities {
+func (s *Repo) GetCapabilities() RepoCapabilities {
 	return s.Capabilities
 }
 
@@ -19178,8 +33341,13 @@ func (s *Repo) GetPrimaries() OptRepoPrimaries {
 	return s.Primaries
 }
 
+// GetProjectURL returns the value of ProjectURL.
+func (s *Repo) GetProjectURL() OptString {
+	return s.ProjectURL
+}
+
 // GetProvider returns the value of Provider.
-func (s *Repo) GetProvider() OptString {
+func (s *Repo) GetProvider() string {
 	return s.Provider
 }
 
@@ -19224,7 +33392,7 @@ func (s *Repo) SetCandidate(val OptRepoCandidate) {
 }
 
 // SetCapabilities sets the value of Capabilities.
-func (s *Repo) SetCapabilities(val OptRepoCapabilities) {
+func (s *Repo) SetCapabilities(val RepoCapabilities) {
 	s.Capabilities = val
 }
 
@@ -19308,8 +33476,13 @@ func (s *Repo) SetPrimaries(val OptRepoPrimaries) {
 	s.Primaries = val
 }
 
+// SetProjectURL sets the value of ProjectURL.
+func (s *Repo) SetProjectURL(val OptString) {
+	s.ProjectURL = val
+}
+
 // SetProvider sets the value of Provider.
-func (s *Repo) SetProvider(val OptString) {
+func (s *Repo) SetProvider(val string) {
 	s.Provider = val
 }
 
@@ -19356,8 +33529,10 @@ func (s *RepoAdditional) init() RepoAdditional {
 
 // Ref: #/components/schemas/RepoCandidate
 type RepoCandidate struct {
-	Access          RepoCandidateAccess `json:"access"`
-	Onboardable     bool                `json:"onboardable"`
+	Access          RepoCandidateAccess        `json:"access"`
+	Onboardable     bool                       `json:"onboardable"`
+	ProviderRepoID  OptString                  `json:"provider_repo_id"`
+	Visibility      OptRepoCandidateVisibility `json:"visibility"`
 	AdditionalProps RepoCandidateAdditional
 }
 
@@ -19369,6 +33544,16 @@ func (s *RepoCandidate) GetAccess() RepoCandidateAccess {
 // GetOnboardable returns the value of Onboardable.
 func (s *RepoCandidate) GetOnboardable() bool {
 	return s.Onboardable
+}
+
+// GetProviderRepoID returns the value of ProviderRepoID.
+func (s *RepoCandidate) GetProviderRepoID() OptString {
+	return s.ProviderRepoID
+}
+
+// GetVisibility returns the value of Visibility.
+func (s *RepoCandidate) GetVisibility() OptRepoCandidateVisibility {
+	return s.Visibility
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -19384,6 +33569,16 @@ func (s *RepoCandidate) SetAccess(val RepoCandidateAccess) {
 // SetOnboardable sets the value of Onboardable.
 func (s *RepoCandidate) SetOnboardable(val bool) {
 	s.Onboardable = val
+}
+
+// SetProviderRepoID sets the value of ProviderRepoID.
+func (s *RepoCandidate) SetProviderRepoID(val OptString) {
+	s.ProviderRepoID = val
+}
+
+// SetVisibility sets the value of Visibility.
+func (s *RepoCandidate) SetVisibility(val OptRepoCandidateVisibility) {
+	s.Visibility = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -19450,12 +33645,57 @@ func (s *RepoCandidateAdditional) init() RepoCandidateAdditional {
 	return m
 }
 
+type RepoCandidateVisibility string
+
+const (
+	RepoCandidateVisibilityPublic  RepoCandidateVisibility = "public"
+	RepoCandidateVisibilityPrivate RepoCandidateVisibility = "private"
+)
+
+// AllValues returns all RepoCandidateVisibility values.
+func (RepoCandidateVisibility) AllValues() []RepoCandidateVisibility {
+	return []RepoCandidateVisibility{
+		RepoCandidateVisibilityPublic,
+		RepoCandidateVisibilityPrivate,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoCandidateVisibility) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoCandidateVisibilityPublic:
+		return []byte(s), nil
+	case RepoCandidateVisibilityPrivate:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoCandidateVisibility) UnmarshalText(data []byte) error {
+	switch RepoCandidateVisibility(data) {
+	case RepoCandidateVisibilityPublic:
+		*s = RepoCandidateVisibilityPublic
+		return nil
+	case RepoCandidateVisibilityPrivate:
+		*s = RepoCandidateVisibilityPrivate
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/RepoCapabilities
 type RepoCapabilities struct {
-	CanManage       bool `json:"canManage"`
-	CanPull         bool `json:"canPull"`
-	CanPush         bool `json:"canPush"`
-	AdditionalProps RepoCapabilitiesAdditional
+	CanManage                bool    `json:"canManage"`
+	CanPull                  bool    `json:"canPull"`
+	CanPush                  bool    `json:"canPush"`
+	CanInviteMembers         OptBool `json:"can_invite_members"`
+	CanManageMembers         OptBool `json:"can_manage_members"`
+	CanManageServiceAccounts OptBool `json:"can_manage_service_accounts"`
+	CanManageTeams           OptBool `json:"can_manage_teams"`
+	AdditionalProps          RepoCapabilitiesAdditional
 }
 
 // GetCanManage returns the value of CanManage.
@@ -19471,6 +33711,26 @@ func (s *RepoCapabilities) GetCanPull() bool {
 // GetCanPush returns the value of CanPush.
 func (s *RepoCapabilities) GetCanPush() bool {
 	return s.CanPush
+}
+
+// GetCanInviteMembers returns the value of CanInviteMembers.
+func (s *RepoCapabilities) GetCanInviteMembers() OptBool {
+	return s.CanInviteMembers
+}
+
+// GetCanManageMembers returns the value of CanManageMembers.
+func (s *RepoCapabilities) GetCanManageMembers() OptBool {
+	return s.CanManageMembers
+}
+
+// GetCanManageServiceAccounts returns the value of CanManageServiceAccounts.
+func (s *RepoCapabilities) GetCanManageServiceAccounts() OptBool {
+	return s.CanManageServiceAccounts
+}
+
+// GetCanManageTeams returns the value of CanManageTeams.
+func (s *RepoCapabilities) GetCanManageTeams() OptBool {
+	return s.CanManageTeams
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -19491,6 +33751,26 @@ func (s *RepoCapabilities) SetCanPull(val bool) {
 // SetCanPush sets the value of CanPush.
 func (s *RepoCapabilities) SetCanPush(val bool) {
 	s.CanPush = val
+}
+
+// SetCanInviteMembers sets the value of CanInviteMembers.
+func (s *RepoCapabilities) SetCanInviteMembers(val OptBool) {
+	s.CanInviteMembers = val
+}
+
+// SetCanManageMembers sets the value of CanManageMembers.
+func (s *RepoCapabilities) SetCanManageMembers(val OptBool) {
+	s.CanManageMembers = val
+}
+
+// SetCanManageServiceAccounts sets the value of CanManageServiceAccounts.
+func (s *RepoCapabilities) SetCanManageServiceAccounts(val OptBool) {
+	s.CanManageServiceAccounts = val
+}
+
+// SetCanManageTeams sets the value of CanManageTeams.
+func (s *RepoCapabilities) SetCanManageTeams(val OptBool) {
+	s.CanManageTeams = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -19515,7 +33795,9 @@ type RepoCollaborator struct {
 	Handle    OptString `json:"handle"`
 	// Display tier. Admin includes GitHub settings administrators and does not imply permission to
 	// manage grants.
-	Role            RepoCollaboratorRole `json:"role"`
+	Role RepoCollaboratorRole `json:"role"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps RepoCollaboratorAdditional
 }
 
@@ -19532,6 +33814,11 @@ func (s *RepoCollaborator) GetHandle() OptString {
 // GetRole returns the value of Role.
 func (s *RepoCollaborator) GetRole() RepoCollaboratorRole {
 	return s.Role
+}
+
+// GetUsername returns the value of Username.
+func (s *RepoCollaborator) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -19552,6 +33839,11 @@ func (s *RepoCollaborator) SetHandle(val OptString) {
 // SetRole sets the value of Role.
 func (s *RepoCollaborator) SetRole(val RepoCollaboratorRole) {
 	s.Role = val
+}
+
+// SetUsername sets the value of Username.
+func (s *RepoCollaborator) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -19822,10 +34114,12 @@ func (s *RepoFacetPageAdditional) init() RepoFacetPageAdditional {
 // Ref: #/components/schemas/RepoGrant
 type RepoGrant struct {
 	// The account's public display name, when it has one. Absent for non-account grantees.
-	DisplayName     OptString `json:"displayName"`
-	GranteeId       string    `json:"granteeId"`
-	GranteeName     OptString `json:"granteeName"`
-	GranteeType     string    `json:"granteeType"`
+	DisplayName OptString `json:"displayName"`
+	GranteeId   string    `json:"granteeId"`
+	GranteeName OptString `json:"granteeName"`
+	GranteeType string    `json:"granteeType"`
+	// The account's Entire username. Omitted until claimed and for non-account grantees.
+	GranteeUsername OptString `json:"granteeUsername"`
 	Role            string    `json:"role"`
 	Source          string    `json:"source"`
 	AdditionalProps RepoGrantAdditional
@@ -19849,6 +34143,11 @@ func (s *RepoGrant) GetGranteeName() OptString {
 // GetGranteeType returns the value of GranteeType.
 func (s *RepoGrant) GetGranteeType() string {
 	return s.GranteeType
+}
+
+// GetGranteeUsername returns the value of GranteeUsername.
+func (s *RepoGrant) GetGranteeUsername() OptString {
+	return s.GranteeUsername
 }
 
 // GetRole returns the value of Role.
@@ -19884,6 +34183,11 @@ func (s *RepoGrant) SetGranteeName(val OptString) {
 // SetGranteeType sets the value of GranteeType.
 func (s *RepoGrant) SetGranteeType(val string) {
 	s.GranteeType = val
+}
+
+// SetGranteeUsername sets the value of GranteeUsername.
+func (s *RepoGrant) SetGranteeUsername(val OptString) {
+	s.GranteeUsername = val
 }
 
 // SetRole sets the value of Role.
@@ -19942,6 +34246,7 @@ func (s *RepoHeaders) SetResponse(val Repo) {
 type RepoIDResolution struct {
 	FullName        OptString              `json:"fullName"`
 	Provider        OptString              `json:"provider"`
+	RepoGroupId     OptString              `json:"repoGroupId"`
 	RepoId          string                 `json:"repoId"`
 	Status          RepoIDResolutionStatus `json:"status"`
 	AdditionalProps RepoIDResolutionAdditional
@@ -19955,6 +34260,11 @@ func (s *RepoIDResolution) GetFullName() OptString {
 // GetProvider returns the value of Provider.
 func (s *RepoIDResolution) GetProvider() OptString {
 	return s.Provider
+}
+
+// GetRepoGroupId returns the value of RepoGroupId.
+func (s *RepoIDResolution) GetRepoGroupId() OptString {
+	return s.RepoGroupId
 }
 
 // GetRepoId returns the value of RepoId.
@@ -19980,6 +34290,11 @@ func (s *RepoIDResolution) SetFullName(val OptString) {
 // SetProvider sets the value of Provider.
 func (s *RepoIDResolution) SetProvider(val OptString) {
 	s.Provider = val
+}
+
+// SetRepoGroupId sets the value of RepoGroupId.
+func (s *RepoIDResolution) SetRepoGroupId(val OptString) {
+	s.RepoGroupId = val
 }
 
 // SetRepoId sets the value of RepoId.
@@ -20069,12 +34384,13 @@ type RepoIndexEntry struct {
 	LastPushedAt    OptDateTime      `json:"lastPushedAt"`
 	Name            string           `json:"name"`
 	OpenPrCount     OptInt64         `json:"openPrCount"`
-	Org             OptString        `json:"org"`
+	Org             string           `json:"org"`
 	Permission      OptString        `json:"permission"`
 	Placements      []RepoPlacement  `json:"placements"`
 	Primaries       OptRepoPrimaries `json:"primaries"`
-	Provider        OptString        `json:"provider"`
+	Provider        string           `json:"provider"`
 	PushedAt        OptDateTime      `json:"pushedAt"`
+	RepoGroupId     string           `json:"repoGroupId"`
 	Stars           OptInt64         `json:"stars"`
 	Visibility      string           `json:"visibility"`
 	AdditionalProps RepoIndexEntryAdditional
@@ -20156,7 +34472,7 @@ func (s *RepoIndexEntry) GetOpenPrCount() OptInt64 {
 }
 
 // GetOrg returns the value of Org.
-func (s *RepoIndexEntry) GetOrg() OptString {
+func (s *RepoIndexEntry) GetOrg() string {
 	return s.Org
 }
 
@@ -20176,13 +34492,18 @@ func (s *RepoIndexEntry) GetPrimaries() OptRepoPrimaries {
 }
 
 // GetProvider returns the value of Provider.
-func (s *RepoIndexEntry) GetProvider() OptString {
+func (s *RepoIndexEntry) GetProvider() string {
 	return s.Provider
 }
 
 // GetPushedAt returns the value of PushedAt.
 func (s *RepoIndexEntry) GetPushedAt() OptDateTime {
 	return s.PushedAt
+}
+
+// GetRepoGroupId returns the value of RepoGroupId.
+func (s *RepoIndexEntry) GetRepoGroupId() string {
+	return s.RepoGroupId
 }
 
 // GetStars returns the value of Stars.
@@ -20276,7 +34597,7 @@ func (s *RepoIndexEntry) SetOpenPrCount(val OptInt64) {
 }
 
 // SetOrg sets the value of Org.
-func (s *RepoIndexEntry) SetOrg(val OptString) {
+func (s *RepoIndexEntry) SetOrg(val string) {
 	s.Org = val
 }
 
@@ -20296,13 +34617,18 @@ func (s *RepoIndexEntry) SetPrimaries(val OptRepoPrimaries) {
 }
 
 // SetProvider sets the value of Provider.
-func (s *RepoIndexEntry) SetProvider(val OptString) {
+func (s *RepoIndexEntry) SetProvider(val string) {
 	s.Provider = val
 }
 
 // SetPushedAt sets the value of PushedAt.
 func (s *RepoIndexEntry) SetPushedAt(val OptDateTime) {
 	s.PushedAt = val
+}
+
+// SetRepoGroupId sets the value of RepoGroupId.
+func (s *RepoIndexEntry) SetRepoGroupId(val string) {
+	s.RepoGroupId = val
 }
 
 // SetStars sets the value of Stars.
@@ -20559,6 +34885,98 @@ func (s *RepoPrimariesAdditional) init() RepoPrimariesAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/RepoProviderRepo
+type RepoProviderRepo struct {
+	// The provider's repository ID.
+	ID string `json:"id"`
+	// The provider's visibility for the repository.
+	Visibility      RepoProviderRepoVisibility `json:"visibility"`
+	AdditionalProps RepoProviderRepoAdditional
+}
+
+// GetID returns the value of ID.
+func (s *RepoProviderRepo) GetID() string {
+	return s.ID
+}
+
+// GetVisibility returns the value of Visibility.
+func (s *RepoProviderRepo) GetVisibility() RepoProviderRepoVisibility {
+	return s.Visibility
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RepoProviderRepo) GetAdditionalProps() RepoProviderRepoAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *RepoProviderRepo) SetID(val string) {
+	s.ID = val
+}
+
+// SetVisibility sets the value of Visibility.
+func (s *RepoProviderRepo) SetVisibility(val RepoProviderRepoVisibility) {
+	s.Visibility = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RepoProviderRepo) SetAdditionalProps(val RepoProviderRepoAdditional) {
+	s.AdditionalProps = val
+}
+
+type RepoProviderRepoAdditional map[string]jx.Raw
+
+func (s *RepoProviderRepoAdditional) init() RepoProviderRepoAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The provider's visibility for the repository.
+type RepoProviderRepoVisibility string
+
+const (
+	RepoProviderRepoVisibilityPublic  RepoProviderRepoVisibility = "public"
+	RepoProviderRepoVisibilityPrivate RepoProviderRepoVisibility = "private"
+)
+
+// AllValues returns all RepoProviderRepoVisibility values.
+func (RepoProviderRepoVisibility) AllValues() []RepoProviderRepoVisibility {
+	return []RepoProviderRepoVisibility{
+		RepoProviderRepoVisibilityPublic,
+		RepoProviderRepoVisibilityPrivate,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoProviderRepoVisibility) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoProviderRepoVisibilityPublic:
+		return []byte(s), nil
+	case RepoProviderRepoVisibilityPrivate:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoProviderRepoVisibility) UnmarshalText(data []byte) error {
+	switch RepoProviderRepoVisibility(data) {
+	case RepoProviderRepoVisibilityPublic:
+		*s = RepoProviderRepoVisibilityPublic
+		return nil
+	case RepoProviderRepoVisibilityPrivate:
+		*s = RepoProviderRepoVisibilityPrivate
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/RepoReference
 type RepoReference struct {
 	FullName        string `json:"fullName"`
@@ -20609,13 +35027,17 @@ func (s *RepoReferenceAdditional) init() RepoReferenceAdditional {
 
 // Ref: #/components/schemas/RepoResolution
 type RepoResolution struct {
-	Candidate         OptRepoCandidate     `json:"candidate"`
-	FullName          OptString            `json:"fullName"`
-	GitCommand        OptString            `json:"gitCommand"`
-	MovedTo           OptRepoReference     `json:"movedTo"`
-	Placements        []RepoPlacement      `json:"placements"`
-	Primaries         OptRepoPrimaries     `json:"primaries"`
-	Provider          string               `json:"provider"`
+	Candidate  OptRepoCandidate `json:"candidate"`
+	FullName   OptString        `json:"fullName"`
+	GitCommand OptString        `json:"gitCommand"`
+	MovedTo    OptRepoReference `json:"movedTo"`
+	Placements []RepoPlacement  `json:"placements"`
+	Primaries  OptRepoPrimaries `json:"primaries"`
+	Provider   string           `json:"provider"`
+	// The provider's facts for a repository that the caller can see at the provider but cannot reach in
+	// Entire. Set only with provider_access fresh and status unavailable.
+	ProviderRepo      OptRepoProviderRepo  `json:"provider_repo"`
+	RepoGroupId       OptString            `json:"repoGroupId"`
 	RepoId            OptString            `json:"repoId"`
 	RequestedFullName string               `json:"requestedFullName"`
 	Status            RepoResolutionStatus `json:"status"`
@@ -20655,6 +35077,16 @@ func (s *RepoResolution) GetPrimaries() OptRepoPrimaries {
 // GetProvider returns the value of Provider.
 func (s *RepoResolution) GetProvider() string {
 	return s.Provider
+}
+
+// GetProviderRepo returns the value of ProviderRepo.
+func (s *RepoResolution) GetProviderRepo() OptRepoProviderRepo {
+	return s.ProviderRepo
+}
+
+// GetRepoGroupId returns the value of RepoGroupId.
+func (s *RepoResolution) GetRepoGroupId() OptString {
+	return s.RepoGroupId
 }
 
 // GetRepoId returns the value of RepoId.
@@ -20710,6 +35142,16 @@ func (s *RepoResolution) SetPrimaries(val OptRepoPrimaries) {
 // SetProvider sets the value of Provider.
 func (s *RepoResolution) SetProvider(val string) {
 	s.Provider = val
+}
+
+// SetProviderRepo sets the value of ProviderRepo.
+func (s *RepoResolution) SetProviderRepo(val OptRepoProviderRepo) {
+	s.ProviderRepo = val
+}
+
+// SetRepoGroupId sets the value of RepoGroupId.
+func (s *RepoResolution) SetRepoGroupId(val OptString) {
+	s.RepoGroupId = val
 }
 
 // SetRepoId sets the value of RepoId.
@@ -20799,6 +35241,535 @@ func (s *RepoResolutionStatus) UnmarshalText(data []byte) error {
 		return nil
 	case RepoResolutionStatusUnavailable:
 		*s = RepoResolutionStatusUnavailable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/RepoServiceAccount
+type RepoServiceAccount struct {
+	AccountID string `json:"account_id"`
+	// What the service account can do with the repository's Git data. Present only on a repository whose
+	// source lives on another forge.
+	CodeAccess OptCodeAccess `json:"code_access"`
+	// The grant on the repository itself. Absent when access is only inherited.
+	DirectGrant OptRepoServiceAccountDirectGrant `json:"direct_grant"`
+	Name        string                           `json:"name"`
+	// The strongest role across sources.
+	Role    RepoServiceAccountRole     `json:"role"`
+	Sources []RepoServiceAccountSource `json:"sources"`
+	// True for an account that Entire manages. Its grants cannot be changed by callers.
+	SystemManaged   bool `json:"system_managed"`
+	AdditionalProps RepoServiceAccountAdditional
+}
+
+// GetAccountID returns the value of AccountID.
+func (s *RepoServiceAccount) GetAccountID() string {
+	return s.AccountID
+}
+
+// GetCodeAccess returns the value of CodeAccess.
+func (s *RepoServiceAccount) GetCodeAccess() OptCodeAccess {
+	return s.CodeAccess
+}
+
+// GetDirectGrant returns the value of DirectGrant.
+func (s *RepoServiceAccount) GetDirectGrant() OptRepoServiceAccountDirectGrant {
+	return s.DirectGrant
+}
+
+// GetName returns the value of Name.
+func (s *RepoServiceAccount) GetName() string {
+	return s.Name
+}
+
+// GetRole returns the value of Role.
+func (s *RepoServiceAccount) GetRole() RepoServiceAccountRole {
+	return s.Role
+}
+
+// GetSources returns the value of Sources.
+func (s *RepoServiceAccount) GetSources() []RepoServiceAccountSource {
+	return s.Sources
+}
+
+// GetSystemManaged returns the value of SystemManaged.
+func (s *RepoServiceAccount) GetSystemManaged() bool {
+	return s.SystemManaged
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RepoServiceAccount) GetAdditionalProps() RepoServiceAccountAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccountID sets the value of AccountID.
+func (s *RepoServiceAccount) SetAccountID(val string) {
+	s.AccountID = val
+}
+
+// SetCodeAccess sets the value of CodeAccess.
+func (s *RepoServiceAccount) SetCodeAccess(val OptCodeAccess) {
+	s.CodeAccess = val
+}
+
+// SetDirectGrant sets the value of DirectGrant.
+func (s *RepoServiceAccount) SetDirectGrant(val OptRepoServiceAccountDirectGrant) {
+	s.DirectGrant = val
+}
+
+// SetName sets the value of Name.
+func (s *RepoServiceAccount) SetName(val string) {
+	s.Name = val
+}
+
+// SetRole sets the value of Role.
+func (s *RepoServiceAccount) SetRole(val RepoServiceAccountRole) {
+	s.Role = val
+}
+
+// SetSources sets the value of Sources.
+func (s *RepoServiceAccount) SetSources(val []RepoServiceAccountSource) {
+	s.Sources = val
+}
+
+// SetSystemManaged sets the value of SystemManaged.
+func (s *RepoServiceAccount) SetSystemManaged(val bool) {
+	s.SystemManaged = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RepoServiceAccount) SetAdditionalProps(val RepoServiceAccountAdditional) {
+	s.AdditionalProps = val
+}
+
+type RepoServiceAccountAdditional map[string]jx.Raw
+
+func (s *RepoServiceAccountAdditional) init() RepoServiceAccountAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/RepoServiceAccountCandidate
+type RepoServiceAccountCandidate struct {
+	AccountID string `json:"account_id"`
+	// The role the account holds on the owning project. Absent when the account holds none.
+	InheritedRole   OptRepoServiceAccountCandidateInheritedRole `json:"inherited_role"`
+	Name            string                                      `json:"name"`
+	AdditionalProps RepoServiceAccountCandidateAdditional
+}
+
+// GetAccountID returns the value of AccountID.
+func (s *RepoServiceAccountCandidate) GetAccountID() string {
+	return s.AccountID
+}
+
+// GetInheritedRole returns the value of InheritedRole.
+func (s *RepoServiceAccountCandidate) GetInheritedRole() OptRepoServiceAccountCandidateInheritedRole {
+	return s.InheritedRole
+}
+
+// GetName returns the value of Name.
+func (s *RepoServiceAccountCandidate) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RepoServiceAccountCandidate) GetAdditionalProps() RepoServiceAccountCandidateAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccountID sets the value of AccountID.
+func (s *RepoServiceAccountCandidate) SetAccountID(val string) {
+	s.AccountID = val
+}
+
+// SetInheritedRole sets the value of InheritedRole.
+func (s *RepoServiceAccountCandidate) SetInheritedRole(val OptRepoServiceAccountCandidateInheritedRole) {
+	s.InheritedRole = val
+}
+
+// SetName sets the value of Name.
+func (s *RepoServiceAccountCandidate) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RepoServiceAccountCandidate) SetAdditionalProps(val RepoServiceAccountCandidateAdditional) {
+	s.AdditionalProps = val
+}
+
+type RepoServiceAccountCandidateAdditional map[string]jx.Raw
+
+func (s *RepoServiceAccountCandidateAdditional) init() RepoServiceAccountCandidateAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role the account holds on the owning project. Absent when the account holds none.
+type RepoServiceAccountCandidateInheritedRole string
+
+const (
+	RepoServiceAccountCandidateInheritedRoleReader RepoServiceAccountCandidateInheritedRole = "reader"
+	RepoServiceAccountCandidateInheritedRoleWriter RepoServiceAccountCandidateInheritedRole = "writer"
+	RepoServiceAccountCandidateInheritedRoleAdmin  RepoServiceAccountCandidateInheritedRole = "admin"
+)
+
+// AllValues returns all RepoServiceAccountCandidateInheritedRole values.
+func (RepoServiceAccountCandidateInheritedRole) AllValues() []RepoServiceAccountCandidateInheritedRole {
+	return []RepoServiceAccountCandidateInheritedRole{
+		RepoServiceAccountCandidateInheritedRoleReader,
+		RepoServiceAccountCandidateInheritedRoleWriter,
+		RepoServiceAccountCandidateInheritedRoleAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoServiceAccountCandidateInheritedRole) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoServiceAccountCandidateInheritedRoleReader:
+		return []byte(s), nil
+	case RepoServiceAccountCandidateInheritedRoleWriter:
+		return []byte(s), nil
+	case RepoServiceAccountCandidateInheritedRoleAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoServiceAccountCandidateInheritedRole) UnmarshalText(data []byte) error {
+	switch RepoServiceAccountCandidateInheritedRole(data) {
+	case RepoServiceAccountCandidateInheritedRoleReader:
+		*s = RepoServiceAccountCandidateInheritedRoleReader
+		return nil
+	case RepoServiceAccountCandidateInheritedRoleWriter:
+		*s = RepoServiceAccountCandidateInheritedRoleWriter
+		return nil
+	case RepoServiceAccountCandidateInheritedRoleAdmin:
+		*s = RepoServiceAccountCandidateInheritedRoleAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/RepoServiceAccountDirectGrant
+type RepoServiceAccountDirectGrant struct {
+	// Permissions the grant carries beside its role, sorted. Empty for none.
+	Permissions []string `json:"permissions"`
+	// The role the grant gives.
+	Role            RepoServiceAccountDirectGrantRole `json:"role"`
+	AdditionalProps RepoServiceAccountDirectGrantAdditional
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *RepoServiceAccountDirectGrant) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetRole returns the value of Role.
+func (s *RepoServiceAccountDirectGrant) GetRole() RepoServiceAccountDirectGrantRole {
+	return s.Role
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RepoServiceAccountDirectGrant) GetAdditionalProps() RepoServiceAccountDirectGrantAdditional {
+	return s.AdditionalProps
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *RepoServiceAccountDirectGrant) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetRole sets the value of Role.
+func (s *RepoServiceAccountDirectGrant) SetRole(val RepoServiceAccountDirectGrantRole) {
+	s.Role = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RepoServiceAccountDirectGrant) SetAdditionalProps(val RepoServiceAccountDirectGrantAdditional) {
+	s.AdditionalProps = val
+}
+
+type RepoServiceAccountDirectGrantAdditional map[string]jx.Raw
+
+func (s *RepoServiceAccountDirectGrantAdditional) init() RepoServiceAccountDirectGrantAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role the grant gives.
+type RepoServiceAccountDirectGrantRole string
+
+const (
+	RepoServiceAccountDirectGrantRoleReader            RepoServiceAccountDirectGrantRole = "reader"
+	RepoServiceAccountDirectGrantRoleWriter            RepoServiceAccountDirectGrantRole = "writer"
+	RepoServiceAccountDirectGrantRoleAdmin             RepoServiceAccountDirectGrantRole = "admin"
+	RepoServiceAccountDirectGrantRoleMirrorSourceAdmin RepoServiceAccountDirectGrantRole = "mirror_source_admin"
+)
+
+// AllValues returns all RepoServiceAccountDirectGrantRole values.
+func (RepoServiceAccountDirectGrantRole) AllValues() []RepoServiceAccountDirectGrantRole {
+	return []RepoServiceAccountDirectGrantRole{
+		RepoServiceAccountDirectGrantRoleReader,
+		RepoServiceAccountDirectGrantRoleWriter,
+		RepoServiceAccountDirectGrantRoleAdmin,
+		RepoServiceAccountDirectGrantRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoServiceAccountDirectGrantRole) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoServiceAccountDirectGrantRoleReader:
+		return []byte(s), nil
+	case RepoServiceAccountDirectGrantRoleWriter:
+		return []byte(s), nil
+	case RepoServiceAccountDirectGrantRoleAdmin:
+		return []byte(s), nil
+	case RepoServiceAccountDirectGrantRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoServiceAccountDirectGrantRole) UnmarshalText(data []byte) error {
+	switch RepoServiceAccountDirectGrantRole(data) {
+	case RepoServiceAccountDirectGrantRoleReader:
+		*s = RepoServiceAccountDirectGrantRoleReader
+		return nil
+	case RepoServiceAccountDirectGrantRoleWriter:
+		*s = RepoServiceAccountDirectGrantRoleWriter
+		return nil
+	case RepoServiceAccountDirectGrantRoleAdmin:
+		*s = RepoServiceAccountDirectGrantRoleAdmin
+		return nil
+	case RepoServiceAccountDirectGrantRoleMirrorSourceAdmin:
+		*s = RepoServiceAccountDirectGrantRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The strongest role across sources.
+type RepoServiceAccountRole string
+
+const (
+	RepoServiceAccountRoleReader            RepoServiceAccountRole = "reader"
+	RepoServiceAccountRoleWriter            RepoServiceAccountRole = "writer"
+	RepoServiceAccountRoleAdmin             RepoServiceAccountRole = "admin"
+	RepoServiceAccountRoleMirrorSourceAdmin RepoServiceAccountRole = "mirror_source_admin"
+)
+
+// AllValues returns all RepoServiceAccountRole values.
+func (RepoServiceAccountRole) AllValues() []RepoServiceAccountRole {
+	return []RepoServiceAccountRole{
+		RepoServiceAccountRoleReader,
+		RepoServiceAccountRoleWriter,
+		RepoServiceAccountRoleAdmin,
+		RepoServiceAccountRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoServiceAccountRole) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoServiceAccountRoleReader:
+		return []byte(s), nil
+	case RepoServiceAccountRoleWriter:
+		return []byte(s), nil
+	case RepoServiceAccountRoleAdmin:
+		return []byte(s), nil
+	case RepoServiceAccountRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoServiceAccountRole) UnmarshalText(data []byte) error {
+	switch RepoServiceAccountRole(data) {
+	case RepoServiceAccountRoleReader:
+		*s = RepoServiceAccountRoleReader
+		return nil
+	case RepoServiceAccountRoleWriter:
+		*s = RepoServiceAccountRoleWriter
+		return nil
+	case RepoServiceAccountRoleAdmin:
+		*s = RepoServiceAccountRoleAdmin
+		return nil
+	case RepoServiceAccountRoleMirrorSourceAdmin:
+		*s = RepoServiceAccountRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/RepoServiceAccountSource
+type RepoServiceAccountSource struct {
+	// The role this path gives.
+	Role RepoServiceAccountSourceRole `json:"role"`
+	// Direct is a grant on the repository. project is a grant on the owning project. Clients must
+	// tolerate sources added later.
+	Source          RepoServiceAccountSourceSource `json:"source"`
+	AdditionalProps RepoServiceAccountSourceAdditional
+}
+
+// GetRole returns the value of Role.
+func (s *RepoServiceAccountSource) GetRole() RepoServiceAccountSourceRole {
+	return s.Role
+}
+
+// GetSource returns the value of Source.
+func (s *RepoServiceAccountSource) GetSource() RepoServiceAccountSourceSource {
+	return s.Source
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *RepoServiceAccountSource) GetAdditionalProps() RepoServiceAccountSourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetRole sets the value of Role.
+func (s *RepoServiceAccountSource) SetRole(val RepoServiceAccountSourceRole) {
+	s.Role = val
+}
+
+// SetSource sets the value of Source.
+func (s *RepoServiceAccountSource) SetSource(val RepoServiceAccountSourceSource) {
+	s.Source = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *RepoServiceAccountSource) SetAdditionalProps(val RepoServiceAccountSourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type RepoServiceAccountSourceAdditional map[string]jx.Raw
+
+func (s *RepoServiceAccountSourceAdditional) init() RepoServiceAccountSourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role this path gives.
+type RepoServiceAccountSourceRole string
+
+const (
+	RepoServiceAccountSourceRoleReader            RepoServiceAccountSourceRole = "reader"
+	RepoServiceAccountSourceRoleWriter            RepoServiceAccountSourceRole = "writer"
+	RepoServiceAccountSourceRoleAdmin             RepoServiceAccountSourceRole = "admin"
+	RepoServiceAccountSourceRoleMirrorSourceAdmin RepoServiceAccountSourceRole = "mirror_source_admin"
+)
+
+// AllValues returns all RepoServiceAccountSourceRole values.
+func (RepoServiceAccountSourceRole) AllValues() []RepoServiceAccountSourceRole {
+	return []RepoServiceAccountSourceRole{
+		RepoServiceAccountSourceRoleReader,
+		RepoServiceAccountSourceRoleWriter,
+		RepoServiceAccountSourceRoleAdmin,
+		RepoServiceAccountSourceRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoServiceAccountSourceRole) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoServiceAccountSourceRoleReader:
+		return []byte(s), nil
+	case RepoServiceAccountSourceRoleWriter:
+		return []byte(s), nil
+	case RepoServiceAccountSourceRoleAdmin:
+		return []byte(s), nil
+	case RepoServiceAccountSourceRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoServiceAccountSourceRole) UnmarshalText(data []byte) error {
+	switch RepoServiceAccountSourceRole(data) {
+	case RepoServiceAccountSourceRoleReader:
+		*s = RepoServiceAccountSourceRoleReader
+		return nil
+	case RepoServiceAccountSourceRoleWriter:
+		*s = RepoServiceAccountSourceRoleWriter
+		return nil
+	case RepoServiceAccountSourceRoleAdmin:
+		*s = RepoServiceAccountSourceRoleAdmin
+		return nil
+	case RepoServiceAccountSourceRoleMirrorSourceAdmin:
+		*s = RepoServiceAccountSourceRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Direct is a grant on the repository. project is a grant on the owning project. Clients must
+// tolerate sources added later.
+type RepoServiceAccountSourceSource string
+
+const (
+	RepoServiceAccountSourceSourceDirect  RepoServiceAccountSourceSource = "direct"
+	RepoServiceAccountSourceSourceProject RepoServiceAccountSourceSource = "project"
+)
+
+// AllValues returns all RepoServiceAccountSourceSource values.
+func (RepoServiceAccountSourceSource) AllValues() []RepoServiceAccountSourceSource {
+	return []RepoServiceAccountSourceSource{
+		RepoServiceAccountSourceSourceDirect,
+		RepoServiceAccountSourceSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s RepoServiceAccountSourceSource) MarshalText() ([]byte, error) {
+	switch s {
+	case RepoServiceAccountSourceSourceDirect:
+		return []byte(s), nil
+	case RepoServiceAccountSourceSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *RepoServiceAccountSourceSource) UnmarshalText(data []byte) error {
+	switch RepoServiceAccountSourceSource(data) {
+	case RepoServiceAccountSourceSourceDirect:
+		*s = RepoServiceAccountSourceSourceDirect
+		return nil
+	case RepoServiceAccountSourceSourceProject:
+		*s = RepoServiceAccountSourceSourceProject
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -21135,6 +36106,11 @@ type ResolveReposInputBody struct {
 	// A URL to the JSON Schema for this object.
 	Schema      OptURI    `json:"$schema"`
 	CommitToken OptString `json:"commitToken"`
+	// Source of provider visibility: cached (default) or fresh. fresh makes one live provider read,
+	// requires exactly one repository, and is rate limited per caller. Under fresh, a no-mirror result
+	// carries provider_repo_id in candidate, and an unavailable result for an onboarded repository can
+	// carry provider_repo. A no-mirror result without provider_repo_id means core did not honour fresh.
+	ProviderAccess OptString `json:"provider_access"`
 	// Retry stale permission denials for navigation. Defaults to false for list enrichment. Failed
 	// retries retain denials; a commitToken authorization revision takes precedence.
 	RecheckDeniedPermissions OptBool         `json:"recheckDeniedPermissions"`
@@ -21150,6 +36126,11 @@ func (s *ResolveReposInputBody) GetSchema() OptURI {
 // GetCommitToken returns the value of CommitToken.
 func (s *ResolveReposInputBody) GetCommitToken() OptString {
 	return s.CommitToken
+}
+
+// GetProviderAccess returns the value of ProviderAccess.
+func (s *ResolveReposInputBody) GetProviderAccess() OptString {
+	return s.ProviderAccess
 }
 
 // GetRecheckDeniedPermissions returns the value of RecheckDeniedPermissions.
@@ -21175,6 +36156,11 @@ func (s *ResolveReposInputBody) SetSchema(val OptURI) {
 // SetCommitToken sets the value of CommitToken.
 func (s *ResolveReposInputBody) SetCommitToken(val OptString) {
 	s.CommitToken = val
+}
+
+// SetProviderAccess sets the value of ProviderAccess.
+func (s *ResolveReposInputBody) SetProviderAccess(val OptString) {
+	s.ProviderAccess = val
 }
 
 // SetRecheckDeniedPermissions sets the value of RecheckDeniedPermissions.
@@ -21255,11 +36241,13 @@ func (s *ResolveReposResponseAdditional) init() ResolveReposResponseAdditional {
 // Ref: #/components/schemas/ResolvedIdentity
 type ResolvedIdentity struct {
 	// A URL to the JSON Schema for this object.
-	Schema          OptURI `json:"$schema"`
-	AccountId       string `json:"accountId"`
-	Handle          string `json:"handle"`
-	Provider        string `json:"provider"`
-	ProviderUserId  string `json:"providerUserId"`
+	Schema         OptURI `json:"$schema"`
+	AccountId      string `json:"accountId"`
+	Handle         string `json:"handle"`
+	Provider       string `json:"provider"`
+	ProviderUserId string `json:"providerUserId"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps ResolvedIdentityAdditional
 }
 
@@ -21286,6 +36274,11 @@ func (s *ResolvedIdentity) GetProvider() string {
 // GetProviderUserId returns the value of ProviderUserId.
 func (s *ResolvedIdentity) GetProviderUserId() string {
 	return s.ProviderUserId
+}
+
+// GetUsername returns the value of Username.
+func (s *ResolvedIdentity) GetUsername() OptString {
+	return s.Username
 }
 
 // GetAdditionalProps returns the value of AdditionalProps.
@@ -21316,6 +36309,11 @@ func (s *ResolvedIdentity) SetProvider(val string) {
 // SetProviderUserId sets the value of ProviderUserId.
 func (s *ResolvedIdentity) SetProviderUserId(val string) {
 	s.ProviderUserId = val
+}
+
+// SetUsername sets the value of Username.
+func (s *ResolvedIdentity) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -21640,20 +36638,141 @@ func (s *ResourceInvitationAdditional) init() ResourceInvitationAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/ResourceInvitationBody
+type ResourceInvitationBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI                     `json:"$schema"`
+	Email           string                     `json:"email"`
+	Role            ResourceInvitationBodyRole `json:"role"`
+	AdditionalProps ResourceInvitationBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ResourceInvitationBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetEmail returns the value of Email.
+func (s *ResourceInvitationBody) GetEmail() string {
+	return s.Email
+}
+
+// GetRole returns the value of Role.
+func (s *ResourceInvitationBody) GetRole() ResourceInvitationBodyRole {
+	return s.Role
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ResourceInvitationBody) GetAdditionalProps() ResourceInvitationBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ResourceInvitationBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetEmail sets the value of Email.
+func (s *ResourceInvitationBody) SetEmail(val string) {
+	s.Email = val
+}
+
+// SetRole sets the value of Role.
+func (s *ResourceInvitationBody) SetRole(val ResourceInvitationBodyRole) {
+	s.Role = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ResourceInvitationBody) SetAdditionalProps(val ResourceInvitationBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ResourceInvitationBodyAdditional map[string]jx.Raw
+
+func (s *ResourceInvitationBodyAdditional) init() ResourceInvitationBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ResourceInvitationBodyRole string
+
+const (
+	ResourceInvitationBodyRoleReader ResourceInvitationBodyRole = "reader"
+	ResourceInvitationBodyRoleWriter ResourceInvitationBodyRole = "writer"
+	ResourceInvitationBodyRoleAdmin  ResourceInvitationBodyRole = "admin"
+)
+
+// AllValues returns all ResourceInvitationBodyRole values.
+func (ResourceInvitationBodyRole) AllValues() []ResourceInvitationBodyRole {
+	return []ResourceInvitationBodyRole{
+		ResourceInvitationBodyRoleReader,
+		ResourceInvitationBodyRoleWriter,
+		ResourceInvitationBodyRoleAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ResourceInvitationBodyRole) MarshalText() ([]byte, error) {
+	switch s {
+	case ResourceInvitationBodyRoleReader:
+		return []byte(s), nil
+	case ResourceInvitationBodyRoleWriter:
+		return []byte(s), nil
+	case ResourceInvitationBodyRoleAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ResourceInvitationBodyRole) UnmarshalText(data []byte) error {
+	switch ResourceInvitationBodyRole(data) {
+	case ResourceInvitationBodyRoleReader:
+		*s = ResourceInvitationBodyRoleReader
+		return nil
+	case ResourceInvitationBodyRoleWriter:
+		*s = ResourceInvitationBodyRoleWriter
+		return nil
+	case ResourceInvitationBodyRoleAdmin:
+		*s = ResourceInvitationBodyRoleAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/ResourcePeopleOutputBody
 type ResourcePeopleOutputBody struct {
 	// A URL to the JSON Schema for this object.
-	Schema OptURI           `json:"$schema"`
-	Items  []ResourcePerson `json:"items"`
-	// Pass back to fetch the next page; empty when no more entries.
-	NextPageToken   OptString `json:"nextPageToken"`
-	TotalCount      int64     `json:"totalCount"`
+	Schema OptURI `json:"$schema"`
+	// Outstanding (open and expired) invitations. Only grant managers on the scope's home core get them,
+	// on the first page of an unfiltered request.
+	Invitations []ResourceInvitation `json:"invitations"`
+	Items       []ResourcePerson     `json:"items"`
+	// Deprecated: use next_cursor. Sunset 14 June 2027. Same value.
+	//
+	// Deprecated: schema marks this property as deprecated.
+	NextPageToken OptString `json:"nextPageToken"`
+	// Present only when more entries remain.
+	NextCursor OptString `json:"next_cursor"`
+	// Number of entries matching the filters, independent of the cursor.
+	TotalCount      int64 `json:"total_count"`
 	AdditionalProps ResourcePeopleOutputBodyAdditional
 }
 
 // GetSchema returns the value of Schema.
 func (s *ResourcePeopleOutputBody) GetSchema() OptURI {
 	return s.Schema
+}
+
+// GetInvitations returns the value of Invitations.
+func (s *ResourcePeopleOutputBody) GetInvitations() []ResourceInvitation {
+	return s.Invitations
 }
 
 // GetItems returns the value of Items.
@@ -21664,6 +36783,11 @@ func (s *ResourcePeopleOutputBody) GetItems() []ResourcePerson {
 // GetNextPageToken returns the value of NextPageToken.
 func (s *ResourcePeopleOutputBody) GetNextPageToken() OptString {
 	return s.NextPageToken
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ResourcePeopleOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
 }
 
 // GetTotalCount returns the value of TotalCount.
@@ -21681,6 +36805,11 @@ func (s *ResourcePeopleOutputBody) SetSchema(val OptURI) {
 	s.Schema = val
 }
 
+// SetInvitations sets the value of Invitations.
+func (s *ResourcePeopleOutputBody) SetInvitations(val []ResourceInvitation) {
+	s.Invitations = val
+}
+
 // SetItems sets the value of Items.
 func (s *ResourcePeopleOutputBody) SetItems(val []ResourcePerson) {
 	s.Items = val
@@ -21689,6 +36818,11 @@ func (s *ResourcePeopleOutputBody) SetItems(val []ResourcePerson) {
 // SetNextPageToken sets the value of NextPageToken.
 func (s *ResourcePeopleOutputBody) SetNextPageToken(val OptString) {
 	s.NextPageToken = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ResourcePeopleOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
 }
 
 // SetTotalCount sets the value of TotalCount.
@@ -21714,18 +36848,25 @@ func (s *ResourcePeopleOutputBodyAdditional) init() ResourcePeopleOutputBodyAddi
 
 // Ref: #/components/schemas/ResourcePerson
 type ResourcePerson struct {
-	AccountId   string                       `json:"accountId"`
-	AvatarUrl   OptString                    `json:"avatarUrl"`
+	AccountId string    `json:"accountId"`
+	AvatarUrl OptString `json:"avatarUrl"`
+	// What the person can do with the repository's Git data. Present only on a repository whose source
+	// lives on another forge.
+	CodeAccess  OptCodeAccess                `json:"code_access"`
 	DirectGrant NilResourcePersonDirectGrant `json:"directGrant"`
 	DisplayName OptString                    `json:"displayName"`
 	Handle      OptString                    `json:"handle"`
 	// Earliest known effective-access time for the selected project. Organization-derived dates use
 	// membership activation, not invitation creation. Omitted for repositories and access without a
 	// known timestamp.
-	JoinedAt        OptDateTime            `json:"joinedAt"`
-	Provider        OptString              `json:"provider"`
-	Role            string                 `json:"role"`
-	Sources         []ResourcePersonSource `json:"sources"`
+	JoinedAt OptDateTime `json:"joinedAt"`
+	Provider OptString   `json:"provider"`
+	Role     string      `json:"role"`
+	// Strongest role first, then by source. Sources with the same role and source are ordered by grantee
+	// name, then grantee ID.
+	Sources []ResourcePersonSource `json:"sources"`
+	// The account's Entire username. Omitted until claimed.
+	Username        OptString `json:"username"`
 	AdditionalProps ResourcePersonAdditional
 }
 
@@ -21737,6 +36878,11 @@ func (s *ResourcePerson) GetAccountId() string {
 // GetAvatarUrl returns the value of AvatarUrl.
 func (s *ResourcePerson) GetAvatarUrl() OptString {
 	return s.AvatarUrl
+}
+
+// GetCodeAccess returns the value of CodeAccess.
+func (s *ResourcePerson) GetCodeAccess() OptCodeAccess {
+	return s.CodeAccess
 }
 
 // GetDirectGrant returns the value of DirectGrant.
@@ -21774,6 +36920,11 @@ func (s *ResourcePerson) GetSources() []ResourcePersonSource {
 	return s.Sources
 }
 
+// GetUsername returns the value of Username.
+func (s *ResourcePerson) GetUsername() OptString {
+	return s.Username
+}
+
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *ResourcePerson) GetAdditionalProps() ResourcePersonAdditional {
 	return s.AdditionalProps
@@ -21787,6 +36938,11 @@ func (s *ResourcePerson) SetAccountId(val string) {
 // SetAvatarUrl sets the value of AvatarUrl.
 func (s *ResourcePerson) SetAvatarUrl(val OptString) {
 	s.AvatarUrl = val
+}
+
+// SetCodeAccess sets the value of CodeAccess.
+func (s *ResourcePerson) SetCodeAccess(val OptCodeAccess) {
+	s.CodeAccess = val
 }
 
 // SetDirectGrant sets the value of DirectGrant.
@@ -21822,6 +36978,11 @@ func (s *ResourcePerson) SetRole(val string) {
 // SetSources sets the value of Sources.
 func (s *ResourcePerson) SetSources(val []ResourcePersonSource) {
 	s.Sources = val
+}
+
+// SetUsername sets the value of Username.
+func (s *ResourcePerson) SetUsername(val OptString) {
+	s.Username = val
 }
 
 // SetAdditionalProps sets the value of AdditionalProps.
@@ -22000,9 +37161,37 @@ func (s *ResourcePersonDirectGrantSource) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/ResourcePersonSource
 type ResourcePersonSource struct {
-	Role            ResourcePersonSourceRole   `json:"role"`
-	Source          ResourcePersonSourceSource `json:"source"`
+	// Present only when the grantee is a team.
+	Capabilities OptResourcePersonSourceCapabilities `json:"capabilities"`
+	// Account ID or team ID.
+	GranteeID string `json:"grantee_id"`
+	// The account's handle as provider:handle, or the team's name. Omitted when the grantee has no
+	// showable name.
+	GranteeName     OptString                       `json:"grantee_name"`
+	GranteeType     ResourcePersonSourceGranteeType `json:"grantee_type"`
+	Role            ResourcePersonSourceRole        `json:"role"`
+	Source          ResourcePersonSourceSource      `json:"source"`
 	AdditionalProps ResourcePersonSourceAdditional
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *ResourcePersonSource) GetCapabilities() OptResourcePersonSourceCapabilities {
+	return s.Capabilities
+}
+
+// GetGranteeID returns the value of GranteeID.
+func (s *ResourcePersonSource) GetGranteeID() string {
+	return s.GranteeID
+}
+
+// GetGranteeName returns the value of GranteeName.
+func (s *ResourcePersonSource) GetGranteeName() OptString {
+	return s.GranteeName
+}
+
+// GetGranteeType returns the value of GranteeType.
+func (s *ResourcePersonSource) GetGranteeType() ResourcePersonSourceGranteeType {
+	return s.GranteeType
 }
 
 // GetRole returns the value of Role.
@@ -22018,6 +37207,26 @@ func (s *ResourcePersonSource) GetSource() ResourcePersonSourceSource {
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *ResourcePersonSource) GetAdditionalProps() ResourcePersonSourceAdditional {
 	return s.AdditionalProps
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *ResourcePersonSource) SetCapabilities(val OptResourcePersonSourceCapabilities) {
+	s.Capabilities = val
+}
+
+// SetGranteeID sets the value of GranteeID.
+func (s *ResourcePersonSource) SetGranteeID(val string) {
+	s.GranteeID = val
+}
+
+// SetGranteeName sets the value of GranteeName.
+func (s *ResourcePersonSource) SetGranteeName(val OptString) {
+	s.GranteeName = val
+}
+
+// SetGranteeType sets the value of GranteeType.
+func (s *ResourcePersonSource) SetGranteeType(val ResourcePersonSourceGranteeType) {
+	s.GranteeType = val
 }
 
 // SetRole sets the value of Role.
@@ -22044,6 +37253,85 @@ func (s *ResourcePersonSourceAdditional) init() ResourcePersonSourceAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/ResourcePersonSourceCapabilities
+type ResourcePersonSourceCapabilities struct {
+	// Whether the caller can view the team.
+	CanView         bool `json:"can_view"`
+	AdditionalProps ResourcePersonSourceCapabilitiesAdditional
+}
+
+// GetCanView returns the value of CanView.
+func (s *ResourcePersonSourceCapabilities) GetCanView() bool {
+	return s.CanView
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ResourcePersonSourceCapabilities) GetAdditionalProps() ResourcePersonSourceCapabilitiesAdditional {
+	return s.AdditionalProps
+}
+
+// SetCanView sets the value of CanView.
+func (s *ResourcePersonSourceCapabilities) SetCanView(val bool) {
+	s.CanView = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ResourcePersonSourceCapabilities) SetAdditionalProps(val ResourcePersonSourceCapabilitiesAdditional) {
+	s.AdditionalProps = val
+}
+
+type ResourcePersonSourceCapabilitiesAdditional map[string]jx.Raw
+
+func (s *ResourcePersonSourceCapabilitiesAdditional) init() ResourcePersonSourceCapabilitiesAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type ResourcePersonSourceGranteeType string
+
+const (
+	ResourcePersonSourceGranteeTypeAccount ResourcePersonSourceGranteeType = "account"
+	ResourcePersonSourceGranteeTypeTeam    ResourcePersonSourceGranteeType = "team"
+)
+
+// AllValues returns all ResourcePersonSourceGranteeType values.
+func (ResourcePersonSourceGranteeType) AllValues() []ResourcePersonSourceGranteeType {
+	return []ResourcePersonSourceGranteeType{
+		ResourcePersonSourceGranteeTypeAccount,
+		ResourcePersonSourceGranteeTypeTeam,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ResourcePersonSourceGranteeType) MarshalText() ([]byte, error) {
+	switch s {
+	case ResourcePersonSourceGranteeTypeAccount:
+		return []byte(s), nil
+	case ResourcePersonSourceGranteeTypeTeam:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ResourcePersonSourceGranteeType) UnmarshalText(data []byte) error {
+	switch ResourcePersonSourceGranteeType(data) {
+	case ResourcePersonSourceGranteeTypeAccount:
+		*s = ResourcePersonSourceGranteeTypeAccount
+		return nil
+	case ResourcePersonSourceGranteeTypeTeam:
+		*s = ResourcePersonSourceGranteeTypeTeam
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 type ResourcePersonSourceRole string
@@ -22190,9 +37478,6 @@ func (s *ResourcePersonSourceSource) UnmarshalText(data []byte) error {
 		return errors.Errorf("invalid value: %q", data)
 	}
 }
-
-// RestorePluginInstallationRepositoryNoContent is response for RestorePluginInstallationRepository operation.
-type RestorePluginInstallationRepositoryNoContent struct{}
 
 // Ref: #/components/schemas/ResyncMirrorInputBody
 type ResyncMirrorInputBody struct {
@@ -22360,6 +37645,9 @@ func (s *ResyncMirrorOutputBodyAdditional) init() ResyncMirrorOutputBodyAddition
 	return m
 }
 
+// RevokeMyPluginAuthorizationNoContent is response for RevokeMyPluginAuthorization operation.
+type RevokeMyPluginAuthorizationNoContent struct{}
+
 // RevokeOrgInvitationNoContent is response for RevokeOrgInvitation operation.
 type RevokeOrgInvitationNoContent struct{}
 
@@ -22431,6 +37719,9 @@ type ServiceAccount struct {
 	Schema    OptURI    `json:"$schema"`
 	AccountId string    `json:"accountId"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Account that created the service account. Absent when unknown. The service account outlives its
+	// creator.
+	CreatedBy OptString `json:"created_by"`
 	Name      string    `json:"name"`
 	// Deprecated: use the project's owner. Removal after 2027-05-01.
 	//
@@ -22456,6 +37747,11 @@ func (s *ServiceAccount) GetAccountId() string {
 // GetCreatedAt returns the value of CreatedAt.
 func (s *ServiceAccount) GetCreatedAt() time.Time {
 	return s.CreatedAt
+}
+
+// GetCreatedBy returns the value of CreatedBy.
+func (s *ServiceAccount) GetCreatedBy() OptString {
+	return s.CreatedBy
 }
 
 // GetName returns the value of Name.
@@ -22503,6 +37799,11 @@ func (s *ServiceAccount) SetCreatedAt(val time.Time) {
 	s.CreatedAt = val
 }
 
+// SetCreatedBy sets the value of CreatedBy.
+func (s *ServiceAccount) SetCreatedBy(val OptString) {
+	s.CreatedBy = val
+}
+
 // SetName sets the value of Name.
 func (s *ServiceAccount) SetName(val string) {
 	s.Name = val
@@ -22546,11 +37847,33 @@ func (s *ServiceAccountAdditional) init() ServiceAccountAdditional {
 
 // Ref: #/components/schemas/ServiceAccountGrant
 type ServiceAccountGrant struct {
+	// When the grant was first made. Absent when unknown.
+	CreatedAt OptDateTime `json:"created_at"`
+	// Account that first made the grant. Absent when unknown.
+	CreatedBy OptString `json:"created_by"`
+	// Permissions the grant holds beside its role, such as deployments:write. Empty for a project grant.
+	// A Core from before repo grant permissions omits it.
+	Permissions     []string  `json:"permissions"`
 	ResourceId      string    `json:"resourceId"`
 	ResourceName    OptString `json:"resourceName"`
 	ResourceType    string    `json:"resourceType"`
 	Role            string    `json:"role"`
 	AdditionalProps ServiceAccountGrantAdditional
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *ServiceAccountGrant) GetCreatedAt() OptDateTime {
+	return s.CreatedAt
+}
+
+// GetCreatedBy returns the value of CreatedBy.
+func (s *ServiceAccountGrant) GetCreatedBy() OptString {
+	return s.CreatedBy
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *ServiceAccountGrant) GetPermissions() []string {
+	return s.Permissions
 }
 
 // GetResourceId returns the value of ResourceId.
@@ -22576,6 +37899,21 @@ func (s *ServiceAccountGrant) GetRole() string {
 // GetAdditionalProps returns the value of AdditionalProps.
 func (s *ServiceAccountGrant) GetAdditionalProps() ServiceAccountGrantAdditional {
 	return s.AdditionalProps
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *ServiceAccountGrant) SetCreatedAt(val OptDateTime) {
+	s.CreatedAt = val
+}
+
+// SetCreatedBy sets the value of CreatedBy.
+func (s *ServiceAccountGrant) SetCreatedBy(val OptString) {
+	s.CreatedBy = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *ServiceAccountGrant) SetPermissions(val []string) {
+	s.Permissions = val
 }
 
 // SetResourceId sets the value of ResourceId.
@@ -22612,6 +37950,198 @@ func (s *ServiceAccountGrantAdditional) init() ServiceAccountGrantAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/ServiceAccountPermissionAccess
+type ServiceAccountPermissionAccess struct {
+	// Access, such as write. The permission is resource:access.
+	Access string `json:"access"`
+	// The permission as a person reads it.
+	Description string `json:"description"`
+	// Display name, such as Write.
+	Name            string `json:"name"`
+	AdditionalProps ServiceAccountPermissionAccessAdditional
+}
+
+// GetAccess returns the value of Access.
+func (s *ServiceAccountPermissionAccess) GetAccess() string {
+	return s.Access
+}
+
+// GetDescription returns the value of Description.
+func (s *ServiceAccountPermissionAccess) GetDescription() string {
+	return s.Description
+}
+
+// GetName returns the value of Name.
+func (s *ServiceAccountPermissionAccess) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ServiceAccountPermissionAccess) GetAdditionalProps() ServiceAccountPermissionAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccess sets the value of Access.
+func (s *ServiceAccountPermissionAccess) SetAccess(val string) {
+	s.Access = val
+}
+
+// SetDescription sets the value of Description.
+func (s *ServiceAccountPermissionAccess) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetName sets the value of Name.
+func (s *ServiceAccountPermissionAccess) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ServiceAccountPermissionAccess) SetAdditionalProps(val ServiceAccountPermissionAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type ServiceAccountPermissionAccessAdditional map[string]jx.Raw
+
+func (s *ServiceAccountPermissionAccessAdditional) init() ServiceAccountPermissionAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ServiceAccountPermissionResource
+type ServiceAccountPermissionResource struct {
+	// Access levels from narrowest to widest. A grant may carry any of them.
+	Accesses []ServiceAccountPermissionAccess `json:"accesses"`
+	// What the resource covers.
+	Description string `json:"description"`
+	// Display name, such as Deployments.
+	Name string `json:"name"`
+	// Resource, such as deployments.
+	Resource string `json:"resource"`
+	// Where a service account holds the access: on a repository grant, or on a project grant. Clients
+	// must tolerate values added later.
+	Scope           ServiceAccountPermissionResourceScope `json:"scope"`
+	AdditionalProps ServiceAccountPermissionResourceAdditional
+}
+
+// GetAccesses returns the value of Accesses.
+func (s *ServiceAccountPermissionResource) GetAccesses() []ServiceAccountPermissionAccess {
+	return s.Accesses
+}
+
+// GetDescription returns the value of Description.
+func (s *ServiceAccountPermissionResource) GetDescription() string {
+	return s.Description
+}
+
+// GetName returns the value of Name.
+func (s *ServiceAccountPermissionResource) GetName() string {
+	return s.Name
+}
+
+// GetResource returns the value of Resource.
+func (s *ServiceAccountPermissionResource) GetResource() string {
+	return s.Resource
+}
+
+// GetScope returns the value of Scope.
+func (s *ServiceAccountPermissionResource) GetScope() ServiceAccountPermissionResourceScope {
+	return s.Scope
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ServiceAccountPermissionResource) GetAdditionalProps() ServiceAccountPermissionResourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetAccesses sets the value of Accesses.
+func (s *ServiceAccountPermissionResource) SetAccesses(val []ServiceAccountPermissionAccess) {
+	s.Accesses = val
+}
+
+// SetDescription sets the value of Description.
+func (s *ServiceAccountPermissionResource) SetDescription(val string) {
+	s.Description = val
+}
+
+// SetName sets the value of Name.
+func (s *ServiceAccountPermissionResource) SetName(val string) {
+	s.Name = val
+}
+
+// SetResource sets the value of Resource.
+func (s *ServiceAccountPermissionResource) SetResource(val string) {
+	s.Resource = val
+}
+
+// SetScope sets the value of Scope.
+func (s *ServiceAccountPermissionResource) SetScope(val ServiceAccountPermissionResourceScope) {
+	s.Scope = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ServiceAccountPermissionResource) SetAdditionalProps(val ServiceAccountPermissionResourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type ServiceAccountPermissionResourceAdditional map[string]jx.Raw
+
+func (s *ServiceAccountPermissionResourceAdditional) init() ServiceAccountPermissionResourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Where a service account holds the access: on a repository grant, or on a project grant. Clients
+// must tolerate values added later.
+type ServiceAccountPermissionResourceScope string
+
+const (
+	ServiceAccountPermissionResourceScopeRepositories ServiceAccountPermissionResourceScope = "repositories"
+	ServiceAccountPermissionResourceScopeProject      ServiceAccountPermissionResourceScope = "project"
+)
+
+// AllValues returns all ServiceAccountPermissionResourceScope values.
+func (ServiceAccountPermissionResourceScope) AllValues() []ServiceAccountPermissionResourceScope {
+	return []ServiceAccountPermissionResourceScope{
+		ServiceAccountPermissionResourceScopeRepositories,
+		ServiceAccountPermissionResourceScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ServiceAccountPermissionResourceScope) MarshalText() ([]byte, error) {
+	switch s {
+	case ServiceAccountPermissionResourceScopeRepositories:
+		return []byte(s), nil
+	case ServiceAccountPermissionResourceScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ServiceAccountPermissionResourceScope) UnmarshalText(data []byte) error {
+	switch ServiceAccountPermissionResourceScope(data) {
+	case ServiceAccountPermissionResourceScopeRepositories:
+		*s = ServiceAccountPermissionResourceScopeRepositories
+		return nil
+	case ServiceAccountPermissionResourceScopeProject:
+		*s = ServiceAccountPermissionResourceScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/ServiceAccountSecret
@@ -22724,6 +38254,9 @@ func (s *ServiceAccountSecretAdditional) init() ServiceAccountSecretAdditional {
 type ServiceAccountWithGrants struct {
 	AccountId string    `json:"accountId"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Account that created the service account. Absent when unknown. The service account outlives its
+	// creator.
+	CreatedBy OptString `json:"created_by"`
 	Grants    []string  `json:"grants"`
 	Name      string    `json:"name"`
 	// Deprecated: use the project's owner. Removal after 2027-05-01.
@@ -22745,6 +38278,11 @@ func (s *ServiceAccountWithGrants) GetAccountId() string {
 // GetCreatedAt returns the value of CreatedAt.
 func (s *ServiceAccountWithGrants) GetCreatedAt() time.Time {
 	return s.CreatedAt
+}
+
+// GetCreatedBy returns the value of CreatedBy.
+func (s *ServiceAccountWithGrants) GetCreatedBy() OptString {
+	return s.CreatedBy
 }
 
 // GetGrants returns the value of Grants.
@@ -22790,6 +38328,11 @@ func (s *ServiceAccountWithGrants) SetAccountId(val string) {
 // SetCreatedAt sets the value of CreatedAt.
 func (s *ServiceAccountWithGrants) SetCreatedAt(val time.Time) {
 	s.CreatedAt = val
+}
+
+// SetCreatedBy sets the value of CreatedBy.
+func (s *ServiceAccountWithGrants) SetCreatedBy(val OptString) {
+	s.CreatedBy = val
 }
 
 // SetGrants sets the value of Grants.
@@ -22987,6 +38530,105 @@ func (s *SetDefaultBranchOutputBody) SetAdditionalProps(val SetDefaultBranchOutp
 type SetDefaultBranchOutputBodyAdditional map[string]jx.Raw
 
 func (s *SetDefaultBranchOutputBodyAdditional) init() SetDefaultBranchOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SetMyUsernameInputBody
+type SetMyUsernameInputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// 1-39 letters, digits or '-'; no leading, trailing or double '-'. Unique case-insensitively.
+	Username        string `json:"username"`
+	AdditionalProps SetMyUsernameInputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *SetMyUsernameInputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetUsername returns the value of Username.
+func (s *SetMyUsernameInputBody) GetUsername() string {
+	return s.Username
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SetMyUsernameInputBody) GetAdditionalProps() SetMyUsernameInputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *SetMyUsernameInputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetUsername sets the value of Username.
+func (s *SetMyUsernameInputBody) SetUsername(val string) {
+	s.Username = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SetMyUsernameInputBody) SetAdditionalProps(val SetMyUsernameInputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type SetMyUsernameInputBodyAdditional map[string]jx.Raw
+
+func (s *SetMyUsernameInputBodyAdditional) init() SetMyUsernameInputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/SetMyUsernameOutputBody
+type SetMyUsernameOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema          OptURI `json:"$schema"`
+	Username        string `json:"username"`
+	AdditionalProps SetMyUsernameOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *SetMyUsernameOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetUsername returns the value of Username.
+func (s *SetMyUsernameOutputBody) GetUsername() string {
+	return s.Username
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *SetMyUsernameOutputBody) GetAdditionalProps() SetMyUsernameOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *SetMyUsernameOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetUsername sets the value of Username.
+func (s *SetMyUsernameOutputBody) SetUsername(val string) {
+	s.Username = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *SetMyUsernameOutputBody) SetAdditionalProps(val SetMyUsernameOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type SetMyUsernameOutputBodyAdditional map[string]jx.Raw
+
+func (s *SetMyUsernameOutputBodyAdditional) init() SetMyUsernameOutputBodyAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -23373,6 +39015,586 @@ func (s *Team) SetAdditionalProps(val TeamAdditional) {
 	s.AdditionalProps = val
 }
 
+// Ref: #/components/schemas/TeamAccess
+type TeamAccess struct {
+	// The grant on the resource itself. Absent when access is only inherited.
+	DirectGrant OptTeamAccessDirectGrant `json:"direct_grant"`
+	// The team's name.
+	Name string `json:"name"`
+	// The strongest role across sources.
+	Role            TeamAccessRole     `json:"role"`
+	Sources         []TeamAccessSource `json:"sources"`
+	TeamID          string             `json:"team_id"`
+	AdditionalProps TeamAccessAdditional
+}
+
+// GetDirectGrant returns the value of DirectGrant.
+func (s *TeamAccess) GetDirectGrant() OptTeamAccessDirectGrant {
+	return s.DirectGrant
+}
+
+// GetName returns the value of Name.
+func (s *TeamAccess) GetName() string {
+	return s.Name
+}
+
+// GetRole returns the value of Role.
+func (s *TeamAccess) GetRole() TeamAccessRole {
+	return s.Role
+}
+
+// GetSources returns the value of Sources.
+func (s *TeamAccess) GetSources() []TeamAccessSource {
+	return s.Sources
+}
+
+// GetTeamID returns the value of TeamID.
+func (s *TeamAccess) GetTeamID() string {
+	return s.TeamID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TeamAccess) GetAdditionalProps() TeamAccessAdditional {
+	return s.AdditionalProps
+}
+
+// SetDirectGrant sets the value of DirectGrant.
+func (s *TeamAccess) SetDirectGrant(val OptTeamAccessDirectGrant) {
+	s.DirectGrant = val
+}
+
+// SetName sets the value of Name.
+func (s *TeamAccess) SetName(val string) {
+	s.Name = val
+}
+
+// SetRole sets the value of Role.
+func (s *TeamAccess) SetRole(val TeamAccessRole) {
+	s.Role = val
+}
+
+// SetSources sets the value of Sources.
+func (s *TeamAccess) SetSources(val []TeamAccessSource) {
+	s.Sources = val
+}
+
+// SetTeamID sets the value of TeamID.
+func (s *TeamAccess) SetTeamID(val string) {
+	s.TeamID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TeamAccess) SetAdditionalProps(val TeamAccessAdditional) {
+	s.AdditionalProps = val
+}
+
+type TeamAccessAdditional map[string]jx.Raw
+
+func (s *TeamAccessAdditional) init() TeamAccessAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/TeamAccessDirectGrant
+type TeamAccessDirectGrant struct {
+	// The role the grant gives.
+	Role            TeamAccessDirectGrantRole `json:"role"`
+	AdditionalProps TeamAccessDirectGrantAdditional
+}
+
+// GetRole returns the value of Role.
+func (s *TeamAccessDirectGrant) GetRole() TeamAccessDirectGrantRole {
+	return s.Role
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TeamAccessDirectGrant) GetAdditionalProps() TeamAccessDirectGrantAdditional {
+	return s.AdditionalProps
+}
+
+// SetRole sets the value of Role.
+func (s *TeamAccessDirectGrant) SetRole(val TeamAccessDirectGrantRole) {
+	s.Role = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TeamAccessDirectGrant) SetAdditionalProps(val TeamAccessDirectGrantAdditional) {
+	s.AdditionalProps = val
+}
+
+type TeamAccessDirectGrantAdditional map[string]jx.Raw
+
+func (s *TeamAccessDirectGrantAdditional) init() TeamAccessDirectGrantAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role the grant gives.
+type TeamAccessDirectGrantRole string
+
+const (
+	TeamAccessDirectGrantRoleReader            TeamAccessDirectGrantRole = "reader"
+	TeamAccessDirectGrantRoleWriter            TeamAccessDirectGrantRole = "writer"
+	TeamAccessDirectGrantRoleAdmin             TeamAccessDirectGrantRole = "admin"
+	TeamAccessDirectGrantRoleMirrorSourceAdmin TeamAccessDirectGrantRole = "mirror_source_admin"
+)
+
+// AllValues returns all TeamAccessDirectGrantRole values.
+func (TeamAccessDirectGrantRole) AllValues() []TeamAccessDirectGrantRole {
+	return []TeamAccessDirectGrantRole{
+		TeamAccessDirectGrantRoleReader,
+		TeamAccessDirectGrantRoleWriter,
+		TeamAccessDirectGrantRoleAdmin,
+		TeamAccessDirectGrantRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamAccessDirectGrantRole) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamAccessDirectGrantRoleReader:
+		return []byte(s), nil
+	case TeamAccessDirectGrantRoleWriter:
+		return []byte(s), nil
+	case TeamAccessDirectGrantRoleAdmin:
+		return []byte(s), nil
+	case TeamAccessDirectGrantRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamAccessDirectGrantRole) UnmarshalText(data []byte) error {
+	switch TeamAccessDirectGrantRole(data) {
+	case TeamAccessDirectGrantRoleReader:
+		*s = TeamAccessDirectGrantRoleReader
+		return nil
+	case TeamAccessDirectGrantRoleWriter:
+		*s = TeamAccessDirectGrantRoleWriter
+		return nil
+	case TeamAccessDirectGrantRoleAdmin:
+		*s = TeamAccessDirectGrantRoleAdmin
+		return nil
+	case TeamAccessDirectGrantRoleMirrorSourceAdmin:
+		*s = TeamAccessDirectGrantRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/TeamAccessGrantCapabilities
+type TeamAccessGrantCapabilities struct {
+	// Roles the caller may request. An empty array means read-only.
+	AllowedRoles []TeamAccessGrantCapabilitiesAllowedRolesItem `json:"allowed_roles"`
+	// ID used by the existing role mutation. Present only when roles are editable.
+	TargetID        OptString `json:"target_id"`
+	AdditionalProps TeamAccessGrantCapabilitiesAdditional
+}
+
+// GetAllowedRoles returns the value of AllowedRoles.
+func (s *TeamAccessGrantCapabilities) GetAllowedRoles() []TeamAccessGrantCapabilitiesAllowedRolesItem {
+	return s.AllowedRoles
+}
+
+// GetTargetID returns the value of TargetID.
+func (s *TeamAccessGrantCapabilities) GetTargetID() OptString {
+	return s.TargetID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TeamAccessGrantCapabilities) GetAdditionalProps() TeamAccessGrantCapabilitiesAdditional {
+	return s.AdditionalProps
+}
+
+// SetAllowedRoles sets the value of AllowedRoles.
+func (s *TeamAccessGrantCapabilities) SetAllowedRoles(val []TeamAccessGrantCapabilitiesAllowedRolesItem) {
+	s.AllowedRoles = val
+}
+
+// SetTargetID sets the value of TargetID.
+func (s *TeamAccessGrantCapabilities) SetTargetID(val OptString) {
+	s.TargetID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TeamAccessGrantCapabilities) SetAdditionalProps(val TeamAccessGrantCapabilitiesAdditional) {
+	s.AdditionalProps = val
+}
+
+type TeamAccessGrantCapabilitiesAdditional map[string]jx.Raw
+
+func (s *TeamAccessGrantCapabilitiesAdditional) init() TeamAccessGrantCapabilitiesAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type TeamAccessGrantCapabilitiesAllowedRolesItem string
+
+const (
+	TeamAccessGrantCapabilitiesAllowedRolesItemAdmin  TeamAccessGrantCapabilitiesAllowedRolesItem = "admin"
+	TeamAccessGrantCapabilitiesAllowedRolesItemWriter TeamAccessGrantCapabilitiesAllowedRolesItem = "writer"
+	TeamAccessGrantCapabilitiesAllowedRolesItemReader TeamAccessGrantCapabilitiesAllowedRolesItem = "reader"
+)
+
+// AllValues returns all TeamAccessGrantCapabilitiesAllowedRolesItem values.
+func (TeamAccessGrantCapabilitiesAllowedRolesItem) AllValues() []TeamAccessGrantCapabilitiesAllowedRolesItem {
+	return []TeamAccessGrantCapabilitiesAllowedRolesItem{
+		TeamAccessGrantCapabilitiesAllowedRolesItemAdmin,
+		TeamAccessGrantCapabilitiesAllowedRolesItemWriter,
+		TeamAccessGrantCapabilitiesAllowedRolesItemReader,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamAccessGrantCapabilitiesAllowedRolesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamAccessGrantCapabilitiesAllowedRolesItemAdmin:
+		return []byte(s), nil
+	case TeamAccessGrantCapabilitiesAllowedRolesItemWriter:
+		return []byte(s), nil
+	case TeamAccessGrantCapabilitiesAllowedRolesItemReader:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamAccessGrantCapabilitiesAllowedRolesItem) UnmarshalText(data []byte) error {
+	switch TeamAccessGrantCapabilitiesAllowedRolesItem(data) {
+	case TeamAccessGrantCapabilitiesAllowedRolesItemAdmin:
+		*s = TeamAccessGrantCapabilitiesAllowedRolesItemAdmin
+		return nil
+	case TeamAccessGrantCapabilitiesAllowedRolesItemWriter:
+		*s = TeamAccessGrantCapabilitiesAllowedRolesItemWriter
+		return nil
+	case TeamAccessGrantCapabilitiesAllowedRolesItemReader:
+		*s = TeamAccessGrantCapabilitiesAllowedRolesItemReader
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/TeamAccessGrantsOutputBody
+type TeamAccessGrantsOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI      `json:"$schema"`
+	Items  []TeamGrant `json:"items"`
+	// Present only when more grants remain.
+	NextCursor      OptString `json:"next_cursor"`
+	TotalCount      int64     `json:"total_count"`
+	AdditionalProps TeamAccessGrantsOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *TeamAccessGrantsOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetItems returns the value of Items.
+func (s *TeamAccessGrantsOutputBody) GetItems() []TeamGrant {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *TeamAccessGrantsOutputBody) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetTotalCount returns the value of TotalCount.
+func (s *TeamAccessGrantsOutputBody) GetTotalCount() int64 {
+	return s.TotalCount
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TeamAccessGrantsOutputBody) GetAdditionalProps() TeamAccessGrantsOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *TeamAccessGrantsOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetItems sets the value of Items.
+func (s *TeamAccessGrantsOutputBody) SetItems(val []TeamGrant) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *TeamAccessGrantsOutputBody) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetTotalCount sets the value of TotalCount.
+func (s *TeamAccessGrantsOutputBody) SetTotalCount(val int64) {
+	s.TotalCount = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TeamAccessGrantsOutputBody) SetAdditionalProps(val TeamAccessGrantsOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type TeamAccessGrantsOutputBodyAdditional map[string]jx.Raw
+
+func (s *TeamAccessGrantsOutputBodyAdditional) init() TeamAccessGrantsOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// TeamAccessGrantsOutputBodyHeaders wraps TeamAccessGrantsOutputBody with response headers.
+type TeamAccessGrantsOutputBodyHeaders struct {
+	CacheControl OptString
+	Response     TeamAccessGrantsOutputBody
+}
+
+// GetCacheControl returns the value of CacheControl.
+func (s *TeamAccessGrantsOutputBodyHeaders) GetCacheControl() OptString {
+	return s.CacheControl
+}
+
+// GetResponse returns the value of Response.
+func (s *TeamAccessGrantsOutputBodyHeaders) GetResponse() TeamAccessGrantsOutputBody {
+	return s.Response
+}
+
+// SetCacheControl sets the value of CacheControl.
+func (s *TeamAccessGrantsOutputBodyHeaders) SetCacheControl(val OptString) {
+	s.CacheControl = val
+}
+
+// SetResponse sets the value of Response.
+func (s *TeamAccessGrantsOutputBodyHeaders) SetResponse(val TeamAccessGrantsOutputBody) {
+	s.Response = val
+}
+
+// The strongest role across sources.
+type TeamAccessRole string
+
+const (
+	TeamAccessRoleReader            TeamAccessRole = "reader"
+	TeamAccessRoleWriter            TeamAccessRole = "writer"
+	TeamAccessRoleAdmin             TeamAccessRole = "admin"
+	TeamAccessRoleMirrorSourceAdmin TeamAccessRole = "mirror_source_admin"
+)
+
+// AllValues returns all TeamAccessRole values.
+func (TeamAccessRole) AllValues() []TeamAccessRole {
+	return []TeamAccessRole{
+		TeamAccessRoleReader,
+		TeamAccessRoleWriter,
+		TeamAccessRoleAdmin,
+		TeamAccessRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamAccessRole) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamAccessRoleReader:
+		return []byte(s), nil
+	case TeamAccessRoleWriter:
+		return []byte(s), nil
+	case TeamAccessRoleAdmin:
+		return []byte(s), nil
+	case TeamAccessRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamAccessRole) UnmarshalText(data []byte) error {
+	switch TeamAccessRole(data) {
+	case TeamAccessRoleReader:
+		*s = TeamAccessRoleReader
+		return nil
+	case TeamAccessRoleWriter:
+		*s = TeamAccessRoleWriter
+		return nil
+	case TeamAccessRoleAdmin:
+		*s = TeamAccessRoleAdmin
+		return nil
+	case TeamAccessRoleMirrorSourceAdmin:
+		*s = TeamAccessRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/TeamAccessSource
+type TeamAccessSource struct {
+	// The role this path gives.
+	Role TeamAccessSourceRole `json:"role"`
+	// Direct is a grant on the repository or project itself. project is a grant on the owning project of
+	// a repository. Clients must tolerate sources added later.
+	Source          TeamAccessSourceSource `json:"source"`
+	AdditionalProps TeamAccessSourceAdditional
+}
+
+// GetRole returns the value of Role.
+func (s *TeamAccessSource) GetRole() TeamAccessSourceRole {
+	return s.Role
+}
+
+// GetSource returns the value of Source.
+func (s *TeamAccessSource) GetSource() TeamAccessSourceSource {
+	return s.Source
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TeamAccessSource) GetAdditionalProps() TeamAccessSourceAdditional {
+	return s.AdditionalProps
+}
+
+// SetRole sets the value of Role.
+func (s *TeamAccessSource) SetRole(val TeamAccessSourceRole) {
+	s.Role = val
+}
+
+// SetSource sets the value of Source.
+func (s *TeamAccessSource) SetSource(val TeamAccessSourceSource) {
+	s.Source = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TeamAccessSource) SetAdditionalProps(val TeamAccessSourceAdditional) {
+	s.AdditionalProps = val
+}
+
+type TeamAccessSourceAdditional map[string]jx.Raw
+
+func (s *TeamAccessSourceAdditional) init() TeamAccessSourceAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// The role this path gives.
+type TeamAccessSourceRole string
+
+const (
+	TeamAccessSourceRoleReader            TeamAccessSourceRole = "reader"
+	TeamAccessSourceRoleWriter            TeamAccessSourceRole = "writer"
+	TeamAccessSourceRoleAdmin             TeamAccessSourceRole = "admin"
+	TeamAccessSourceRoleMirrorSourceAdmin TeamAccessSourceRole = "mirror_source_admin"
+)
+
+// AllValues returns all TeamAccessSourceRole values.
+func (TeamAccessSourceRole) AllValues() []TeamAccessSourceRole {
+	return []TeamAccessSourceRole{
+		TeamAccessSourceRoleReader,
+		TeamAccessSourceRoleWriter,
+		TeamAccessSourceRoleAdmin,
+		TeamAccessSourceRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamAccessSourceRole) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamAccessSourceRoleReader:
+		return []byte(s), nil
+	case TeamAccessSourceRoleWriter:
+		return []byte(s), nil
+	case TeamAccessSourceRoleAdmin:
+		return []byte(s), nil
+	case TeamAccessSourceRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamAccessSourceRole) UnmarshalText(data []byte) error {
+	switch TeamAccessSourceRole(data) {
+	case TeamAccessSourceRoleReader:
+		*s = TeamAccessSourceRoleReader
+		return nil
+	case TeamAccessSourceRoleWriter:
+		*s = TeamAccessSourceRoleWriter
+		return nil
+	case TeamAccessSourceRoleAdmin:
+		*s = TeamAccessSourceRoleAdmin
+		return nil
+	case TeamAccessSourceRoleMirrorSourceAdmin:
+		*s = TeamAccessSourceRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Direct is a grant on the repository or project itself. project is a grant on the owning project of
+// a repository. Clients must tolerate sources added later.
+type TeamAccessSourceSource string
+
+const (
+	TeamAccessSourceSourceDirect  TeamAccessSourceSource = "direct"
+	TeamAccessSourceSourceProject TeamAccessSourceSource = "project"
+)
+
+// AllValues returns all TeamAccessSourceSource values.
+func (TeamAccessSourceSource) AllValues() []TeamAccessSourceSource {
+	return []TeamAccessSourceSource{
+		TeamAccessSourceSourceDirect,
+		TeamAccessSourceSourceProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamAccessSourceSource) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamAccessSourceSourceDirect:
+		return []byte(s), nil
+	case TeamAccessSourceSourceProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamAccessSourceSource) UnmarshalText(data []byte) error {
+	switch TeamAccessSourceSource(data) {
+	case TeamAccessSourceSourceDirect:
+		*s = TeamAccessSourceSourceDirect
+		return nil
+	case TeamAccessSourceSourceProject:
+		*s = TeamAccessSourceSourceProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 type TeamAdditional map[string]jx.Raw
 
 func (s *TeamAdditional) init() TeamAdditional {
@@ -23382,6 +39604,229 @@ func (s *TeamAdditional) init() TeamAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/TeamGrant
+type TeamGrant struct {
+	Capabilities TeamAccessGrantCapabilities `json:"capabilities"`
+	// Project ID or logical repository group ID.
+	ResourceID      string                `json:"resource_id"`
+	ResourceName    string                `json:"resource_name"`
+	ResourceType    TeamGrantResourceType `json:"resource_type"`
+	Role            TeamGrantRole         `json:"role"`
+	Source          TeamGrantSource       `json:"source"`
+	AdditionalProps TeamGrantAdditional
+}
+
+// GetCapabilities returns the value of Capabilities.
+func (s *TeamGrant) GetCapabilities() TeamAccessGrantCapabilities {
+	return s.Capabilities
+}
+
+// GetResourceID returns the value of ResourceID.
+func (s *TeamGrant) GetResourceID() string {
+	return s.ResourceID
+}
+
+// GetResourceName returns the value of ResourceName.
+func (s *TeamGrant) GetResourceName() string {
+	return s.ResourceName
+}
+
+// GetResourceType returns the value of ResourceType.
+func (s *TeamGrant) GetResourceType() TeamGrantResourceType {
+	return s.ResourceType
+}
+
+// GetRole returns the value of Role.
+func (s *TeamGrant) GetRole() TeamGrantRole {
+	return s.Role
+}
+
+// GetSource returns the value of Source.
+func (s *TeamGrant) GetSource() TeamGrantSource {
+	return s.Source
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *TeamGrant) GetAdditionalProps() TeamGrantAdditional {
+	return s.AdditionalProps
+}
+
+// SetCapabilities sets the value of Capabilities.
+func (s *TeamGrant) SetCapabilities(val TeamAccessGrantCapabilities) {
+	s.Capabilities = val
+}
+
+// SetResourceID sets the value of ResourceID.
+func (s *TeamGrant) SetResourceID(val string) {
+	s.ResourceID = val
+}
+
+// SetResourceName sets the value of ResourceName.
+func (s *TeamGrant) SetResourceName(val string) {
+	s.ResourceName = val
+}
+
+// SetResourceType sets the value of ResourceType.
+func (s *TeamGrant) SetResourceType(val TeamGrantResourceType) {
+	s.ResourceType = val
+}
+
+// SetRole sets the value of Role.
+func (s *TeamGrant) SetRole(val TeamGrantRole) {
+	s.Role = val
+}
+
+// SetSource sets the value of Source.
+func (s *TeamGrant) SetSource(val TeamGrantSource) {
+	s.Source = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *TeamGrant) SetAdditionalProps(val TeamGrantAdditional) {
+	s.AdditionalProps = val
+}
+
+type TeamGrantAdditional map[string]jx.Raw
+
+func (s *TeamGrantAdditional) init() TeamGrantAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type TeamGrantResourceType string
+
+const (
+	TeamGrantResourceTypeProject    TeamGrantResourceType = "project"
+	TeamGrantResourceTypeRepository TeamGrantResourceType = "repository"
+)
+
+// AllValues returns all TeamGrantResourceType values.
+func (TeamGrantResourceType) AllValues() []TeamGrantResourceType {
+	return []TeamGrantResourceType{
+		TeamGrantResourceTypeProject,
+		TeamGrantResourceTypeRepository,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamGrantResourceType) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamGrantResourceTypeProject:
+		return []byte(s), nil
+	case TeamGrantResourceTypeRepository:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamGrantResourceType) UnmarshalText(data []byte) error {
+	switch TeamGrantResourceType(data) {
+	case TeamGrantResourceTypeProject:
+		*s = TeamGrantResourceTypeProject
+		return nil
+	case TeamGrantResourceTypeRepository:
+		*s = TeamGrantResourceTypeRepository
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type TeamGrantRole string
+
+const (
+	TeamGrantRoleReader            TeamGrantRole = "reader"
+	TeamGrantRoleWriter            TeamGrantRole = "writer"
+	TeamGrantRoleAdmin             TeamGrantRole = "admin"
+	TeamGrantRoleMirrorSourceAdmin TeamGrantRole = "mirror_source_admin"
+)
+
+// AllValues returns all TeamGrantRole values.
+func (TeamGrantRole) AllValues() []TeamGrantRole {
+	return []TeamGrantRole{
+		TeamGrantRoleReader,
+		TeamGrantRoleWriter,
+		TeamGrantRoleAdmin,
+		TeamGrantRoleMirrorSourceAdmin,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamGrantRole) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamGrantRoleReader:
+		return []byte(s), nil
+	case TeamGrantRoleWriter:
+		return []byte(s), nil
+	case TeamGrantRoleAdmin:
+		return []byte(s), nil
+	case TeamGrantRoleMirrorSourceAdmin:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamGrantRole) UnmarshalText(data []byte) error {
+	switch TeamGrantRole(data) {
+	case TeamGrantRoleReader:
+		*s = TeamGrantRoleReader
+		return nil
+	case TeamGrantRoleWriter:
+		*s = TeamGrantRoleWriter
+		return nil
+	case TeamGrantRoleAdmin:
+		*s = TeamGrantRoleAdmin
+		return nil
+	case TeamGrantRoleMirrorSourceAdmin:
+		*s = TeamGrantRoleMirrorSourceAdmin
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type TeamGrantSource string
+
+const (
+	TeamGrantSourceDirect TeamGrantSource = "direct"
+)
+
+// AllValues returns all TeamGrantSource values.
+func (TeamGrantSource) AllValues() []TeamGrantSource {
+	return []TeamGrantSource{
+		TeamGrantSourceDirect,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s TeamGrantSource) MarshalText() ([]byte, error) {
+	switch s {
+	case TeamGrantSourceDirect:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *TeamGrantSource) UnmarshalText(data []byte) error {
+	switch TeamGrantSource(data) {
+	case TeamGrantSourceDirect:
+		*s = TeamGrantSourceDirect
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/TeamMember
@@ -23694,6 +40139,57 @@ func (s *TopologyRegionAdditional) init() TopologyRegionAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/UpdateBillingRequest
+type UpdateBillingRequest struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Changes to the automatic top-up. Turning it on while the balance is at or below threshold_cents
+	// charges the card at once.
+	AutomaticTopUp  OptBillingAutomaticTopUpPatch `json:"automatic_top_up"`
+	AdditionalProps UpdateBillingRequestAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *UpdateBillingRequest) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAutomaticTopUp returns the value of AutomaticTopUp.
+func (s *UpdateBillingRequest) GetAutomaticTopUp() OptBillingAutomaticTopUpPatch {
+	return s.AutomaticTopUp
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdateBillingRequest) GetAdditionalProps() UpdateBillingRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *UpdateBillingRequest) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAutomaticTopUp sets the value of AutomaticTopUp.
+func (s *UpdateBillingRequest) SetAutomaticTopUp(val OptBillingAutomaticTopUpPatch) {
+	s.AutomaticTopUp = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdateBillingRequest) SetAdditionalProps(val UpdateBillingRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdateBillingRequestAdditional map[string]jx.Raw
+
+func (s *UpdateBillingRequestAdditional) init() UpdateBillingRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/UpdateBranchProtectionInputBody
 type UpdateBranchProtectionInputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -23749,6 +40245,57 @@ func (s *UpdateBranchProtectionInputBody) SetAdditionalProps(val UpdateBranchPro
 type UpdateBranchProtectionInputBodyAdditional map[string]jx.Raw
 
 func (s *UpdateBranchProtectionInputBodyAdditional) init() UpdateBranchProtectionInputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/UpdateOrgInputBody
+type UpdateOrgInputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// Whether an organization that enforces single sign-on still admits accounts by invitation. Omitted
+	// or null keeps the value.
+	AllowExternalInvitations OptBool `json:"allow_external_invitations"`
+	AdditionalProps          UpdateOrgInputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *UpdateOrgInputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAllowExternalInvitations returns the value of AllowExternalInvitations.
+func (s *UpdateOrgInputBody) GetAllowExternalInvitations() OptBool {
+	return s.AllowExternalInvitations
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdateOrgInputBody) GetAdditionalProps() UpdateOrgInputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *UpdateOrgInputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAllowExternalInvitations sets the value of AllowExternalInvitations.
+func (s *UpdateOrgInputBody) SetAllowExternalInvitations(val OptBool) {
+	s.AllowExternalInvitations = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdateOrgInputBody) SetAdditionalProps(val UpdateOrgInputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdateOrgInputBodyAdditional map[string]jx.Raw
+
+func (s *UpdateOrgInputBodyAdditional) init() UpdateOrgInputBodyAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -23856,6 +40403,452 @@ func (s *UpdateOrgMemberRoleInputBodyRole) UnmarshalText(data []byte) error {
 	}
 }
 
+// UpdateOrgNoContent is response for UpdateOrg operation.
+type UpdateOrgNoContent struct{}
+
+// Ref: #/components/schemas/UpdatePluginInstallationInputBody
+type UpdatePluginInstallationInputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// The plugin's permissions as the user was shown them, as resource:access. Records them as accepted;
+	// a list that no longer matches the plugin answers 409. Omitted keeps the accepted permissions.
+	AcceptedPermissions []string `json:"accepted_permissions"`
+	// A post-install URL registered for the plugin, which redirect_to returns the receipt to.
+	RedirectURI OptString `json:"redirect_uri"`
+	// Public repository ids (repo_<ULID>) when selected. Replaces the whole list; omitted keeps it.
+	RepositoryIds []string `json:"repository_ids"`
+	// All repositories in the project, or only repository_ids. Omitted keeps the selection.
+	RepositorySelection OptUpdatePluginInstallationInputBodyRepositorySelection `json:"repository_selection"`
+	// Opaque state from a plugin-started consent. Without one, the update gets no receipt.
+	State           OptString `json:"state"`
+	AdditionalProps UpdatePluginInstallationInputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *UpdatePluginInstallationInputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAcceptedPermissions returns the value of AcceptedPermissions.
+func (s *UpdatePluginInstallationInputBody) GetAcceptedPermissions() []string {
+	return s.AcceptedPermissions
+}
+
+// GetRedirectURI returns the value of RedirectURI.
+func (s *UpdatePluginInstallationInputBody) GetRedirectURI() OptString {
+	return s.RedirectURI
+}
+
+// GetRepositoryIds returns the value of RepositoryIds.
+func (s *UpdatePluginInstallationInputBody) GetRepositoryIds() []string {
+	return s.RepositoryIds
+}
+
+// GetRepositorySelection returns the value of RepositorySelection.
+func (s *UpdatePluginInstallationInputBody) GetRepositorySelection() OptUpdatePluginInstallationInputBodyRepositorySelection {
+	return s.RepositorySelection
+}
+
+// GetState returns the value of State.
+func (s *UpdatePluginInstallationInputBody) GetState() OptString {
+	return s.State
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdatePluginInstallationInputBody) GetAdditionalProps() UpdatePluginInstallationInputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *UpdatePluginInstallationInputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAcceptedPermissions sets the value of AcceptedPermissions.
+func (s *UpdatePluginInstallationInputBody) SetAcceptedPermissions(val []string) {
+	s.AcceptedPermissions = val
+}
+
+// SetRedirectURI sets the value of RedirectURI.
+func (s *UpdatePluginInstallationInputBody) SetRedirectURI(val OptString) {
+	s.RedirectURI = val
+}
+
+// SetRepositoryIds sets the value of RepositoryIds.
+func (s *UpdatePluginInstallationInputBody) SetRepositoryIds(val []string) {
+	s.RepositoryIds = val
+}
+
+// SetRepositorySelection sets the value of RepositorySelection.
+func (s *UpdatePluginInstallationInputBody) SetRepositorySelection(val OptUpdatePluginInstallationInputBodyRepositorySelection) {
+	s.RepositorySelection = val
+}
+
+// SetState sets the value of State.
+func (s *UpdatePluginInstallationInputBody) SetState(val OptString) {
+	s.State = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdatePluginInstallationInputBody) SetAdditionalProps(val UpdatePluginInstallationInputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdatePluginInstallationInputBodyAdditional map[string]jx.Raw
+
+func (s *UpdatePluginInstallationInputBodyAdditional) init() UpdatePluginInstallationInputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// All repositories in the project, or only repository_ids. Omitted keeps the selection.
+type UpdatePluginInstallationInputBodyRepositorySelection string
+
+const (
+	UpdatePluginInstallationInputBodyRepositorySelectionAll      UpdatePluginInstallationInputBodyRepositorySelection = "all"
+	UpdatePluginInstallationInputBodyRepositorySelectionSelected UpdatePluginInstallationInputBodyRepositorySelection = "selected"
+)
+
+// AllValues returns all UpdatePluginInstallationInputBodyRepositorySelection values.
+func (UpdatePluginInstallationInputBodyRepositorySelection) AllValues() []UpdatePluginInstallationInputBodyRepositorySelection {
+	return []UpdatePluginInstallationInputBodyRepositorySelection{
+		UpdatePluginInstallationInputBodyRepositorySelectionAll,
+		UpdatePluginInstallationInputBodyRepositorySelectionSelected,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s UpdatePluginInstallationInputBodyRepositorySelection) MarshalText() ([]byte, error) {
+	switch s {
+	case UpdatePluginInstallationInputBodyRepositorySelectionAll:
+		return []byte(s), nil
+	case UpdatePluginInstallationInputBodyRepositorySelectionSelected:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *UpdatePluginInstallationInputBodyRepositorySelection) UnmarshalText(data []byte) error {
+	switch UpdatePluginInstallationInputBodyRepositorySelection(data) {
+	case UpdatePluginInstallationInputBodyRepositorySelectionAll:
+		*s = UpdatePluginInstallationInputBodyRepositorySelectionAll
+		return nil
+	case UpdatePluginInstallationInputBodyRepositorySelectionSelected:
+		*s = UpdatePluginInstallationInputBodyRepositorySelectionSelected
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/UpdatePluginInstallationOutputBody
+type UpdatePluginInstallationOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema         OptURI    `json:"$schema"`
+	Account        string    `json:"account"`
+	CreatedAt      time.Time `json:"created_at"`
+	InstallationID string    `json:"installation_id"`
+	// Active, suspended, or deleting.
+	LifecycleState UpdatePluginInstallationOutputBodyLifecycleState `json:"lifecycle_state"`
+	// Web app page where the customer manages a project installation.
+	ManageURL OptString `json:"manage_url"`
+	OrgID     OptString `json:"org_id"`
+	// Plugin permissions that wait for a project manager to accept them.
+	PendingPermissions []string `json:"pending_permissions"`
+	// Plugin permissions the project installation holds, as resource:access.
+	Permissions []string `json:"permissions"`
+	// Opaque output from the selected static plugin profile.
+	Profile             UpdatePluginInstallationOutputBodyProfile `json:"profile"`
+	Project             OptPluginProject                          `json:"project"`
+	ProjectID           OptString                                 `json:"project_id"`
+	RepositorySelection OptString                                 `json:"repository_selection"`
+	// While suspended: when the suspension started.
+	SuspendedAt OptDateTime `json:"suspended_at"`
+	// While suspended: plugin or customer. Only that side resumes.
+	SuspendedBy     OptUpdatePluginInstallationOutputBodySuspendedBy `json:"suspended_by"`
+	AdditionalProps UpdatePluginInstallationOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *UpdatePluginInstallationOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetAccount returns the value of Account.
+func (s *UpdatePluginInstallationOutputBody) GetAccount() string {
+	return s.Account
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *UpdatePluginInstallationOutputBody) GetCreatedAt() time.Time {
+	return s.CreatedAt
+}
+
+// GetInstallationID returns the value of InstallationID.
+func (s *UpdatePluginInstallationOutputBody) GetInstallationID() string {
+	return s.InstallationID
+}
+
+// GetLifecycleState returns the value of LifecycleState.
+func (s *UpdatePluginInstallationOutputBody) GetLifecycleState() UpdatePluginInstallationOutputBodyLifecycleState {
+	return s.LifecycleState
+}
+
+// GetManageURL returns the value of ManageURL.
+func (s *UpdatePluginInstallationOutputBody) GetManageURL() OptString {
+	return s.ManageURL
+}
+
+// GetOrgID returns the value of OrgID.
+func (s *UpdatePluginInstallationOutputBody) GetOrgID() OptString {
+	return s.OrgID
+}
+
+// GetPendingPermissions returns the value of PendingPermissions.
+func (s *UpdatePluginInstallationOutputBody) GetPendingPermissions() []string {
+	return s.PendingPermissions
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *UpdatePluginInstallationOutputBody) GetPermissions() []string {
+	return s.Permissions
+}
+
+// GetProfile returns the value of Profile.
+func (s *UpdatePluginInstallationOutputBody) GetProfile() UpdatePluginInstallationOutputBodyProfile {
+	return s.Profile
+}
+
+// GetProject returns the value of Project.
+func (s *UpdatePluginInstallationOutputBody) GetProject() OptPluginProject {
+	return s.Project
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *UpdatePluginInstallationOutputBody) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetRepositorySelection returns the value of RepositorySelection.
+func (s *UpdatePluginInstallationOutputBody) GetRepositorySelection() OptString {
+	return s.RepositorySelection
+}
+
+// GetSuspendedAt returns the value of SuspendedAt.
+func (s *UpdatePluginInstallationOutputBody) GetSuspendedAt() OptDateTime {
+	return s.SuspendedAt
+}
+
+// GetSuspendedBy returns the value of SuspendedBy.
+func (s *UpdatePluginInstallationOutputBody) GetSuspendedBy() OptUpdatePluginInstallationOutputBodySuspendedBy {
+	return s.SuspendedBy
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdatePluginInstallationOutputBody) GetAdditionalProps() UpdatePluginInstallationOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *UpdatePluginInstallationOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetAccount sets the value of Account.
+func (s *UpdatePluginInstallationOutputBody) SetAccount(val string) {
+	s.Account = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *UpdatePluginInstallationOutputBody) SetCreatedAt(val time.Time) {
+	s.CreatedAt = val
+}
+
+// SetInstallationID sets the value of InstallationID.
+func (s *UpdatePluginInstallationOutputBody) SetInstallationID(val string) {
+	s.InstallationID = val
+}
+
+// SetLifecycleState sets the value of LifecycleState.
+func (s *UpdatePluginInstallationOutputBody) SetLifecycleState(val UpdatePluginInstallationOutputBodyLifecycleState) {
+	s.LifecycleState = val
+}
+
+// SetManageURL sets the value of ManageURL.
+func (s *UpdatePluginInstallationOutputBody) SetManageURL(val OptString) {
+	s.ManageURL = val
+}
+
+// SetOrgID sets the value of OrgID.
+func (s *UpdatePluginInstallationOutputBody) SetOrgID(val OptString) {
+	s.OrgID = val
+}
+
+// SetPendingPermissions sets the value of PendingPermissions.
+func (s *UpdatePluginInstallationOutputBody) SetPendingPermissions(val []string) {
+	s.PendingPermissions = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *UpdatePluginInstallationOutputBody) SetPermissions(val []string) {
+	s.Permissions = val
+}
+
+// SetProfile sets the value of Profile.
+func (s *UpdatePluginInstallationOutputBody) SetProfile(val UpdatePluginInstallationOutputBodyProfile) {
+	s.Profile = val
+}
+
+// SetProject sets the value of Project.
+func (s *UpdatePluginInstallationOutputBody) SetProject(val OptPluginProject) {
+	s.Project = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *UpdatePluginInstallationOutputBody) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetRepositorySelection sets the value of RepositorySelection.
+func (s *UpdatePluginInstallationOutputBody) SetRepositorySelection(val OptString) {
+	s.RepositorySelection = val
+}
+
+// SetSuspendedAt sets the value of SuspendedAt.
+func (s *UpdatePluginInstallationOutputBody) SetSuspendedAt(val OptDateTime) {
+	s.SuspendedAt = val
+}
+
+// SetSuspendedBy sets the value of SuspendedBy.
+func (s *UpdatePluginInstallationOutputBody) SetSuspendedBy(val OptUpdatePluginInstallationOutputBodySuspendedBy) {
+	s.SuspendedBy = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdatePluginInstallationOutputBody) SetAdditionalProps(val UpdatePluginInstallationOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdatePluginInstallationOutputBodyAdditional map[string]jx.Raw
+
+func (s *UpdatePluginInstallationOutputBodyAdditional) init() UpdatePluginInstallationOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Active, suspended, or deleting.
+type UpdatePluginInstallationOutputBodyLifecycleState string
+
+const (
+	UpdatePluginInstallationOutputBodyLifecycleStateActive    UpdatePluginInstallationOutputBodyLifecycleState = "active"
+	UpdatePluginInstallationOutputBodyLifecycleStateSuspended UpdatePluginInstallationOutputBodyLifecycleState = "suspended"
+	UpdatePluginInstallationOutputBodyLifecycleStateDeleting  UpdatePluginInstallationOutputBodyLifecycleState = "deleting"
+)
+
+// AllValues returns all UpdatePluginInstallationOutputBodyLifecycleState values.
+func (UpdatePluginInstallationOutputBodyLifecycleState) AllValues() []UpdatePluginInstallationOutputBodyLifecycleState {
+	return []UpdatePluginInstallationOutputBodyLifecycleState{
+		UpdatePluginInstallationOutputBodyLifecycleStateActive,
+		UpdatePluginInstallationOutputBodyLifecycleStateSuspended,
+		UpdatePluginInstallationOutputBodyLifecycleStateDeleting,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s UpdatePluginInstallationOutputBodyLifecycleState) MarshalText() ([]byte, error) {
+	switch s {
+	case UpdatePluginInstallationOutputBodyLifecycleStateActive:
+		return []byte(s), nil
+	case UpdatePluginInstallationOutputBodyLifecycleStateSuspended:
+		return []byte(s), nil
+	case UpdatePluginInstallationOutputBodyLifecycleStateDeleting:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *UpdatePluginInstallationOutputBodyLifecycleState) UnmarshalText(data []byte) error {
+	switch UpdatePluginInstallationOutputBodyLifecycleState(data) {
+	case UpdatePluginInstallationOutputBodyLifecycleStateActive:
+		*s = UpdatePluginInstallationOutputBodyLifecycleStateActive
+		return nil
+	case UpdatePluginInstallationOutputBodyLifecycleStateSuspended:
+		*s = UpdatePluginInstallationOutputBodyLifecycleStateSuspended
+		return nil
+	case UpdatePluginInstallationOutputBodyLifecycleStateDeleting:
+		*s = UpdatePluginInstallationOutputBodyLifecycleStateDeleting
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Opaque output from the selected static plugin profile.
+type UpdatePluginInstallationOutputBodyProfile map[string]jx.Raw
+
+func (s *UpdatePluginInstallationOutputBodyProfile) init() UpdatePluginInstallationOutputBodyProfile {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// While suspended: plugin or customer. Only that side resumes.
+type UpdatePluginInstallationOutputBodySuspendedBy string
+
+const (
+	UpdatePluginInstallationOutputBodySuspendedByPlugin   UpdatePluginInstallationOutputBodySuspendedBy = "plugin"
+	UpdatePluginInstallationOutputBodySuspendedByCustomer UpdatePluginInstallationOutputBodySuspendedBy = "customer"
+)
+
+// AllValues returns all UpdatePluginInstallationOutputBodySuspendedBy values.
+func (UpdatePluginInstallationOutputBodySuspendedBy) AllValues() []UpdatePluginInstallationOutputBodySuspendedBy {
+	return []UpdatePluginInstallationOutputBodySuspendedBy{
+		UpdatePluginInstallationOutputBodySuspendedByPlugin,
+		UpdatePluginInstallationOutputBodySuspendedByCustomer,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s UpdatePluginInstallationOutputBodySuspendedBy) MarshalText() ([]byte, error) {
+	switch s {
+	case UpdatePluginInstallationOutputBodySuspendedByPlugin:
+		return []byte(s), nil
+	case UpdatePluginInstallationOutputBodySuspendedByCustomer:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *UpdatePluginInstallationOutputBodySuspendedBy) UnmarshalText(data []byte) error {
+	switch UpdatePluginInstallationOutputBodySuspendedBy(data) {
+	case UpdatePluginInstallationOutputBodySuspendedByPlugin:
+		*s = UpdatePluginInstallationOutputBodySuspendedByPlugin
+		return nil
+	case UpdatePluginInstallationOutputBodySuspendedByCustomer:
+		*s = UpdatePluginInstallationOutputBodySuspendedByCustomer
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/UpdateTeamInputBody
 type UpdateTeamInputBody struct {
 	// A URL to the JSON Schema for this object.
@@ -23956,6 +40949,165 @@ func (s *ValidatePluginInstallRedirectOutputBodyAdditional) init() ValidatePlugi
 	return m
 }
 
+// Ref: #/components/schemas/ValidatePluginTemplateConnectInputBody
+type ValidatePluginTemplateConnectInputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// The connect token: a JWT that the server signed with its new key.
+	ConnectToken    string `json:"connect_token"`
+	AdditionalProps ValidatePluginTemplateConnectInputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ValidatePluginTemplateConnectInputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetConnectToken returns the value of ConnectToken.
+func (s *ValidatePluginTemplateConnectInputBody) GetConnectToken() string {
+	return s.ConnectToken
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ValidatePluginTemplateConnectInputBody) GetAdditionalProps() ValidatePluginTemplateConnectInputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ValidatePluginTemplateConnectInputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetConnectToken sets the value of ConnectToken.
+func (s *ValidatePluginTemplateConnectInputBody) SetConnectToken(val string) {
+	s.ConnectToken = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ValidatePluginTemplateConnectInputBody) SetAdditionalProps(val ValidatePluginTemplateConnectInputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ValidatePluginTemplateConnectInputBodyAdditional map[string]jx.Raw
+
+func (s *ValidatePluginTemplateConnectInputBodyAdditional) init() ValidatePluginTemplateConnectInputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/ValidatePluginTemplateConnectOutputBody
+type ValidatePluginTemplateConnectOutputBody struct {
+	// A URL to the JSON Schema for this object.
+	Schema OptURI `json:"$schema"`
+	// The server's root URL, with any path prefix.
+	BaseURL string `json:"base_url"`
+	// Where a declined consent goes. Absent when the server gets its receipt by paste.
+	CancelURL OptString `json:"cancel_url"`
+	// The default name of the instance.
+	Name string `json:"name"`
+	// The permissions the consent grants: the template's. Send them back as accepted_permissions.
+	Permissions []PluginPermission `json:"permissions"`
+	Template    Plugin             `json:"template"`
+	// Whether Entire delivers events to the server.
+	Webhooks        bool `json:"webhooks"`
+	AdditionalProps ValidatePluginTemplateConnectOutputBodyAdditional
+}
+
+// GetSchema returns the value of Schema.
+func (s *ValidatePluginTemplateConnectOutputBody) GetSchema() OptURI {
+	return s.Schema
+}
+
+// GetBaseURL returns the value of BaseURL.
+func (s *ValidatePluginTemplateConnectOutputBody) GetBaseURL() string {
+	return s.BaseURL
+}
+
+// GetCancelURL returns the value of CancelURL.
+func (s *ValidatePluginTemplateConnectOutputBody) GetCancelURL() OptString {
+	return s.CancelURL
+}
+
+// GetName returns the value of Name.
+func (s *ValidatePluginTemplateConnectOutputBody) GetName() string {
+	return s.Name
+}
+
+// GetPermissions returns the value of Permissions.
+func (s *ValidatePluginTemplateConnectOutputBody) GetPermissions() []PluginPermission {
+	return s.Permissions
+}
+
+// GetTemplate returns the value of Template.
+func (s *ValidatePluginTemplateConnectOutputBody) GetTemplate() Plugin {
+	return s.Template
+}
+
+// GetWebhooks returns the value of Webhooks.
+func (s *ValidatePluginTemplateConnectOutputBody) GetWebhooks() bool {
+	return s.Webhooks
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *ValidatePluginTemplateConnectOutputBody) GetAdditionalProps() ValidatePluginTemplateConnectOutputBodyAdditional {
+	return s.AdditionalProps
+}
+
+// SetSchema sets the value of Schema.
+func (s *ValidatePluginTemplateConnectOutputBody) SetSchema(val OptURI) {
+	s.Schema = val
+}
+
+// SetBaseURL sets the value of BaseURL.
+func (s *ValidatePluginTemplateConnectOutputBody) SetBaseURL(val string) {
+	s.BaseURL = val
+}
+
+// SetCancelURL sets the value of CancelURL.
+func (s *ValidatePluginTemplateConnectOutputBody) SetCancelURL(val OptString) {
+	s.CancelURL = val
+}
+
+// SetName sets the value of Name.
+func (s *ValidatePluginTemplateConnectOutputBody) SetName(val string) {
+	s.Name = val
+}
+
+// SetPermissions sets the value of Permissions.
+func (s *ValidatePluginTemplateConnectOutputBody) SetPermissions(val []PluginPermission) {
+	s.Permissions = val
+}
+
+// SetTemplate sets the value of Template.
+func (s *ValidatePluginTemplateConnectOutputBody) SetTemplate(val Plugin) {
+	s.Template = val
+}
+
+// SetWebhooks sets the value of Webhooks.
+func (s *ValidatePluginTemplateConnectOutputBody) SetWebhooks(val bool) {
+	s.Webhooks = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *ValidatePluginTemplateConnectOutputBody) SetAdditionalProps(val ValidatePluginTemplateConnectOutputBodyAdditional) {
+	s.AdditionalProps = val
+}
+
+type ValidatePluginTemplateConnectOutputBodyAdditional map[string]jx.Raw
+
+func (s *ValidatePluginTemplateConnectOutputBodyAdditional) init() ValidatePluginTemplateConnectOutputBodyAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/WillDeleteStruct
 type WillDeleteStruct struct {
 	// Blanket note: profile PII is erased across all regions the account has data in (per-region
@@ -24012,7 +41164,8 @@ func (s *WillDeleteStructAdditional) init() WillDeleteStructAdditional {
 type WillUnlinkStruct struct {
 	// Collaborator grants that will be unlinked.
 	Grants []DeletionGrant `json:"grants"`
-	// Org memberships that will be dropped (non-owned).
+	// Org memberships that will be dropped: non-owned ones, and owned ones where another active owner
+	// remains.
 	Memberships     []DeletionMembership `json:"memberships"`
 	AdditionalProps WillUnlinkStructAdditional
 }

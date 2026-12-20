@@ -30,15 +30,16 @@ type TrailParentReference struct {
 // Changes is absent from list responses. A detail is potentially access-filtered;
 // neither its changes nor its repoIds are an authoritative complete inventory.
 type ProjectTrail struct {
-	Project   *TrailProject `json:"project,omitempty"`
-	GroupKey  string        `json:"groupKey,omitempty"`
-	ID        string        `json:"id"`
-	ProjectID string        `json:"projectId"`
-	Number    int           `json:"number"`
-	URL       string        `json:"url,omitempty"`
-	Title     string        `json:"title"`
-	Body      string        `json:"body"` // Trail intent; keep the CLI JSON key stable.
-	Status    string        `json:"status"`
+	Capabilities *ProjectTrailCapabilities `json:"capabilities,omitempty"`
+	Project      *TrailProject             `json:"project,omitempty"`
+	GroupKey     string                    `json:"groupKey,omitempty"`
+	ID           string                    `json:"id"`
+	ProjectID    string                    `json:"projectId"`
+	Number       int                       `json:"number"`
+	URL          string                    `json:"url,omitempty"`
+	Title        string                    `json:"title"`
+	Body         string                    `json:"body"` // Trail intent; keep the CLI JSON key stable.
+	Status       string                    `json:"status"`
 	// Phase is derived by the server on read (planning, building, complete,
 	// closed); it complements Status rather than replacing it.
 	Phase              string          `json:"phase,omitempty"`
@@ -54,6 +55,11 @@ type ProjectTrail struct {
 	ClosedAt           *time.Time      `json:"closedAt"`
 	Changes            []ChangeSummary `json:"changes,omitempty"`
 	IsPossiblyPartial  bool            `json:"isPossiblyPartial,omitempty"`
+}
+
+type ProjectTrailCapabilities struct {
+	CanEdit         bool  `json:"canEdit"`
+	CanChangeStatus *bool `json:"canChangeStatus,omitempty"`
 }
 
 type ChangeSummary struct {

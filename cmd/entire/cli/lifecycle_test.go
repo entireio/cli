@@ -1075,23 +1075,47 @@ func TestHandleLifecycleTurnStart_EmptySessionID(t *testing.T) {
 
 // --- handleLifecycleTurnEnd tests ---
 
+// A hook-compat runtime (Devin's Claude-hook layer) sends Stop with an empty
+// transcript_path. There is nothing to condense, but the turn must still end:
+// a session left ACTIVE has every later commit treated as its work.
 func TestHandleLifecycleTurnEnd_EmptyTranscriptRef(t *testing.T) {
-	t.Parallel()
+	// NOT parallel: setupStopTestRepo changes the process working directory.
+	setupStopTestRepo(t)
+	ctx := context.Background()
+	const sessionID = "test-session"
 
 	ag := newMockAgent()
+	require.NoError(t, strategy.SaveSessionState(ctx, makeSessionState(sessionID, session.PhaseActive)))
+	require.NoError(t, CapturePrePromptState(ctx, ag, sessionID, ""))
+
 	event := &agent.Event{
 		Type:       agent.TurnEnd,
-		SessionID:  "test-session",
-		SessionRef: "", // Empty transcript path
+		SessionID:  sessionID,
+		SessionRef: "", // Empty transcript path: nothing to condense
 	}
+	require.NoError(t, handleLifecycleTurnEnd(ctx, ag, event))
 
-	err := handleLifecycleTurnEnd(context.Background(), ag, event)
-	if err == nil {
-		t.Error("expected error for empty transcript ref, got nil")
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, session.PhaseIdle, state.Phase, "turn end must leave ACTIVE without a transcript")
+
+	pre, err := LoadPrePromptState(ctx, sessionID)
+	require.NoError(t, err)
+	assert.Nil(t, pre, "pre-prompt state must be cleaned up")
+}
+
+// Without session state (no TurnStart was seen) an empty transcript path is
+// still not an error.
+func TestHandleLifecycleTurnEnd_EmptyTranscriptRef_NoSessionState(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes the process working directory.
+	setupStopTestRepo(t)
+
+	event := &agent.Event{
+		Type:      agent.TurnEnd,
+		SessionID: "no-state-session",
 	}
-	if !strings.Contains(err.Error(), "transcript file not specified") {
-		t.Errorf("expected error about transcript file, got: %v", err)
-	}
+	require.NoError(t, handleLifecycleTurnEnd(context.Background(), newMockAgent(), event))
 }
 
 func TestHandleLifecycleTurnEnd_NonexistentTranscript(t *testing.T) {
@@ -1657,11 +1681,10 @@ func TestDispatchLifecycleEvent_RoutesToCorrectHandler(t *testing.T) {
 			errorSubstr: "no session_id",
 		},
 		{
-			name:        "TurnEnd with empty transcript",
+			name:        "TurnEnd with empty transcript is no-op",
 			eventType:   agent.TurnEnd,
 			sessionID:   "test",
-			expectError: true,
-			errorSubstr: "transcript file not specified",
+			expectError: false, // nothing to condense without a transcript path
 		},
 		{
 			name:        "Compaction with empty transcript is no-op",
@@ -2086,6 +2109,15 @@ func TestHandleLifecycleTurnStart_ContextInjectionLegacyDecidedSessionGetsNothin
 
 	runContextInjectionTurn(t, ag, sessionID)
 	require.Empty(t, *ag.injected)
+}
+
+// testWorktreeRoot is the worktree a session started in the current directory
+// records as its home.
+func testWorktreeRoot(t *testing.T) string {
+	t.Helper()
+	root, err := paths.WorktreeRoot(context.Background())
+	require.NoError(t, err)
+	return root
 }
 
 func writeSessionIntentSetting(t *testing.T, enabled bool) {
@@ -5082,6 +5114,35 @@ func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
 	state, err := strategy.LoadSessionState(ctx, id)
 	require.NoError(t, err)
 	require.NotNil(t, state.SessionIntent.EndedAt)
+}
+
+// The intent's end is recorded in the same save that ends the session. Saved
+// apart, a listing in between can clear the ended, content-free state as an
+// orphan before its intent end is recorded, and the end is never sent.
+func TestMarkSessionEndedRecordsIntentEndInTheSameSave(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	ctx := t.Context()
+	const id = "intent-end-same-save"
+	sentAt := time.Now().Add(-time.Minute)
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: sentAt, Phase: session.PhaseIdle, WorktreePath: testWorktreeRoot(t),
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: sentAt, SentText: "ship it", SentSetAt: &sentAt},
+	}))
+
+	// Inside an outer mutation, what markSessionEnded records in its own
+	// mutation is already on st, and what a later mutation would record is not.
+	require.NoError(t, strategy.MutateSessionState(ctx, id, func(st *strategy.SessionState) error {
+		ended, err := markSessionEnded(ctx, nil, id, nil, endedNow)
+		require.NoError(t, err)
+		require.True(t, ended)
+		require.Equal(t, session.PhaseEnded, st.Phase)
+		require.NotNil(t, st.SessionIntent.EndedAt, "the intent's end is recorded in the mutation that ends the session")
+		return nil
+	}))
+	require.Equal(t, []string{id}, *spawned, "one sender starts for the end, once the session is saved")
 }
 
 // TestHandleLifecycleSubagentEnd_SubagentStop_RecordsSubagentTokenUsage pins

@@ -116,7 +116,7 @@ func TestRepoDefaultBranch_AcceptsEntireURLs(t *testing.T) {
 
 // Not parallel: runCoreCmd swaps the package-level activeCoreClient seam.
 func TestRepoView_AcceptsEntireURLs(t *testing.T) {
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	t.Run("native URL views the same repo as the path", func(t *testing.T) {

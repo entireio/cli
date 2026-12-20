@@ -75,6 +75,17 @@ type PrePromptState struct {
 	// unfinished turn's edits too.
 	AfterUnfinishedTurn bool `json:"after_unfinished_turn,omitempty"`
 
+	// TranscriptPositionKnown records that TranscriptOffset was read from the
+	// transcript, which a zero offset alone cannot tell from "never read".
+	// False in state written by older versions.
+	TranscriptPositionKnown bool `json:"transcript_position_known,omitempty"`
+
+	// SessionIntentOn records that the worktree shared session intents when
+	// the turn started. Turn end reads an intent from the turn's transcript
+	// only then, so an echo made before sharing was turned on is never sent.
+	// False in state written by older versions.
+	SessionIntentOn bool `json:"session_intent_on,omitempty"`
+
 	// LastTranscriptIdentifier is the agent-specific identifier at the transcript position.
 	// UUID for Claude Code, message ID for Gemini CLI. Optional metadata.
 	LastTranscriptIdentifier string `json:"last_transcript_identifier,omitempty"`
@@ -374,6 +385,7 @@ func takePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionR
 
 	// Get transcript position using TranscriptAnalyzer if available
 	var transcriptOffset int
+	positionKnown := false
 	if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok && sessionRef != "" {
 		pos, posErr := analyzer.GetTranscriptPosition(sessionRef)
 		if posErr != nil {
@@ -381,6 +393,7 @@ func takePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionR
 				slog.String("error", posErr.Error()))
 		} else {
 			transcriptOffset = pos
+			positionKnown = true
 		}
 	}
 
@@ -392,6 +405,9 @@ func takePrePromptState(ctx context.Context, ag agent.Agent, sessionID, sessionR
 		UntrackedFileStats:    statUntrackedFiles(ctx, untrackedFiles),
 		DirtyTrackedFileStats: statDirtyTrackedFiles(ctx, dirtyTrackedFiles),
 		TranscriptOffset:      transcriptOffset,
+
+		TranscriptPositionKnown: positionKnown,
+		SessionIntentOn:         sessionIntentSendingOn(ctx),
 	}
 
 	// Out-of-band token baseline: agents whose token usage lives outside the

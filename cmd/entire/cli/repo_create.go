@@ -107,7 +107,7 @@ func repoCreateFlagsGiven(cmd *cobra.Command) bool {
 // shape the readiness wait and the report share, with the create's commit
 // token for the readiness reads.
 func createRepo(ctx context.Context, c *coreapi.Client, req repoCreateRequest) (*coreapi.Repo, string, error) {
-	body := &coreapi.CreateRepoInputBody{Name: req.name, ProjectId: req.projectID}
+	body := &coreapi.CreateRepoInputBody{Name: req.name, ProjectId: coreapi.NewOptString(req.projectID)}
 	if req.objectFormat != "" {
 		body.ObjectFormat = coreapi.NewOptCreateRepoInputBodyObjectFormat(req.objectFormat)
 	}

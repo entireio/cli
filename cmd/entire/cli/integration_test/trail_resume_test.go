@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/coreapi"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
@@ -141,12 +141,13 @@ func newTrailResumeIntegrationAPIServer(t *testing.T, trail api.TrailResource) *
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/project-resolver/gh/entireio":
 			writeTrailResumeIntegrationJSON(t, w, map[string]any{
-				"project": map[string]string{
-					"id": projectID, "name": "entireio", "region": "us", "ownerId": projectID,
-					"ownerType": "org", "createdAt": "2026-09-01T00:00:00Z",
+				"project": map[string]any{
+					"capabilities": map[string]bool{"canCreateRepository": true, "canDelete": false, "canManageAccess": false, "canManageTrails": false, "canManagePlugins": false},
+					"id":           projectID, "name": "entireio", "region": "us", "ownerId": projectID,
+					"ownerType": "org", "provider": "github", "createdAt": "2026-09-01T00:00:00Z",
 					"primaryProcessingCell": trailResumeIntegrationClusterSlug, "apiUrl": serverURLWithPath(r, ""),
 				},
-				"reference": map[string]string{"host": "gh", "project": "entireio"},
+				"reference": map[string]string{"host": "gh", "forge_prefix": "gh", "project": "entireio"},
 			})
 		case r.Method == http.MethodGet && (r.URL.Path == parentPath || r.URL.Path == "/api/v1/gh/entireio/trails/321"):
 			writeTrailResumeIntegrationJSON(t, w, parent)
@@ -255,7 +256,7 @@ func configureTrailResumeIntegrationAuth(t *testing.T, env *TestEnv, coreURL str
 			{
 				Name:            "tester@trail-resume",
 				CoreURL:         coreURL,
-				Handle:          handle,
+				Sub:             handle,
 				KeychainService: service,
 			},
 		},
