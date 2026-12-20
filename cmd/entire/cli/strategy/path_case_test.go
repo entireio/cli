@@ -290,6 +290,29 @@ func TestOverlapChecksSpellAsTheCommitWindows(t *testing.T) {
 	require.Equal(t, claimants, s.collectCommittedFileClaims(context.Background(), []*SessionState{state}, fileSet([]string{"README.md"})))
 }
 
+// caseIgnoringRepo returns a repository, with the process in it, on a
+// filesystem that ignores case, and sets core.ignorecase as git init sets it
+// there (go-git's init does not). It skips the test on a case-sensitive
+// filesystem, where a case-only rename is two files. Uses t.Chdir.
+func caseIgnoringRepo(t *testing.T) string {
+	t.Helper()
+	dir := setupGitRepo(t)
+	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
+		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
+	}
+	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
+	t.Chdir(dir)
+	return dir
+}
+
+// commitReadme commits README.md in dir.
+func commitReadme(t *testing.T, dir string) {
+	t.Helper()
+	testutil.WriteFile(t, dir, "README.md", "readme\n")
+	testutil.GitAdd(t, dir, "README.md")
+	testutil.GitCommit(t, dir, "Add README.md")
+}
+
 // TestCarryForward_KeepsAStagedCaseRenameWindows: after a staged rename of
 // README.md to readme.md that the session recorded, a commit of README.md
 // takes the edit and leaves the rename staged. The overlap gate counts the
@@ -297,19 +320,11 @@ func TestOverlapChecksSpellAsTheCommitWindows(t *testing.T) {
 // next commit, of the rename, is still the session's. CI's Windows job runs
 // it by its name. Uses t.Chdir — do NOT add t.Parallel().
 func TestCarryForward_KeepsAStagedCaseRenameWindows(t *testing.T) {
-	dir := setupGitRepo(t)
-	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
-		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
-	}
-	// As git init sets it on such a filesystem; go-git's init does not.
-	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
-	t.Chdir(dir)
+	dir := caseIgnoringRepo(t)
+	commitReadme(t, dir)
 	s := &ManualCommitStrategy{}
 	sid := "2026-11-11-staged-case-rename"
 	ctx := context.Background()
-	testutil.WriteFile(t, dir, "README.md", "readme\n")
-	testutil.GitAdd(t, dir, "README.md")
-	testutil.GitCommit(t, dir, "Add README.md")
 
 	testutil.RunGit(t, dir, "mv", "-f", "README.md", "readme.md")
 	testutil.WriteFile(t, dir, "readme.md", "readme, edited\n")
@@ -339,19 +354,11 @@ func TestCarryForward_KeepsAStagedCaseRenameWindows(t *testing.T) {
 // committed readme.md, not keep the removed name pending for good. CI's
 // Windows job runs it by its name. Uses t.Chdir — do NOT add t.Parallel().
 func TestCarryForward_DropsACommittedCaseRenameWindows(t *testing.T) {
-	dir := setupGitRepo(t)
-	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
-		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
-	}
-	// As git init sets it on such a filesystem; go-git's init does not.
-	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
-	t.Chdir(dir)
+	dir := caseIgnoringRepo(t)
+	commitReadme(t, dir)
 	s := &ManualCommitStrategy{}
 	sid := "2026-11-11-committed-case-rename"
 	ctx := context.Background()
-	testutil.WriteFile(t, dir, "README.md", "readme\n")
-	testutil.GitAdd(t, dir, "README.md")
-	testutil.GitCommit(t, dir, "Add README.md")
 
 	testutil.WriteFile(t, dir, "README.md", "readme, edited\n")
 	saveTestStep(t, s, dir, sid, "README.md")
@@ -375,13 +382,7 @@ func TestCarryForward_DropsACommittedCaseRenameWindows(t *testing.T) {
 // the committed new.md, not keep NEW.md pending for good. CI's Windows job
 // runs it by its name. Uses t.Chdir — do NOT add t.Parallel().
 func TestCarryForward_DropsACaseRenamedStagedAdditionWindows(t *testing.T) {
-	dir := setupGitRepo(t)
-	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
-		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
-	}
-	// As git init sets it on such a filesystem; go-git's init does not.
-	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
-	t.Chdir(dir)
+	dir := caseIgnoringRepo(t)
 	s := &ManualCommitStrategy{}
 	sid := "2026-11-11-case-renamed-addition"
 	ctx := context.Background()
@@ -410,13 +411,7 @@ func TestCarryForward_DropsACaseRenamedStagedAdditionWindows(t *testing.T) {
 // deletion is still pending, so that file stays the session's. Uses t.Chdir —
 // do NOT add t.Parallel().
 func TestCarryForward_KeepsAPendingDeletionOfACaseRenamedAdditionWindows(t *testing.T) {
-	dir := setupGitRepo(t)
-	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
-		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
-	}
-	// As git init sets it on such a filesystem; go-git's init does not.
-	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
-	t.Chdir(dir)
+	dir := caseIgnoringRepo(t)
 	s := &ManualCommitStrategy{}
 	sid := "2026-11-11-deleted-case-renamed-addition"
 	ctx := context.Background()
@@ -494,19 +489,11 @@ func TestRespelled_DropsConflictingHashes(t *testing.T) {
 // CI's Windows job runs it by its name. Uses t.Chdir — do NOT add
 // t.Parallel().
 func TestCarryForward_KeepsAPendingDeletionAfterACaseRenameWindows(t *testing.T) {
-	dir := setupGitRepo(t)
-	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
-		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
-	}
-	// As git init sets it on such a filesystem; go-git's init does not.
-	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
-	t.Chdir(dir)
+	dir := caseIgnoringRepo(t)
+	commitReadme(t, dir)
 	s := &ManualCommitStrategy{}
 	sid := "2026-11-11-pending-deletion-after-case-rename"
 	ctx := context.Background()
-	testutil.WriteFile(t, dir, "README.md", "readme\n")
-	testutil.GitAdd(t, dir, "README.md")
-	testutil.GitCommit(t, dir, "Add README.md")
 
 	testutil.WriteFile(t, dir, "README.md", "readme, edited\n")
 	saveTestStep(t, s, dir, sid, "README.md")
@@ -535,19 +522,11 @@ func TestCarryForward_KeepsAPendingDeletionAfterACaseRenameWindows(t *testing.T)
 // commit of the staged addition still links the session. CI's Windows job
 // runs it by its name. Uses t.Chdir — do NOT add t.Parallel().
 func TestCarryForward_KeepsAStagedCaseRenameAfterCommittingItsSourceWindows(t *testing.T) {
-	dir := setupGitRepo(t)
-	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
-		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
-	}
-	// As git init sets it on such a filesystem; go-git's init does not.
-	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
-	t.Chdir(dir)
+	dir := caseIgnoringRepo(t)
+	commitReadme(t, dir)
 	s := &ManualCommitStrategy{}
 	sid := "2026-12-20-committed-case-rename-source"
 	ctx := context.Background()
-	testutil.WriteFile(t, dir, "README.md", "readme\n")
-	testutil.GitAdd(t, dir, "README.md")
-	testutil.GitCommit(t, dir, "Add README.md")
 
 	testutil.WriteFile(t, dir, "readme.md", "readme, edited\n")
 	// The turn end records the edit as git spells the file (TrackedSpellings).
