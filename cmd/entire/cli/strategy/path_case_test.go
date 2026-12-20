@@ -525,6 +525,52 @@ func TestCarryForward_KeepsAPendingDeletionAfterACaseRenameWindows(t *testing.T)
 	require.Equal(t, []string{"readme.md"}, state.FilesTouched, "the deletion of the committed readme.md is pending")
 }
 
+// TestCarryForward_KeepsAStagedCaseRenameAfterCommittingItsSourceWindows: the
+// session edited README.md through readme.md. The user stages a case-only
+// rename to readme.md with the edit, removes the file and commits README.md
+// alone, which commits only its deletion and leaves the edit staged as
+// readme.md. The commit removed the session's README.md, and the index now
+// tracks the file as readme.md: carry-forward must keep the session's claim
+// on readme.md, not drop README.md as gone from HEAD and the worktree, so the
+// commit of the staged addition still links the session. CI's Windows job
+// runs it by its name. Uses t.Chdir — do NOT add t.Parallel().
+func TestCarryForward_KeepsAStagedCaseRenameAfterCommittingItsSourceWindows(t *testing.T) {
+	dir := setupGitRepo(t)
+	if !worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
+		t.Skip("a case-only rename is two files on a case-sensitive filesystem")
+	}
+	// As git init sets it on such a filesystem; go-git's init does not.
+	testutil.RunGit(t, dir, "config", "core.ignorecase", "true")
+	t.Chdir(dir)
+	s := &ManualCommitStrategy{}
+	sid := "2026-12-20-committed-case-rename-source"
+	ctx := context.Background()
+	testutil.WriteFile(t, dir, "README.md", "readme\n")
+	testutil.GitAdd(t, dir, "README.md")
+	testutil.GitCommit(t, dir, "Add README.md")
+
+	testutil.WriteFile(t, dir, "readme.md", "readme, edited\n")
+	// The turn end records the edit as git spells the file (TrackedSpellings).
+	saveTestStep(t, s, dir, sid, "README.md")
+	testutil.RunGit(t, dir, "mv", "-f", "README.md", "readme.md")
+	testutil.GitAdd(t, dir, "readme.md")
+	require.NoError(t, os.Remove(filepath.Join(dir, "readme.md")))
+	commitPathsWithTrailer(t, dir, "b8b8b8b8b8b8", "README.md")
+	require.Empty(t, strings.TrimSpace(testutil.RunGit(t, dir, "ls-tree", "--name-only", "HEAD", "--", "README.md", "readme.md")),
+		"fixture: the commit removed README.md and added nothing")
+	require.Equal(t, "AD readme.md", strings.TrimSpace(testutil.RunGit(t, dir, "status", "--porcelain", "--", "README.md", "readme.md")),
+		"fixture: the edit is still staged as readme.md")
+	require.NoError(t, s.PostCommit(ctx))
+
+	state, err := s.loadSessionState(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, []string{"readme.md"}, state.FilesTouched, "the staged addition is still the session's to commit")
+
+	testutil.RunGit(t, dir, "commit", "-q", "-m", "commit the staged addition")
+	require.True(t, filesOverlapWithContent(ctx, state.TouchedFileHashes, headCommit(t, dir), state.FilesTouched),
+		"the commit of the staged addition should link the session")
+}
+
 // checkpointFilesTouched returns the files_touched the checkpoint
 // checkpointID recorded for its first session.
 func checkpointFilesTouched(t *testing.T, checkpointID string) []string {

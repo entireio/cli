@@ -140,11 +140,15 @@ func carriedSpelledAsCommitted(ctx context.Context, repoRoot string, commitTree 
 }
 
 // renamedInAnotherCase returns the indexes of the files the commit does not
-// hold under their spelling but changed in another case, and that still open
-// a file in repoRoot, or open nothing there: the old spelling of a case-only
-// rename where the filesystem ignores case, which trackedSpelling decides.
-// The commit removed that spelling, or never had it, when the file renamed
-// was a staged addition. An ordinary commit pays a map lookup per file.
+// hold under their spelling but changed in another case or removed, and that
+// still open a file in repoRoot, or open nothing there: the old spelling of a
+// case-only rename where the filesystem ignores case, which trackedSpelling
+// decides. The commit removed that spelling, or never had it, when the file
+// renamed was a staged addition. A path-limited commit of the old spelling
+// alone removes it and leaves the new one staged: `git commit -- README.md`
+// with a staged rename to readme.md commits only README.md's deletion, and
+// the session's edit is the staged readme.md. An ordinary commit pays a map
+// lookup per file, and one that removes a session's file an Lstat for it.
 func renamedInAnotherCase(repoRoot string, commitTree *object.Tree, files []string, committedFileSet map[string]struct{}) []int {
 	if repoRoot == "" || commitTree == nil || len(files) == 0 || len(committedFileSet) == 0 {
 		return nil
@@ -157,10 +161,11 @@ func renamedInAnotherCase(repoRoot string, commitTree *object.Tree, files []stri
 	var worktree *os.Root
 	for i, file := range files {
 		otherSpellings := committed[strings.ToLower(file)]
-		if _, changed := committedFileSet[file]; changed {
+		_, changed := committedFileSet[file]
+		if changed {
 			otherSpellings--
 		}
-		if otherSpellings == 0 {
+		if otherSpellings == 0 && !changed {
 			continue
 		}
 		if _, err := commitTree.File(file); err == nil {
