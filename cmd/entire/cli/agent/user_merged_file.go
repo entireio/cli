@@ -24,9 +24,11 @@ type MergedUserFile struct {
 	Perm os.FileMode
 	// HasEntire reports whether data holds any Entire hook.
 	HasEntire func(data []byte) bool
-	// Merge returns data with Entire's hooks merged in and how many entries
-	// that changed (0: already current). exists is false for a missing file.
-	Merge func(data []byte, exists bool) ([]byte, int, error)
+	// Merge returns data with Entire's hooks merged in, each running binary
+	// (see UserHookBinary; "" for the first `entire` on PATH), and how many
+	// entries that changed (0: already current). exists is false for a missing
+	// file.
+	Merge func(data []byte, exists bool, binary string) ([]byte, int, error)
 	// Strip returns data without Entire's hooks and whether that changed it.
 	Strip func(data []byte) ([]byte, bool, error)
 	// Version finds the installed Entire hook version (nil: the one recorded
@@ -70,12 +72,16 @@ func (m MergedUserFile) Ensure(ctx context.Context, wanted func(context.Context)
 	if configDirMissing(filepath.Dir(m.Path)) {
 		return result, userHooksNotInUseError{dir: filepath.Dir(m.Path)}
 	}
+	binary, err := m.state.binary()
+	if err != nil {
+		return result, err
+	}
 	return m.state.ensure(ctx, m.Path, wanted, func(rec *userHookRecord) (UserHookInstall, error) {
 		data, exists, err := m.read()
 		if err != nil {
 			return result, err
 		}
-		output, count, err := m.Merge(data, exists)
+		output, count, err := m.Merge(data, exists, binary)
 		result.Changed, result.Updated = count, exists && m.HasEntire(data)
 		if err != nil || count == 0 || rec == nil {
 			return result, err
@@ -156,7 +162,12 @@ func (m MergedUserFile) Inspect() UserHookReport {
 	} else {
 		report.Version = m.state.record(m.Path).Version
 	}
-	_, count, err := m.Merge(data, true)
+	binary, err := m.state.binary()
+	if err != nil {
+		report.State, report.Err = UserHooksUnavailable, err
+		return report
+	}
+	_, count, err := m.Merge(data, true, binary)
 	switch {
 	case err != nil:
 		report.State, report.Err = UserHooksUnavailable, err

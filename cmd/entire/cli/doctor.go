@@ -65,23 +65,31 @@ Checks performed:
      review hasn't run yet on this machine, or a newer entire release
      added a hook the user hasn't approved yet).
 
+  For each installed agent whose config needs a repair to Entire's own entries:
+  5. Agent settings: when hooks this CLI needs are missing, Entire hooks lack
+     their timeouts, or a retired Entire permission rule is still present,
+     doctor says so and asks once before fixing them (--force fixes them
+     without asking). Only Entire's own entries change: the missing hooks are
+     added without touching any other hook, so hooks a newer Entire wrote are
+     kept.
+
   For each installed agent that reports hook-config drift:
-  5. Hook config: warn when the installed hooks no longer match what this
+  6. Hook config: warn when the installed hooks no longer match what this
      CLI writes (e.g. an older release wrote Claude Code tool matchers that
      no longer fire, a committed Pi/OpenCode extension has gone stale, or a
      Windows hook was written before hooks resolved programs from PATH only).
-     Fix by running 'entire agent add <agent>' (add --force if that does
-     not fix it).
+     Fix by running 'entire agent add <agent>' (add --force if that does not
+     fix it).
 
-  6. Retired Gemini CLI hooks: remove Entire hook entries left in
+  7. Retired Gemini CLI hooks: remove Entire hook entries left in
      .gemini/settings.json. Gemini CLI support was removed; the entries now do
      nothing but run a no-op on every Gemini event.
 
-  7. Summary provider: warn when summary_generation.provider names a registered
+  8. Summary provider: warn when summary_generation.provider names a registered
      agent that cannot generate text (e.g. factoryai-droid), which makes
      'entire checkpoint explain --generate' and 'entire dispatch' fail. Reports the file to change; does not rewrite it.
 
-  8. Legacy shadow branches: report entire/<commit>-<worktree> branches older
+  9. Legacy shadow branches: report entire/<commit>-<worktree> branches older
      versions wrote at every turn. They hold full snapshots of the working
      tree and nothing reads them anymore. Fix with 'entire doctor --force',
      which deletes only the branches; a later 'git gc' frees the space once
@@ -91,7 +99,7 @@ Checks performed:
      checked out in a worktree is left alone. Bare entire/<commit> branches
      are only pointed at ('entire clean --all --dry-run'), never deleted.
 
-  9. Stuck sessions: sessions stuck in ACTIVE or ENDED phase that need cleanup.
+  10. Stuck sessions: sessions stuck in ACTIVE or ENDED phase that need cleanup.
 
 A session is considered stuck if:
   - It is in ACTIVE phase with no interaction for over 1 hour
@@ -151,6 +159,7 @@ type stuckSession struct {
 
 // checkUserConfig reports an unusable config.json.
 // Doctor skips the root guard, so it reports here, whatever ENTIRE_TOKEN says.
+// The returned error is silent: the lines above are the user-facing message.
 func checkUserConfig(cmd *cobra.Command) error {
 	err := userconfig.Check()
 	if err == nil {
@@ -161,26 +170,35 @@ func checkUserConfig(cmd *cobra.Command) error {
 	tuiutil.FprintfTerminalText(w, "  %v\n", err)
 	fmt.Fprintln(w, "  Most entire commands refuse to run until it is fixed.")
 	fmt.Fprintln(w)
-	return err //nolint:wrapcheck // already names the file
+	return NewSilentError(err)
 }
 
 func runSessionsFix(cmd *cobra.Command, force bool) error {
-	var finalErr error
+	// The config check does not need a repository, and doctor is where an
+	// invalid config.json is reported. Most checks below read the repo.
+	// Outside one, each fails on its own and the report is a stack of wrapped
+	// git errors. Stop and name the absence once, the same way `doctor bundle`
+	// and `doctor logs` do. A failure to find out which repository this is
+	// (git missing, dubious ownership) never reaches here: reportBrokenEntireDir
+	// already stopped the command.
+	finalErr := checkUserConfig(cmd)
 
-	// First: other commands refuse to run.
-	if err := checkUserConfig(cmd); err != nil {
-		finalErr = NewSilentError(err)
+	ctx := cmd.Context()
+	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		// The per-user checks among those below read only per-user state, so
+		// they still report here: with global enable, doctor run from outside
+		// any repository is how a developer checks their user-level hooks, and
+		// it is the only place an unreadable user settings file is named.
+		checkUserLevelHooks(cmd)
+		checkUserRedaction(cmd)
+		cmd.SilenceUsage = true
+		return errors.New("not a git repository")
 	}
 
 	// Check 2: Disconnected metadata branches
-	metadataErr := checkDisconnectedMetadata(cmd, force)
-	if metadataErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("metadata check failed: %w", metadataErr), "Error: metadata check failed: %v\n", metadataErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, force))
 
 	fmt.Fprintln(cmd.OutOrStdout())
-
-	ctx := cmd.Context()
 
 	// Ahead of checkGitHooks, which is the check a symlinked hooks directory
 	// makes fail: the cause should be on screen before the failure it explains.
@@ -189,9 +207,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The git hook surface. Checked before the agent hook checks because it is
 	// the more fundamental one: if git hooks are broken, commits are not captured
 	// at all and agent-config drift is noise by comparison.
-	if hooksErr := checkGitHooks(cmd, force); hooksErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("git hook check failed: %w", hooksErr), "Error: git hook check failed: %v\n", hooksErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "git hook check", checkGitHooks(cmd, force))
 
 	// Before checkLogSink, because a symlinked .entire/logs is one of the reasons
 	// that check fires and this one names the cause.
@@ -215,27 +231,30 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// Agent-specific: does agy actually load the workspace hooks?
 	checkAntigravityHooksLoaded(cmd)
 
-	// Hook timeouts that configs from older CLIs lack. Fixes rather than only
-	// reporting: it only fills in a timeout on a hook Entire wrote. Runs before
-	// the drift check, which counts a missing timeout as drift, so that check
-	// reports on the repaired config instead of telling the user to run
-	// `entire agent add` for something doctor just fixed.
-	checkHookTimeouts(cmd)
+	// Repairs to Entire's own entries in each agent's config: missing hooks,
+	// missing hook timeouts and the retired permission rule, asked once per
+	// agent. Runs before the drift check, which counts a missing timeout as
+	// drift, so that check reports on the repaired config instead of telling
+	// the user to run `entire agent add` for something doctor just fixed.
+	settingsOutcomes, settingsErr := checkAgentSettings(cmd, force)
+	finalErr = reportCheckError(cmd, finalErr, "agent settings check", settingsErr)
 
 	// Agent-specific: Claude Code hook config drift.
-	checkHookDrift(cmd)
+	checkHookDrift(cmd, settingsOutcomes)
 
-	// Retired permission rule that makes ordinary commands need approval.
-	// Fixes rather than only reporting: what it removes is a rule Entire wrote.
-	checkRetiredDenyRule(cmd)
-
-	// Hooks left by removed Gemini CLI support. Fixes rather than only
-	// reporting, for the same reason: every entry it removes is Entire's own.
+	// Hooks left by removed Gemini CLI support. Fixes without asking, unlike
+	// the settings repairs above: Entire no longer ships Gemini support, so
+	// the entries it removes are Entire's own and run a command that no
+	// longer exists, and there is no `entire agent add gemini` to point at.
 	checkRetiredGeminiHooks(cmd)
 
 	// A configured summary provider that cannot generate text. After the hook
 	// checks: it breaks three commands, not capture, so it is the milder fault.
 	checkSummaryProvider(cmd)
+
+	// The developer's own redaction rules, with where each came from and any
+	// entry that could not be applied.
+	checkUserRedaction(cmd)
 
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
@@ -246,9 +265,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	printCheckpointDestinationNote(ctx, cmd.OutOrStdout(), "Checkpoint destination: REVIEW")
 
 	// Shadow branches older versions left behind: storage only, never read.
-	if legacyErr := checkLegacyShadowBranches(cmd, force); legacyErr != nil {
-		finalErr = printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("legacy shadow branch check failed: %w", legacyErr), "Error: legacy shadow branch check failed: %v\n", legacyErr)
-	}
+	finalErr = reportCheckError(cmd, finalErr, "legacy shadow branch check", checkLegacyShadowBranches(cmd, force))
 
 	// Ahead of stuck sessions: a session refused on one of these can show as
 	// stuck below, and this names the cause and the fix.
@@ -628,6 +645,15 @@ func reconcileMetadataFromFreshRepo(cmd *cobra.Command, primary, remoteRefName p
 		return fmt.Errorf("reconcile %s with %s: %w", primary, remoteRefName, err)
 	}
 	return nil
+}
+
+// reportCheckError prints a failed check's error and returns it as doctor's
+// error, so the other checks still run; a check that passed leaves prev.
+func reportCheckError(cmd *cobra.Command, prev error, check string, err error) error {
+	if err == nil {
+		return prev
+	}
+	return printSilentErrorf(cmd.ErrOrStderr(), fmt.Errorf("%s failed: %w", check, err), "Error: %s failed: %v\n", check, err)
 }
 
 // confirmDoctorFix prompts to apply a doctor fix. Declining (which prints
@@ -1417,14 +1443,23 @@ func checkLogSink(cmd *cobra.Command) {
 }
 
 // checkHookDrift warns when an installed agent's Entire hook config is out of
-// date — an older release wrote Claude Code tool matchers that no longer fire,
+// date, as `entire status` does. Typical causes: a config written by an older
+// release still uses tool matchers that no longer fire ("Task"/"TodoWrite"),
 // or a repo committed a Pi/OpenCode extension that the template has since moved
-// past. Read-only; the fix is `entire agent add <agent>`, which installs
-// without --force so the timeouts and fields the user set on Entire's hooks
-// survive. A bare `entire enable` would not do: on a repo that is already
-// enabled it returns without reinstalling agent hooks. Stays silent for agents
-// that aren't installed here or don't implement a drift check.
-func checkHookDrift(cmd *cobra.Command) {
+// past. The fix is `entire agent add <agent>`, which installs without --force
+// so the timeouts and fields the user set on Entire's hooks survive. A bare
+// `entire enable` would not do: on a repo that is already enabled it returns
+// without reinstalling agent hooks. Read-only. outcomes is what
+// checkAgentSettings did per agent. A pending agent's config is out of date
+// at least for the repairs it declined, and other drift may sit behind them,
+// so the report points at those fixes first and at `entire agent add` only if
+// it stays out of date afterwards. After the add-only hook install, remaining
+// drift may be hooks doctor kept because it does not know them, which this
+// CLI cannot tell from a newer CLI's; the report says so before naming the
+// rewrite that would drop them. Other repairs keep no unknown hook, so their
+// leftover drift gets the plain advice. Stays silent for agents that aren't
+// installed here or don't implement a drift check.
+func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOutcome) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
@@ -1449,7 +1484,18 @@ func checkHookDrift(cmd *cobra.Command) {
 			fmt.Fprintf(w, "%s hooks: OUT OF DATE\n", displayName)
 			fmt.Fprintln(w, "  The installed hook config no longer matches what this CLI writes, so")
 			fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
-			fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
+			switch outcomes[name] {
+			case settingsPending:
+				fmt.Fprintf(w, "  Apply the fixes above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
+			case settingsHooksAdded:
+				fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
+				fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
+				fmt.Fprintf(w, "  run `entire agent add %s` to rewrite Entire's hooks to this version's.\n", ag.Name())
+			case settingsRepaired, settingsNone:
+				// Timeouts or the deny rule keep no unknown hook, so what is
+				// left is plain drift, as when nothing needed repair.
+				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
+			}
 			fmt.Fprintln(w, "  If that does not fix it, add --force, which rebuilds Entire's hooks and")
 			fmt.Fprintln(w, "  drops any changes you made to them.")
 		case agent.HooksForOtherHost:
@@ -1463,92 +1509,195 @@ func checkHookDrift(cmd *cobra.Command) {
 	}
 }
 
-// checkRetiredDenyRule finds and removes the retired metadata deny rule from
-// any installed agent's permission config. See agent.MetadataDenyRule for why
-// the rule went; the short version is that it made a recursive read anywhere
-// under the repo root need manual approval, which defeats unattended permission
-// modes, and it guarded a staging buffer rather than the durable copy.
-//
-// It repairs without asking, as checkHookTimeouts does, and the reason is
-// ownership: it deletes only a rule byte-identical to the string Entire itself
-// wrote, so nothing the user chose is touched. `entire enable` performs the same
-// removal; this exists because a user who has already enabled Entire has no
-// reason to run enable again, and the prompts give them no clue what to do.
-//
-// The config is usually tracked in git (a committed .claude/settings.json is the
-// normal setup), so the change shows up in `git status`. That is deliberately
-// left visible rather than hidden: the message says the file changed so the user
-// can commit or revert it.
-func checkRetiredDenyRule(cmd *cobra.Command) {
-	// A repair error is logged rather than printed. An agent whose config will
-	// not parse never reaches here — AreHooksInstalled fails on it, so
-	// GetAgentsWithHooksInstalled leaves it out — which leaves only write
-	// failures, and printing "stale rule" for those would name the wrong
-	// problem. (That a broken config goes unreported at all is a separate,
-	// pre-existing gap: agentHookState.unchecked has no consumer.)
-	repairInstalledAgents(cmd, "could not remove retired deny rule",
-		// One pass: Repair reports whether it found the rule, so a separate
-		// detect call would only read and parse the same file twice.
-		agent.RepairRetiredMetadataDenyRule,
-		func(w io.Writer, ag agent.Agent) {
-			fmt.Fprintf(w, "%s permissions: STALE RULE\n", ag.Type())
-			fmt.Fprintf(w, "  A retired Entire deny rule (%s) was still present.\n", agent.MetadataDenyRule)
-			fmt.Fprintln(w, "  It makes ordinary commands (a recursive grep from the repo root, or any")
-			fmt.Fprintln(w, "  command naming that path) need manual approval, and it no longer protects")
-			fmt.Fprintln(w, "  anything: the file it guarded is removed once a session is condensed.")
-			fmt.Fprintln(w, "  ✓ Fixed: rule removed (your other deny rules are untouched).")
-		})
+// agentSettingsFindings is what checkAgentSettings found in one agent's
+// config: the repairs Entire's own entries there need. Each is detected
+// read-only and fixed only with the user's yes or --force.
+type agentSettingsFindings struct {
+	// missingHooks: hooks this CLI needs are absent (agent.RequiredHooksReporter),
+	// and the agent can add them without touching the rest
+	// (agent.MissingHookInstaller).
+	missingHooks bool
+	// missingTimeouts: Entire hooks lack the timeout this CLI writes
+	// (agent.HookTimeoutRepairer).
+	missingTimeouts bool
+	// retiredRule: the retired metadata deny rule is still present
+	// (agent.PermissionConfigOwner; see agent.MetadataDenyRule).
+	retiredRule bool
 }
 
-// checkHookTimeouts gives Entire's hooks the timeouts a config written by an
-// older CLI lacks, so the agent's own default does not apply instead: a longer
-// one lets a stalled `entire` launch block the agent, and a shorter one (agy's
-// on Stop) kills a turn-end hook before it saves session state. It repairs
-// without asking for the reason checkRetiredDenyRule does: it only sets a
-// timeout on a hook Entire wrote that has none, so nothing the user chose is
-// touched. As there, a repair error is logged rather than printed.
-func checkHookTimeouts(cmd *cobra.Command) {
-	repairInstalledAgents(cmd, "could not add missing hook timeouts",
-		func(ctx context.Context, ag agent.Agent) (bool, error) {
-			repairer, ok := agent.AsHookTimeoutRepairer(ag)
-			if !ok {
-				return false, nil
-			}
-			return repairer.RepairHookTimeouts(ctx)
-		},
-		func(w io.Writer, ag agent.Agent) {
-			fmt.Fprintf(w, "%s hooks: MISSING TIMEOUTS\n", ag.Type())
-			fmt.Fprintln(w, "  Some Entire hooks had no timeout, so the agent applied its own default,")
-			fmt.Fprintln(w, "  which can block the agent too long or stop a hook before it finishes.")
-			fmt.Fprintln(w, "  ✓ Fixed: timeouts added (your own hooks and timeouts are untouched).")
-		})
+func (f agentSettingsFindings) any() bool {
+	return f.missingHooks || f.missingTimeouts || f.retiredRule
 }
 
-// repairInstalledAgents runs repair, which fixes an agent's config without
-// asking, on every agent with hooks installed here. For each config it changed,
-// report says what was fixed, and the user is told the settings file changed:
-// it is usually tracked in git, so they can commit or revert it. A repair error
-// is logged rather than printed, under failure.
-func repairInstalledAgents(cmd *cobra.Command, failure string, repair func(context.Context, agent.Agent) (bool, error), report func(io.Writer, agent.Agent)) {
+// detectAgentSettings reads ag's config and reports which repairs it needs.
+// Read-only; a config that cannot be read reports nothing.
+func detectAgentSettings(ctx context.Context, ag agent.Agent) agentSettingsFindings {
+	var f agentSettingsFindings
+	if reporter, ok := agent.AsRequiredHooksReporter(ag); ok {
+		if _, canAdd := agent.AsMissingHookInstaller(ag); canAdd {
+			f.missingHooks = reporter.MissingRequiredHooks(ctx)
+		}
+	}
+	if repairer, ok := agent.AsHookTimeoutRepairer(ag); ok {
+		f.missingTimeouts = repairer.HasMissingHookTimeouts(ctx)
+	}
+	f.retiredRule = agent.HasRetiredMetadataDenyRule(ctx, ag)
+	return f
+}
+
+// confirmAgentSettingsFix asks before checkAgentSettings repairs an agent's
+// settings. A seam so tests can answer without a terminal.
+var confirmAgentSettingsFix = confirmDoctorFix
+
+// settingsOutcome is what checkAgentSettings did for one agent that needed a
+// repair, for checkHookDrift.
+type settingsOutcome int
+
+const (
+	// settingsNone: no repair was needed, the map's zero value.
+	settingsNone settingsOutcome = iota
+	// settingsPending: reported but not fixed (no terminal, a no, a failed
+	// prompt or a failed repair).
+	settingsPending
+	// settingsRepaired: doctor's repairs were applied and no hook was added.
+	settingsRepaired
+	// settingsHooksAdded: the repairs included the add-only hook install,
+	// which keeps every Entire hook it does not know.
+	settingsHooksAdded
+)
+
+// checkAgentSettings reports, for every installed agent, the repairs its
+// config needs to Entire's own entries, and asks once per agent before making
+// them: hooks this CLI needs that are missing, timeouts a config from an older
+// CLI lacks, and the retired metadata deny rule. Every repair changes only
+// what Entire wrote; the hooks are added without touching any other hook, so
+// a config a teammate's newer CLI wrote keeps that CLI's hooks. The config is
+// usually tracked in git, so the change shows up in `git status`: the user is
+// told the file changed so they can commit or revert it.
+//
+// With --force the repairs are made without asking. Without --force and
+// nobody to ask, nothing changes and doctor says how to be asked, warning that
+// --force applies every other doctor fix too: it can discard stuck sessions,
+// which nobody asked for by wanting their hooks fixed. Runs before
+// checkHookDrift, so that check reports on the repaired config; it returns
+// what it did per agent that needed a repair, for that check.
+func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]settingsOutcome, error) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
+	outcomes := make(map[types.AgentName]settingsOutcome)
+	var errs []error
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
 		ag, err := agent.Get(name)
 		if err != nil {
 			continue
 		}
-		changed, repairErr := repair(ctx, ag)
-		if repairErr != nil {
-			logging.Warn(ctx, failure,
-				slog.String("agent", string(ag.Type())),
-				slog.String("error", repairErr.Error()))
+		findings := detectAgentSettings(ctx, ag)
+		if !findings.any() {
 			continue
 		}
-		if changed {
-			report(w, ag)
-			fmt.Fprintln(w, "  The settings file changed. Commit or revert it as you prefer.")
+		reportAgentSettings(ctx, w, ag, findings)
+		if !force {
+			if !interactive.CanPromptInteractively() {
+				fmt.Fprintln(w, "  Run `entire doctor` from a terminal to be asked first.")
+				fmt.Fprintln(w, "  `entire doctor --force` fixes these too, but applies every other doctor fix without asking.")
+				outcomes[name] = settingsPending
+				continue
+			}
+			proceed, err := confirmAgentSettingsFix(ctx, w, fmt.Sprintf("Fix Entire's %s settings?", ag.Type()))
+			if err != nil {
+				// One agent's prompt failing is no reason to skip the rest.
+				errs = append(errs, err)
+				outcomes[name] = settingsPending
+				continue
+			}
+			if !proceed {
+				outcomes[name] = settingsPending
+				continue
+			}
+		}
+		outcome, err := repairAgentSettings(ctx, w, ag, findings)
+		if err != nil {
+			errs = append(errs, err)
+			outcome = settingsPending
+		}
+		outcomes[name] = outcome
+	}
+	return outcomes, errors.Join(errs...)
+}
+
+// reportAgentSettings says what each finding means and what the fix changes.
+func reportAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f agentSettingsFindings) {
+	if f.missingHooks {
+		fmt.Fprintf(w, "%s hooks: MISSING HOOKS\n", ag.Type())
+		fmt.Fprintln(w, "  This repo's Entire hooks lack hooks this CLI needs, so some activity isn't recorded.")
+		if reporter, ok := agent.AsRequiredHooksReporter(ag); ok && settings.IsSessionIntentEnabled(ctx) && reporter.MissingSessionIntentHook(ctx, false) {
+			fmt.Fprintln(w, "  Session intents aren't sent live until they are added.")
+		}
+		fmt.Fprintln(w, "  Fix: add the missing hooks. No other hook changes.")
+	}
+	if f.missingTimeouts {
+		fmt.Fprintf(w, "%s hooks: MISSING TIMEOUTS\n", ag.Type())
+		fmt.Fprintln(w, "  Some Entire hooks have no timeout, so the agent applies its own default,")
+		fmt.Fprintln(w, "  which can block the agent too long or stop a hook before it finishes.")
+		fmt.Fprintln(w, "  Fix: add the timeouts. Your own hooks and timeouts are untouched.")
+	}
+	if f.retiredRule {
+		fmt.Fprintf(w, "%s permissions: STALE RULE\n", ag.Type())
+		fmt.Fprintf(w, "  A retired Entire deny rule (%s) is still present.\n", agent.MetadataDenyRule)
+		fmt.Fprintln(w, "  It makes ordinary commands (a recursive grep from the repo root, or any")
+		fmt.Fprintln(w, "  command naming that path) need manual approval, and it no longer protects")
+		fmt.Fprintln(w, "  anything: the file it guarded is removed once a session is condensed.")
+		fmt.Fprintln(w, "  Fix: remove the rule. Your other deny rules are untouched.")
+	}
+}
+
+// repairAgentSettings makes the repairs f names and reports each one made.
+// The missing hooks are checked again first: the file may have changed while
+// the question waited. A repair that fails is doctor's error; the others
+// still run, since each touches its own entries.
+func repairAgentSettings(ctx context.Context, w io.Writer, ag agent.Agent, f agentSettingsFindings) (settingsOutcome, error) {
+	var errs []error
+	changed := false
+	outcome := settingsRepaired
+	if f.missingHooks {
+		reporter, _ := agent.AsRequiredHooksReporter(ag)
+		installer, _ := agent.AsMissingHookInstaller(ag)
+		added := 0
+		if reporter.MissingRequiredHooks(ctx) {
+			var err error
+			if added, err = installer.InstallMissingHooks(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("add missing %s hooks: %w", ag.Type(), err))
+			}
+		}
+		if added > 0 {
+			fmt.Fprintln(w, "  ✓ Fixed: missing hooks added")
+			changed = true
+			outcome = settingsHooksAdded
+		} else if len(errs) == 0 {
+			fmt.Fprintln(w, "  Nothing added: the hooks are no longer missing. Run `entire doctor` again.")
 		}
 	}
+	if f.missingTimeouts {
+		repairer, _ := agent.AsHookTimeoutRepairer(ag)
+		if ok, err := repairer.RepairHookTimeouts(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("add missing %s hook timeouts: %w", ag.Type(), err))
+		} else if ok {
+			fmt.Fprintln(w, "  ✓ Fixed: timeouts added (your own hooks and timeouts are untouched).")
+			changed = true
+		}
+	}
+	if f.retiredRule {
+		if ok, err := agent.RepairRetiredMetadataDenyRule(ctx, ag); err != nil {
+			errs = append(errs, fmt.Errorf("remove retired %s deny rule: %w", ag.Type(), err))
+		} else if ok {
+			fmt.Fprintln(w, "  ✓ Fixed: rule removed (your other deny rules are untouched).")
+			changed = true
+		}
+	}
+	if changed {
+		fmt.Fprintln(w, "  The settings file changed. Commit or revert it as you prefer.")
+	}
+	return outcome, errors.Join(errs...)
 }
 
 // checkRetiredGeminiHooks removes the Entire hook entries Gemini CLI support

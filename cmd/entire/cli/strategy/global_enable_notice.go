@@ -71,11 +71,16 @@ func claimOnceNotice(ctx context.Context, name string) bool {
 }
 
 // globalEnablePushDestination names where checkpoints went without ever
-// printing a URL, which can carry credentials: a remote name is shown, a URL
-// or path pushed to directly is not.
+// printing a URL, which can carry credentials: a remote name or the
+// checkpoint store's owner/name is shown, a URL or path pushed to directly is
+// not. The store is named rather than called "yours": in a repository on only
+// through global enable it usually comes from the committed settings.
 func globalEnablePushDestination(ps pushSettings) string {
 	if ps.hasCheckpointURL() {
-		return "your checkpoint remote"
+		if ps.checkpointRepo == "" {
+			return "the checkpoint remote"
+		}
+		return "the checkpoint remote " + strconv.Quote(tuiutil.SanitizeDisplayText(ps.checkpointRepo))
 	}
 	if remote.IsURL(ps.remote) || strings.ContainsAny(ps.remote, `:/\`) {
 		return "this push's remote"

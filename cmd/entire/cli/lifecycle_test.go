@@ -151,6 +151,16 @@ type mockInventoryAgent struct {
 
 var _ agent.InventoryAwareExtractor = (*mockInventoryAgent)(nil)
 
+// mockBudgetedInventoryAgent is a mockInventoryAgent whose host, like Codex's,
+// kills the session-end hook once its budget runs out.
+type mockBudgetedInventoryAgent struct {
+	*mockInventoryAgent
+}
+
+var _ agent.SessionEndBudgeter = (*mockBudgetedInventoryAgent)(nil)
+
+func (m *mockBudgetedInventoryAgent) SessionEndBudget() time.Duration { return time.Hour }
+
 func (m *mockInventoryAgent) ExtractWithSubagentInventory(_ context.Context, _ []byte, _ int, _ []agent.SubagentReference) (agent.InventoryExtraction, error) {
 	if m.beforeReturn != nil {
 		m.beforeReturn()
@@ -1065,23 +1075,47 @@ func TestHandleLifecycleTurnStart_EmptySessionID(t *testing.T) {
 
 // --- handleLifecycleTurnEnd tests ---
 
+// A hook-compat runtime (Devin's Claude-hook layer) sends Stop with an empty
+// transcript_path. There is nothing to condense, but the turn must still end:
+// a session left ACTIVE has every later commit treated as its work.
 func TestHandleLifecycleTurnEnd_EmptyTranscriptRef(t *testing.T) {
-	t.Parallel()
+	// NOT parallel: setupStopTestRepo changes the process working directory.
+	setupStopTestRepo(t)
+	ctx := context.Background()
+	const sessionID = "test-session"
 
 	ag := newMockAgent()
+	require.NoError(t, strategy.SaveSessionState(ctx, makeSessionState(sessionID, session.PhaseActive)))
+	require.NoError(t, CapturePrePromptState(ctx, ag, sessionID, ""))
+
 	event := &agent.Event{
 		Type:       agent.TurnEnd,
-		SessionID:  "test-session",
-		SessionRef: "", // Empty transcript path
+		SessionID:  sessionID,
+		SessionRef: "", // Empty transcript path: nothing to condense
 	}
+	require.NoError(t, handleLifecycleTurnEnd(ctx, ag, event))
 
-	err := handleLifecycleTurnEnd(context.Background(), ag, event)
-	if err == nil {
-		t.Error("expected error for empty transcript ref, got nil")
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, session.PhaseIdle, state.Phase, "turn end must leave ACTIVE without a transcript")
+
+	pre, err := LoadPrePromptState(ctx, sessionID)
+	require.NoError(t, err)
+	assert.Nil(t, pre, "pre-prompt state must be cleaned up")
+}
+
+// Without session state (no TurnStart was seen) an empty transcript path is
+// still not an error.
+func TestHandleLifecycleTurnEnd_EmptyTranscriptRef_NoSessionState(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes the process working directory.
+	setupStopTestRepo(t)
+
+	event := &agent.Event{
+		Type:      agent.TurnEnd,
+		SessionID: "no-state-session",
 	}
-	if !strings.Contains(err.Error(), "transcript file not specified") {
-		t.Errorf("expected error about transcript file, got: %v", err)
-	}
+	require.NoError(t, handleLifecycleTurnEnd(context.Background(), newMockAgent(), event))
 }
 
 func TestHandleLifecycleTurnEnd_NonexistentTranscript(t *testing.T) {
@@ -1484,8 +1518,8 @@ func TestHandleClaudeCodePostTodo_IsANoOp(t *testing.T) {
 
 	input := `{"session_id":"sess-posttodo","transcript_path":"","tool_name":"TodoWrite",` +
 		`"tool_use_id":"toolu-todowrite-01","tool_input":{"todos":[{"content":"do work","status":"completed"}]}}`
-	require.NoError(t, handleClaudeCodePostTodoFromReader(ctx, strings.NewReader(input)))
-	require.Error(t, handleClaudeCodePostTodoFromReader(ctx, strings.NewReader("{not json")))
+	require.NoError(t, handleClaudeCodePostTodo(ctx, strings.NewReader(input)))
+	require.Error(t, handleClaudeCodePostTodo(ctx, strings.NewReader("{not json")))
 }
 
 // --- handleLifecycleCompaction tests ---
@@ -1647,11 +1681,10 @@ func TestDispatchLifecycleEvent_RoutesToCorrectHandler(t *testing.T) {
 			errorSubstr: "no session_id",
 		},
 		{
-			name:        "TurnEnd with empty transcript",
+			name:        "TurnEnd with empty transcript is no-op",
 			eventType:   agent.TurnEnd,
 			sessionID:   "test",
-			expectError: true,
-			errorSubstr: "transcript file not specified",
+			expectError: false, // nothing to condense without a transcript path
 		},
 		{
 			name:        "Compaction with empty transcript is no-op",
@@ -1950,6 +1983,9 @@ func setupContextInjectionRepo(t *testing.T, sessionID string, withHint bool) {
 	t.Chdir(tmpDir)
 	paths.ClearWorktreeRootCache()
 	session.ClearGitCommonDirCache()
+	// Session intent is on by default and would join every turn's text; the
+	// intent tests turn it back on themselves.
+	writeSessionIntentSetting(t, false)
 	if withHint {
 		scope, err := currentTrailEnablementScope(context.Background())
 		require.NoError(t, err)
@@ -2075,9 +2111,18 @@ func TestHandleLifecycleTurnStart_ContextInjectionLegacyDecidedSessionGetsNothin
 	require.Empty(t, *ag.injected)
 }
 
+// testWorktreeRoot is the worktree a session started in the current directory
+// records as its home.
+func testWorktreeRoot(t *testing.T) string {
+	t.Helper()
+	root, err := paths.WorktreeRoot(context.Background())
+	require.NoError(t, err)
+	return root
+}
+
 func writeSessionIntentSetting(t *testing.T, enabled bool) {
 	t.Helper()
-	body := fmt.Sprintf(`{"enabled": true, "session_intent": %t}`, enabled)
+	body := fmt.Sprintf(`{"enabled": true, "disable_session_intent": %t}`, !enabled)
 	require.NoError(t, os.MkdirAll(filepath.Dir(EntireSettingsFile), 0o755))
 	require.NoError(t, os.WriteFile(EntireSettingsFile, []byte(body), 0o644))
 }
@@ -2123,7 +2168,7 @@ func TestHandleLifecycleTurnStart_SessionIntentFollowsTurnAnchor(t *testing.T) {
 		(*ag.injected)[1])
 }
 
-func TestHandleLifecycleTurnStart_SessionIntentOffByDefault(t *testing.T) {
+func TestHandleLifecycleTurnStart_SessionIntentOffWhenTurnedOff(t *testing.T) {
 	// Cannot use t.Parallel() because we use t.Chdir().
 	sessionID := "test-session-intent-off"
 	setupContextInjectionRepo(t, sessionID, true)
@@ -2157,11 +2202,12 @@ func TestHandleLifecycleTurnStart_SessionIntentSkipsReviewSessions(t *testing.T)
 }
 
 // The intent is session-wide: the request must say so, and must tell the agent
-// that follow-up steps do not need a new intent, or models restate every prompt.
-// The echo must run by itself (the parser drops a chained echo) and alongside
-// the first other tool call, so it adds no model round trip of its own. A turn
-// with no other tool call must still echo: without that clause Claude and
-// Codex skipped the echo on question-only turns.
+// that follow-up steps need no new intent, or models restate every prompt.
+// The echo must run as a separate tool call, never chained with other
+// commands, because the parser drops a chained echo. It runs alongside the
+// first other tool call, so it adds no model round trip of its own. A turn
+// with no other tool call must still echo, by itself: without that clause
+// Claude and Codex skipped the echo on question-only turns.
 func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 	t.Parallel()
 
@@ -2170,7 +2216,8 @@ func TestSessionIntentInjection_AsksForSessionWideGoal(t *testing.T) {
 		"not what this prompt asks",
 		"Fold a new direction into the earlier goal",
 		"need no new intent",
-		"as its own command",
+		"as a separate tool call",
+		"never chained",
 		"in the same step as your first other tool call",
 		"or by itself if you call no other tool",
 		"Plain words only (no quotes, backticks, $ or backslashes)",
@@ -5007,6 +5054,95 @@ func TestCodexSessionEndPersistsEndedBeforeInventoryRead(t *testing.T) {
 	}}
 	ag.agentType = agent.AgentTypeCodex
 	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
+}
+
+// Codex kills the session-end hook after a few seconds, so the session intent's
+// end is recorded before the child reads and condensation that may outlast it.
+func TestCodexSessionEndRecordsIntentEndBeforeInventoryRead(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawn := sessionIntentSpawn
+	sessionIntentSpawn = func(string, string) {}
+	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	ctx := t.Context()
+	const id = "intent-end-before-child-read"
+	complete := true
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive, SubagentInventoryComplete: &complete,
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
+	}))
+	read := false
+	ag := &mockBudgetedInventoryAgent{&mockInventoryAgent{mockLifecycleAgent: newMockAgent(), beforeReturn: func() {
+		read = true
+		state, err := strategy.LoadSessionState(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, state.SessionIntent.EndedAt, "the host may kill the process during child reads")
+	}}}
+	ag.agentType = agent.AgentTypeCodex
+	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
+	require.True(t, read, "the child reads ran")
+}
+
+// A host without a session-end budget, like Claude Code's, has an async echo
+// hook that can state a new intent while session end is still running. The old
+// intent must not look ended before the session does, or the new one is
+// refused and a later resume restates the old one.
+func TestSessionEndEndsIntentOnlyOnceSessionEnded(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	ctx := t.Context()
+	const id = "intent-ended-after-session"
+	var phasesAtEnd []session.Phase
+	spawn := sessionIntentSpawn
+	sessionIntentSpawn = func(string, string) {
+		state, err := strategy.LoadSessionState(ctx, id)
+		require.NoError(t, err)
+		phasesAtEnd = append(phasesAtEnd, state.Phase)
+	}
+	t.Cleanup(func() { sessionIntentSpawn = spawn })
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: time.Now(), Phase: session.PhaseActive,
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: time.Now()},
+	}))
+	ag := newMockAgent()
+	ag.agentType = agent.AgentTypeClaudeCode
+	require.NoError(t, handleLifecycleSessionEnd(ctx, ag, &agent.Event{SessionID: id}))
+
+	require.Equal(t, []session.Phase{session.PhaseEnded}, phasesAtEnd, "the intent's end is recorded once, after the session ended")
+	state, err := strategy.LoadSessionState(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, state.SessionIntent.EndedAt)
+}
+
+// The intent's end is recorded in the same save that ends the session. Saved
+// apart, a listing in between can clear the ended, content-free state as an
+// orphan before its intent end is recorded, and the end is never sent.
+func TestMarkSessionEndedRecordsIntentEndInTheSameSave(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes CWD and the test replaces sessionIntentSpawn.
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	spawned := recordIntentSpawns(t)
+	ctx := t.Context()
+	const id = "intent-end-same-save"
+	sentAt := time.Now().Add(-time.Minute)
+	require.NoError(t, strategy.SaveSessionState(ctx, &strategy.SessionState{
+		SessionID: id, StartedAt: sentAt, Phase: session.PhaseIdle, WorktreePath: testWorktreeRoot(t),
+		SessionIntent: &session.IntentState{Text: "ship it", SetAt: sentAt, SentText: "ship it", SentSetAt: &sentAt},
+	}))
+
+	// Inside an outer mutation, what markSessionEnded records in its own
+	// mutation is already on st, and what a later mutation would record is not.
+	require.NoError(t, strategy.MutateSessionState(ctx, id, func(st *strategy.SessionState) error {
+		ended, err := markSessionEnded(ctx, nil, id, nil, endedNow)
+		require.NoError(t, err)
+		require.True(t, ended)
+		require.Equal(t, session.PhaseEnded, st.Phase)
+		require.NotNil(t, st.SessionIntent.EndedAt, "the intent's end is recorded in the mutation that ends the session")
+		return nil
+	}))
+	require.Equal(t, []string{id}, *spawned, "one sender starts for the end, once the session is saved")
 }
 
 // TestHandleLifecycleSubagentEnd_SubagentStop_RecordsSubagentTokenUsage pins

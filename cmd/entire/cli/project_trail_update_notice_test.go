@@ -54,7 +54,7 @@ func TestProjectTrailUpdateThroughChangeNamesTheParent(t *testing.T) {
 		// trail by number only.
 		{[]string{"update", "widget/7", "--project", "gh/acme", "--title", "New intent"},
 			`Updating trail #42 (parent of widget/7); these fields apply to the whole trail, not just this change.`},
-		{[]string{"update", "widget/7", "--project", "gh/acme", "--status", "closed"},
+		{[]string{"update", "widget/7", "--project", "gh/acme", "--priority", "high"},
 			`Updating trail #42 "Project intent" (parent of widget/7); these fields apply to the whole trail, not just this change.`},
 	} {
 		args := tt.args
@@ -71,6 +71,14 @@ func TestProjectTrailUpdateThroughChangeNamesTheParent(t *testing.T) {
 			require.NotContains(t, out, "Updating trail", "the notice stays off stdout")
 		})
 	}
+}
+
+func TestProjectTrailUpdateRefusesLinkedStatus(t *testing.T) {
+	var patched bool
+	setupProjectTrailTest(t, serveProjectTrailUpdate(t, &patched))
+	_, _, err := executeProjectTrailTest(t, "update", projectTrailTestID, "--project", "gh/acme", "--status", "closed")
+	require.ErrorIs(t, err, errLinkedTrailStatus)
+	require.False(t, patched)
 }
 
 // With no selector, update follows the branch's parent: the case agents hit

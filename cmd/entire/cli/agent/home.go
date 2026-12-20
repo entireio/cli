@@ -24,6 +24,8 @@ var relocationEnvVars = []string{
 	"CODEX_HOME",
 	"COPILOT_HOME",
 	"FACTORY_HOME_OVERRIDE",
+	// Antigravity's agy: hosts such as T3 Code run it under a private home.
+	"GEMINI_HOME",
 	"PI_CODING_AGENT_DIR",
 	"PI_CODING_AGENT_SESSION_DIR",
 	// OpenCode's global config directory, where global enable installs its

@@ -34,7 +34,7 @@ Every agent must implement all 19 methods on the `Agent` interface:
 | | `SupportsHooks()` | Whether agent supports lifecycle hooks |
 | | `ParseHookInput()` | Parse hook callback input from stdin |
 | | `GetSessionID()` | Extract session ID from hook input |
-| | `GetSessionDir()` | Where agent stores session data. If the agent has a relocation variable, honor it here so resume writes where the agent reads (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`). Check what it replaces: Droid appends `.factory` under its, Claude does not, and Pi's `PI_CODING_AGENT_SESSION_DIR` is the session directory itself with no per-repo nesting (use `agent.LookupOverride` when the fallback is derived rather than a fixed path under the home). If the agent can also be relocated from its own settings files, only its CLI knows the answer: Claude Code asks `claude` through the SDK initialize reply, and only in commands that call `agent.EnableHomeProbes` (resume, trail resume, attach); hooks inherit the agent's settings env and need no probe. Cursor keeps `agent-transcripts` under `~/.cursor` even when `CURSOR_DATA_DIR` relocates its other data, so it has none to honor |
+| | `GetSessionDir()` | Where agent stores session data. If the agent has a relocation variable, honor it here so resume writes where the agent reads (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `GEMINI_HOME`, `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`). Check what it replaces: Droid appends `.factory` under its, Claude does not, and Pi's `PI_CODING_AGENT_SESSION_DIR` is the session directory itself with no per-repo nesting (use `agent.LookupOverride` when the fallback is derived rather than a fixed path under the home). If the agent can also be relocated from its own settings files, only its CLI knows the answer: Claude Code asks `claude` through the SDK initialize reply, and only in commands that call `agent.EnableHomeProbes` (resume, trail resume, attach); hooks inherit the agent's settings env and need no probe. Cursor keeps `agent-transcripts` under `~/.cursor` even when `CURSOR_DATA_DIR` relocates its other data, so it has none to honor |
 | | `ResolveSessionFile()` | Path to session transcript file |
 | | `ReadSession()` | Read session data from agent's storage |
 | | `WriteSession()` | Write session data for resumption |
@@ -45,8 +45,9 @@ Every agent must implement all 19 methods on the `Agent` interface:
 | Interface | Methods | When to implement |
 |-----------|---------|-------------------|
 | `HookSupport` | `InstallHooks`, `UninstallHooks`, `AreHooksInstalled` | Agent uses a config file for hook registration (e.g., `settings.json`) |
-| `HookFreshness` | `CheckHookConfig` | Agent can tell whether its installed hook config still matches what this CLI writes (read-only). `entire status` points drift at `entire doctor`, which names the fix: `entire agent add <agent>`, then `--force` if that does not fix it. Claude Code also warns in its SessionStart banner, but only when a hook this CLI requires is missing (`claudecode.MissingRequiredHooks`); stale commands, missing timeouts and every other agent's check (Codex, OpenCode, Pi, Copilot, Cursor, Factory Droid, Antigravity) stay out of the banner because they also fire when a teammate's newer CLI wrote the config. |
-| `UserHookInstaller` | `EnsureUserHooks`, `RemoveUserHooks`, `InspectUserHooks`, `ProjectHooksSupersede` | Built-in only. Entire's hooks can also live in the agent's user-level config, where global enable (`entire enable --global`) installs them so sessions in never-enabled repositories reach Entire. A project install must win: if the agent loads both copies, the user-level entry point steps aside (a `--scope=user/v<N>` hook command answered by `ProjectHooksSupersede`, as Codex does, or a check at extension/plugin load, as Pi and OpenCode do); Claude Code dedups identical commands itself. Stamp an Entire hook version on the user-level entry point, or set `MergedUserFile.Stamp` to have Entire record it when the command must stay identical. Use `agent.MergedUserFile` for a config file the user also edits (the agent supplies merge/strip) or `agent.GeneratedUserFile` (embed `agent.GeneratedUserHooks`) for a generated extension or plugin; both give the read-only fast path (no lock or write when the hooks are already current), lock, re-checked `wanted` and symlink handling of `agent.UserConfigFile`. Never create the agent's home. |
+| `HookFreshness` | `CheckHookConfig` | Agent can tell whether its installed hook config still matches what this CLI writes (read-only). `entire status` points drift at `entire doctor`, which names the fix: `entire agent add <agent>`, then `--force` if that does not fix it. When doctor's own repairs (see `MissingHookInstaller` and `HookTimeoutRepairer`) were reported but not applied, it points at those first, since other drift may sit behind them. When the add-only hook install ran and the config still drifts, it says the hooks doctor kept may be a newer CLI's, which this CLI cannot tell from stale ones, before naming the rewrite. Only the missing-hooks check (`RequiredHooksReporter`, Claude Code only) reaches Claude Code's SessionStart banner, which points at doctor; stale commands, missing timeouts and every other agent's check (Codex, OpenCode, Pi, Copilot, Cursor, Factory Droid, Antigravity) stay out of the banner because they also fire when a teammate's newer CLI wrote the config. |
+| `MissingHookInstaller` | `InstallMissingHooks` | Built-in only. Agent can add the hooks `RequiredHooksReporter` demands that are absent, writing back only the hook types it added to and refusing one that does not parse. `entire doctor` uses it, with the user's yes or `--force`, when `RequiredHooksReporter` says hooks this CLI needs are missing, together with `HookTimeoutRepairer` (`HasMissingHookTimeouts`, `RepairHookTimeouts`) and the retired deny rule (`PermissionConfigOwner`): one answer per agent covers every repair to Entire's own entries. A full install would also drop every Entire hook it does not know, which includes hooks a teammate's newer CLI wrote; this one never removes or rewrites a hook. |
+| `UserHookInstaller` | `EnsureUserHooks`, `RemoveUserHooks`, `InspectUserHooks`, `ProjectHooksSupersede` | Built-in only. Entire's hooks can also live in the agent's user-level config, where global enable (`entire enable --global`) installs them so sessions in never-enabled repositories reach Entire. A project install must win: if the agent loads both copies, the user-level entry point steps aside (a `--scope=user/v<N>` hook command answered by `ProjectHooksSupersede`, as Codex does, or a check at extension/plugin load, as Pi and OpenCode do); Claude Code dedups identical commands itself. Stamp an Entire hook version on the user-level entry point, or set `MergedUserFile.Stamp` to have Entire record it when the command must stay identical. Use `agent.MergedUserFile` for a config file the user also edits (the agent supplies merge/strip) or `agent.GeneratedUserFile` (embed `agent.GeneratedUserHooks`) for a generated extension or plugin; `Merge` and `Render` receive the pinned `entire` binary (`agent.UserHookBinary`, "" for the bare form) and must write it with the `agent.WrapSilentHookCommand` family, never a hand-quoted path (see "User-level hooks run a pinned binary" in [Git and subprocess safety](../development/git-safety.md)); both give the read-only fast path (no lock or write when the hooks are already current), lock, re-checked `wanted` and symlink handling of `agent.UserConfigFile`. Never create the agent's home. |
 | `HookHandler` | `GetHookNames` | **Required for CLI hook registration** — `entire hooks <agent> <verb>` subcommands are only created for agents implementing this interface. Typically delegates to `HookNames()`. |
 | `TranscriptAnalyzer` | `GetTranscriptPosition`, `ExtractModifiedFilesFromOffset` | You want richer checkpoints with transcript-derived file lists |
 | `TranscriptPreparer` | `PrepareTranscript` | Agent writes transcripts asynchronously and needs a flush/sync step |
@@ -514,6 +515,8 @@ The framework dispatcher (`DispatchLifecycleEvent` in `lifecycle.go`) handles ea
 | `SubagentStart` | Captures pre-task state (git status snapshot) — or, for a `DeferredCompletion` start (OpenCode), records an in-flight task record and skips the snapshot | `pre-task` (PreToolUse[Task]) | `subagent-start` | `subagent-start` (plugin: parent task part `running` with `metadata.sessionId`; `DeferredCompletion`) | `pre-tool-use` (config-level `matcher: Task`) | `subagent-start` (observed pass-through; no child identity)  | *(not used)* |
 | `SubagentEnd` | Extracts subagent modified files and completes the task record (see the "Task Records (Subagent Work)" section of [Sessions and Checkpoints](sessions-and-checkpoints.md) for the launch-stub vs. `Final` split) | `post-task` (PostToolUse[Agent] and PostToolUse[Skill] for a `context: fork` skill's agent, `Final: false`) + `subagent-start` (SubagentStart, matcher `workflow-subagent`: a Workflow agent's background launch, keyed by its agent ID, `Final: false`) + `subagent-stop` (SubagentStop, `Final: true`) | `subagent-stop` | `subagent-stop` (plugin: `tool.execute.after` for `task`, or the child's own idle for a background task; `Final` + `CompletionWithoutLaunch`, child exported and declared) | `post-tool-use` (config-level `matcher: Task`) | `subagent-stop` (`agentId` joined to parent `subagent.started.toolCallId`)  | *(not used)* |
 
+A `ToolUse` event whose `SessionIntent` is set records the session intent the agent just stated and starts the detached sender (see "Session intent" in [Security and privacy](../security-and-privacy.md)). Build it with `agent.SessionIntentToolUse`, and only for a top-level shell call. Every `ToolUse` event, with or without files or an intent, also shows the session is still running: the handler starts a sender when a "still here" is due, after a lock-free read of the session state. Return `agent.ToolActivity` for a call that has neither, a subagent's call included, rather than nil; `agent.SessionIntentOrActivity` does both for a command. Claude Code uses its own `session-intent` hook (PostToolUse with an empty matcher, every tool, `async: true`), Codex its `post-tool-use` hook, OpenCode `session-intent` and Pi `session_intent` from the plugin and extension, which call it without a command at most every 5 minutes per session for other tool calls. If Claude Code's hook did not catch an echo, turn end records it from the transcript through `agent.TurnSessionIntentReader`, and never over an intent a tool hook recorded. Implement the reader only for an agent whose raw transcript proves exactly what its tool hook would have recorded, and return nothing when any of that proof is missing: the checks Claude Code makes are listed on `TurnSessionIntent` in `claudecode/session_intent_turn.go`. External agents cannot implement it.
+
 ### Event Field Requirements
 
 | Event Type | Required Fields | Optional Fields |
@@ -606,6 +609,8 @@ firing a full SessionStart/UserPromptSubmit/Stop cycle for each. Factory AI
 Droid does this for Workers: its `PostToolUse` fires when the Worker is
 *dispatched*, not when it finishes, so the worktree is still untouched at
 `SubagentEnd` and only the Worker's own session boundary delimits its work.
+A background Worker (Droid 1.29+) can fire `SessionEnd` without a `Stop`;
+SessionEnd then runs the still-active turn's turn end first.
 
 **Do NOT implement** when subagents block the parent's turn (Claude Code's Task
 tool) — the `SubagentEnd` path already bounds that work correctly.
@@ -679,6 +684,16 @@ Key difference: OpenCode stores transcripts in a database, not files. The transc
 **Reassembly:** Merge message arrays from all chunks, preserve `info` from first chunk.
 **Position:** Message count (`len(session.Messages)`).
 **Offset:** Start iterating messages at index N.
+
+### JSONL Format (Codex rollout)
+
+Codex implements `ModelExtractor`: manual attachment and missing-model
+backfill use the latest non-empty `turn_context.payload.model`, skipping malformed
+records. Its compact transcript reader accepts desktop `agent_message` assistant
+response items and custom-tool text-block arrays; event mirrors and encrypted
+reasoning are excluded. Only explicitly typed text blocks are included from
+object or array tool outputs. The readable condensed view shows custom-tool
+`input` as a fallback detail.
 
 ### JSONL Format (Pi pattern)
 
@@ -829,7 +844,7 @@ Key differences from JSON config agents:
 - Extension file is written/removed entirely (not partial JSON edits)
 - Uses `node:child_process.execFile` for all hook invocations
 - On `agent_end`, the Pi JSONL transcript is captured to `.entire/tmp/pi/<id>.json` for stable reference even if native Pi sessions are deleted
-- `session_shutdown` does not emit `SessionEnd`, avoiding a race with `agent_end`'s checkpoint save
+- `session_shutdown` does not emit `SessionEnd`, avoiding a race with `agent_end`'s checkpoint save. When it closes the session (reason `quit`, or `new`, `resume` or `fork` to another session file), it ends only the session's intent, so the session leaves `entire session intents`. A `reload` ends nothing
 - Idempotency via marker string check: `"Auto-generated by \`entire enable --agent pi\`"`
 - **Nested Pi processes do not forward session lifecycle.** Pi has no subagent
   events; subagents come from an extension (Pi's `subagent/` example) that spawns
@@ -851,9 +866,10 @@ Key differences from JSON config agents:
   2. **CLI**: `ParseHookEvent` skips any hook whose payload carries no resolvable
      session ID. There is no per-repo identity fallback: the former single-slot
      cache handed a sessionless child its *parent's* ID, letting the nested turn
-     overwrite the parent's prompt and turn window. `session_shutdown` is exempt
-     because it carries no session identity and is deliberately not a lifecycle
-     event. Same shape as Copilot CLI's subordinate-session guard.
+     overwrite the parent's prompt and turn window. `session_shutdown` goes
+     through the same guard: it names the closing session by its file, and a
+     shutdown without one ends nothing. Same shape as Copilot CLI's
+     subordinate-session guard.
 
 See `cmd/entire/cli/agent/pi/entire_extension.ts` for the full extension source.
 

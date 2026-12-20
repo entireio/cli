@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +30,9 @@ import (
 //
 //	.entire/settings.json → clone preferences → preferences → repos[<origin>] →
 //	repos[<sibling worktree path>] → repos[<this worktree path>] → .entire/settings.local.json
+//
+// disable_session_intent is the exception: a true in .entire/settings.json
+// wins over every later layer. See resolveSessionIntent.
 //
 // A failure in one of these blocks drops just that block, with the reason
 // recorded for the consumer to report — a review preference must never be able
@@ -67,6 +72,18 @@ type UserPreferences struct {
 	// free-form map inside it is a hole in that boundary. Applied into
 	// StrategyOptions so every existing reader is unchanged.
 	CheckpointRemote *CheckpointRemoteConfig `json:"checkpoint_remote,omitempty"`
+
+	// Checkpoints is the developer's default checkpoint backend, the same
+	// shape as the project file's block. Read only from `preferences`, and
+	// only by LoadCheckpointsConfig, below both settings files: a repository
+	// whose settings pin a backend keeps it.
+	Checkpoints *CheckpointsConfig `json:"checkpoints,omitempty"`
+
+	// DisableSessionIntent is this developer's session intent opt-out, for
+	// every repository (`preferences`) or one (`repos`). Pointer-shaped so a
+	// repository's false can turn intent back on over a machine-wide true.
+	// See resolveSessionIntent.
+	DisableSessionIntent *bool `json:"disable_session_intent,omitempty"`
 }
 
 // userOverlay is everything the user tier contributes to one settings load.
@@ -74,9 +91,16 @@ type userOverlay struct {
 	// globalEnable is the top-level `global_enable` key `entire enable
 	// --global` writes; false when absent, null, or not a boolean.
 	globalEnable bool
+	// recordOrgs is the org rule (`record_orgs`); see orgRuleExcludes.
+	recordOrgs   []string
+	recordOrgsOK bool
 	preferences  *UserPreferences
 	repos        map[string]json.RawMessage
 	rejections   []string
+	// sessionIntentUnknown says why a block that may hold the session intent
+	// opt-out could not be read, so the opt-out has to be assumed; "" when
+	// nothing was lost.
+	sessionIntentUnknown string
 }
 
 // loadUserOverlay reads the user settings file. An unreadable or invalid file
@@ -90,6 +114,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 	if err != nil {
 		logging.Debug(ctx, "user settings unreadable; skipping user tier",
 			slog.String("error", err.Error()))
+		overlay.sessionIntentUnknown = "it could not be read"
 		return overlay
 	}
 	if enabled, err := decodeGlobalEnable(us); err != nil {
@@ -97,10 +122,12 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 	} else {
 		overlay.globalEnable = enabled
 	}
+	overlay.loadRecordOrgs(ctx, us)
 	if raw, ok := us.Block(userPreferencesBlock); ok {
 		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
 			overlay.reject(ctx, fmt.Sprintf("%s: %v", userPreferencesBlock, err))
+			overlay.noteRejectedOptOut(userPreferencesBlock, raw)
 		} else {
 			overlay.preferences = overlay.withoutPerRepoKeys(ctx, prefs)
 		}
@@ -109,6 +136,7 @@ func loadUserOverlay(ctx context.Context) userOverlay {
 		var repos map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &repos); err != nil {
 			overlay.reject(ctx, fmt.Sprintf("%s: must be an object keyed by forge/owner/repo, host/owner/repo, or absolute path: %v", userReposBlock, err))
+			overlay.noteRejectedOptOut(userReposBlock, nil)
 		} else {
 			overlay.repos = repos
 		}
@@ -166,6 +194,17 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 	if prefs.SummaryTimeoutSeconds < 0 {
 		return nil, fmt.Errorf("summary_timeout_seconds must be greater than or equal to 0 (got %d)", prefs.SummaryTimeoutSeconds)
 	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err //nolint:wrapcheck // the caller prefixes the block name
+	}
+	disabled, set, err := sessionIntentOptOut(obj)
+	if err != nil {
+		return nil, err
+	}
+	if set {
+		prefs.DisableSessionIntent = &disabled
+	}
 	return &prefs, nil
 }
 
@@ -175,9 +214,13 @@ func decodeUserPreferences(raw json.RawMessage) (*UserPreferences, error) {
 type repoKeyGroup int
 
 const (
+	// repoKeyFolder is a folder rule (a path key ending in a separator): it
+	// covers every repository under the folder, so it applies before any
+	// key naming this repository, the closest folder last.
+	repoKeyFolder repoKeyGroup = iota
 	// repoKeyOrigin is a normalized origin: it names every clone of the
 	// repository, so it is the least specific and applies first.
-	repoKeyOrigin repoKeyGroup = iota
+	repoKeyOrigin
 	// repoKeySiblingPath is the path of another worktree of this clone,
 	// which names every worktree sharing its git common directory.
 	repoKeySiblingPath
@@ -189,13 +232,21 @@ const (
 type repoMatch struct {
 	key   string
 	group repoKeyGroup
-	prefs *UserPreferences
+	depth int // folder rules: length of the matching folder path
+	// sibling marks a folder rule that covers only another worktree of
+	// this clone.
+	sibling bool
+	prefs   *UserPreferences
 }
 
 // repoPreferences returns the decoded preferences of the `repos` entries that
 // name this worktree, in the order they apply. See repoMatches.
 func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) []*UserPreferences {
-	matches := o.repoMatches(ctx, worktreeRoot)
+	return matchPreferences(o.repoMatches(ctx, worktreeRoot))
+}
+
+// matchPreferences is the preferences of matches, in order.
+func matchPreferences(matches []repoMatch) []*UserPreferences {
 	if len(matches) == 0 {
 		return nil
 	}
@@ -206,6 +257,11 @@ func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) 
 	return prefs
 }
 
+// siblingFolderPenalty ranks a folder rule that covers only a sibling worktree
+// below every folder rule covering this worktree that does not also contain it
+// (depths are path lengths). See rankSiblingFolders.
+const siblingFolderPenalty = 1 << 20
+
 // repoMatches returns the `repos` entries that name this worktree, each decoded
 // like `preferences`. An entry is keyed either by a normalized origin
 // (forge/owner/repo for recognized Entire forges, otherwise host/owner/repo,
@@ -214,7 +270,9 @@ func (o *userOverlay) repoPreferences(ctx context.Context, worktreeRoot string) 
 // file without `repos` costs no git reads at all.
 //
 // Several entries can match one repository (an origin with two URLs, or a path
-// and an origin). They apply from least to most specific: origin keys first,
+// and an origin). They apply from least to most specific: folder rules (keys
+// ending in a separator, covering every repository under the folder; the
+// closest folder last), then origin keys,
 // then paths of sibling worktrees of this clone, then this worktree's exact
 // path; within a group, in sorted key order. The order of keys in the file
 // never matters, and neither does how a path is spelled (`~/x` and `/home/u/x`
@@ -223,7 +281,7 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 	if len(o.repos) == 0 || worktreeRoot == "" {
 		return nil
 	}
-	originKeys, _, err := originKeysCached(ctx, worktreeRoot)
+	originKeys, err := originKeysCached(ctx, worktreeRoot)
 	if err != nil {
 		// Present but unnormalizable, or unreadable: fall back to matching by
 		// path. Treating this as "no origin" would silently drop an entry the
@@ -231,36 +289,141 @@ func (o *userOverlay) repoMatches(ctx context.Context, worktreeRoot string) []re
 		logging.Debug(ctx, "repos: origin keys unavailable; matching by path only",
 			slog.String("error", err.Error()))
 		originKeys = nil
+		if !errors.Is(err, usersettings.ErrOriginNotNormalizable) {
+			o.noteUnmatchedOriginOptOuts()
+		}
 	}
 
 	var matched []repoMatch
 	var rejected []string
 	for name, raw := range o.repos {
-		group, ok := repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
+		group, depth := repoKeyFolder, 0
+		var ok, siblingOnly bool
+		if usersettings.IsFolderKey(name) && !usersettings.NamesWorktreeOfClone(ctx, name, worktreeRoot) {
+			depth, ok = usersettings.FolderCovers(name, worktreeRoot)
+			if !ok {
+				depth, ok = usersettings.FolderCoversSibling(ctx, name, worktreeRoot)
+				siblingOnly = ok
+			}
+		} else {
+			group, ok = repoKeyMatchGroup(ctx, name, originKeys, worktreeRoot)
+		}
 		if !ok {
 			continue
 		}
 		prefs, err := decodeUserPreferences(raw)
 		if err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s[%q]: %v", userReposBlock, name, err))
+			o.noteRejectedOptOut(fmt.Sprintf("%s[%q]", userReposBlock, name), raw)
 			continue
 		}
+		if prefs != nil && prefs.Checkpoints != nil {
+			rejected = append(rejected, fmt.Sprintf("%s[%q]: checkpoints is not read here; set it under %s", userReposBlock, name, userPreferencesBlock))
+			prefs.Checkpoints = nil
+		}
+		if siblingOnly {
+			prefs = siblingFolderPrefs(prefs)
+		}
 		if prefs != nil {
-			matched = append(matched, repoMatch{key: name, group: group, prefs: prefs})
+			matched = append(matched, repoMatch{key: name, group: group, depth: depth, sibling: siblingOnly, prefs: prefs})
 		}
 	}
-	slices.SortFunc(matched, func(a, b repoMatch) int {
-		if a.group != b.group {
-			return int(a.group) - int(b.group)
-		}
-		return strings.Compare(a.key, b.key)
-	})
+	rankSiblingFolders(matched)
+	slices.SortFunc(matched, compareRepoMatches)
 	// Sorted so the reported reasons do not follow map order.
 	slices.Sort(rejected)
 	for _, reason := range rejected {
 		o.reject(ctx, reason)
 	}
 	return matched
+}
+
+// siblingFolderPrefs is what a folder rule covering only another worktree of
+// this clone applies here: it turns things off, never on, because the worktree
+// list comes from the repository's own git directory (see
+// rankSiblingFolders). A rule with enabled:false applies whole; one that only
+// turns session intent off carries just that. Nil means the rule is skipped.
+func siblingFolderPrefs(prefs *UserPreferences) *UserPreferences {
+	switch {
+	case prefs == nil:
+		return nil
+	case prefs.Enabled != nil && !*prefs.Enabled:
+		return prefs
+	case prefs.DisableSessionIntent != nil && *prefs.DisableSessionIntent:
+		return &UserPreferences{DisableSessionIntent: prefs.DisableSessionIntent}
+	default:
+		return nil
+	}
+}
+
+// noteRejectedOptOut records a block Entire rejected that may carry the
+// session intent opt-out. A nil raw is a block that is not an object at all.
+func (o *userOverlay) noteRejectedOptOut(block string, raw json.RawMessage) {
+	if o.sessionIntentUnknown != "" || (raw != nil && !mayDisableSessionIntent(raw)) {
+		return
+	}
+	o.sessionIntentUnknown = "Entire rejects " + block + ", which may turn it off"
+}
+
+// noteUnmatchedOriginOptOuts handles an origin that could not be read: an
+// origin-keyed entry may name this repository and carry its session intent
+// opt-out, and skipping it would send intents the developer turned off.
+func (o *userOverlay) noteUnmatchedOriginOptOuts() {
+	for _, name := range slices.Sorted(maps.Keys(o.repos)) {
+		if raw := o.repos[name]; !IsPathKey(name) && mayDisableSessionIntent(raw) {
+			o.sessionIntentUnknown = fmt.Sprintf("this repository's origin could not be read to match %s[%q]", userReposBlock, name)
+			return
+		}
+	}
+}
+
+// compareRepoMatches orders matches by group, then depth (closest last).
+func compareRepoMatches(a, b repoMatch) int {
+	if a.group != b.group {
+		return int(a.group) - int(b.group)
+	}
+	if a.depth != b.depth {
+		return a.depth - b.depth
+	}
+	if a.sibling != b.sibling {
+		// Equal depth after rankSiblingFolders: the sibling rule is
+		// the deeper one, so it applies last.
+		if a.sibling {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(a.key, b.key)
+}
+
+// rankSiblingFolders places each sibling-only folder rule just above the
+// deepest folder rule covering this worktree that also contains the sibling
+// rule's folder (that rule is broader, so the deeper exclusion wins), and
+// below every other folder rule covering this worktree, such as one naming
+// where a tool keeps its worktrees. Folders covering this worktree form one
+// ancestor chain, so the containing ones are exactly the shallowest.
+func rankSiblingFolders(matched []repoMatch) {
+	for i := range matched {
+		s := &matched[i]
+		if !s.sibling {
+			continue
+		}
+		folder, err := usersettings.ExpandTilde(s.key)
+		best := -1
+		for _, n := range matched {
+			if err != nil || n.sibling || n.group != repoKeyFolder || n.depth <= best {
+				continue
+			}
+			if _, ok := usersettings.FolderCovers(n.key, folder); ok {
+				best = n.depth
+			}
+		}
+		if best >= 0 {
+			s.depth = best
+		} else {
+			s.depth -= siblingFolderPenalty
+		}
+	}
 }
 
 // RepoEnabledConflict reports an origin-keyed and a path-keyed `repos` entry
@@ -272,7 +435,7 @@ func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, p
 	overlay := loadUserOverlay(ctx)
 	var origin, path *repoMatch
 	for _, m := range overlay.repoMatches(ctx, worktreeRoot) {
-		if m.prefs.Enabled == nil {
+		if m.prefs.Enabled == nil || m.group == repoKeyFolder {
 			continue
 		}
 		if m.group == repoKeyOrigin {
@@ -297,11 +460,9 @@ func RepoEnabledConflict(ctx context.Context, worktreeRoot string) (originKey, p
 // an error means "could not read the remote config" and may be transient.
 //
 // Same shape, and the same long-lived-process caveat, as versionedPaths in
-// opf_command_trust.go: a developer who changes a remote mid-session in
-// `entire mcp` keeps the old answer until restart.
+// opf_command_trust.go.
 type originKeysResult struct {
-	keys    []string
-	present bool
+	keys []string
 }
 
 var (
@@ -319,25 +480,37 @@ func ClearOriginKeyCache() {
 	usersettings.ClearCommonDirCache()
 }
 
-func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, bool, error) {
-	cacheKey := filepath.Clean(worktreeRoot)
+func originKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
+	return keysCached(filepath.Clean(worktreeRoot), func() ([]string, error) {
+		keys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+		return keys, err //nolint:wrapcheck // the caller logs and degrades to path matching
+	})
+}
 
+// remoteKeysCached is originKeysCached over every remote (the org rule).
+func remoteKeysCached(ctx context.Context, worktreeRoot string) ([]string, error) {
+	return keysCached(filepath.Clean(worktreeRoot)+"\x00remotes", func() ([]string, error) {
+		return usersettings.RemoteKeys(ctx, worktreeRoot)
+	})
+}
+
+func keysCached(cacheKey string, load func() ([]string, error)) ([]string, error) {
 	originKeysMu.Lock()
 	cached, ok := originKeysByRoot[cacheKey]
 	originKeysMu.Unlock()
 	if ok {
-		return cached.keys, cached.present, nil
+		return cached.keys, nil
 	}
 
-	keys, present, err := usersettings.OriginKeys(ctx, worktreeRoot)
+	keys, err := load()
 	if err != nil {
-		return nil, false, err //nolint:wrapcheck // the caller logs and degrades to path matching
+		return nil, err
 	}
 
 	originKeysMu.Lock()
-	originKeysByRoot[cacheKey] = originKeysResult{keys: keys, present: present}
+	originKeysByRoot[cacheKey] = originKeysResult{keys: keys}
 	originKeysMu.Unlock()
-	return keys, present, nil
+	return keys, nil
 }
 
 // repoKeyMatches decides whether one `repos` key names this worktree. A key
@@ -350,6 +523,21 @@ func repoKeyMatches(ctx context.Context, key string, originKeys []string, worktr
 
 // repoKeyMatchGroup is repoKeyMatches plus which group a matching key is in.
 func repoKeyMatchGroup(ctx context.Context, key string, originKeys []string, worktreeRoot string) (repoKeyGroup, bool) {
+	if usersettings.IsFolderKey(key) {
+		// A path to this worktree written with a trailing slash was an
+		// exact-path entry before folder rules existed; it keeps that rank, for
+		// reading and for writing, so an origin entry cannot override it.
+		if usersettings.PathIsRoot(key, worktreeRoot) {
+			return repoKeyExactPath, true
+		}
+		// So does a path to a sibling worktree of this clone.
+		if usersettings.NamesWorktreeOfClone(ctx, key, worktreeRoot) {
+			return repoKeySiblingPath, true
+		}
+		// Any other folder rule names no single repository; repoMatches
+		// handles it.
+		return repoKeyFolder, false
+	}
 	if IsPathKey(key) {
 		if usersettings.PathIsRoot(key, worktreeRoot) {
 			return repoKeyExactPath, true
@@ -435,7 +623,10 @@ func (s *EntireSettings) UserTierSuppliesCheckpointRemote(config *CheckpointRemo
 	if s == nil || s.userCheckpointRemote == nil || config == nil {
 		return false
 	}
-	return *s.userCheckpointRemote == *config
+	// Compared as GetCheckpointRemote reads it (repo trimmed), so a padded
+	// user-tier entry still vouches for the destination it names.
+	return s.userCheckpointRemote.Provider == config.Provider &&
+		strings.TrimSpace(s.userCheckpointRemote.Repo) == config.Repo
 }
 
 // UserSettingsReadError reports why the user settings file cannot be read,
@@ -594,9 +785,10 @@ func (s *EntireSettings) EnabledOnlyByGlobal() bool {
 	return s != nil && s.enabledOnlyByGlobal
 }
 
-// UnclaimedByDeveloper reports that global enable is on and the developer never
-// claimed this repository (no repos entry or honored local file setting
-// `enabled`, no `entire enable`). Unlike EnabledOnlyByGlobal, a committed
+// UnclaimedByDeveloper reports that a broad rule (global enable or a folder
+// rule) turns this repository on and the developer never claimed it (no
+// exact repos entry or honored local file setting `enabled`, no `entire
+// enable`). See RepoRule. Unlike EnabledOnlyByGlobal, a committed
 // `"enabled": true` does not clear it: anyone who can push may write that
 // file, so it must not unlock hook installs, working-tree writes, or the
 // withheld committed keys, nor silence the push notice.
@@ -614,16 +806,6 @@ func (s *EntireSettings) CommittedKeysIgnoredForGlobalEnable() []string {
 	return s.committedKeysIgnoredForGlobalEnable
 }
 
-// CheckpointRemoteWithheldForGlobalEnable reports whether Load set aside a
-// committed strategy_options.checkpoint_remote because the developer never
-// claimed the repository. Checkpoints must then stay local: falling back to
-// the push remote would widen where transcripts go.
-func (s *EntireSettings) CheckpointRemoteWithheldForGlobalEnable() bool {
-	return slices.Contains(s.CommittedKeysIgnoredForGlobalEnable(), committedCheckpointRemoteKey)
-}
-
-const committedCheckpointRemoteKey = "strategy_options.checkpoint_remote"
-
 // ignoreCommittedForGlobalOnly clears the committed settings that would act on
 // the developer's behalf in a repository they never enabled, and returns the
 // keys it cleared. Summarization sends transcripts to a model provider and
@@ -632,8 +814,12 @@ const committedCheckpointRemoteKey = "strategy_options.checkpoint_remote"
 // only turns something off. Redaction is kept as committed: it chooses how
 // transcripts are scrubbed, and a secret scanner stays on whatever it says
 // (validateScannerSettings), so a repository may, say, swap betterleaks for
-// goredact for speed. checkpoint_remote is withheld too: it decides where
-// this developer's transcripts are pushed.
+// goredact for speed. checkpoint_remote is kept as committed: it has its own
+// ownership gate (checkpointRemoteIsInherited in checkpoint/remote), which
+// applies in every repository and refuses a store whose owner differs from
+// the owner of origin and of every push URL. That compares owners, not
+// repositories: a well-formed committed value can name any store under that
+// owner, not only repositories this developer pushes to.
 //
 // Applies whenever the developer never claimed the repository, including
 // when the committed file sets `enabled: true` (which only changes how the
@@ -658,10 +844,6 @@ func ignoreCommittedForGlobalOnly(settings *EntireSettings) []string {
 	if settings.Telemetry != nil && *settings.Telemetry {
 		settings.Telemetry = nil
 		ignored = append(ignored, "telemetry")
-	}
-	if _, ok := settings.StrategyOptions["checkpoint_remote"]; ok {
-		delete(settings.StrategyOptions, "checkpoint_remote")
-		ignored = append(ignored, committedCheckpointRemoteKey)
 	}
 	return ignored
 }
@@ -719,6 +901,10 @@ const (
 	UserPreferenceSummaryGeneration = "summary_generation"
 )
 
+// UserPreferenceDisableSessionIntent is the preferences key `entire configure
+// --global --session-intent` writes.
+const UserPreferenceDisableSessionIntent = "disable_session_intent"
+
 // UserPreferenceSet reports whether the user settings file's preferences
 // block sets key to a non-null value. An unreadable file reads as unset.
 func UserPreferenceSet(ctx context.Context, key string) bool {
@@ -738,6 +924,29 @@ func UserPreferenceSet(ctx context.Context, key string) bool {
 	return ok && !usersettings.IsJSONNull(value)
 }
 
+// replaceKey sets key in a settings block, first removing every other
+// spelling of it: the settings decoder matches field names in any case, so a
+// spelling left behind could still decide the value.
+func replaceKey(block map[string]json.RawMessage, key string, value json.RawMessage) {
+	for k := range block {
+		if strings.EqualFold(k, key) {
+			delete(block, k)
+		}
+	}
+	block[key] = value
+}
+
+// hasKeyValue reports whether a settings block sets key, in any spelling, to
+// something other than null.
+func hasKeyValue(block map[string]json.RawMessage, key string) bool {
+	for k, v := range block {
+		if strings.EqualFold(k, key) && !usersettings.IsJSONNull(v) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetUserPreference writes key into the user settings file's preferences
 // block, keeping every other key and block, and returns the file's path. With
 // overwrite false an existing value is kept and written reports false: only
@@ -755,10 +964,10 @@ func SetUserPreference(ctx context.Context, key string, value any, overwrite boo
 				return fmt.Errorf("%s: %w", userPreferencesBlock, err)
 			}
 		}
-		if existing, ok := prefs[key]; ok && !usersettings.IsJSONNull(existing) && !overwrite {
+		if !overwrite && hasKeyValue(prefs, key) {
 			return nil
 		}
-		prefs[key] = encoded
+		replaceKey(prefs, key, encoded)
 		out, err := json.Marshal(prefs)
 		if err != nil {
 			return fmt.Errorf("encoding %s: %w", userPreferencesBlock, err)

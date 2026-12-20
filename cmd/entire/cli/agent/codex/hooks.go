@@ -67,6 +67,9 @@ type managedHook struct {
 	verb    string // `entire hooks codex <verb>`
 	timeout int
 	wrap    func(cmd string, windows bool) string
+	// jsonWarning marks a hook whose sh form warns through a JSON
+	// systemMessage when Entire is missing (see jsonWarningHookCommand).
+	jsonWarning bool
 
 	// core marks the events whose absence means Codex was never enabled in this
 	// repo, as opposed to enabled against an older release that installed fewer
@@ -86,10 +89,27 @@ func buildManagedHooks() []managedHook {
 		}
 		managed = append(managed, managedHook{
 			event: spec.Event, label: spec.Label, verb: spec.Verb,
-			timeout: spec.Timeout, core: spec.Core, wrap: wrap,
+			timeout: spec.Timeout, core: spec.Core, wrap: wrap, jsonWarning: spec.JSONWarning,
 		})
 	}
 	return managed
+}
+
+// command is h's hook command for cmd running binary: wrap's bare form when
+// binary is "", else the pinned form of the same wrapper (see
+// agent.UserHookBinary). binary must have passed agent.ValidateHookBinary for
+// the chosen form.
+func (h managedHook) command(binary, cmd string, windows bool) string {
+	switch {
+	case binary == "":
+		return h.wrap(cmd, windows)
+	case windows:
+		return agent.WrapWindowsSilentHookCommand(binary, cmd)
+	case h.jsonWarning:
+		return agent.WrapJSONWarningHookCommand(binary, cmd, agent.WarningFormatSingleLine)
+	default:
+		return agent.WrapSilentHookCommand(binary, cmd)
+	}
 }
 
 var managedHooks = buildManagedHooks()

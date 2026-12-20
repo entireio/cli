@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup mise
-        uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
 
       # One step per agent rather than an interpolated installer name: each
       # ships its own script and each lands its binary somewhere different, and
@@ -134,13 +134,14 @@ jobs:
         shell: bash
         env:
           AGENT: ${{ inputs.agent }}
-          # droid's runner writes ANTHROPIC_API_KEY into its BYOK settings, so
-          # both agents bootstrap off the same key; FACTORY_API_KEY is droid's
-          # own auth. antigravity runs in agy's Gemini API-key mode off the
-          # shared GEMINI_API_KEY, as on Linux.
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Only the agent under test gets credentials, as in e2e.yml: each
+          # installs its latest release. droid's runner writes ANTHROPIC_API_KEY
+          # into its BYOK settings, so claude-code and droid both use it;
+          # FACTORY_API_KEY is droid's own auth. antigravity runs in agy's
+          # Gemini API-key mode, as on Linux. Keep both steps' lists identical.
+          ANTHROPIC_API_KEY: ${{ (inputs.agent == 'claude-code' || inputs.agent == 'factoryai-droid') && secrets.ANTHROPIC_API_KEY || '' }}
+          FACTORY_API_KEY: ${{ inputs.agent == 'factoryai-droid' && secrets.FACTORY_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
         run: go run ./e2e/bootstrap "$AGENT"
 
       - name: Run isolated test
@@ -148,9 +149,9 @@ jobs:
         env:
           TEST_FILTER: ${{ inputs.test }}
           AGENT: ${{ inputs.agent }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ (inputs.agent == 'claude-code' || inputs.agent == 'factoryai-droid') && secrets.ANTHROPIC_API_KEY || '' }}
+          FACTORY_API_KEY: ${{ inputs.agent == 'factoryai-droid' && secrets.FACTORY_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
           E2E_ARTIFACT_DIR: ${{ github.workspace }}/e2e-artifacts
           E2E_PARALLEL: 1
         run: |

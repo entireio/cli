@@ -213,6 +213,79 @@ func TestStopCmd_AlreadyStopped(t *testing.T) {
 	}
 }
 
+// stopSessionWithIntent saves an active session carrying intent, stops it
+// through `entire session stop --force`, and returns its intent state and the
+// session IDs a sender was started for.
+func stopSessionWithIntent(t *testing.T, intentEnabled bool, intent *session.IntentState) (*session.IntentState, []string) {
+	t.Helper()
+	setupStopTestRepo(t)
+	writeSessionIntentSetting(t, intentEnabled)
+	spawned := recordIntentSpawns(t)
+
+	const id = "test-stop-intent-session"
+	state := makeSessionState(id, session.PhaseActive)
+	state.SessionIntent = intent
+	if err := strategy.SaveSessionState(context.Background(), state); err != nil {
+		t.Fatalf("SaveSessionState() error = %v", err)
+	}
+
+	cmd := newStopCmd()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{id, "--force"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+
+	loaded, err := strategy.LoadSessionState(context.Background(), id)
+	if err != nil {
+		t.Fatalf("LoadSessionState() error = %v", err)
+	}
+	if loaded == nil || loaded.Phase != session.PhaseEnded {
+		t.Fatalf("expected the session to be stopped, got: %+v", loaded)
+	}
+	return loaded.SessionIntent, *spawned
+}
+
+// Stopping a session ends its sent intent and starts a sender to report the
+// end, so the session leaves the intents list.
+func TestStopCmd_EndsSentIntent(t *testing.T) {
+	si, spawned := stopSessionWithIntent(t, true, &session.IntentState{Text: "ship it", SetAt: time.Now(), SentText: "ship it"})
+	if si.EndedAt == nil {
+		t.Fatal("expected the intent's EndedAt to be set")
+	}
+	if si.EndedSent {
+		t.Error("expected EndedSent false until a sender reports the end")
+	}
+	if !slices.Equal(spawned, []string{"test-stop-intent-session"}) {
+		t.Errorf("expected one sender for the session, got: %v", spawned)
+	}
+}
+
+// Opted out, a stopped session whose intent never went out sends nothing.
+func TestStopCmd_OptedOutUnsentIntentSendsNothing(t *testing.T) {
+	si, spawned := stopSessionWithIntent(t, false, &session.IntentState{Text: "ship it", SetAt: time.Now()})
+	if si.EndedAt != nil {
+		t.Errorf("expected no intent end, got: %v", si.EndedAt)
+	}
+	if len(spawned) != 0 {
+		t.Errorf("expected no sender, got: %v", spawned)
+	}
+}
+
+// Opted out, a stopped session still reports the end of an intent entire-api
+// holds, so it does not stay listed.
+func TestStopCmd_OptedOutSentIntentStillEnds(t *testing.T) {
+	si, spawned := stopSessionWithIntent(t, false, &session.IntentState{Text: "ship it", SetAt: time.Now(), SentText: "ship it"})
+	if si.EndedAt == nil {
+		t.Fatal("expected the intent's EndedAt to be set")
+	}
+	if !slices.Equal(spawned, []string{"test-stop-intent-session"}) {
+		t.Errorf("expected one sender for the session, got: %v", spawned)
+	}
+}
+
 func TestStopCmd_SessionFlag(t *testing.T) {
 	setupStopTestRepo(t)
 

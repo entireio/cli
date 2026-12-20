@@ -242,6 +242,7 @@ func TestHookNames(t *testing.T) {
 		HookNameCompaction,
 		HookNameSubagentStart,
 		HookNameSubagentStop,
+		HookNameSessionIntent,
 	}
 
 	if len(names) != len(expected) {

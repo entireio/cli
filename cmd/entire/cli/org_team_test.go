@@ -127,7 +127,8 @@ func (f *teamCore) serve(t *testing.T) *httptest.Server {
 			write(w, http.StatusOK, &coreapi.ListProjectMembersOutputBody{Members: f.projGrants})
 		case strings.HasSuffix(path, "/projects"):
 			write(w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{
-				ID: teamProjULID, Name: "widgets", OwnerId: testOrgULID, OwnerType: ownerType,
+				Provider: coreapi.ProjectProviderEntire,
+				ID:       teamProjULID, Name: "widgets", OwnerId: testOrgULID, OwnerType: ownerType,
 			})})
 		case strings.HasSuffix(path, "/repos"):
 			write(w, http.StatusOK, &coreapi.ListProjectReposOutputBody{Repo: coreapi.NewOptRepo(coreapi.Repo{
@@ -136,7 +137,7 @@ func (f *teamCore) serve(t *testing.T) *httptest.Server {
 		case strings.HasSuffix(path, "/repos/"+teamRepoULID):
 			write(w, http.StatusOK, &coreapi.Repo{ID: teamRepoULID, Name: "web", OwningProjectId: teamProjULID})
 		case strings.HasSuffix(path, "/projects/"+teamProjULID):
-			write(w, http.StatusOK, &coreapi.Project{ID: teamProjULID, Name: "widgets", OwnerId: testOrgULID, OwnerType: ownerType})
+			write(w, http.StatusOK, &coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: teamProjULID, Name: "widgets", OwnerId: testOrgULID, OwnerType: ownerType})
 		default:
 			t.Errorf("unexpected GET %s", path)
 		}

@@ -77,7 +77,7 @@ func TestRepoRefCommands_AcceptEntireURLs(t *testing.T) {
 	t.Run("--project disagreeing with the URL is a mismatch, echoing the typed ref", func(t *testing.T) {
 		srv, _ := urlRefCore(t)
 		_, _, err := runCoreCmd(t, newRepoVisibilityGetCmd, srv.URL, url, "--project", "other")
-		require.EqualError(t, err, `supplied --project "other" does not match the project "acme" named in "`+url+`"`)
+		require.EqualError(t, err, `supplied --project "other" does not match the project "et/acme" named in "`+url+`"`)
 	})
 
 	t.Run("bare host fails locally with no request", func(t *testing.T) {
@@ -116,7 +116,7 @@ func TestRepoDefaultBranch_AcceptsEntireURLs(t *testing.T) {
 
 // Not parallel: runCoreCmd swaps the package-level activeCoreClient seam.
 func TestRepoView_AcceptsEntireURLs(t *testing.T) {
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	t.Run("native URL views the same repo as the path", func(t *testing.T) {

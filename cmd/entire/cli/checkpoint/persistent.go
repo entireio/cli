@@ -758,6 +758,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		Model:                       opts.Model,
 		TurnID:                      opts.TurnID,
 		PreviousCheckpointID:        previousCheckpointID,
+		CrossRepo:                   opts.CrossRepo,
 		TranscriptIdentifierAtStart: opts.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   opts.CheckpointTranscriptStart,
 		TranscriptLinesAtStart:      opts.CheckpointTranscriptStart, //nolint:staticcheck // deliberate: written so older CLIs can still read the metadata

@@ -73,6 +73,9 @@ type postToolUseRaw struct {
 	ToolName       string          `json:"tool_name"`
 	ToolUseID      string          `json:"tool_use_id"`
 	ToolInput      json.RawMessage `json:"tool_input"`
+	// AgentID is set for a call a spawned subagent made. session_id is the
+	// root thread's even then, so this is how such a call is told apart.
+	AgentID string `json:"agent_id"`
 }
 
 // applyPatchToolInput is the tool_input shape for apply_patch.

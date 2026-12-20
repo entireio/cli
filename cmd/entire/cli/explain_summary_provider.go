@@ -20,9 +20,11 @@ import (
 )
 
 var (
-	loadSummarySettings            = LoadEntireSettings
-	loadSummarySettingsFromFile    = settings.LoadFromFile
-	saveLocalSummarySettings       = SaveEntireSettingsLocal
+	loadSummarySettings         = LoadEntireSettings
+	loadSummarySettingsFromFile = settings.LoadFromFile
+	saveLocalSummarySettings    = func(ctx context.Context, s *settings.EntireSettings) error {
+		return settings.SaveOptionsToFile(ctx, s, settings.EntireSettingsLocalFile)
+	}
 	getSummaryAgent                = agent.Get
 	listRegisteredAgents           = agent.List
 	isSummaryCLIAvailable          = agent.IsSummaryCLIAvailable

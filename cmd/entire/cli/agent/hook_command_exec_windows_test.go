@@ -491,3 +491,61 @@ func TestWindowsSHHookWrapperProbe_IgnoresWorkingDirectory(t *testing.T) {
 		assertNoDecoyRan(t, cmdRepo, "", "")
 	})
 }
+
+// TestWindowsPinnedWrapper_RunsThePinnedDirectoryFirst runs Codex's pinned
+// Windows wrapper through both of Codex's Windows hook shells. The pinned
+// directory has spaces and parentheses, which the wrapper carries unquoted in
+// its `set PATH=` segment; another `entire` comes first on the agent's PATH,
+// and the working directory holds decoys. Only the pinned one may run, in the
+// hook's working directory.
+func TestWindowsPinnedWrapper_RunsThePinnedDirectoryFirst(t *testing.T) {
+	// No t.Parallel(): t.Setenv("PATH") forbids it.
+	decoyExe := buildDecoyExe(t)
+	clearPathOnlyLookup(t)
+
+	for _, tc := range []struct {
+		name   string
+		shell  hookShell
+		decoys []string
+	}{
+		{"powershell", powerShellShell, []string{"entire.exe", "where.exe", "sh.exe", "cmd.exe"}},
+		{"cmd", cmdQuotedShell, []string{"entire.exe", "where.exe", "sh.exe"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			plantDecoys(t, repo, decoyExe, tc.decoys...)
+
+			pinDir := filepath.Join(t.TempDir(), "First Last", "Program Files (x86)")
+			if err := os.MkdirAll(pinDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			const stub = "@cd >\"%~dp0ran\"\r\n@exit /b 0\r\n"
+			if err := os.WriteFile(filepath.Join(pinDir, "entire.bat"), []byte(stub), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			otherDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(otherDir, "entire.bat"), []byte(stub), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", otherDir+";"+system32Dir())
+
+			wrapper := WrapWindowsSilentHookCommand(filepath.Join(pinDir, "entire.exe"), "entire hooks x stop")
+			cmd := tc.shell(t.Context(), wrapper, repo)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("hook failed: %v; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+			}
+			assertNoDecoyRan(t, repo, stdout.String(), stderr.String())
+			if _, err := os.Stat(filepath.Join(otherDir, "ran")); err == nil {
+				t.Fatalf("the entire first on the agent's PATH ran instead of the pinned one")
+			}
+			ranIn, err := os.ReadFile(filepath.Join(pinDir, "ran"))
+			if err != nil {
+				t.Fatalf("the pinned entire did not run (%v); stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+			}
+			assertSameDir(t, strings.TrimSpace(string(ranIn)), repo)
+		})
+	}
+}

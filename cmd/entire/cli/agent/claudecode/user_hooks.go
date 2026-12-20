@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -41,6 +43,17 @@ func userHookCommandPrefix() string {
 	return projectHookCommandPrefix + "--scope=" + UserScopePrefix + strconv.Itoa(userHooksVersion) + " "
 }
 
+// userHookCommands builds the user-level hook commands, running binary (see
+// agent.UserHookBinary; "" for the first `entire` on PATH).
+func userHookCommands(binary string) (hookCommands, error) {
+	if binary != "" {
+		if err := agent.ValidateHookBinary(binary, false); err != nil {
+			return hookCommands{}, fmt.Errorf("cannot pin the entire binary in Claude Code's hooks: %w", err)
+		}
+	}
+	return hookCommands{prefix: userHookCommandPrefix(), binary: binary}, nil
+}
+
 // userSettingsFile is the user-level Claude Code settings
 // ($CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json), which
 // Claude Code reads in every project. The merge is the one `entire enable`
@@ -57,9 +70,13 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 		Perm:      0o600,
 		Stamp:     userHooksVersion,
 		HasEntire: settingsHaveEntireHooks,
-		Merge: func(data []byte, exists bool) ([]byte, int, error) {
+		Merge: func(data []byte, exists bool, binary string) ([]byte, int, error) {
+			cmds, err := userHookCommands(binary)
+			if err != nil {
+				return nil, 0, err
+			}
 			f := &memSettingsFile{path: path, data: data, exists: exists}
-			n, err := installHooksIn(f, false, userHookCommandPrefix(), false)
+			n, err := installHooksIn(f, false, cmds, false)
 			if err != nil || f.out == nil {
 				return nil, 0, err
 			}
@@ -97,6 +114,8 @@ func (c *ClaudeCodeAgent) RemoveUserHooks(ctx context.Context) (bool, string, er
 	return removed, file.Path, err //nolint:wrapcheck // names the file or its lock
 }
 
+const postToolUseEvent = "PostToolUse"
+
 // hookEventByVerb maps each `entire hooks claude-code` verb to the Claude Code
 // hook event Entire installs it under.
 var hookEventByVerb = map[string]string{
@@ -108,8 +127,9 @@ var hookEventByVerb = map[string]string{
 	HookNameSubagentStop:     "SubagentStop",
 	HookNameUserPromptSubmit: "UserPromptSubmit",
 	HookNamePreTask:          "PreToolUse",
-	HookNamePostTask:         "PostToolUse",
-	HookNamePostTodo:         "PostToolUse",
+	HookNamePostTask:         postToolUseEvent,
+	HookNamePostTodo:         postToolUseEvent,
+	HookNameSessionIntent:    postToolUseEvent,
 }
 
 // ProjectHooksSupersede implements agent.UserHookInstaller: the project
@@ -120,11 +140,11 @@ var hookEventByVerb = map[string]string{
 // directory.
 func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
 	hooks, ok := projectEntireHookEvents(ctx, true)
-	if !ok {
+	if !ok || !hooks.sessionIntentEveryTool {
 		return false
 	}
 	for event := range EntireHookCommands() {
-		if !hooks[event] {
+		if !hooks.events[event] {
 			return false
 		}
 	}
@@ -134,7 +154,9 @@ func (c *ClaudeCodeAgent) ProjectHooksSupersede(ctx context.Context) bool {
 // ProjectHookSupersedesVerb implements agent.EventHookSuperseder: the
 // project's .claude/settings.json or .claude/settings.local.json has an Entire
 // hook (any command version) for the event verb runs under, so Claude Code
-// runs that one and the user-level copy must do nothing.
+// runs that one and the user-level copy must do nothing. For session-intent the
+// project hook must also run on every tool call: one an older CLI limited to
+// Bash echo calls leaves the user-level copy to record tool-call activity.
 func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb string) bool {
 	if os.Getenv(ReviewHooksOwnSessionEnvVar) != "" {
 		// An `entire review` session carries its own Entire hooks
@@ -146,13 +168,25 @@ func (c *ClaudeCodeAgent) ProjectHookSupersedesVerb(ctx context.Context, verb st
 		return false
 	}
 	hooks, ok := projectEntireHookEvents(ctx, false)
-	return ok && hooks[event]
+	if verb == HookNameSessionIntent {
+		return ok && hooks.sessionIntentEveryTool
+	}
+	return ok && hooks.events[event]
 }
 
 // ReviewHooksOwnSessionEnvVar is set, through the injected settings' env, in
 // an `entire review` Claude session whose settings carry Entire's hooks, so
 // the user-level copies step aside rather than record each event twice.
 const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
+
+// projectHooks is what the project Claude settings carry of Entire's hooks.
+type projectHooks struct {
+	// events holds each hook event with an Entire hook.
+	events map[string]bool
+	// sessionIntentEveryTool is set when an Entire PostToolUse hook runs on
+	// every tool call, as the session-intent hook is installed now.
+	sessionIntentEveryTool bool
+}
 
 // projectEntireHookEvents reports which hook events the project Claude
 // settings that Claude Code actually loads for this session carry an Entire
@@ -167,7 +201,8 @@ const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
 //     rather than step aside for a file Claude Code may not load.
 //   - .claude/settings.local.json is read from the repository root, the
 //     main checkout's root in a linked worktree; a file older versions left
-//     in the launch directory is still read alongside it.
+//     in the launch directory is still read alongside it when that is a
+//     subdirectory or a linked worktree's root.
 //
 // A project file that is the user-level one (a repository at the home
 // directory) is skipped, as is one that is absent, unreadable, or malformed:
@@ -176,25 +211,13 @@ const ReviewHooksOwnSessionEnvVar = "ENTIRE_REVIEW_HOOKS_OWN_SESSION"
 //
 // cwdIsLaunchDir stands the process working directory in for an unset
 // $CLAUDE_PROJECT_DIR; only reports outside a session pass it.
-func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[string]bool, bool) {
-	repoRoot, err := resolveInstallRepoRoot(ctx)
-	if err != nil {
-		return nil, false
+func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (projectHooks, bool) {
+	files, ok := loadedProjectSettings(ctx, cwdIsLaunchDir)
+	if !ok {
+		return projectHooks{}, false
 	}
-	userPath, userErr := userClaudeSettingsPath()
-	events := map[string]bool{}
-	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
-		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
-		if err != nil {
-			continue
-		}
-		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
-			continue
-		}
-		data, err := cfg.Read()
-		if err != nil {
-			continue
-		}
+	hooks := projectHooks{events: map[string]bool{}}
+	for _, data := range files {
 		var settings struct {
 			Hooks map[string]json.RawMessage `json:"hooks"`
 		}
@@ -203,12 +226,116 @@ func projectEntireHookEvents(ctx context.Context, cwdIsLaunchDir bool) (map[stri
 		}
 		for event, raw := range settings.Hooks {
 			var matchers []ClaudeHookMatcher
-			if json.Unmarshal(raw, &matchers) == nil && hasEntireHook(matchers) {
-				events[event] = true
+			if json.Unmarshal(raw, &matchers) != nil || !hasEntireHook(matchers) {
+				continue
+			}
+			hooks.events[event] = true
+			if event == postToolUseEvent && hasEveryToolSessionIntentHook(matchers) {
+				hooks.sessionIntentEveryTool = true
 			}
 		}
 	}
-	return events, true
+	return hooks, true
+}
+
+// hasEveryToolSessionIntentHook reports whether Entire's session-intent hook
+// (any command version) in matchers runs on every tool call: under a match-all
+// matcher, with no if to narrow it.
+func hasEveryToolSessionIntentHook(matchers []ClaudeHookMatcher) bool {
+	for _, m := range matchers {
+		if m.Matcher != "" && m.Matcher != "*" {
+			continue
+		}
+		for _, h := range m.Hooks {
+			if h.If == "" && isSessionIntentCommand(h.Command) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// loadedSettingsCatchSessionIntent reports whether a hook catches the session
+// intent echo in this session, judged by the project settings Claude Code
+// loads (see projectEntireHookEvents): one of them carries Entire's
+// session-intent hook, or the user-level hooks carry it. Without a project
+// session-intent hook the user-level one runs whatever other project hooks
+// there are (see ProjectHookSupersedesVerb), so this answer matches it. An
+// unresolved repository or an unknown launch directory answers true: not
+// knowing must never report the intent unsent.
+//
+// inSession is true in the agent's own hooks, which know the launch directory
+// only from $CLAUDE_PROJECT_DIR, as the user-level hooks do; a command run by
+// hand takes the working directory as the launch directory.
+func loadedSettingsCatchSessionIntent(ctx context.Context, inSession bool) bool {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return true
+	}
+	if _, known := claudeLaunchDirRel(repoRoot, !inSession); !known {
+		// The shared file Claude Code loaded is unknown and may carry the hook.
+		return true
+	}
+	files, ok := loadedProjectSettings(ctx, !inSession)
+	if !ok {
+		return true
+	}
+	for _, data := range files {
+		var settings ClaudeSettings
+		if json.Unmarshal(data, &settings) != nil {
+			continue
+		}
+		if hasSessionIntentHook(settings.Hooks.PostToolUse) {
+			return true
+		}
+	}
+	return userSettingsCatchSessionIntent()
+}
+
+// userSettingsCatchSessionIntent reports whether the user-level Claude Code
+// settings carry Entire's session-intent hook. An absent file, or one without
+// the hook, answers false; one that cannot be located, read, or parsed
+// answers true, so not knowing never reports the intent unsent.
+func userSettingsCatchSessionIntent() bool {
+	path, err := userClaudeSettingsPath()
+	if err != nil {
+		return true
+	}
+	data, err := agent.UserConfigFile{Path: path}.Read()
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	var settings ClaudeSettings
+	if json.Unmarshal(data, &settings) != nil {
+		return true
+	}
+	return hasSessionIntentHook(settings.Hooks.PostToolUse)
+}
+
+// loadedProjectSettings returns the contents of the project settings files
+// Claude Code loads for this session (see projectEntireHookEvents), skipping
+// one that is the user-level file or cannot be read. ok is false only when
+// the repository root cannot be resolved.
+func loadedProjectSettings(ctx context.Context, cwdIsLaunchDir bool) ([][]byte, bool) {
+	repoRoot, err := resolveInstallRepoRoot(ctx)
+	if err != nil {
+		return nil, false
+	}
+	userPath, userErr := userClaudeSettingsPath()
+	var files [][]byte
+	for _, loc := range projectSettingsLocations(ctx, repoRoot, cwdIsLaunchDir) {
+		cfg, err := agent.OpenHookConfig(loc.root, loc.rel)
+		if err != nil {
+			continue
+		}
+		if userErr == nil && sameExistingFile(cfg.Path(), userPath) {
+			continue
+		}
+		if data, err := cfg.Read(); err == nil {
+			files = append(files, data)
+		}
+	}
+	return files, true
 }
 
 // projectSettingsLocation is one project settings file, as a root and a path
@@ -221,14 +348,18 @@ const claudeLocalSettingsRel = ".claude/settings.local.json"
 // projectSettingsLocations lists the project settings files Claude Code
 // loads for this session; see projectEntireHookEvents.
 func projectSettingsLocations(ctx context.Context, repoRoot string, cwdIsLaunchDir bool) []projectSettingsLocation {
-	locs := []projectSettingsLocation{{root: claudeMainCheckoutRoot(ctx, repoRoot), rel: claudeLocalSettingsRel}}
+	mainRoot := claudeMainCheckoutRoot(ctx, repoRoot)
+	locs := []projectSettingsLocation{{root: mainRoot, rel: claudeLocalSettingsRel}}
 	launchRel, ok := claudeLaunchDirRel(repoRoot, cwdIsLaunchDir)
 	if !ok {
 		return locs
 	}
 	locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, ".claude", ClaudeSettingsFileName)})
-	if launchRel != "." {
-		// The legacy local file in a subdirectory launch directory.
+	if launchRel != "." || !sameExistingFile(mainRoot, repoRoot) {
+		// The legacy local file in a launch directory that is not the main
+		// checkout's root: a subdirectory or a linked worktree's root. The
+		// roots are compared by identity, since git may spell the same
+		// checkout two ways through a symlink.
 		locs = append(locs, projectSettingsLocation{root: repoRoot, rel: path.Join(launchRel, claudeLocalSettingsRel)})
 	}
 	return locs
@@ -275,7 +406,8 @@ func claudeMainCheckoutRoot(ctx context.Context, repoRoot string) string {
 	return filepath.Dir(common)
 }
 
-// sameExistingFile reports whether a and b name one existing file.
+// sameExistingFile reports whether a and b name one existing file or
+// directory.
 func sameExistingFile(a, b string) bool {
 	ai, err := os.Stat(a)
 	if err != nil {
@@ -397,4 +529,9 @@ func (m *memSettingsFile) Read() ([]byte, error) {
 func (m *memSettingsFile) Write(data []byte, _ os.FileMode) error {
 	m.out = data
 	return nil
+}
+
+// HookSessionID returns the session_id a hook payload names.
+func (*ClaudeCodeAgent) HookSessionID(raw []byte) string {
+	return agent.PayloadSessionIDField(raw)
 }

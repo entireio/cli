@@ -54,11 +54,11 @@ func agyConfigDir() (string, error) {
 		}
 		return dir, nil
 	}
-	home, err := os.UserHomeDir()
+	home, err := geminiHome()
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve home dir: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli"), nil
+	return filepath.Join(home, "antigravity-cli"), nil
 }
 
 // openAgyConfigRoot opens an *os.Root over agy's config directory so

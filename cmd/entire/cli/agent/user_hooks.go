@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -98,6 +99,13 @@ type UserHookInstaller interface {
 	// InspectUserHooks reports the user-level hooks' health without writing.
 	InspectUserHooks(ctx context.Context) UserHookReport
 
+	// HookSessionID returns the session a raw hook payload names, by the rule
+	// the agent's ParseHookEvent uses, without handling the event: it reads
+	// nothing but the payload, so it is safe from a directory with no work
+	// tree, where a hook must find its session before it can run. "" when
+	// the payload does not parse or names none.
+	HookSessionID(raw []byte) string
+
 	// ProjectHooksSupersede reports whether the current checkout has its own
 	// Entire install for this agent that the agent will run, so the
 	// user-level entry point must do nothing. Checked fresh on every event by
@@ -141,9 +149,14 @@ func AsPromptRepeatReporter(ag Agent) (PromptRepeatReporter, bool) {
 
 // RequiredHooksReporter is implemented by agents that can report, without
 // misfiring across teammates' CLI versions, that the repository's Entire
-// hooks lack ones this CLI needs; the session-start banner then says so.
+// hooks lack ones this CLI needs; the session-start banner then says so, and
+// `entire doctor` offers to add them. MissingSessionIntentHook narrows that to
+// the hook that catches the session intent echo, so the banner and status can
+// say the intent is not sent live; inSession is true when called from the
+// agent's own hook, false from a command run by hand.
 type RequiredHooksReporter interface {
 	MissingRequiredHooks(ctx context.Context) bool
+	MissingSessionIntentHook(ctx context.Context, inSession bool) bool
 }
 
 // AsRequiredHooksReporter returns the agent as RequiredHooksReporter if it
@@ -276,6 +289,97 @@ func (s userHookState) locked(ctx context.Context, path string, fn func(rec *use
 	return fnErr
 }
 
+// userHookBinaryFile is Entire's record, beside user-hooks.json, of the
+// `entire` executable its user-level hooks run: the absolute path `entire
+// enable --global` pinned. No file means hooks an earlier global enable wrote,
+// which run the first `entire` on PATH. Kept out of user-hooks.json, which
+// releases that predate it rewrite without fields they do not know.
+const userHookBinaryFile = "user-hooks-binary.json"
+
+type userHookBinaryRecord struct {
+	Path string `json:"path"`
+}
+
+// binary returns the pinned binary, or "" when none is recorded.
+func (s userHookState) binary() (string, error) {
+	root, err := s.root(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("open user config directory: %w", err)
+	}
+	data, err := osroot.ReadFileNoFollow(root, userHookBinaryFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", userHookBinaryFile, err)
+	}
+	var rec userHookBinaryRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return "", fmt.Errorf("parse %s: %w", userHookBinaryFile, err)
+	}
+	if !filepath.IsAbs(rec.Path) {
+		return "", fmt.Errorf("%s %w", userHookBinaryFile, errNoHookBinary)
+	}
+	return rec.Path, nil
+}
+
+// setBinary records binary as the pinned one under the user-level lock, or
+// with "" removes the record, only while wanted (nil: always) still holds
+// once the lock is taken.
+func (s userHookState) setBinary(ctx context.Context, binary string, wanted func(context.Context) bool) error {
+	root, err := s.root(true)
+	if err != nil {
+		return fmt.Errorf("open user config directory: %w", err)
+	}
+	release, err := flock.AcquireContextIn(ctx, root, userHookLockFile)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", userHookLockFile, err)
+	}
+	defer release()
+	if wanted != nil && !wanted(ctx) {
+		return nil
+	}
+	if binary == "" {
+		if err := root.Remove(userHookBinaryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", userHookBinaryFile, err)
+		}
+		return nil
+	}
+	data, err := json.Marshal(userHookBinaryRecord{Path: binary})
+	if err == nil {
+		err = jsonutil.WriteFileAtomicIn(root, userHookBinaryFile, data, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("record %s: %w", userHookBinaryFile, err)
+	}
+	return nil
+}
+
+// UserHookBinary returns the `entire` executable Entire's user-level hooks
+// run: the absolute path `entire enable --global` pinned, or "" when none is
+// recorded (hooks from an earlier global enable, which run the first `entire`
+// on PATH, or no global enable at all).
+func UserHookBinary() (string, error) {
+	return userHookState{}.binary()
+}
+
+// SetUserHookBinary records the binary user-level hooks run, which every
+// later user-level install writes into the hooks; "" removes the record.
+func SetUserHookBinary(ctx context.Context, binary string) error {
+	return userHookState{}.setBinary(ctx, binary, nil)
+}
+
+// ClearUserHookBinary removes the record while wanted still holds under the
+// user-level lock: `entire disable --global` passes "global enable is still
+// off", so an `entire enable --global` that turned it back on in the meantime
+// keeps its pin.
+func ClearUserHookBinary(ctx context.Context, wanted func(context.Context) bool) error {
+	return userHookState{}.setBinary(ctx, "", wanted)
+}
+
 // removeDirsIfEmpty removes dirs, deepest first, each only while empty and
 // never a symlink: a linked directory is the user's arrangement (dotfiles),
 // and removing the link would drop it whatever it holds.
@@ -342,4 +446,16 @@ func (u UserConfigFile) resolve() (string, error) {
 		return "", fmt.Errorf("resolve symlink %s: %w", u.Path, err)
 	}
 	return resolved, nil
+}
+
+// PayloadSessionIDField is HookSessionID for an agent whose every hook
+// payload names its session in a top-level session_id.
+func PayloadSessionIDField(raw []byte) string {
+	var payload struct {
+		SessionID string `json:"session_id"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ""
+	}
+	return payload.SessionID
 }

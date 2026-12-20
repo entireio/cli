@@ -445,6 +445,7 @@ func metadataFromWriteOptions(opts cp.WriteOptions) cp.Metadata {
 		Model:                       opts.Model,
 		TurnID:                      opts.TurnID,
 		PreviousCheckpointID:        opts.PreviousCheckpointID,
+		CrossRepo:                   opts.CrossRepo,
 		TranscriptIdentifierAtStart: opts.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   opts.CheckpointTranscriptStart,
 		TranscriptLinesAtStart:      opts.CheckpointTranscriptStart, //nolint:staticcheck // deliberate: git writes both so older CLIs can still read the metadata

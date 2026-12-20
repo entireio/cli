@@ -16,7 +16,7 @@ func nativeTestRepo() *coreapi.Repo {
 	return &coreapi.Repo{
 		ID:           "01REPO",
 		Name:         "web",
-		Provider:     coreapi.NewOptString(repoProviderEntire),
+		Provider:     repoProviderEntire,
 		State:        coreapi.NewOptString(repoStateActive),
 		ClusterSlug:  coreapi.NewOptString("aws-us-east-2"),
 		Jurisdiction: coreapi.NewOptString("us"),
@@ -43,7 +43,7 @@ func TestCheckNativeMirrorTarget(t *testing.T) {
 	t.Run("a GitHub-backed repo has no native mirrors", func(t *testing.T) {
 		t.Parallel()
 		repo := nativeTestRepo()
-		repo.Provider = coreapi.NewOptString(repoProviderGitHub)
+		repo.Provider = repoProviderGitHub
 		err := checkNativeMirrorTarget(repo, nativeTestClusters, "aws-eu-central-1", "/et/acme/web")
 		require.ErrorContains(t, err, "not an Entire-native repository")
 	})
@@ -402,7 +402,7 @@ func TestCreateOneNativeMirror_RefusalReachesTheResult(t *testing.T) {
 
 	require.Equal(t, mirrorStatusError, res.status)
 	require.ErrorContains(t, res.err, "still being torn down")
-	require.ErrorContains(t, res.err, "/et/acme/web")
+	require.ErrorContains(t, res.err, "et/acme/web")
 }
 
 // testMirrorClusterSlug is the cluster every wait-loop fixture places on; the
@@ -564,7 +564,7 @@ func TestBuildRepoDir_ForgeFilter(t *testing.T) {
 	t.Run("gh keeps mirrors and onboardable candidates", func(t *testing.T) {
 		t.Parallel()
 		rows := buildRepoDir(entries, hosts, mirrorCloneForge)
-		require.Equal(t, []string{"/gh/acme/web", "/gh/acme/mkt"}, repoNamesOf(rows))
+		require.Equal(t, []string{"gh/acme/web", "gh/acme/mkt"}, repoNamesOf(rows))
 	})
 
 	// A native repo's clone URL names its own forge. Synthesising a /gh/ one —
@@ -573,14 +573,14 @@ func TestBuildRepoDir_ForgeFilter(t *testing.T) {
 	t.Run("et keeps native repos and names them by their own forge", func(t *testing.T) {
 		t.Parallel()
 		rows := buildRepoDir(entries, hosts, nativeCloneForge)
-		require.Equal(t, []string{"/et/acme/native"}, repoNamesOf(rows))
+		require.Equal(t, []string{"et/acme/native"}, repoNamesOf(rows))
 		require.Equal(t, "entire://aws-us-east-2.entire.io/et/acme/native", rows[0].Placements[0].CloneURL)
 	})
 
 	t.Run("all merges both directories", func(t *testing.T) {
 		t.Parallel()
 		rows := buildRepoDir(entries, hosts, forgeFilterAll)
-		require.Equal(t, []string{"/gh/acme/web", "/et/acme/native", "/gh/acme/mkt"}, repoNamesOf(rows))
+		require.Equal(t, []string{"gh/acme/web", "et/acme/native", "gh/acme/mkt"}, repoNamesOf(rows))
 	})
 
 	// A provider this build does not know is a definite "neither of ours", so
@@ -590,7 +590,7 @@ func TestBuildRepoDir_ForgeFilter(t *testing.T) {
 		t.Parallel()
 		future := []coreapi.RepoIndexEntry{{
 			FullName: "acme/web", Visibility: "public",
-			Provider:   coreapi.NewOptString("gitlab"),
+			Provider:   "gitlab",
 			Placements: []coreapi.RepoPlacement{{ClusterSlug: "us", Status: coreapi.RepoPlacementStatusReady, Mirror: true}},
 		}}
 		for _, forge := range []string{mirrorCloneForge, nativeCloneForge, forgeFilterAll} {
@@ -611,8 +611,8 @@ func TestBuildRepoDir_ForgeFilter(t *testing.T) {
 				{ClusterSlug: "us", Status: coreapi.RepoPlacementStatusReady, Mirror: false},
 			}},
 		}
-		require.Equal(t, []string{"/gh/acme/web"}, repoNamesOf(buildRepoDir(noProvider, hosts, mirrorCloneForge)))
-		require.Equal(t, []string{"/et/acme/native"}, repoNamesOf(buildRepoDir(noProvider, hosts, nativeCloneForge)))
+		require.Equal(t, []string{"gh/acme/web"}, repoNamesOf(buildRepoDir(noProvider, hosts, mirrorCloneForge)))
+		require.Equal(t, []string{"et/acme/native"}, repoNamesOf(buildRepoDir(noProvider, hosts, nativeCloneForge)))
 	})
 }
 
@@ -664,14 +664,14 @@ func TestBuildRepoDir_ProviderOutranksThePlacementFlag(t *testing.T) {
 	entry := coreapi.RepoIndexEntry{
 		FullName:   "acme/native",
 		Visibility: "private",
-		Provider:   coreapi.NewOptString(repoProviderEntire),
+		Provider:   repoProviderEntire,
 		Placements: []coreapi.RepoPlacement{
 			{ClusterSlug: "us", Status: coreapi.RepoPlacementStatusReady, Mirror: true},
 		},
 	}
 	rows := buildRepoDir([]coreapi.RepoIndexEntry{entry}, hosts, nativeCloneForge)
 	require.Len(t, rows, 1, "the provider says native, so the row survives its placement flag")
-	require.Equal(t, "/et/acme/native", rows[0].Repo)
+	require.Equal(t, "et/acme/native", rows[0].Repo)
 	require.Equal(t, "entire://aws-us-east-2.entire.io/et/acme/native", rows[0].Placements[0].CloneURL)
 }
 
@@ -717,7 +717,7 @@ func TestRepoRemoteUse_RefusesARepoWithNoCloneURL(t *testing.T) {
 	t.Parallel()
 	provisioning := &coreapi.Repo{
 		ID:          "01REPO",
-		Provider:    coreapi.NewOptString(repoProviderEntire),
+		Provider:    repoProviderEntire,
 		ClusterSlug: coreapi.NewOptString("aws-us-east-2"),
 		// Path unset: the server has not minted clone coordinates yet.
 	}

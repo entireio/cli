@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -671,7 +672,9 @@ func (env *TestEnv) SimulateSessionStartWithOutput(sessionID string) HookOutput 
 func (env *TestEnv) GetSessionState(sessionID string) (*strategy.SessionState, error) {
 	env.T.Helper()
 
-	stateFile := filepath.Join(env.RepoDir, ".git", "entire-sessions", sessionID+".json")
+	// The common dir, not RepoDir/.git: in a linked worktree .git is a file.
+	commonDir := strings.TrimSpace(testutil.RunGit(env.T, env.RepoDir, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	stateFile := filepath.Join(commonDir, "entire-sessions", sessionID+".json")
 
 	data, err := os.ReadFile(stateFile)
 	if os.IsNotExist(err) {
@@ -862,6 +865,17 @@ func (r *FactoryDroidHookRunner) SimulateStop(sessionID, transcriptPath string) 
 	return r.runDroidHookWithInput("stop", input)
 }
 
+func (r *FactoryDroidHookRunner) SimulateSessionEnd(sessionID, transcriptPath string) error {
+	r.T.Helper()
+
+	input := map[string]string{
+		"session_id":      sessionID,
+		"transcript_path": transcriptPath,
+	}
+
+	return r.runDroidHookWithInput("session-end", input)
+}
+
 // FactoryDroidSession represents a simulated Factory AI Droid session.
 type FactoryDroidSession struct {
 	ID             string
@@ -1025,6 +1039,13 @@ func (env *TestEnv) SimulateFactoryDroidStop(sessionID, transcriptPath string) e
 	env.T.Helper()
 	runner := NewFactoryDroidHookRunner(env.RepoDir, env.T)
 	return runner.SimulateStop(sessionID, transcriptPath)
+}
+
+// SimulateFactoryDroidSessionEnd is a convenience method on TestEnv.
+func (env *TestEnv) SimulateFactoryDroidSessionEnd(sessionID, transcriptPath string) error {
+	env.T.Helper()
+	runner := NewFactoryDroidHookRunner(env.RepoDir, env.T)
+	return runner.SimulateSessionEnd(sessionID, transcriptPath)
 }
 
 // --- OpenCode Hook Runner ---

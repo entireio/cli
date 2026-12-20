@@ -124,6 +124,9 @@ type WriteOptions struct {
 	// SessionID is the session identifier
 	SessionID string
 
+	// CrossRepo: see Metadata.
+	CrossRepo *CrossRepoMarker
+
 	// CreatedAt is when the checkpoint was originally created.
 	// When zero, writers use the current time.
 	CreatedAt time.Time
@@ -478,7 +481,9 @@ type Metadata struct {
 	// unpushed branch, means that part is not complete yet.
 	//
 	// Three states, which is why it is a pointer:
-	//   - absent: not recorded (written by an older CLI).
+	//   - absent: not recorded (written by an older CLI), or a cross-repository
+	//     marker (CrossRepo set), which is no part of this repository's
+	//     session logs.
 	//   - "": this is the session's first checkpoint, as far as its list
 	//     knows. A session already running when the CLI was upgraded, or
 	//     whose state was recreated mid-session (resumed on another machine,
@@ -490,6 +495,8 @@ type Metadata struct {
 	// commit into the same checkpoint, an amend restoring the trailer) keeps
 	// the stored value; only an absent one is filled in.
 	PreviousCheckpointID *id.CheckpointID `json:"previous_checkpoint_id,omitempty"`
+	// CrossRepo is set on a marker checkpoint (see CrossRepoMarker).
+	CrossRepo *CrossRepoMarker `json:"cross_repo,omitempty"`
 
 	// Task checkpoint fields (only populated for task checkpoints)
 	IsTask    bool   `json:"is_task,omitempty"`
@@ -711,6 +718,26 @@ type CodeLearning struct {
 	Line    int    `json:"line,omitempty"`     // Start line number
 	EndLine int    `json:"end_line,omitempty"` // End line for ranges (optional)
 	Finding string `json:"finding"`            // What was learned
+}
+
+// CrossRepoMarker marks a checkpoint that records only that an agent session
+// homed in another repository made a commit here (global enable). The
+// session's transcript, prompts and tokens stay in its home repository's
+// checkpoints; the home repository is never written from here.
+type CrossRepoMarker struct {
+	// CommitSHA is the commit in this repository.
+	CommitSHA string `json:"commit_sha"`
+	// Repo names this repository: its normalized origin, else its directory
+	// name. Never a local path: the marker is pushed.
+	Repo string `json:"repo,omitempty"`
+	// HomeRepoID identifies the session's home repository without naming it:
+	// a hash of its key (normalized origin, else directory name), so a public
+	// repository's pushed marker does not spell out a private home's name.
+	// Unkeyed: it obscures, and a guessed name can be confirmed against it.
+	HomeRepoID string `json:"home_repo_id"`
+	// SessionID and Agent identify the home session.
+	SessionID string          `json:"session_id"`
+	Agent     types.AgentType `json:"agent,omitempty"`
 }
 
 // LinkedCommit is one trailer-less link from a checkpoint to a commit; see

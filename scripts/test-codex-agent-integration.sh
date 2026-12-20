@@ -42,13 +42,13 @@ else
     warn "No help output"
 fi
 
-if echo "$HELP" | grep -qi "hook\|lifecycle\|callback\|event"; then
+if grep -qi "hook\|lifecycle\|callback\|event" <<<"$HELP"; then
     pass "Hook keywords found in help"
 else
     warn "No hook keywords in help (hooks are via hooks.json, not CLI flags)"
 fi
 
-if echo "$HELP" | grep -qi "session\|resume\|continue\|history\|transcript"; then
+if grep -qi "session\|resume\|continue\|history\|transcript" <<<"$HELP"; then
     pass "Session keywords found in help"
 else
     warn "No session keywords in help"
@@ -219,7 +219,7 @@ echo "=== Verdict ==="
 CAPTURED_EVENTS=$(find "$PROBE_DIR/captures" -name "*.json" 2>/dev/null | sed 's|.*/||; s/-[0-9]*\.json//' | sort -u || true)
 
 for event in SessionStart UserPromptSubmit Stop PreToolUse; do
-    if echo "$CAPTURED_EVENTS" | grep -q "^${event}$"; then
+    if grep -q "^${event}$" <<<"$CAPTURED_EVENTS"; then
         pass "$event: captured"
     else
         warn "$event: not captured (may need manual testing)"

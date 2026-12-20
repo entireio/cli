@@ -179,6 +179,12 @@ func adoptFromExternalSessionStore(
 		if err != nil {
 			return err
 		}
+		// Another repository: the session's checkpoints so far are stored
+		// there, and this repository's server would wait forever for a
+		// predecessor that is never pushed here. The list starts afresh, so
+		// the first checkpoint here records none (""); the retired source
+		// keeps its list.
+		next.CheckpointIDs = nil
 		existing, err := targetStore.Load(ctx, next.SessionID)
 		if err != nil {
 			return fmt.Errorf("load current session state: %w", err)
@@ -670,10 +676,6 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	if err != nil {
 		return nil, adoptChanges{}, err
 	}
-	untrackedFiles, err := strategy.CollectUntrackedFiles(ctx)
-	if err != nil {
-		untrackedFiles = nil
-	}
 
 	now := time.Now()
 	adopted := cloneAdoptSourceState(source)
@@ -753,11 +755,11 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	adopted.PendingTaskAttachments = nil
 	adopted.LastCheckpointID = id.EmptyCheckpointID
 	adopted.ClearCondensationAttempt()
-	// CheckpointIDs is kept: they are the agent
-	// session's history, not bookkeeping for this worktree, and nothing
-	// operates on the checkpoints they name. Adoption continues the same
-	// session, so its next checkpoint follows the source's last one, even when
-	// that checkpoint is stored in another repository.
+	// CheckpointIDs is kept: they are the agent session's history, not
+	// bookkeeping for this worktree, and nothing operates on the checkpoints
+	// they name. Adoption within this repository continues the same session,
+	// so its next checkpoint follows the source's last one. An adoption from
+	// another repository starts the list afresh (adoptFromExternalSessionStore).
 	// Token accounting continues from the source's last checkpoint, unlike the
 	// transcript window above: the retired source never condenses again, so
 	// tokens it used but never checkpointed (TokenTranscriptStart, pending
@@ -767,7 +769,6 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	adopted.SetTokenStart(source.TokenStart())
 
 	adopted.FullyCondensed = false
-	adopted.UntrackedFilesAtStart = untrackedFiles
 	// Preserve cumulative turn/context metrics for the continuing agent session,
 	// but start the target checkpoint prompt window at the current turn count so
 	// the first adopted checkpoint only counts target-side turns.
@@ -788,7 +789,6 @@ func cloneAdoptSourceState(source *session.State) session.State {
 	adopted.ReviewSkills = slices.Clone(source.ReviewSkills)
 	adopted.TurnCheckpointIDs = slices.Clone(source.TurnCheckpointIDs)
 	adopted.CheckpointIDs = slices.Clone(source.CheckpointIDs)
-	adopted.UntrackedFilesAtStart = slices.Clone(source.UntrackedFilesAtStart)
 	adopted.FilesTouched = slices.Clone(source.FilesTouched)
 	adopted.TouchedFileHashes = maps.Clone(source.TouchedFileHashes)
 	adopted.TokenLedger = source.TokenLedger.Clone()

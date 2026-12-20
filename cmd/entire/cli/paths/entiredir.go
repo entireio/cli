@@ -238,6 +238,11 @@ func otherUnsupportedClause(n int, dir string) string {
 // absence themselves, with a message about the repository rather than about
 // `.entire`. That skip requires git's positive ErrNotARepository verdict.
 //
+// In a bare repository (ErrNoWorkTree) there is no `.entire` either, but there
+// is a repository, so the error is returned as is rather than skipped: the
+// caller decides whether its work needs a work tree, and a command that runs
+// on regardless must not fall back to the current directory.
+//
 // Every other discovery failure — git missing from PATH, a cancelled context, a
 // permission failure, dubious ownership, malformed output — fails closed. Those
 // mean "we could not find out", and the consequence of guessing "no repository"
@@ -250,7 +255,7 @@ func otherUnsupportedClause(n int, dir string) string {
 // Deliberately not memoized. The Lstat and the one-level listing are free next
 // to the `git rev-parse` that WorktreeRoot runs — measured 8.2µs against a
 // ~millisecond subprocess — and a cached "it was fine" is a stale answer in a
-// long-lived process such as `entire mcp`.
+// long-lived process.
 func RequireEntireDir(ctx context.Context) error {
 	root, err := WorktreeRoot(ctx)
 	switch {
@@ -258,6 +263,8 @@ func RequireEntireDir(ctx context.Context) error {
 		return ValidateEntireDirAt(root)
 	case errors.Is(err, ErrNotARepository):
 		return nil
+	case errors.Is(err, ErrNoWorkTree):
+		return err
 	default:
 		return fmt.Errorf("%w, so %s cannot be verified: %w", ErrRepositoryUnresolved, EntireDir, err)
 	}

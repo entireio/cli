@@ -53,7 +53,7 @@ func (userPluginSource) UserFile() (agent.GeneratedUserFile, error) {
 		Home:    home,
 		Path:    filepath.Join(home, pluginDirName, pluginFileName),
 		Marker:  agent.UserLevelMarker,
-		Content: renderPluginFor(true),
+		Render:  userPluginRenderFor,
 		Version: userVersionPattern,
 	}, nil
 }
@@ -70,4 +70,9 @@ func (a *OpenCodeAgent) ProjectCopySupersedes(ctx context.Context) bool {
 	}
 	data, err := cfg.Read()
 	return err == nil && agent.IsEntireProjectCopy(string(data), entireMarker, true)
+}
+
+// HookSessionID returns the session_id a hook payload names.
+func (*OpenCodeAgent) HookSessionID(raw []byte) string {
+	return agent.PayloadSessionIDField(raw)
 }

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -45,7 +45,7 @@ func TestAuthToken_LockDirectoryIsolation(t *testing.T) {
 			service := tokenstore.CoreKeyringService(server.URL)
 			if err := contexts.Save(configDir, &contexts.File{
 				CurrentContext: "test",
-				Contexts:       []*contexts.Context{{Name: "test", CoreURL: server.URL, Handle: "alice", KeychainService: service}},
+				Contexts:       []*contexts.Context{{Name: "test", CoreURL: server.URL, Sub: "alice", KeychainService: service}},
 			}); err != nil {
 				t.Fatal(err)
 			}

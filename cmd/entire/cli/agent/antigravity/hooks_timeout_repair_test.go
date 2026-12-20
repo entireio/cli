@@ -309,3 +309,49 @@ func TestCheckHookConfig_WindowsLegacyCommandIsOutdated(t *testing.T) {
 		t.Fatalf("after reinstall: CheckHookConfig = %v, want current", got)
 	}
 }
+
+// HasMissingHookTimeouts is the read-only half of RepairHookTimeouts, so
+// `entire doctor` can say what the repair would do before asking. It reports
+// true exactly when the repair would write, and never writes itself.
+func TestHasMissingHookTimeouts(t *testing.T) {
+	stopCmd := buildEntireHookConfig().Stop[0].Command
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{name: "no_file"},
+		{name: "missing_stop_timeout", content: fmt.Sprintf(`{"entire": {"Stop": [{"type": "command", "command": %q}]}}`, stopCmd), want: true},
+		{name: "own_timeout_kept", content: fmt.Sprintf(`{"entire": {"Stop": [{"type": "command", "command": %q, "timeout": 45}]}}`, stopCmd)},
+		{name: "foreign_handler_without_timeout", content: `{"mine": {"Stop": [{"type": "command", "command": "my-hook"}]}}`},
+		{name: "user_disabled_entry", content: fmt.Sprintf(`{"entire": {"enabled": false, "Stop": [{"type": "command", "command": %q}]}}`, stopCmd)},
+		{name: "not_json", content: `{not json`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+			path := filepath.Join(tmpDir, ".agents", "hooks.json")
+			if tc.content != "" {
+				writeHooksJSON(t, tmpDir, tc.content)
+			}
+
+			got := (&AntigravityAgent{}).HasMissingHookTimeouts(context.Background())
+			if got != tc.want {
+				t.Fatalf("HasMissingHookTimeouts = %v, want %v", got, tc.want)
+			}
+			if tc.content == "" {
+				if _, err := os.Stat(path); err == nil {
+					t.Fatal("a read-only check created hooks.json")
+				}
+				return
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tc.content {
+				t.Fatalf("a read-only check wrote the file: %s", data)
+			}
+		})
+	}
+}

@@ -147,7 +147,7 @@ func TestStatus_NamesGlobalEnableAndUserLevelHooks(t *testing.T) {
 	claudeDir := os.Getenv("CLAUDE_CONFIG_DIR")
 	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
 	isolateAgentUserHomes(t)
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 
 	var text bytes.Buffer
 	require.NoError(t, runStatus(t.Context(), &text, false, false))
@@ -191,7 +191,7 @@ func TestStatus_HomeRepoDoesNotCountUserLevelHooksAsProject(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
 	isolateAgentUserHomes(t)
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 	require.FileExists(t, filepath.Join(claudeDir, "settings.json"))
 
 	var text bytes.Buffer
@@ -211,7 +211,8 @@ func TestStatus_HomeRepoDoesNotReadCodexUserHooksAsProject(t *testing.T) {
 	codexHome := filepath.Join(repo, ".codex")
 	t.Setenv("CODEX_HOME", "")
 	require.NoError(t, os.MkdirAll(codexHome, 0o700))
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	pinUserHooksForTest(t)
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 	require.FileExists(t, filepath.Join(codexHome, "hooks.json"))
 
 	var text bytes.Buffer
@@ -231,7 +232,7 @@ func TestStatus_NamesProjectHooksShadowingUserLevel(t *testing.T) {
 	newGlobalOnlyRepo(t, true)
 	require.NoError(t, os.MkdirAll(os.Getenv("CLAUDE_CONFIG_DIR"), 0o700))
 	isolateAgentUserHomes(t)
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 	ag, err := agent.Get(agent.AgentNameClaudeCode)
 	require.NoError(t, err)
 	_, err = setupAgentHooks(t.Context(), ag, false)
@@ -254,7 +255,7 @@ func TestAgentList_ShowsGlobalHookScope(t *testing.T) {
 	newGlobalOnlyRepo(t, true)
 	require.NoError(t, os.MkdirAll(os.Getenv("CLAUDE_CONFIG_DIR"), 0o700))
 	isolateAgentUserHomes(t)
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 
 	var out bytes.Buffer
 	require.NoError(t, runAgentList(t.Context(), &out))
@@ -268,7 +269,7 @@ func TestAgentList_ShowsProjectShadowingGlobal(t *testing.T) {
 	newGlobalOnlyRepo(t, true)
 	require.NoError(t, os.MkdirAll(os.Getenv("CLAUDE_CONFIG_DIR"), 0o700))
 	isolateAgentUserHomes(t)
-	installUserHooks(t.Context(), func(agent.UserHookInstaller, userHookInstallResult) {})
+	installUserHooks(t.Context(), nil, func(agent.UserHookInstaller, userHookInstallResult) {})
 	ag, err := agent.Get(agent.AgentNameClaudeCode)
 	require.NoError(t, err)
 	_, err = setupAgentHooks(t.Context(), ag, false)

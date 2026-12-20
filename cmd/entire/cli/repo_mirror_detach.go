@@ -35,11 +35,11 @@ type mirrorDetachOptions struct {
 func newRepoMirrorDetachCmd() *cobra.Command {
 	var opts mirrorDetachOptions
 	cmd := &cobra.Command{
-		Use:   "detach <repo> --into /et/<project>/<repo>",
+		Use:   "detach <repo> --into et/<project>/<repo>",
 		Short: "Convert a GitHub mirror into a native Entire repository",
 		Long: "Converts a GitHub mirror into the Entire-native repository named by " +
 			"--into. The repository keeps its history and its cluster; its " +
-			"/gh/<owner>/<repo> address is released and answers \"moved\" from then on, " +
+			"gh/<owner>/<repo> address is released and answers \"moved\" from then on, " +
 			"and the GitHub repository itself stays live and is no longer synced.\n\n" +
 			"Every run first asks the server for a plan, which lists the " +
 			"preconditions the detach needs. --dry-run prints the plan and changes nothing.\n\n" +
@@ -56,9 +56,9 @@ func newRepoMirrorDetachCmd() *cobra.Command {
 			"repository is native.\n\n" +
 			"The mirror must have exactly one placement: remove the others with " +
 			"`entire repo mirror remove` first.",
-		Example: "  entire repo mirror detach /gh/octocat/hello-world --into /et/acme/hello-world --dry-run\n" +
-			"  entire repo mirror detach /gh/octocat/hello-world --into /et/acme/hello-world\n" +
-			"  entire repo mirror detach /gh/octocat/hello-world --into /et/acme/hello --yes",
+		Example: "  entire repo mirror detach gh/octocat/hello-world --into et/acme/hello-world --dry-run\n" +
+			"  entire repo mirror detach gh/octocat/hello-world --into et/acme/hello-world\n" +
+			"  entire repo mirror detach gh/octocat/hello-world --into et/acme/hello --yes",
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			// Zero is an unbounded wait, matching `mirror add`.
@@ -71,7 +71,7 @@ func newRepoMirrorDetachCmd() *cobra.Command {
 			return runMirrorDetach(cmd, args[0], opts)
 		},
 	}
-	cmd.Flags().StringVar(&opts.into, "into", "", "Native repository to detach into, as /et/<project>/<repo> or an entire.com URL (required)")
+	cmd.Flags().StringVar(&opts.into, "into", "", "Native repository to detach into, as et/<project>/<repo> or an entire.com URL (required)")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Print the preconditions and change nothing")
 	cmd.Flags().BoolVar(&opts.noWait, "no-wait", false, "Return once the repository is native, without waiting for the rewire to complete")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", 30*time.Minute, "How long to wait for the rewire to complete (0 waits indefinitely)")
@@ -114,7 +114,7 @@ func runMirrorDetach(cmd *cobra.Command, repoRef string, opts mirrorDetachOption
 		// Independent lookups. No shared context, so one failing does not
 		// cancel the other into a misleading error; the project's error wins.
 		g.Go(func() error {
-			var project resolvedRef
+			var project coreapi.Project
 			project, projectErr = resolveProjectByName(ctx, c, into.owner)
 			projectID, projectName = project.ID, project.Name
 			return nil
@@ -388,18 +388,13 @@ func writeDetachPlan(w io.Writer, ref mirrorRepoRef, target string, plan *coreap
 	return nil
 }
 
-// slashPath spells a wire address ("et/acme/web") the way refs are typed.
-func slashPath(s string) string {
-	return "/" + strings.TrimPrefix(s, "/")
-}
-
 // renderDetachResult prints a real detach's answer. Every status but complete
 // leaves the repository frozen, so each says so. state is the last state read,
 // nil when none was made: only it says whether a stall resumes on its own.
 func renderDetachResult(w io.Writer, ref mirrorRepoRef, res *coreapi.DetachRepoResult, state *coreapi.RepoDetachState) {
 	native := ref.qualified()
 	if name := res.NativeName.Or(""); name != "" {
-		native = slashPath(name)
+		native = trimRefPrefix(name)
 	}
 	switch status := res.Status.Or(""); status {
 	case detachStatusComplete:
@@ -420,7 +415,7 @@ func renderDetachResult(w io.Writer, ref mirrorRepoRef, res *coreapi.DetachRepoR
 	if len(res.ReleasedAddresses) > 0 {
 		released := make([]string, len(res.ReleasedAddresses))
 		for i, a := range res.ReleasedAddresses {
-			released[i] = slashPath(a)
+			released[i] = trimRefPrefix(a)
 		}
 		fmt.Fprintf(w, "Released: %s\n", strings.Join(released, ", "))
 	}

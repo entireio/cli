@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +41,7 @@ func addProjectTrailSelectorFlags(cmd *cobra.Command) {
 func newProjectTrailShowCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "show [<trail>]", Short: "Show trail intent and its repositories and branches",
-		Long: "Show a project trail by its project-local number or ULID, or the trail of <repo>/<number> branch work. Without a selector, follow the current branch's parent. Use --branch to follow another branch's parent. Open changes, and the change the trail was reached through, show their merge gates (the first 20 changes).",
+		Long: "Show a project trail by its project-local number or ULID, or the trail of <repo>/<number> branch work. Without a selector, follow the current branch's parent. Use --branch to follow another branch's parent. Open changes, and the change the trail was reached through, show their merge gates (the first 20 changes). With --web, open the trail's page in the browser instead, or the change's page when the trail was reached through a change.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, err := resolveProjectTrail(cmd, projectTrailSelector(args))
@@ -51,12 +52,40 @@ func newProjectTrailShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if webRequested(cmd) {
+				return openInWeb(cmd, projectTrailWebURL(out, target.Change))
+			}
 			return printProjectTrail(cmd, out, target.Change, lookupProjectTrailGates(cmd, target, out))
 		},
 	}
 	addProjectTrailSelectorFlags(cmd)
 	addJSONFlag(cmd)
+	addWebFlag(cmd)
 	return cmd
+}
+
+// projectTrailWebURL is the page `trail show --web` opens: the page of the
+// change the trail was reached through when that change can be named as
+// <repo>/<number>, otherwise the trail's own page.
+func projectTrailWebURL(item api.ProjectTrail, current *projectTrailCurrentChange) string {
+	item.URL = strings.TrimSpace(item.URL)
+	if current == nil {
+		return item.URL
+	}
+	for _, c := range item.Changes {
+		if c.ID != current.ID {
+			continue
+		}
+		if c.Repository == "" {
+			c.Repository = current.Repo
+		}
+		selector, _ := trailChangeSelectorFor(c)
+		if u := projectTrailChangeURL(item.URL, selector); u != "" {
+			return u
+		}
+		break
+	}
+	return item.URL
 }
 
 // lookupProjectTrailGates reads the mergeability snapshot of each open change,
@@ -175,13 +204,21 @@ type projectTrailChangeJSON struct {
 
 // projectTrailChangeURL is a change's page under its trail's server-supplied
 // URL, <trail URL>/changes/<repo>/<number>; empty when either is unknown.
-// The selector is validated, so it is safe as path segments.
+// The selector is validated, so it is safe as path segments. The path is
+// appended to the parsed URL, so a query on the trail URL stays a query
+// rather than swallowing the change's path; a fragment belongs to the trail's
+// page and is dropped.
 func projectTrailChangeURL(trailURL, selector string) string {
-	trailURL = strings.TrimRight(strings.TrimSpace(trailURL), "/")
+	trailURL = strings.TrimSpace(trailURL)
 	if trailURL == "" || selector == "" {
 		return ""
 	}
-	return trailURL + "/changes/" + selector
+	u, err := url.Parse(trailURL)
+	if err != nil {
+		return ""
+	}
+	u.Fragment, u.RawFragment = "", ""
+	return u.JoinPath("changes", selector).String()
 }
 
 // printProjectTrail renders a project trail. current is the change the trail
@@ -229,18 +266,15 @@ func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []proj
 		return s
 	}
 
-	project := item.ProjectID
-	if item.Project != nil && item.Project.Reference.Forge != "" && item.Project.Reference.Project != "" {
-		project = item.Project.Reference.Forge + "/" + item.Project.Reference.Project
-	}
 	type field struct{ name, value string }
 	fields := []field{
 		{"ID:", tuiutil.SanitizeTerminalLabel(item.ID)},
-		{"Project:", tuiutil.SanitizeTerminalLabel(project)},
-		{"Status:", status(tuiutil.SanitizeTerminalLabel(item.Status))},
+		{"Project:", projectTrailProjectLabel(item)},
 	}
 	if strings.TrimSpace(item.Phase) != "" {
 		fields = append(fields, field{"Phase:", styles.render(styles.yellow, trailPhaseDisplay(tuiutil.SanitizeTerminalLabel(item.Phase)))})
+	} else { // Older servers omit phase.
+		fields = append(fields, field{"Status:", status(tuiutil.SanitizeTerminalLabel(item.Status))})
 	}
 	if trailURL := strings.TrimSpace(item.URL); trailURL != "" {
 		fields = append(fields, field{"URL:", tuiutil.SanitizeTerminalText(trailURL)})
@@ -324,12 +358,16 @@ func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []proj
 // merge gates, indented one level under the change.
 func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(string) string, changes []projectTrailChangeJSON) {
 	for _, c := range changes {
-		if !c.gatesLoaded {
-			continue
-		}
 		name := c.selector
 		if name == "" {
 			name = tuiutil.SanitizeTerminalLabel(c.Branch)
+		}
+		if !c.gatesLoaded {
+			// The summary carries auto-merge even when the gates are not read.
+			if line := autoMergeShowLine(c.AutoMerge); line != "" {
+				fmt.Fprintf(w, "  %s%s\n", label("Auto-merge for "+name+": "), line)
+			}
+			continue
 		}
 		fmt.Fprintf(w, "  %s\n", label("Gates for "+name+":"))
 		// Indent the single-trail block one level under its change.
@@ -339,7 +377,10 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 			if *c.ReadyForReview {
 				review = styles.render(styles.green, "ready for review")
 			}
-			fmt.Fprintf(&block, "  %s%s\n", label("Review:    "), review)
+			fmt.Fprintf(&block, "  %s%s\n", label("Review:     "), review)
+		}
+		if line := autoMergeShowLine(c.AutoMerge); line != "" {
+			fmt.Fprintf(&block, "  %s%s\n", label("Auto-merge: "), line)
 		}
 		printTrailMergeability(&block, styles, label, c.gates)
 		for line := range strings.Lines(block.String()) {
@@ -349,17 +390,18 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 }
 
 func newProjectTrailListCmd() *cobra.Command {
-	var status, cursor string
+	var filter projectTrailFilter
+	var cursor string
 	var pageSize int
 	var mine bool
 	cmd := &cobra.Command{
 		Use: "list", Short: "List trails in a project",
-		Long: "List trails in one explicitly selected --project, newest update first, without requiring a checkout. --project is required even inside a clone; --repo only filters within that project. Requests go directly to the project's assigned cell. --status filters on the server before pagination. Use --page-token with the same project and filters to continue. Omitting --status includes all lifecycle states.\n\n" +
+		Long: "List trails in one explicitly selected --project, newest update first, without requiring a checkout. --project is required even inside a clone; --repo only filters within that project. Requests go directly to the project's assigned cell. --phase filters on the server before pagination. Use --page-token with the same project and filters to continue. Omitting --phase includes all phases.\n\n" +
 			"--mine instead lists the trails you authored or are assigned, across every project and region, latest activity first. It returns one page of up to --limit trails and takes no --project, --repo, or --page-token; a region that cannot be reached is reported as a warning.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if status != "" && !validProjectTrailStatus(status) {
-				return errors.New("project trail status must be open or closed")
+			if err := filter.validate(); err != nil {
+				return err
 			}
 			if pageSize < 1 || pageSize > trailListServerMaxLimit {
 				return errors.New("--limit must be between 1 and 100")
@@ -368,7 +410,7 @@ func newProjectTrailListCmd() *cobra.Command {
 				if projectTrailProjectFlag(cmd) != "" || trailRepoFlag(cmd) != "" || cursor != "" {
 					return errors.New("--mine lists across every project; it cannot be combined with --project, --repo, or --page-token")
 				}
-				out, err := listMyProjectTrails(cmd, status, pageSize)
+				out, err := listMyProjectTrails(cmd, filter, pageSize)
 				if err != nil {
 					return err
 				}
@@ -378,7 +420,7 @@ func newProjectTrailListCmd() *cobra.Command {
 				}
 				return printMyProjectTrails(cmd.OutOrStdout(), out)
 			}
-			page, err := listProjectTrails(cmd, status, pageSize, cursor)
+			page, project, err := listProjectTrails(cmd, filter, pageSize, cursor)
 			if err != nil {
 				return err
 			}
@@ -386,9 +428,8 @@ func newProjectTrailListCmd() *cobra.Command {
 			if jsonRequested(cmd) {
 				return printJSON(cmd.OutOrStdout(), page)
 			}
-			project := projectTrailProjectFlag(cmd)
-			if err := printTable(cmd.OutOrStdout(), []string{colHeaderProject, "NUMBER", "ID", colHeaderStatus, "PHASE", colHeaderTitle}, items, func(t api.ProjectTrail) []string {
-				return []string{tuiutil.SanitizeTerminalLabel(project), strconv.Itoa(t.Number), t.ID, tuiutil.SanitizeTerminalLabel(t.Status), trailPhaseDisplay(tuiutil.SanitizeTerminalLabel(t.Phase)), tuiutil.SanitizeTerminalLabel(t.Title)}
+			if err := printTable(cmd.OutOrStdout(), []string{colHeaderProject, "NUMBER", "ID", "PHASE", colHeaderTitle}, items, func(t api.ProjectTrail) []string {
+				return []string{tuiutil.SanitizeTerminalLabel(project), strconv.Itoa(t.Number), t.ID, projectTrailPhaseLabel(t), tuiutil.SanitizeTerminalLabel(t.Title)}
 			}); err != nil {
 				return err
 			}
@@ -401,7 +442,11 @@ func newProjectTrailListCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&status, "status", "", "Filter by status before pagination (open, closed)")
+	cmd.Flags().StringVar(&filter.phase, "phase", "", "Filter by trail phase (planning, building, complete, closed)")
+	// Keep the stored-status filter for existing scripts.
+	cmd.Flags().StringVar(&filter.status, cmdStatus, "", "Filter by stored status (open, closed)")
+	hideProjectTrailStatus(cmd)
+	cmd.MarkFlagsMutuallyExclusive(cmdStatus, "phase")
 	cmd.Flags().IntVarP(&pageSize, "limit", "n", 50, "Page size (1-100)")
 	cmd.Flags().StringVar(&cursor, "page-token", "", "Continue from nextPageToken")
 	cmd.Flags().BoolVar(&mine, "mine", false, "List trails you authored or are assigned, across every project and region")
@@ -431,7 +476,7 @@ func (f *projectTrailFields) flags(cmd *cobra.Command) {
 		panic(fmt.Sprintf("hide body flag: %v", err))
 	}
 	cmd.MarkFlagsMutuallyExclusive(projectTrailIntentFlag, projectTrailBodyFlag)
-	cmd.Flags().StringVar(&f.Status, "status", "", "Lifecycle status (open, closed)")
+	cmd.Flags().StringVar(&f.Status, "status", "", "Close or reopen a trail without changes (closed, open)")
 	cmd.Flags().StringVar(&f.Type, "type", "", fmt.Sprintf("Type (%s)", formatValidTypes()))
 	cmd.Flags().StringVar(&f.Priority, "priority", "", fmt.Sprintf("Priority (%s)", formatValidPriorities()))
 	cmd.Flags().StringSliceVar(&f.Assignees, "assignee", nil, "Assignee logins; replaces the complete list (--assignee= clears it)")
@@ -458,7 +503,8 @@ func newProjectTrailUpdateCmd() *cobra.Command {
 	var fields projectTrailFields
 	var add, remove []string
 	cmd := &cobra.Command{
-		Use: "update [<trail>]", Short: "Update project intent and lifecycle",
+		Use: "update [<trail>]", Short: "Update trail intent and metadata",
+		Long: "Update trail intent and metadata. Use --status only to close or reopen a trail without changes. Once a change is linked, the trail phase follows its changes automatically.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := fields.validate(cmd, false); err != nil {
@@ -481,6 +527,9 @@ func newProjectTrailUpdateCmd() *cobra.Command {
 			if etag == "" {
 				return errors.New("project trail read returned no ETag; refusing an unprotected update")
 			}
+			if err := checkTrailStatusUpdate(current, target, patch.Status); err != nil {
+				return err
+			}
 			path, err := projectTrailUpdatePath(cmd, selector, target, current)
 			if err != nil {
 				return err
@@ -496,7 +545,7 @@ func newProjectTrailUpdateCmd() *cobra.Command {
 			}
 			var out api.ProjectTrail
 			if _, err := target.Client.ProjectTrailRequest(cmd.Context(), http.MethodPatch, path, patch, http.Header{"If-Match": {etag}}, &out); err != nil {
-				return trailBranchRefusal(fmt.Errorf("update project trail: %w", err), selector, target, current)
+				return projectTrailUpdateRefusal(fmt.Errorf("update project trail: %w", err), selector, target, current)
 			}
 			if err := target.validateResponse(out); err != nil {
 				return err
@@ -625,8 +674,15 @@ func newProjectTrailCreateCmd() *cobra.Command {
 			if err := fields.validate(cmd, true); err != nil {
 				return err
 			}
+			if !noBranch && fields.Status == string(trail.StatusClosed) {
+				return errors.New("--status closed requires --no-branch; a trail with changes follows their phase automatically")
+			}
 			if noBranch && (cmd.Flags().Changed("branch") || cmd.Flags().Changed("base") || cmd.Flags().Changed("branch-action")) {
 				return errors.New("--no-branch cannot be combined with --branch, --base, or --branch-action")
+			}
+			autoMerge, noAutoMerge := autoMergeFlags(cmd)
+			if noBranch && (autoMerge || noAutoMerge) {
+				return errors.New("--no-branch creates no change, so --auto-merge and --no-auto-merge do not apply")
 			}
 			if err := validateProjectTrailCreateCheckout(cmd, checkout, noBranch, action); err != nil {
 				return err
@@ -648,12 +704,14 @@ func newProjectTrailCreateCmd() *cobra.Command {
 			}
 			if !noBranch || trailRepoFlag(cmd) != "" || projectTrailProjectFlag(cmd) == "" {
 				change := projectTrailChangeRequest(fields.Status, "", branch, base, action)
+				change.AutoMerge = declineAutoMerge(noAutoMerge)
 				return createAndPrintRepositoryScopedProjectTrail(cmd, request, change, key, current, checkout)
 			}
 			return createUnscopedProjectTrail(cmd, request, key)
 		},
 	}
 	fields.flags(cmd)
+	hideProjectTrailStatus(cmd)
 	cmd.Flags().BoolVar(&noBranch, "no-branch", false, "Create intent scoped to the current or --repo repository; --project alone creates unscoped intent")
 	cmd.Flags().BoolVar(&checkout, "checkout", false, "Switch to the published branch after creating the trail")
 	// Accepted for scripts written against the legacy create command.
@@ -662,6 +720,7 @@ func newProjectTrailCreateCmd() *cobra.Command {
 		panic(fmt.Sprintf("hide add-assignee flag: %v", err))
 	}
 	addProjectTrailCreationFlags(cmd, &branch, &base, &action, &key)
+	addAutoMergeCreationFlags(cmd)
 	addJSONFlag(cmd)
 	return cmd
 }
@@ -765,4 +824,25 @@ func projectTrailIdempotencyKey(w io.Writer, key string) string {
 // The branch name is the Change title, so create and its link retry agree.
 func projectTrailChangeRequest(status, repoID, branch, base, action string) api.ChangeCreateRequest {
 	return api.ChangeCreateRequest{RepositoryID: repoID, Title: branch, BranchName: branch, Base: base, BranchAction: action, Status: status}
+}
+
+func projectTrailProjectLabel(item api.ProjectTrail) string {
+	project := item.ProjectID
+	if item.Project != nil && item.Project.Reference.Forge != "" && item.Project.Reference.Project != "" {
+		project = item.Project.Reference.Forge + "/" + item.Project.Reference.Project
+	}
+	return tuiutil.SanitizeTerminalLabel(project)
+}
+
+func projectTrailPhaseLabel(item api.ProjectTrail) string {
+	if strings.TrimSpace(item.Phase) == "" {
+		return tuiutil.SanitizeTerminalLabel(item.Status)
+	}
+	return trailPhaseDisplay(tuiutil.SanitizeTerminalLabel(item.Phase))
+}
+
+func hideProjectTrailStatus(cmd *cobra.Command) {
+	if err := cmd.Flags().MarkHidden(cmdStatus); err != nil {
+		panic(fmt.Sprintf("hide status flag: %v", err))
+	}
 }

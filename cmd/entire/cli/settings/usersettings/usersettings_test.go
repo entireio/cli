@@ -130,6 +130,9 @@ func TestNormalizeOrigin(t *testing.T) {
 		{name: "GitLab fallback", url: "https://gitlab.com/acme/widgets.git", want: "gitlab.com/acme/widgets"},
 		{name: "self-hosted fallback", url: "ssh://git@git.corp.example/acme/widgets.git", want: "git.corp.example/acme/widgets"},
 		{name: "unknown Entire forge fallback", url: "entire://cluster.example/jk/acme/widgets", want: "cluster.example/acme/widgets"},
+		{name: "dot-dot segment rejected", url: "https://github.com/myorg/../evil/x.git", want: ""},
+		{name: "dot segment rejected", url: "https://gitlab.com/myorg/./x.git", want: ""},
+		{name: "encoded slash rejected", url: "https://gitlab.com/myorg%2F..%2Fevil/x.git", want: ""},
 	}
 
 	for _, tt := range tests {

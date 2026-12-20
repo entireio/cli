@@ -38,22 +38,33 @@ type headLinkage struct {
 func newStatusCmd() *cobra.Command {
 	var detailed bool
 	var jsonFlag bool
+	var global bool
 
 	cmd := &cobra.Command{
 		Use:   cmdStatus,
 		Short: "Show Entire status",
 		Long:  "Show whether Entire is currently enabled or disabled",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if global {
+				return runStatusGlobal(cmd.Context(), cmd.OutOrStdout(), jsonFlag)
+			}
 			return runStatus(cmd.Context(), cmd.OutOrStdout(), detailed, jsonFlag)
 		},
 	}
 
 	cmd.Flags().BoolVar(&detailed, "detailed", false, "Show detailed status for each settings file")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&global, flagGlobal, false, "Show global enable: the agents it records, which repositories it records, and what you turned off (from your user settings)")
 	cmd.MarkFlagsMutuallyExclusive("detailed", "json")
+	cmd.MarkFlagsMutuallyExclusive("detailed", flagGlobal)
 
 	return cmd
 }
+
+// noWorkTreeStatus is status's report for a bare repository, such as the root
+// of a bare-clone layout: agent hooks fired there record only for a session
+// that started in one of the repository's worktrees.
+const noWorkTreeStatus = "repository has no work tree (a bare repository): sessions started here are not recorded; run from a worktree"
 
 func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) error {
 	if jsonOutput {
@@ -62,8 +73,12 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 
 	// Check if we're in a git repository
 	if _, repoErr := paths.WorktreeRoot(ctx); repoErr != nil {
+		if errors.Is(repoErr, paths.ErrNoWorkTree) {
+			fmt.Fprintln(w, "✕ "+noWorkTreeStatus)
+			return nil
+		}
 		fmt.Fprintln(w, "✕ not a git repository")
-		return nil //nolint:nilerr // Not being in a git repo is a valid status, not an error
+		return nil
 	}
 
 	if err := settings.UserSettingsReadError(ctx); err != nil {
@@ -109,6 +124,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, s, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, s)
+	writeEffectiveRedaction(w, s, settings.LoadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
 	writeUncoveredAgents(ctx, w, s)
@@ -191,7 +207,7 @@ func writeCommittedKeysIgnoredForGlobalEnable(w io.Writer, s *EntireSettings) {
 // agentHelpCommand is the invocation a coding agent runs to get machine-readable
 // usage. It is surfaced both in the human status footer (writeAgentHelpHint) and
 // in `entire status --json` (statusJSON.AgentHelp), so no-channel agents (Cursor,
-// Copilot CLI, Factory Droid, MCP hosts) can discover entire's surface by reading
+// Copilot CLI, Factory Droid) can discover entire's surface by reading
 // either output.
 const agentHelpCommand = "entire agent-help"
 
@@ -212,6 +228,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	fmt.Fprintln(w, formatSettingsStatusShort(ctx, effectiveSettings, sty))
 	writeRefusedAgentHomes(w)
 	writeUserSettingsRejections(w, effectiveSettings)
+	writeEffectiveRedaction(w, effectiveSettings, settings.LoadUserRedactionHere(ctx), "  ")
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
 	writeUncoveredAgents(ctx, w, effectiveSettings)
@@ -281,6 +298,16 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	return nil
 }
 
+// writeCheckpointBackendLine writes the checkpoint backend in effect and where
+// it came from, when it resolves.
+func writeCheckpointBackendLine(ctx context.Context, b *strings.Builder, sty statusStyles) {
+	if backend, source, ok := checkpointBackendInEffect(ctx); ok {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.dim, "  Checkpoint backend · "))
+		b.WriteString(backend + " (" + checkpointBackendSourceText(source) + ")")
+	}
+}
+
 // formatSettingsStatusShort formats a short settings status line.
 // Output format: "● Enabled · branch main" or "○ Disabled · branch main"
 // (the branch segment is appended whenever it can be resolved).
@@ -291,9 +318,16 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		b.WriteString(sty.render(sty.green, "●"))
 		b.WriteString(" ")
 		b.WriteString(sty.render(sty.bold, "Enabled"))
-		if s.EnabledOnlyByGlobal() {
-			b.WriteString(" (global enable)")
+		// A committed `enabled: true` reads as normally enabled under global
+		// enable (EnabledOnlyByGlobal); a folder rule is always named.
+		if label := broadRuleLabel(s); label != "" && (s.EnabledOnlyByGlobal() || s.RepoRule().Source == settings.RuleFolder) {
+			b.WriteString(" (" + label + ")")
 		}
+	} else if reason := s.NotRecordedReason(); reason != "" {
+		b.WriteString(sty.render(sty.red, "○"))
+		b.WriteString(" ")
+		b.WriteString(sty.render(sty.bold, "Not recorded"))
+		b.WriteString(" (" + tuiutil.SanitizeDisplayText(reason) + ")")
 	} else {
 		b.WriteString(sty.render(sty.red, "○"))
 		b.WriteString(" ")
@@ -319,9 +353,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 			b.WriteString(strings.Join(agents.project, ", "))
 		}
 		if len(agents.userLevel) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
-			b.WriteString(strings.Join(agents.userLevel, ", "))
+			writeUserLevelHooksLine(ctx, &b, agents.userLevel, sty)
 		}
 		if len(agents.shadowed) > 0 {
 			b.WriteString("\n")
@@ -330,9 +362,9 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 
 		// Warn when installed hooks are out of date. Status stays read-only and
-		// points to doctor rather than `entire enable --force`: doctor repairs
-		// missing hook timeouts in place, while --force rebuilds every Entire hook
-		// and drops the timeouts and fields the user set on them.
+		// points to doctor rather than `entire enable --force`: doctor offers to
+		// add missing hooks and timeouts in place, while --force rebuilds every
+		// Entire hook and drops the timeouts and fields the user set on them.
 		for _, name := range OutdatedHookAgents(ctx) {
 			ag, err := agent.Get(name)
 			if err != nil {
@@ -356,15 +388,17 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 	}
 
-	// Where checkpoint data syncs (the single elected remote), and how many
-	// checkpoints have not reached it yet. Local-only computation.
+	// The backend in effect, then where checkpoint data syncs (the single
+	// elected remote) and how many checkpoints have not reached it yet.
+	// Local-only computation.
 	if s.Enabled {
+		writeCheckpointBackendLine(ctx, &b, sty)
 		writeCheckpointSyncLines(ctx, &b, s, sty)
 	}
 
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
-		writeSessionIntentLine(&b, s, sty)
+		writeSessionIntentLine(ctx, &b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -408,6 +442,24 @@ func nonDefaultSecretScanners(s *EntireSettings) []string {
 	return parts
 }
 
+// writeUserLevelHooksLine is status's line on the agents with user-level
+// hooks and the binary they run, with a warning when that binary is wrong.
+func writeUserLevelHooksLine(ctx context.Context, b *strings.Builder, agents []string, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  User-level hooks · "))
+	b.WriteString(strings.Join(agents, ", "))
+	binary := inspectHookBinary(ctx, false)
+	if binary.binary != "" {
+		b.WriteString(sty.render(sty.dim, " · run "))
+		b.WriteString(binary.binary)
+	}
+	if binary.problem != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! user-level hooks: "+binary.summary))
+		b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
+	}
+}
+
 func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
 	parts := nonDefaultSecretScanners(s)
 	if len(parts) == 0 {
@@ -418,15 +470,24 @@ func writeSecretScannersLine(b *strings.Builder, s *EntireSettings, sty statusSt
 	b.WriteString(strings.Join(parts, ", "))
 }
 
-// writeSessionIntentLine says when session_intent is on, so users who see their
-// agent echo an Entire-Session-Intent line can find out why.
-func writeSessionIntentLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
-	if !s.SessionIntent {
-		return
-	}
+// writeSessionIntentLine says whether session intent is on, so users who see
+// their agent echo an Entire-Session-Intent line can find out why, and users
+// who turned it off can confirm it. "On" also names any agent whose hooks
+// here cannot send it; the hooks-out-of-date line names the fix.
+func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSettings, sty statusStyles) {
 	b.WriteString("\n")
 	b.WriteString(sty.render(sty.dim, "  Session intent · "))
+	if !s.IsSessionIntentEnabled() {
+		b.WriteString("off")
+		if by := s.SessionIntentOffBy(); by != "" {
+			b.WriteString(sty.render(sty.dim, " (turned off by "+by+")"))
+		}
+		return
+	}
 	b.WriteString("on")
+	if unsent := sessionIntentUnsentAgents(ctx); len(unsent) > 0 {
+		b.WriteString(", not sent live from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
+	}
 }
 
 // formatSettingsStatus formats a settings status line with source prefix.
@@ -534,6 +595,11 @@ type checkpointSyncInfo struct {
 	// one. Carried rather than rebuilt at render time so the text and the
 	// JSON cannot offer different fixes.
 	IgnoredRemedy string
+	// Malformed describes a checkpoint_remote entry that is present but
+	// unusable (settings.MalformedCheckpointRemote), so checkpoints use the
+	// elected remote as if none were configured. Empty when the entry is
+	// absent or usable. Unsanitized: it quotes a repository-controlled value.
+	Malformed string
 }
 
 // dedicatedCheckpointStoreInUse reports whether the status line should name
@@ -621,6 +687,19 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		}
 	}
 
+	// Malformed means "falling back to the git remote", which only a
+	// committed entry does. One the developer wrote is withheld instead, on
+	// every path below (pushing off, no remotes, a failed election), so it is
+	// decided by provenance here rather than by a later push probe. Err names
+	// it; with pushing off the text words it as a configuration problem.
+	if err := checkpointremote.WithheldMalformedCheckpointRemote(ctx, s); err != nil {
+		info.Err = err.Error()
+		return info
+	}
+	if checkpointremote.MalformedCommittedCheckpointRemote(ctx, s) {
+		info.Malformed = s.MalformedCheckpointRemote()
+	}
+
 	elected, err := strategy.ResolveCheckpointSyncRemote(ctx)
 	if err != nil {
 		// Fail-closed: election could not confirm a usable checkpoint sync
@@ -645,13 +724,6 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 	}
 	if elected.Name == "" {
 		return info // no remotes configured: only report disabled pushing, if set
-	}
-
-	if s.GetCheckpointRemote() == nil && s.CheckpointRemoteWithheldForGlobalEnable() && !info.PushDisabled {
-		// Pre-push keeps checkpoints local rather than send them to the
-		// elected remote (resolvePushSettings), so do not name it.
-		info.Err = checkpointremote.ErrCheckpointRemoteUnclaimed.Error()
-		return info
 	}
 
 	// Dedicated checkpoint_remote mode is reported only when the direction
@@ -715,6 +787,14 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		info.IgnoredRemedy = r.Remedy
 	}
 	return info
+}
+
+// malformedCheckpointRemoteLine is the status warning for a checkpoint_remote
+// entry settings rejects. The reason quotes the committed value, so it is
+// stripped of escape sequences before it reaches the terminal.
+func malformedCheckpointRemoteLine(reason string) string {
+	return "Ignoring checkpoint_remote: " + tuiutil.SanitizeDisplayText(reason) +
+		". Checkpoints use the git remote instead; fix or remove strategy_options.checkpoint_remote"
 }
 
 // IgnoredVerdict names the ownership verdict behind IgnoredRemote for --json;
@@ -819,6 +899,13 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		} else {
 			b.WriteString(sty.render(sty.yellow, "  ! "+line))
 		}
+	}
+	// Set only for an entry that falls back (a withheld one is reported
+	// through info.Err instead), so it prints whenever --json emits
+	// checkpoint_remote_malformed, an election failure included.
+	if info.Malformed != "" {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}
 	if info.Unpushed > 0 {
 		line := formatUnpushedCheckpointsLine(info)
@@ -1288,17 +1375,34 @@ type statusJSON struct {
 	// EnabledBy is "global" when the repository is on only through global
 	// enable (`entire enable` was never run here).
 	EnabledBy string `json:"enabled_by,omitempty"`
+	// NotRecordedReason is why the developer's own user settings leave this
+	// repository unrecorded (org rule, or a repos entry or folder rule).
+	NotRecordedReason string `json:"not_recorded_reason,omitempty"`
 	// UserHooks lists the agents whose Entire hooks are installed in their
 	// user-level config (global enable on).
 	UserHooks []string `json:"user_hooks,omitempty"`
 	// UserHooksShadowed lists the agents among UserHooks whose project hooks
 	// in this repository take over from the user-level ones.
 	UserHooksShadowed []string `json:"user_hooks_shadowed,omitempty"`
+	// UserHooksBinary is the entire binary the user-level hooks run, when
+	// `entire enable --global` pinned one; hooks from an earlier global enable
+	// run the first entire on PATH and leave it empty.
+	UserHooksBinary string `json:"user_hooks_binary,omitempty"`
+	// UserHooksBinaryProblem says what is wrong with the binary user-level
+	// hooks run (missing, another version, not pinned); `entire doctor` says
+	// how to fix it.
+	UserHooksBinaryProblem string `json:"user_hooks_binary_problem,omitempty"`
 	// UncoveredAgents lists, sorted, by agent name (the --agent value), the
 	// agents detected in a repository on only through global enable that
 	// global enable does not record: no user-level hooks, and no project hooks
 	// here. `entire enable --agent <name>` records one.
 	UncoveredAgents []string `json:"uncovered_agents,omitempty"`
+	// CheckpointBackend is the primary backend new checkpoints are written to
+	// (git-refs or git-branch), and CheckpointBackendSource where that came
+	// from: env, local, project, user, auto (recorded for this clone),
+	// auto-v1-branch, auto-undecided, auto-unresolved, or default.
+	CheckpointBackend       string `json:"checkpoint_backend,omitempty"`
+	CheckpointBackendSource string `json:"checkpoint_backend_source,omitempty"`
 	// CodexHooks reports effective discovery/trust warnings separately from
 	// current-checkout installation and freshness semantics.
 	CodexHooks *codexHooksStatusJSON `json:"codex_hooks,omitempty"`
@@ -1355,9 +1459,28 @@ type statusJSON struct {
 	// read (only the user can settle it). Absent when the refusal was not an
 	// ownership verdict.
 	CheckpointRemoteIgnoredVerdict string `json:"checkpoint_remote_ignored_verdict,omitempty"`
+	// CheckpointRemoteMalformed says why a configured checkpoint_remote is
+	// unusable (no provider or repo, or a repo that is not a valid owner/name
+	// path). Checkpoints then use the elected remote as if none were set.
+	// Set only for a committed entry. One in an untracked settings.local.json
+	// or the user settings file is withheld instead, and checkpoint_sync_error
+	// carries that with the same reason, whether or not pushing is enabled.
+	CheckpointRemoteMalformed string `json:"checkpoint_remote_malformed,omitempty"`
 	// SecretScanners lists the enabled engines when non-default; omitted when default.
 	SecretScanners []string `json:"secret_scanners,omitempty"`
-	Error          string   `json:"error,omitempty"`
+	// Redaction lists the redaction rule sets in effect with their sources,
+	// and user_redaction parts not applied. Omitted when the user settings
+	// file has no user_redaction, as the text output omits it.
+	Redaction *redactionStatusJSON `json:"redaction,omitempty"`
+	// SessionIntent is whether agents are asked for a session intent; set
+	// whenever Entire is enabled, so an explicit false shows an opt-out took.
+	SessionIntent *bool `json:"session_intent,omitempty"`
+	// SessionIntentUnsentAgents lists agents whose hooks here cannot send the
+	// intent, set only while it is on; `entire doctor` adds the missing hooks.
+	SessionIntentUnsentAgents []string `json:"session_intent_unsent_agents,omitempty"`
+	// SessionIntentOffBy names the setting that turned session intent off.
+	SessionIntentOffBy string `json:"session_intent_off_by,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1407,6 +1530,9 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 	}
 
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		if errors.Is(err, paths.ErrNoWorkTree) {
+			return writeJSON(statusJSON{Error: noWorkTreeStatus})
+		}
 		return writeJSON(statusJSON{Error: "not a git repository"})
 	}
 
@@ -1434,6 +1560,8 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		// things a user would need to see.
 		UserSettingsIgnored: s.UserLayerRejections(),
 		UserSettingsError:   userSettingsErr,
+		NotRecordedReason:   s.NotRecordedReason(),
+		Redaction:           effectiveRedaction(s, settings.LoadUserRedactionHere(ctx)),
 	}
 	for _, refusal := range agent.RefusedRelocationEnvVars() {
 		result.RefusedAgentHomes = append(result.RefusedAgentHomes, refusal.Error())
@@ -1441,7 +1569,19 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 
 	if s.Enabled {
 		fillStatusAgentsJSON(ctx, s, &result)
+		sessionIntent := s.IsSessionIntentEnabled()
+		result.SessionIntent = &sessionIntent
+		if sessionIntent {
+			for _, name := range sessionIntentUnsentAgents(ctx) {
+				result.SessionIntentUnsentAgents = append(result.SessionIntentUnsentAgents, string(name))
+			}
+		}
+		result.SessionIntentOffBy = s.SessionIntentOffBy()
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
+		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
+			result.CheckpointBackend = backend
+			result.CheckpointBackendSource = string(source)
+		}
 
 		result.SecretScanners = nonDefaultSecretScanners(s)
 
@@ -1467,49 +1607,59 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredReason = syncInfo.IgnoredReason
 		result.CheckpointRemoteIgnoredRemedy = syncInfo.IgnoredRemedy
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
+		result.CheckpointRemoteMalformed = syncInfo.Malformed
 
-		if store, err := session.NewStateStore(ctx); err == nil {
-			// Read-only, and one entry per session. Collapsing by agent hid a
-			// second session for the same agent in another worktree, and the
-			// finalize-on-read this replaces made `status --json` mutate the
-			// state it reports.
-			if states, err := store.ListReadOnly(ctx); err == nil {
-				for _, st := range states {
-					if st.IsEnded() {
-						continue
-					}
-					agentName := string(st.AgentType)
-					if agentName == "" {
-						agentName = unknownPlaceholder
-					}
-					branch := st.Branch
-					if branch == "" && st.WorktreePath != "" {
-						branch = resolveWorktreeBranch(ctx, st.WorktreePath)
-					}
-					result.ActiveSessions = append(result.ActiveSessions, sessionBriefJSON{
-						Agent:           agentName,
-						SessionID:       st.SessionID,
-						WorktreePath:    st.WorktreePath,
-						Branch:          branch,
-						Model:           st.ModelName,
-						Status:          sessionStatusLabel(st),
-						CaptureDegraded: st.CaptureDegradedAt != nil,
-					})
-				}
-				// Agent first so the listing stays grouped and readable;
-				// session ID breaks ties so two sessions for one agent have a
-				// deterministic order.
-				sort.Slice(result.ActiveSessions, func(i, j int) bool {
-					if result.ActiveSessions[i].Agent != result.ActiveSessions[j].Agent {
-						return result.ActiveSessions[i].Agent < result.ActiveSessions[j].Agent
-					}
-					return result.ActiveSessions[i].SessionID < result.ActiveSessions[j].SessionID
-				})
-			}
-		}
+		result.ActiveSessions = statusActiveSessionsJSON(ctx)
 	}
 
 	return writeJSON(result)
+}
+
+// statusActiveSessionsJSON lists the sessions that have not ended, one entry
+// per session, sorted by agent then session ID. A store that cannot be read
+// yields none.
+func statusActiveSessionsJSON(ctx context.Context) []sessionBriefJSON {
+	sessions := []sessionBriefJSON{}
+	if store, err := session.NewStateStore(ctx); err == nil {
+		// Read-only, and one entry per session. Collapsing by agent hid a
+		// second session for the same agent in another worktree, and the
+		// finalize-on-read this replaces made `status --json` mutate the
+		// state it reports.
+		if states, err := store.ListReadOnly(ctx); err == nil {
+			for _, st := range states {
+				if st.IsEnded() {
+					continue
+				}
+				agentName := string(st.AgentType)
+				if agentName == "" {
+					agentName = unknownPlaceholder
+				}
+				branch := st.Branch
+				if branch == "" && st.WorktreePath != "" {
+					branch = resolveWorktreeBranch(ctx, st.WorktreePath)
+				}
+				sessions = append(sessions, sessionBriefJSON{
+					Agent:           agentName,
+					SessionID:       st.SessionID,
+					WorktreePath:    st.WorktreePath,
+					Branch:          branch,
+					Model:           st.ModelName,
+					Status:          sessionStatusLabel(st),
+					CaptureDegraded: st.CaptureDegradedAt != nil,
+				})
+			}
+			// Agent first so the listing stays grouped and readable;
+			// session ID breaks ties so two sessions for one agent have a
+			// deterministic order.
+			sort.Slice(sessions, func(i, j int) bool {
+				if sessions[i].Agent != sessions[j].Agent {
+					return sessions[i].Agent < sessions[j].Agent
+				}
+				return sessions[i].SessionID < sessions[j].SessionID
+			})
+		}
+	}
+	return sessions
 }
 
 // sessionStatusLabel derives a display status from a session state.
@@ -1546,6 +1696,11 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	}
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
+	if len(agents.userLevel) > 0 {
+		binary := inspectHookBinary(ctx, false)
+		result.UserHooksBinary = binary.binary
+		result.UserHooksBinaryProblem = binary.problem
+	}
 	if s.EnabledOnlyByGlobal() {
 		result.EnabledBy = enabledByGlobal
 	}
@@ -1557,4 +1712,44 @@ func userSettingsErrorText(ctx context.Context) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// globalStatusJSON is `entire status --global --json`.
+type globalStatusJSON struct {
+	settings.RecordingRule
+
+	UserHooks         []string `json:"user_hooks"`
+	UserSettingsError string   `json:"user_settings_error,omitempty"`
+}
+
+// runStatusGlobal is `entire status --global`: global enable, the agents whose
+// user-level hooks it installed, and the recording rule, from the user
+// settings file and agent configs alone (no repository is scanned).
+func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
+	result := globalStatusJSON{
+		RecordingRule:     settings.LoadRecordingRule(ctx),
+		UserHooks:         []string{},
+		UserSettingsError: userSettingsErrorText(ctx),
+	}
+	if result.GlobalEnable {
+		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
+	}
+	if jsonOutput {
+		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output
+	}
+	if result.UserSettingsError != "" {
+		fmt.Fprintf(w, "  ignoring user settings: %s\n", result.UserSettingsError)
+	}
+	if !result.GlobalEnable {
+		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
+	} else {
+		fmt.Fprintln(w, "Global enable: on")
+		if len(result.UserHooks) == 0 {
+			fmt.Fprintln(w, "User-level hooks: not installed yet")
+		} else {
+			fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
+		}
+	}
+	writeRecordingRule(w, result.RecordingRule, true)
+	return nil
 }

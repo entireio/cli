@@ -190,11 +190,11 @@ Where the anchor lands: each agent stores the injected context right after the t
 
 `State.CheckpointIDs` lists every checkpoint the session contributed to, oldest first. Session metadata stored with the session log will carry it, and each checkpoint's session metadata records the entry before it as `previous_checkpoint_id` (see the session-level `metadata.json` below). A reader takes a checkpoint's part of the session log as everything after the previous checkpoint's last turn, up to its own last turn, both found through the turn anchors above. `TurnCheckpointIDs` and `LastCheckpointID` cannot serve: the first is cleared at turn end and at every prompt, the second at every prompt and on carry-forward, and amend and attach rely on that meaning.
 
-What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import merges an imported session's turns, in order, into the list its state already has, including the state of a live or attached session that shares the ID, so that session's next checkpoint follows the imported ones. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it.
+What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import merges an imported session's turns, in order, into the list its state already has, including the state of a live or attached session that shares the ID, so that session's next checkpoint follows the imported ones. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it. A cross-repository marker (see [commits in other repositories](#commits-in-other-repositories-global-enable)) appends to no list: it belongs to a session homed in another repository, so it joins none of this repository's sessions, the home's state is never written, and it records no `previous_checkpoint_id`.
 
 What never clears it: turn start, turn end (including finalize), carry-forward and amend. Paths that copy or move state keep it as the agent session's own history:
 
-- `session adopt` keeps it, whether the session moves to another worktree or another repository: adoption continues the same agent session, so its next checkpoint follows the source's last one. When the source was in another repository, that previous checkpoint is stored there, and a reader of this repository alone never receives it.
+- `session adopt` within one repository (the session moves to another worktree) keeps it: adoption continues the same agent session, so its next checkpoint follows the source's last one. An adopt from another repository starts the list empty, so the first checkpoint there records `""`: the earlier checkpoints are stored in the source repository, and a predecessor this repository never receives would leave a reader of it waiting for that part of the log forever. The retired source keeps its list.
 - Re-homing (a removed home worktree re-added at the same path) keeps it: the checkpoints made from the removed worktree are in the same repository's store.
 - A fork gets a new agent session ID, so it is a new state with its own list; its first checkpoint records `""`. The fork's parent goes into session metadata, not here.
 
@@ -304,6 +304,33 @@ caller resolution's worktree tier, and status/review counts stay path-based:
 they rely on turn start having followed or re-homed first. A sibling
 worktree's hook that runs between a move and the moved home's next hook
 still reads the stored transcript copy from the hook's own worktree.
+
+**A hook from a bare repository runs from the session's home.** Agents run
+hooks in the session's current directory, so an agent that cds to a bare-clone
+root (or into `.bare`) fires hooks where git has no work tree. Before the
+`.entire` check, such a hook reads the session ID from its payload, finds the
+session's home among the worktrees `git worktree list` reports, and moves the
+process there (`followSessionHome`); from then on it is a hook fired at home.
+The home must be confirmed by its marker: the worktree holding it, found even
+after `git worktree move`. The hook runs only in that confirmed home, not in a
+worktree added at the old path, and the marker is checked again where the move
+lands. A session with no marker (saved before markers) is not followed, since
+git gives a removed worktree's path and ID to the next one added there; it is
+followed again once a turn at home marks it. The lookup is read-only. A session
+with no state, a stale one, or one whose home can't be confirmed records
+nothing from there. Repository selectors the hook inherits (`GIT_DIR`,
+`GIT_COMMON_DIR`, `GIT_WORK_TREE`) can make git report the bare root as a work
+tree; when git, asked without them, says the directory is a bare repository
+(or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops
+them and `GIT_INDEX_FILE`, so git resolves the repository and work tree as for
+a hook fired there without them. The one exception is `GIT_DIR` alone naming
+`.bare` when the hook fires inside it under the explicit policy: git refuses
+`.bare` without the selector, so it is kept, and the hook records nothing.
+Object-store and namespace
+selectors (`GIT_NAMESPACE` and the like) are left as they are. Each agent
+with user-level hooks reads its own payload's session
+(`UserHookInstaller.HookSessionID`); other agents' hooks live in a worktree's
+project config, so they do not fire from a bare root.
 
 **Only the final trailer block links a saved commit** (`LinkedCheckpoints` in
 post-commit, attach and `explain --generate`). The message's last paragraph,
@@ -499,9 +526,57 @@ flock-serialized marker in the git common dir) that finalizes/condenses them
 using the same engines as `entire doctor --force`, condense-only: the sweep
 has no interactive condense deadline and never initiates a discard — ended
 sessions with nothing pending (`State.HasPendingWork`) are left to `entire doctor`
-(and the existing orphan cleanup). The 7-day stale-session
+(and the existing orphan cleanup). A condensed ENDED session stays ENDED and
+is marked `FullyCondensed`, so later commits skip it. The 7-day stale-session
 purge bounds the sweep's window: a zombie that stays unfixed past 7 days is
 removed by the purge, not the sweep. See `cmd/entire/cli/session_sweep.go`.
+
+#### Commits in other repositories (global enable)
+
+With `global_enable` on, a session's agent may commit in a repository other
+than its home. That commit links to the session at commit time, through the
+other repository's own git hooks; nothing scans for it later.
+
+- **Pointer**: each turn start writes a pointer (session ID, agent, owner
+  identity, home worktree) under `userdirs.ConfigRoot()/session-owners/`,
+  named by a hash of the session ID and the owner's `proclive` identity, so
+  one owner hosting several sessions (OpenCode) keeps each; a turn start drops the
+  owner's other pointers whose session ended. Pointers of exited owners are dropped at the next turn
+  start; `entire disable --global` removes them all.
+- **Gate**: the committing repository B links only when `global_enable` is on
+  and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
+  session of B whose owner is an ancestor of the committing process made the
+  commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
+  commit never gets two links.
+- **Evidence** (`selectCrossRepoPointer`, derived from `newCommitProvenance` but stricter):
+  only a pointer whose owner is an ancestor of the committing process counts;
+  a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
+  inherited from an outer agent. When a caller-session variable is present,
+  only the ancestor pointers it names count and they must name one session; a
+  variable naming no ancestor pointer leaves the commit unlinked (no
+  fallback), and so does another session's owner nearer the commit than the
+  claimed one (a nested agent inheriting its parent's variable). Without one,
+  pointers of owners that host the user's terminals (IDE-hosted agents) do not
+  count, and the rest must name one session; when they share one owner, only
+  its active sessions count. Any ambiguity leaves the commit unlinked.
+  Known limit: a nested agent that writes no pointer but inherits an outer
+  agent's variable links to the outer session. Where `proclive` cannot walk
+  ancestry (Windows), nothing is an ancestor, so nothing links.
+- **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
+  checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
+  HomeRepoID, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  repository A is read only (`LoadReadOnly`, common dir resolved with
+  `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
+  written. Repository names come from `publicRepoKey`: the normalized origin,
+  else the directory name, never a local path; the home repository appears
+  only as `HomeRepoID`, a hash of its key, so a public B does not spell out
+  a private A's name. The hash is unkeyed: anyone who guesses A's name can
+  confirm it, and no command maps the ID back, so it obscures rather than
+  hides. `entire checkpoint explain`
+  shows the marker: the session ID and the home's `HomeRepoID`, not its name.
+- **Gap**: a repository that never had Entire's git hooks (no session there and
+  no `entire enable`) has nothing to run at commit time, so its commits are not
+  linked until it has hooks.
 
 ### Turn-End State
 
