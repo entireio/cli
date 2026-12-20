@@ -352,7 +352,7 @@ func TestAutoMergeTimelineSummary(t *testing.T) {
 func TestWithAutoMergeHint_OnlyForPendingGatesWhenItCanHelp(t *testing.T) {
 	t.Parallel()
 	blocked := errors.New("blocked")
-	ref := trailMergeRef{Args: "widget/7 --project gh/acme"}
+	ref := trailChangeRef{Args: "widget/7 --project gh/acme"}
 	pending := []api.TrailGate{{GateKey: "checks", Status: trailGatePending}}
 	available := &api.TrailResource{AutoMerge: &api.TrailAutoMerge{Available: true}}
 

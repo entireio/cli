@@ -191,7 +191,7 @@ type trailMergeBlockerJSON struct {
 	URL       string `json:"url,omitempty"`
 }
 
-func newTrailMergeResultJSON(t *api.TrailResource, ref trailMergeRef, m *api.TrailMergeabilityResponse, gates []api.TrailGate, dryRun bool) *trailMergeResultJSON {
+func newTrailMergeResultJSON(t *api.TrailResource, ref trailChangeRef, m *api.TrailMergeabilityResponse, gates []api.TrailGate, dryRun bool) *trailMergeResultJSON {
 	out := &trailMergeResultJSON{
 		Number: t.Number, Change: ref.Change, Project: ref.Project, Trail: ref.Trail, Branch: t.Branch, Base: t.Base, HeadSha: m.HeadSHA,
 		Mergeable: m.Mergeable, ConflictStatus: m.ConflictStatus, BypassPolicy: m.BypassPolicy,
@@ -240,7 +240,7 @@ func runTrailMerge(ctx context.Context, out, errW io.Writer, insecureHTTP bool, 
 		if err != nil {
 			return err
 		}
-		ref := legacyTrailMergeRef(found.Number)
+		ref := legacyTrailChangeRef(found.Number)
 		return mergeResolvedTrail(ctx, out, w, client, repoID, found, ref, opts)
 	})
 }
@@ -264,20 +264,21 @@ func runProjectTrailMerge(cmd *cobra.Command, mode *trailMode, opts trailMergeOp
 	if selected.Work.Number <= 0 {
 		return errors.New("the selected change has no number yet")
 	}
-	ref := projectTrailMergeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
+	ref := projectTrailChangeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
 	return mergeResolvedTrail(ctx, cmd.OutOrStdout(), w, selected.Client, selected.RepoID, &selected.Work, ref, opts)
 }
 
 var errTrailMergeDeleteBranchGitHub = errors.New("--delete-branch and --no-delete-branch apply to native trails only; GitHub's own auto-delete setting decides for a GitHub-backed trail")
 
-// trailMergeRef names what is merged in messages and in the commands hints
-// suggest. A legacy trail is its repository number. A project trail change is
-// <repo>/<number> plus its project: a bare number there means a project trail,
-// and a change selector without --project resolves in origin's owner, which a
-// fork or another project's clone does not share.
-type trailMergeRef struct {
+// trailChangeRef names the trail or change a command acts on (merge, close,
+// auto-merge), in messages and in the commands hints suggest. A legacy trail
+// is its repository number. A project trail change is <repo>/<number> plus
+// its project: a bare number there means a project trail, and a change
+// selector without --project resolves in origin's owner, which a fork or
+// another project's clone does not share.
+type trailChangeRef struct {
 	Label string // "trail #7", "change widget/7 of trail #42"
-	Args  string // what follows `entire trail merge` in hints: "7", "widget/7 --project gh/acme"
+	Args  string // what follows `entire trail <verb>` in hints: "7", "widget/7 --project gh/acme"
 	// Details is the command that explains a block, or "" when the merge
 	// output's own readiness report is all there is (project changes).
 	Details string
@@ -287,14 +288,14 @@ type trailMergeRef struct {
 	Trail   int    // the project trail number
 }
 
-func legacyTrailMergeRef(number int) trailMergeRef {
+func legacyTrailChangeRef(number int) trailChangeRef {
 	n := strconv.Itoa(number)
-	return trailMergeRef{Label: "trail #" + n, Args: n, Details: "entire trail show " + n}
+	return trailChangeRef{Label: "trail #" + n, Args: n, Details: "entire trail show " + n}
 }
 
-func projectTrailMergeRef(repo string, number, parent int, project string) trailMergeRef {
+func projectTrailChangeRef(repo string, number, parent int, project string) trailChangeRef {
 	change := repo + "/" + strconv.Itoa(number)
-	return trailMergeRef{
+	return trailChangeRef{
 		Label:   fmt.Sprintf("change %s of trail #%d", change, parent),
 		Args:    change + " --project " + shellArg(project),
 		Change:  change,
@@ -304,7 +305,7 @@ func projectTrailMergeRef(repo string, number, parent int, project string) trail
 }
 
 // Title is Label for the start of a sentence.
-func (r trailMergeRef) Title() string {
+func (r trailChangeRef) Title() string {
 	if r.Label == "" {
 		return r.Label
 	}
@@ -313,7 +314,7 @@ func (r trailMergeRef) Title() string {
 
 // mergeResolvedTrail reads mergeability and merges, once the trail (or the
 // project trail change) and its repository are known.
-func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Client, repoID string, found *api.TrailResource, ref trailMergeRef, opts trailMergeOptions) error {
+func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Client, repoID string, found *api.TrailResource, ref trailChangeRef, opts trailMergeOptions) error {
 	// repo_id-addressed for every forge: the name-addressed routes were retired.
 	mergePath, err := trailRepoIDNumberPath(repoID, found.Number)
 	if err != nil {
@@ -346,12 +347,12 @@ func mergeResolvedTrail(ctx context.Context, out, w io.Writer, client *api.Clien
 		return err
 	}
 	err = trailMergeAfterRead(ctx, w, client, mergePath, found, ref, m, trailBypassVerdictFor(m, actions), gates, opts, stackPlan, checkBeneath, result)
-	return finishTrailMerge(out, opts.JSON, result, err)
+	return finishTrailJSONResult(out, opts.JSON, result, err)
 }
 
 // checkTrailsBeneath fails a dry run when a trail the merge would take cannot be
 // merged, or when the stack is unknown. The merge itself leaves this to the server.
-func checkTrailsBeneath(ctx context.Context, client *api.Client, repoID string, ref trailMergeRef, beneath trailMergeBeneath) error {
+func checkTrailsBeneath(ctx context.Context, client *api.Client, repoID string, ref trailChangeRef, beneath trailMergeBeneath) error {
 	if beneath.unavailable {
 		return fmt.Errorf("cannot tell whether %s can be merged: its stack could not be read, and any trails beneath it merge too", ref.Label)
 	}
@@ -428,7 +429,7 @@ func readTrailStack(ctx context.Context, client *api.Client, trailPath string) (
 // members names stack members in this ref's own terms: "#5" beside a
 // repository trail, "widget/5" beside a project change, whose "#" numbers
 // are project trails.
-func (r trailMergeRef) members(numbers []int) string {
+func (r trailChangeRef) members(numbers []int) string {
 	repo, _, isChange := strings.Cut(r.Change, "/")
 	labels := make([]string, len(numbers))
 	for i, n := range numbers {
@@ -442,7 +443,7 @@ func (r trailMergeRef) members(numbers []int) string {
 
 // member names one stack member as a noun: "trail #5", or "change widget/5"
 // beside a project change.
-func (r trailMergeRef) member(number int) string {
+func (r trailChangeRef) member(number int) string {
 	if r.Change != "" {
 		return "change " + r.members([]int{number})
 	}
@@ -451,7 +452,7 @@ func (r trailMergeRef) member(number int) string {
 
 // plan is the readiness line saying what else the merge lands, or "" when
 // nothing does.
-func (b trailMergeBeneath) plan(ref trailMergeRef) string {
+func (b trailMergeBeneath) plan(ref trailChangeRef) string {
 	if b.unavailable {
 		return "could not be read; any trails beneath this one merge too"
 	}
@@ -465,9 +466,9 @@ func (b trailMergeBeneath) plan(ref trailMergeRef) string {
 	return plan
 }
 
-// finishTrailMerge writes result as the --json output, whatever err says, and
+// finishTrailJSONResult writes result as the --json output, whatever err says, and
 // returns err. Shared with `trail close`, whose result has its own shape.
-func finishTrailMerge(out io.Writer, jsonOut bool, result any, err error) error {
+func finishTrailJSONResult(out io.Writer, jsonOut bool, result any, err error) error {
 	if !jsonOut {
 		return err
 	}
@@ -481,7 +482,7 @@ func finishTrailMerge(out io.Writer, jsonOut bool, result any, err error) error 
 
 // trailMergeAfterRead decides and performs the merge once mergeability is in
 // hand, recording the outcome on result for --json.
-func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, mergePath string, found *api.TrailResource, ref trailMergeRef,
+func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, mergePath string, found *api.TrailResource, ref trailChangeRef,
 	m *api.TrailMergeabilityResponse, v trailBypassVerdict, gates []api.TrailGate, opts trailMergeOptions, stackPlan string, checkBeneath func() error, result *trailMergeResultJSON,
 ) error {
 	bypassable := len(gates)
@@ -565,7 +566,7 @@ func trailMergeAfterRead(ctx context.Context, w io.Writer, client *api.Client, m
 	return nil
 }
 
-func recordTrailMergeResult(w io.Writer, found *api.TrailResource, ref trailMergeRef, res *api.TrailMergeResponse, result *trailMergeResultJSON, bypass bool, bypassable int) {
+func recordTrailMergeResult(w io.Writer, found *api.TrailResource, ref trailChangeRef, res *api.TrailMergeResponse, result *trailMergeResultJSON, bypass bool, bypassable int) {
 	result.Merged, result.Bypassed, result.MergeCommitSha = true, bypass, res.MergeCommitSha
 	// The server reports an outcome only for a native trail: deleted, or kept
 	// with a reason.
@@ -675,7 +676,7 @@ var (
 // an interactive terminal, and without one it refuses rather than bypassing
 // unprompted. A declined or aborted prompt is a clean cancel; a cancelled
 // context is an interruption, returned as an error wrapping ctx.Err().
-func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResource, ref trailMergeRef, gates []api.TrailGate, stackPlan string, yes, canPrompt bool) (bool, error) {
+func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResource, ref trailChangeRef, gates []api.TrailGate, stackPlan string, yes, canPrompt bool) (bool, error) {
 	if yes {
 		return true, nil
 	}
@@ -745,7 +746,7 @@ func promptTrailConfirm(ctx context.Context, action, title string) (bool, error)
 
 // recheckTrailMergeBypass refuses the bypass when the blocking gates or head
 // differ from what the user confirmed.
-func recheckTrailMergeBypass(ctx context.Context, client *api.Client, mergePath string, ref trailMergeRef,
+func recheckTrailMergeBypass(ctx context.Context, client *api.Client, mergePath string, ref trailChangeRef,
 	confirmed *api.TrailMergeabilityResponse, confirmedGates []api.TrailGate,
 ) error {
 	now, _, err := fetchTrailMergeDetail(ctx, client, mergePath)
@@ -761,7 +762,7 @@ func recheckTrailMergeBypass(ctx context.Context, client *api.Client, mergePath 
 
 // recheckTrailMergeStack refuses the merge when the stack the prompt named has
 // changed while the prompt was open.
-func recheckTrailMergeStack(ctx context.Context, client *api.Client, mergePath string, ref trailMergeRef, stack bool, confirmedPlan string) error {
+func recheckTrailMergeStack(ctx context.Context, client *api.Client, mergePath string, ref trailChangeRef, stack bool, confirmedPlan string) error {
 	if !stack {
 		return nil
 	}
@@ -839,7 +840,7 @@ func trailBypassPolicyDisplay(policy string) string {
 	return policy
 }
 
-func trailMergeConflictError(t *api.TrailResource, ref trailMergeRef) error {
+func trailMergeConflictError(t *api.TrailResource, ref trailChangeRef) error {
 	base := tuiutil.SanitizeDisplayText(strings.TrimSpace(t.Base))
 	if base == "" {
 		base = "its base branch"
@@ -870,7 +871,7 @@ func fetchTrailMergeDetail(ctx context.Context, client *api.Client, trailPath st
 	return d.Mergeability, d.Actions, nil
 }
 
-func postTrailMerge(ctx context.Context, client *api.Client, trailPath string, ref trailMergeRef, req api.TrailMergeRequest, v trailBypassVerdict, bypassPolicy string) (*api.TrailMergeResponse, error) {
+func postTrailMerge(ctx context.Context, client *api.Client, trailPath string, ref trailChangeRef, req api.TrailMergeRequest, v trailBypassVerdict, bypassPolicy string) (*api.TrailMergeResponse, error) {
 	resp, err := client.Post(ctx, trailPath+"/merge", req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to merge trail: %w", err)
@@ -904,7 +905,7 @@ func postTrailMerge(ctx context.Context, client *api.Client, trailPath string, r
 	return &res, nil
 }
 
-func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict, bypassPolicy string) error {
+func trailMergeRefusal(e *api.HTTPError, ref trailChangeRef, v trailBypassVerdict, bypassPolicy string) error {
 	code := strings.TrimSpace(e.Code)
 	if code == "" {
 		code = strings.TrimSpace(e.Message)
@@ -940,7 +941,7 @@ func trailMergeRefusal(e *api.HTTPError, ref trailMergeRef, v trailBypassVerdict
 // trailMergeBlockedError explains why the merge stopped. It says "pending"
 // rather than "failing" when nothing has failed, and suggests --force only
 // when there are gates to bypass and this caller may bypass them.
-func trailMergeBlockedError(ref trailMergeRef, v trailBypassVerdict, gates []api.TrailGate) error {
+func trailMergeBlockedError(ref trailChangeRef, v trailBypassVerdict, gates []api.TrailGate) error {
 	if len(gates) == 0 {
 		if ref.Details == "" {
 			return fmt.Errorf("%s is not mergeable", ref.Label)
@@ -982,7 +983,7 @@ func trailMergeBlockedError(ref trailMergeRef, v trailBypassVerdict, gates []api
 // printTrailMergeReadiness renders the mergeability read with the same view
 // `trail show` uses, plus how far the branch is behind its base and, when
 // known, what the merge will do with the branch.
-func printTrailMergeReadiness(w io.Writer, t *api.TrailResource, ref trailMergeRef, m *api.TrailMergeabilityResponse, branchPlan, stackPlan string) {
+func printTrailMergeReadiness(w io.Writer, t *api.TrailResource, ref trailChangeRef, m *api.TrailMergeabilityResponse, branchPlan, stackPlan string) {
 	styles := newStatusStyles(w)
 	label := func(s string) string { return styles.render(styles.yellow, s) }
 	fmt.Fprintf(w, "%s\n", styles.render(styles.yellow, fmt.Sprintf("%s (%s → %s)", ref.Title(),
@@ -1020,7 +1021,7 @@ func trailMergeBlockingGates(m *api.TrailMergeabilityResponse) []api.TrailGate {
 	return out
 }
 
-func describeTrailMergeBlockers(ref trailMergeRef, m *api.TrailMergeabilityResponse, gates []api.TrailGate) []string {
+func describeTrailMergeBlockers(ref trailChangeRef, m *api.TrailMergeabilityResponse, gates []api.TrailGate) []string {
 	blockers := make([]string, 0, len(gates)+1)
 	for _, g := range gates {
 		blockers = append(blockers, describeGateFailure(g))
@@ -1070,7 +1071,7 @@ func trailGateWebURL(g api.TrailGate) string {
 
 // describeMergeabilityBlockers explains a blocked trail that reports no
 // blocking gates, from the CI runs and branch comparison in the same read.
-func describeMergeabilityBlockers(ref trailMergeRef, m *api.TrailMergeabilityResponse) []string {
+func describeMergeabilityBlockers(ref trailChangeRef, m *api.TrailMergeabilityResponse) []string {
 	var reasons []string
 	if m.Checks.Availability == api.TrailChecksAvailable {
 		var failed, running int

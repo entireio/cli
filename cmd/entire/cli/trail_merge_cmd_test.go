@@ -934,7 +934,7 @@ func TestConfirmTrailMergeBypassCancelledContextIsAnError(t *testing.T) {
 	rationale := "main is red: acme/app build #1 failed"
 	gates := []api.TrailGate{{GateType: "base_checks", Status: "failed", Rationale: &rationale}}
 
-	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailMergeRef(7), gates, "", false, true)
+	ok, err := confirmTrailMergeBypass(ctx, &out, &api.TrailResource{Number: 7, Base: "main"}, legacyTrailChangeRef(7), gates, "", false, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.False(t, ok)
 	require.NotContains(t, out.String(), "Trail merge cancelled.", "an interruption is not reported as a decline")
@@ -1092,8 +1092,8 @@ func TestTrailMerge_UnreadableStackIsReported(t *testing.T) {
 
 func TestTrailMergeRef_MembersUseTheRefsNumbering(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "#5, #6", legacyTrailMergeRef(7).members([]int{5, 6}))
-	require.Equal(t, "widget/5, widget/6", projectTrailMergeRef("widget", 7, 42, "et/acme").members([]int{5, 6}))
+	require.Equal(t, "#5, #6", legacyTrailChangeRef(7).members([]int{5, 6}))
+	require.Equal(t, "widget/5, widget/6", projectTrailChangeRef("widget", 7, 42, "et/acme").members([]int{5, 6}))
 }
 
 // An interrupt during the stack read stops the command; it is not reported as
@@ -1107,7 +1107,7 @@ func TestMergeResolvedTrail_InterruptDuringStackReadStops(t *testing.T) {
 	found := &api.TrailResource{Number: 7, Branch: "feature/example", Base: "trunk"}
 
 	err := mergeResolvedTrail(ctx, io.Discard, io.Discard, api.NewClientWithBaseURL("token", srv.URL), trailMergeTestRepoID,
-		found, legacyTrailMergeRef(7), trailMergeOptions{DryRun: true, ReadStack: true})
+		found, legacyTrailChangeRef(7), trailMergeOptions{DryRun: true, ReadStack: true})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, stub.mergePosts())

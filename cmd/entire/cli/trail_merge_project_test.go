@@ -230,7 +230,7 @@ func TestProjectTrailMergeHintsKeepTheProject(t *testing.T) {
 // The refusal hints after a POST carry the project too.
 func TestProjectTrailMergeRefusalHintsKeepTheProject(t *testing.T) {
 	t.Parallel()
-	ref := projectTrailMergeRef("widget", 7, 42, "gh/acme")
+	ref := projectTrailChangeRef("widget", 7, 42, "gh/acme")
 	for _, tc := range []struct {
 		status int
 		code   string
@@ -255,7 +255,7 @@ func TestProjectTrailMergeBlockedWithoutGatesHasNoCircularHint(t *testing.T) {
 	_, _, err := executeProjectTrailTest(t, "merge", "42", "--repo", "gh/acme/widget", "--dry-run")
 	require.Error(t, err)
 	require.Equal(t, "change widget/7 of trail #42 is not mergeable", err.Error())
-	require.Equal(t, []string{"a blocking gate failed"}, describeMergeabilityBlockers(projectTrailMergeRef("widget", 7, 42, "gh/acme"), &api.TrailMergeabilityResponse{}))
+	require.Equal(t, []string{"a blocking gate failed"}, describeMergeabilityBlockers(projectTrailChangeRef("widget", 7, 42, "gh/acme"), &api.TrailMergeabilityResponse{}))
 }
 
 // Not parallel: replaces client constructors.

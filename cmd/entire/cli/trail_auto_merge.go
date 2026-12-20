@@ -294,7 +294,7 @@ func linkAutoMerge(cmd *cobra.Command, target *projectTrailTarget, repoID string
 
 // withAutoMergeHint adds to a merge refused only for pending gates that
 // auto-merge can merge it once they pass, when it is off and available.
-func withAutoMergeHint(err error, t *api.TrailResource, ref trailMergeRef, gates []api.TrailGate) error {
+func withAutoMergeHint(err error, t *api.TrailResource, ref trailChangeRef, gates []api.TrailGate) error {
 	a := t.AutoMerge
 	if err == nil || len(gates) == 0 || a == nil || a.Enabled || !a.Available {
 		return err

@@ -113,7 +113,7 @@ type trailCloseResultJSON struct {
 	Reasons []string `json:"reasons"`
 }
 
-func newTrailCloseResultJSON(t *api.TrailResource, ref trailMergeRef, opts trailCloseOptions) *trailCloseResultJSON {
+func newTrailCloseResultJSON(t *api.TrailResource, ref trailChangeRef, opts trailCloseOptions) *trailCloseResultJSON {
 	status := trailCloseStatus(t.Status)
 	out := &trailCloseResultJSON{
 		Number: t.Number, Change: ref.Change, Project: ref.Project, Trail: ref.Trail, Branch: t.Branch, Base: t.Base,
@@ -156,9 +156,9 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 	if selected.Work.Number <= 0 {
 		return errors.New("the selected change has no number yet")
 	}
-	ref := legacyTrailMergeRef(selected.Work.Number)
+	ref := legacyTrailChangeRef(selected.Work.Number)
 	if selected.Target != nil {
-		ref = projectTrailMergeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
+		ref = projectTrailChangeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
 	}
 	// repo_id-addressed for every forge: the name-addressed routes were retired.
 	base, err := trailRepoBasePath(selected.RepoID)
@@ -171,12 +171,12 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 	}
 	result := newTrailCloseResultJSON(&current, ref, opts)
 	err = closeResolvedTrailChange(ctx, w, selected.Client, trailNumberPathForBase(base, selected.Work.Number), &current, ref, opts, result)
-	return finishTrailMerge(cmd.OutOrStdout(), opts.JSON, result, err)
+	return finishTrailJSONResult(cmd.OutOrStdout(), opts.JSON, result, err)
 }
 
 // closeResolvedTrailChange decides and performs the close once the change has
 // been read, recording the outcome on result for --json.
-func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Client, path string, current *api.TrailResource, ref trailMergeRef, opts trailCloseOptions, result *trailCloseResultJSON) error {
+func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Client, path string, current *api.TrailResource, ref trailChangeRef, opts trailCloseOptions, result *trailCloseResultJSON) error {
 	verb := trailCloseVerbFor(opts.Undo)
 	previous := trailCloseStatus(current.Status)
 	var above trailCloseAbove
@@ -220,7 +220,7 @@ func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Clie
 }
 
 // trailCloseRefusal refuses a change the requested status cannot be set on.
-func trailCloseRefusal(ref trailMergeRef, verb trailCloseVerb, status string) error {
+func trailCloseRefusal(ref trailChangeRef, verb trailCloseVerb, status string) error {
 	switch status {
 	case string(trail.StatusMerged):
 		return fmt.Errorf("cannot %s %s: it is merged", verb.present, ref.Label)
@@ -232,7 +232,7 @@ func trailCloseRefusal(ref trailMergeRef, verb trailCloseVerb, status string) er
 
 // recordTrailCloseResult reports the status the server saved. Like `trail
 // ready`, it claims nothing the response does not confirm.
-func recordTrailCloseResult(w io.Writer, ref trailMergeRef, verb trailCloseVerb, current, updated *api.TrailResource, undo bool, result *trailCloseResultJSON) error {
+func recordTrailCloseResult(w io.Writer, ref trailChangeRef, verb trailCloseVerb, current, updated *api.TrailResource, undo bool, result *trailCloseResultJSON) error {
 	page := strings.TrimSpace(updated.URL)
 	if page == "" {
 		page = strings.TrimSpace(current.URL)
@@ -269,7 +269,7 @@ func recordTrailCloseResult(w io.Writer, ref trailMergeRef, verb trailCloseVerb,
 
 // printTrailClosePlan says what the command is about to do, styled like the
 // merge readiness report.
-func printTrailClosePlan(w io.Writer, t *api.TrailResource, ref trailMergeRef, verb trailCloseVerb, previous string, above trailCloseAbove) {
+func printTrailClosePlan(w io.Writer, t *api.TrailResource, ref trailChangeRef, verb trailCloseVerb, previous string, above trailCloseAbove) {
 	styles := newStatusStyles(w)
 	label := func(s string) string { return styles.render(styles.yellow, s) }
 	fmt.Fprintf(w, "%s\n", styles.render(styles.yellow, fmt.Sprintf("%s (%s → %s)", ref.Title(),
@@ -300,7 +300,7 @@ type trailCloseAbove struct {
 
 // fetchTrailCloseAbove reads the open changes above the one at trailPath. Only
 // the members after the current one are read; those beneath are not touched.
-func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath string, ref trailMergeRef) trailCloseAbove {
+func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath string, ref trailChangeRef) trailCloseAbove {
 	stack, ok := readTrailStack(ctx, client, trailPath)
 	if !ok {
 		return trailCloseAbove{unavailable: true}
@@ -340,7 +340,7 @@ func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath str
 // trailCloseMemberName names a stack member, or "" when it carries neither a
 // change number nor a pull request number. On GitHub trail_number is null for a
 // pull request no change links; its pr_number still names it.
-func trailCloseMemberName(member trailStackPullRequest, ref trailMergeRef) string {
+func trailCloseMemberName(member trailStackPullRequest, ref trailChangeRef) string {
 	switch {
 	case member.TrailNumber != nil:
 		return ref.members([]int{*member.TrailNumber})
@@ -390,7 +390,7 @@ var (
 // interactive terminal, and without one it refuses rather than closing
 // unprompted. A declined prompt is a clean cancel; a cancelled context is an
 // interruption, returned as an error wrapping ctx.Err().
-func confirmTrailClose(ctx context.Context, w io.Writer, ref trailMergeRef, above trailCloseAbove, yes, canPrompt bool) (bool, error) {
+func confirmTrailClose(ctx context.Context, w io.Writer, ref trailChangeRef, above trailCloseAbove, yes, canPrompt bool) (bool, error) {
 	if yes {
 		return true, nil
 	}
@@ -421,7 +421,7 @@ func confirmTrailClose(ctx context.Context, w io.Writer, ref trailMergeRef, abov
 
 // patchTrailChangeStatus sends the status alone to the change's repository-ID
 // route and returns the change as the server saved it.
-func patchTrailChangeStatus(ctx context.Context, client *api.Client, path string, ref trailMergeRef, verb trailCloseVerb) (*api.TrailResource, error) {
+func patchTrailChangeStatus(ctx context.Context, client *api.Client, path string, ref trailChangeRef, verb trailCloseVerb) (*api.TrailResource, error) {
 	status := verb.target
 	return sendTrailPatchChecked(ctx, client, path, api.TrailUpdateRequest{Status: &status}, func(resp *http.Response) error {
 		return trailCloseResponseError(resp, ref, verb)
@@ -440,7 +440,7 @@ func (e *trailCloseAPIError) Unwrap() error { return e.err }
 
 // trailCloseResponseError maps a refused PATCH. Not checkTrailResponse: it
 // would report a missing permission (403) as an expired login.
-func trailCloseResponseError(resp *http.Response, ref trailMergeRef, verb trailCloseVerb) error {
+func trailCloseResponseError(resp *http.Response, ref trailChangeRef, verb trailCloseVerb) error {
 	checkErr := api.CheckResponse(resp)
 	if checkErr == nil {
 		return nil
