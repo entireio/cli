@@ -4,9 +4,7 @@ This document describes the hooks that Entire installs in Claude Code's `.claude
 
 ## Overview
 
-Entire integrates with Claude Code through these hooks that fire at different points during a session.
-Each hook normalizes its input into a lifecycle event, and `DispatchLifecycleEvent()` in `lifecycle.go`
-routes it to the handler named below:
+Entire integrates with Claude Code through these hooks that fire at different points during a session. The Claude Code agent parses each hook's input into a lifecycle event, and `DispatchLifecycleEvent()` in `lifecycle.go` routes it to the handler named below:
 
 | Hook                     | Trigger                        | Purpose                                        |
 | ------------------------ | ------------------------------ | ---------------------------------------------- |
