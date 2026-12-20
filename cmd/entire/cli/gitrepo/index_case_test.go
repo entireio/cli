@@ -40,7 +40,7 @@ func TestTrackedPathsIgnoringCase(t *testing.T) {
 
 // TestTrackedPathsIgnoringCase_AddsHEADsSpellings: a staged case-only rename
 // of README.md to readme.md answers both spellings, and a file whose deletion
-// is staged keeps HEAD's.
+// is staged keeps HEAD's. IndexPathsIgnoringCase answers the index's alone.
 func TestTrackedPathsIgnoringCase_AddsHEADsSpellings(t *testing.T) {
 	t.Parallel()
 	dir := initGitlinkRepo(t)
@@ -56,4 +56,9 @@ func TestTrackedPathsIgnoringCase_AddsHEADsSpellings(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"README.md", "readme.md"}, found["readme.md"], "HEAD's spelling and the index's")
 	require.Equal(t, []string{"Gone.md"}, found["gone.md"], "HEAD still tracks the staged deletion")
+
+	indexed, err := IndexPathsIgnoringCase(context.Background(), dir, []string{"README.md", "gone.md"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"readme.md"}, indexed["readme.md"], "the index's spelling alone")
+	require.Empty(t, indexed["gone.md"], "the index no longer tracks the staged deletion")
 }

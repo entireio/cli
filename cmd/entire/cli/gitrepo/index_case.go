@@ -19,6 +19,17 @@ import (
 //
 // It reads repoRoot's own index, whatever index an enclosing hook names.
 func TrackedPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
+	return pathsIgnoringCase(ctx, repoRoot, paths, true)
+}
+
+// IndexPathsIgnoringCase is TrackedPathsIgnoringCase for the index alone: a
+// path whose deletion is staged is not returned, nor HEAD's spelling of a
+// staged case-only rename.
+func IndexPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
+	return pathsIgnoringCase(ctx, repoRoot, paths, false)
+}
+
+func pathsIgnoringCase(ctx context.Context, repoRoot string, paths []string, withHead bool) (map[string][]string, error) {
 	found := make(map[string][]string)
 	if len(paths) == 0 {
 		return found, nil
@@ -26,7 +37,6 @@ func TrackedPathsIgnoringCase(ctx context.Context, repoRoot string, paths []stri
 	ctx, cancel := context.WithTimeout(ctx, PathClassificationBudget)
 	defer cancel()
 
-	withHead := true
 	for start := 0; start < len(paths); start += pathClassificationChunk {
 		chunk := paths[start:min(start+pathClassificationChunk, len(paths))]
 		out, err := lsFilesIgnoringCase(ctx, repoRoot, chunk, withHead)
@@ -39,17 +49,23 @@ func TrackedPathsIgnoringCase(ctx context.Context, repoRoot string, paths []stri
 		if err != nil {
 			return found, err
 		}
-		for _, name := range bytes.Split(out, []byte{0}) {
-			if len(name) == 0 {
-				continue
-			}
-			key := strings.ToLower(string(name))
-			if !slices.Contains(found[key], string(name)) {
-				found[key] = append(found[key], string(name))
-			}
-		}
+		groupIgnoringCase(found, out)
 	}
 	return found, nil
+}
+
+// groupIgnoringCase adds each NUL-separated name in out to found under its
+// lower-cased form, once.
+func groupIgnoringCase(found map[string][]string, out []byte) {
+	for _, name := range bytes.Split(out, []byte{0}) {
+		if len(name) == 0 {
+			continue
+		}
+		key := strings.ToLower(string(name))
+		if !slices.Contains(found[key], string(name)) {
+			found[key] = append(found[key], string(name))
+		}
+	}
 }
 
 // lsFilesIgnoringCase lists the index's paths matching paths ignoring case,

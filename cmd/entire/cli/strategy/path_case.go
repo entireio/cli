@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
@@ -31,8 +32,10 @@ import (
 // keeps the agent's. The spelling git tracks must also open the same file:
 // each directory where the two differ finds its entries ignoring case
 // (worktreedir.CaseProbe), and in a directory that respects case two
-// hard-linked names are two entries git tracks apart. A deleted file has
-// nothing left to open: it is rewritten when git's spelling is gone too.
+// hard-linked names are two entries git tracks apart. A file that exists is
+// rewritten only to a spelling the index tracks, since after a staged
+// deletion the file on disk is a new one. A deleted file has nothing left to
+// open: it is rewritten when git's spelling is gone too, HEAD's included.
 // Where no directory on a reported path ignores case, nothing changes and git
 // is not asked, since readme.md and README.md are two files there. If git
 // cannot answer, the files are returned as they are.
@@ -64,12 +67,27 @@ func trackedSpellingsOf(ctx context.Context, repoRoot string, lists ...[]string)
 			slog.String("error", err.Error()))
 		return lists
 	}
+	spellings := make(map[string]string, len(all))
+	var present []string
+	for _, file := range all {
+		if _, done := spellings[file]; done {
+			continue
+		}
+		spelling := trackedSpelling(worktree, cases, repoRoot, file, tracked[strings.ToLower(file)])
+		spellings[file] = spelling
+		if _, err := lstatIn(worktree, repoRoot, file); spelling != file && err == nil {
+			present = append(present, file)
+		}
+	}
+	if len(present) > 0 {
+		keepIndexedSpellings(ctx, repoRoot, spellings, present)
+	}
 	spelled := make([][]string, len(lists))
 	for i, list := range lists {
 		seen := make(map[string]struct{}, len(list))
 		out := make([]string, 0, len(list))
 		for _, file := range list {
-			file = trackedSpelling(worktree, cases, repoRoot, file, tracked[strings.ToLower(file)])
+			file = spellings[file]
 			if _, dup := seen[file]; dup {
 				continue
 			}
@@ -79,6 +97,29 @@ func trackedSpellingsOf(ctx context.Context, repoRoot string, lists ...[]string)
 		spelled[i] = out
 	}
 	return spelled
+}
+
+// keepIndexedSpellings undoes the rewrite of each of files, which exist, to a
+// spelling the index does not track. HEAD alone is not enough for a file on
+// disk: with README.md's deletion staged, a readme.md written since is a new,
+// untracked file that git keeps apart from the deletion, and naming it
+// README.md would let committing the deletion take it out of the session. If
+// git cannot answer, files keep their spelling.
+func keepIndexedSpellings(ctx context.Context, repoRoot string, spellings map[string]string, files []string) {
+	targets := make([]string, 0, len(files))
+	for _, file := range files {
+		targets = append(targets, spellings[file])
+	}
+	indexed, err := gitrepo.IndexPathsIgnoringCase(ctx, repoRoot, targets)
+	if err != nil {
+		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "could not read the index's spelling of reported paths; keeping them as reported",
+			slog.String("error", err.Error()))
+	}
+	for _, file := range files {
+		if spelling := spellings[file]; err != nil || !slices.Contains(indexed[strings.ToLower(spelling)], spelling) {
+			spellings[file] = file
+		}
+	}
 }
 
 // entryCases is what TrackedSpellings asks of a worktreedir.CaseProbe, so

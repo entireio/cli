@@ -217,6 +217,19 @@ func TestTrackedSpellings_RespellsAStagedDeletionWindows(t *testing.T) {
 	}
 }
 
+// A file written in another case after its deletion was staged is a new,
+// untracked file, not the one HEAD tracks: git rm README.md, then readme.md.
+// It keeps the agent's spelling, or committing the deletion would take the
+// new file out of the session.
+func TestTrackedSpellings_KeepsAFileWrittenAfterAStagedDeletionWindows(t *testing.T) {
+	t.Parallel()
+	dir, _ := trackedCaseRepo(t)
+	testutil.RunGit(t, dir, "rm", "-q", "README.md")
+	testutil.WriteFile(t, dir, "readme.md", "a new file\n")
+	got := TrackedSpellings(context.Background(), dir, []string{"readme.md"})
+	require.Equal(t, []string{"readme.md"}, got, "the index no longer tracks README.md")
+}
+
 // On a case-sensitive filesystem FilterTrackableChanges keeps both
 // spellings: they are two files.
 func TestFilterTrackableChanges_KeepsSpellingsOnCaseSensitiveFilesystem(t *testing.T) {
