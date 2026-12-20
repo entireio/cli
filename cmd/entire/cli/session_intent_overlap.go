@@ -27,9 +27,6 @@ import (
 const (
 	fetchSessionIntentOverlapCmdName = "__fetch_session_intent_overlap"
 
-	// overlapCheckMaxRows is how many other sessions one check shows when
-	// overlap_check_max_sessions is unset.
-	overlapCheckMaxRows = settings.DefaultOverlapCheckMaxSessions
 	// overlapCheckWindow is how recently a session must have been seen to
 	// count as working now.
 	overlapCheckWindow = time.Hour

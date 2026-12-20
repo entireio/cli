@@ -32,6 +32,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// overlapCheckMaxRows is how many other sessions one check shows when
+// overlap_check_max_sessions is unset.
+const overlapCheckMaxRows = settings.DefaultOverlapCheckMaxSessions
+
 var overlapNow = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
 func overlapRow(sessionID, intent string, seenAgo time.Duration) sessionIntentRow {
