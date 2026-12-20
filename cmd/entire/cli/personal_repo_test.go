@@ -34,7 +34,7 @@ func personalStoreWithSession(t *testing.T) string {
 		t.Fatal(err)
 	}
 	wrote, err := strategy.WriteSessionRefFor(context.Background(), strategy.SessionRefRequest{
-		SessionID: "s1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: transcript,
+		SessionID: "s1", Agent: agent.AgentNameClaudeCode, TranscriptPath: transcript,
 		StartDir: t.TempDir(), StartedAt: time.Now(),
 	})
 	if err != nil || !wrote {

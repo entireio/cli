@@ -42,7 +42,7 @@ func TestHomelessGate_TurnEndStartsSessionRefWrite(t *testing.T) {
 		t.Fatalf("writes = %+v, want turn end and session end", *spawned)
 	}
 	turn, end := (*spawned)[0], (*spawned)[1]
-	if turn.SessionID != "s1" || turn.Agent != agent.AgentTypeClaudeCode || turn.TranscriptPath != "/nowhere/s1.jsonl" ||
+	if turn.SessionID != "s1" || turn.Agent != agent.AgentNameClaudeCode || turn.TranscriptPath != "/nowhere/s1.jsonl" ||
 		turn.StartDir != start || turn.StartedAt.IsZero() || turn.Ended {
 		t.Errorf("turn end request = %+v", turn)
 	}
@@ -111,11 +111,11 @@ var t0Ref = time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)
 func TestSessionRefArgs(t *testing.T) {
 	t.Parallel()
 	req := strategy.SessionRefRequest{
-		SessionID: "s1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: "/t/s1.jsonl", StartDir: "/start",
+		SessionID: "s1", Agent: agent.AgentNameClaudeCode, TranscriptPath: "/t/s1.jsonl", StartDir: "/start",
 		StartedAt: t0Ref, Ended: true,
 	}
 	got := sessionRefArgs(req)
-	want := []string{sessionRefCmdName, "--session", "s1", "--agent", "Claude Code", "--transcript", "/t/s1.jsonl",
+	want := []string{sessionRefCmdName, "--session", "s1", "--agent", "claude-code", "--transcript", "/t/s1.jsonl",
 		"--start-dir", "/start", "--started", "2026-11-30T23:00:00Z", "--ended"}
 	if len(got) != len(want) {
 		t.Fatalf("args = %q, want %q", got, want)
