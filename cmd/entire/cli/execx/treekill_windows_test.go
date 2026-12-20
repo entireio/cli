@@ -123,6 +123,16 @@ func startTree(ctx context.Context, t *testing.T, roles string) (*exec.Cmd, *buf
 	}
 }
 
+// requireSequenceNumbers skips a test of the tree walk where Windows doesn't
+// report process sequence numbers, such as under Wine: there Cancel terminates
+// only the direct child, so the descendants the test expects to die survive.
+func requireSequenceNumbers(t *testing.T) {
+	t.Helper()
+	if _, err := birthOf(windows.CurrentProcess()); err != nil {
+		t.Skipf("Cancel kills only the direct child here: %v", err)
+	}
+}
+
 // waitExited reports whether handle's process exits within timeout.
 func waitExited(handle windows.Handle, timeout time.Duration) bool {
 	event, err := windows.WaitForSingleObject(handle, uint32(timeout.Milliseconds()))
@@ -151,6 +161,7 @@ func drainAndWait(t *testing.T, cmd *exec.Cmd, stdout io.Reader) {
 // stdout keeps the drain (and so Wait) blocked until KillWaitDelay.
 func TestTerminateOnCancel_KillsProcessTreeWindows(t *testing.T) {
 	t.Parallel()
+	requireSequenceNumbers(t)
 	for _, tc := range []struct {
 		name  string
 		roles string
@@ -180,6 +191,7 @@ func TestTerminateOnCancel_KillsProcessTreeWindows(t *testing.T) {
 // is no descendant and has to survive the cancel.
 func TestTerminateOnCancel_SparesUnrelatedProcessesWindows(t *testing.T) {
 	t.Parallel()
+	requireSequenceNumbers(t)
 	_, _, bystander := startTree(t.Context(), t, "sleep")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -254,23 +266,22 @@ func foundPIDs(found []openedProc) []uint32 {
 func TestFindDescendantsWindows(t *testing.T) {
 	t.Parallel()
 	const root = 100
-	clockOnly := birth{created: 10}
-	sequenced := birth{seq: 100, created: 50}
 	for _, tc := range []struct {
-		name         string
-		root         birth
-		entries      []processEntry
-		procs        map[uint32]openedProc
-		want         []uint32
-		wantReleased []uint32
+		name string
+		// unsequencedRoot gives root no sequence number; otherwise it has 10.
+		unsequencedRoot bool
+		entries         []processEntry
+		procs           map[uint32]openedProc
+		want            []uint32
+		wantReleased    []uint32
 	}{
 		{
 			name:    "follows each generation, parents first",
 			entries: []processEntry{{300, 200}, {200, root}, {400, 300}, {0, 0}},
 			procs: map[uint32]openedProc{
-				200: {ppid: root, born: birth{created: 20}},
-				300: {ppid: 200, born: birth{created: 30}},
-				400: {ppid: 300, born: birth{created: 40}},
+				200: {ppid: root, born: birth{seq: 20}},
+				300: {ppid: 200, born: birth{seq: 30}},
+				400: {ppid: 300, born: birth{seq: 40}},
 			},
 			want: []uint32{200, 300, 400},
 		},
@@ -279,8 +290,8 @@ func TestFindDescendantsWindows(t *testing.T) {
 			entries: []processEntry{{200, root}, {300, 200}},
 			procs: map[uint32]openedProc{
 				// Started by an earlier holder of PID 100, before root existed.
-				200: {ppid: root, born: birth{created: 5}},
-				300: {ppid: 200, born: birth{created: 30}},
+				200: {ppid: root, born: birth{seq: 5}},
+				300: {ppid: 200, born: birth{seq: 30}},
 			},
 			wantReleased: []uint32{200},
 		},
@@ -290,7 +301,7 @@ func TestFindDescendantsWindows(t *testing.T) {
 			procs: map[uint32]openedProc{
 				// The table said root started PID 200; the process holding it now
 				// was started by someone else.
-				200: {ppid: 999, born: birth{created: 50}},
+				200: {ppid: 999, born: birth{seq: 50}},
 			},
 			wantReleased: []uint32{200},
 		},
@@ -298,56 +309,43 @@ func TestFindDescendantsWindows(t *testing.T) {
 			name:    "cannot vouch for children of a process it cannot open",
 			entries: []processEntry{{200, root}, {300, 200}},
 			procs: map[uint32]openedProc{
-				300: {ppid: 200, born: birth{created: 30}},
+				300: {ppid: 200, born: birth{seq: 30}},
 			},
-		},
-		{
-			name:    "accepts a child created in the same clock tick as its parent",
-			entries: []processEntry{{200, root}},
-			procs:   map[uint32]openedProc{200: {ppid: root, born: birth{created: 10}}},
-			want:    []uint32{200},
-		},
-		{
-			name:    "orders by sequence number, not the clock, when both have one",
-			root:    sequenced,
-			entries: []processEntry{{200, root}, {300, root}},
-			procs: map[uint32]openedProc{
-				// Created after root, but the clock was set back in between.
-				200: {ppid: root, born: birth{seq: 110, created: 40}},
-				// Created before root, by an earlier holder of PID 100, though
-				// the clock reads later.
-				300: {ppid: root, born: birth{seq: 90, created: 60}},
-			},
-			want:         []uint32{200},
-			wantReleased: []uint32{300},
 		},
 		{
 			name:    "rejects a sequence number equal to its parent's",
-			root:    sequenced,
 			entries: []processEntry{{200, root}},
 			procs: map[uint32]openedProc{
-				200: {ppid: root, born: birth{seq: 100, created: 50}},
+				200: {ppid: root, born: birth{seq: 10}},
 			},
 			wantReleased: []uint32{200},
 		},
 		{
-			name:    "falls back to the clock when one side has no sequence number",
-			root:    sequenced,
-			entries: []processEntry{{200, root}, {300, root}},
+			// Without sequence numbers only the wall clock could order them, and a
+			// clock set back makes an earlier holder's child look newer.
+			name:            "proves no child of a parent without a sequence number",
+			unsequencedRoot: true,
+			entries:         []processEntry{{200, root}},
 			procs: map[uint32]openedProc{
-				200: {ppid: root, born: birth{created: 50}},
-				300: {ppid: root, born: birth{created: 49}},
+				200: {ppid: root, born: birth{seq: 110}},
 			},
-			want:         []uint32{200},
-			wantReleased: []uint32{300},
+			wantReleased: []uint32{200},
+		},
+		{
+			name:    "proves nothing about a child without a sequence number",
+			entries: []processEntry{{200, root}},
+			procs: map[uint32]openedProc{
+				200: {ppid: root, born: birth{}},
+			},
+			wantReleased: []uint32{200},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			table := &fakeTable{procs: tc.procs}
-			rootBirth := tc.root
-			if rootBirth == (birth{}) {
-				rootBirth = clockOnly
+			rootBirth := birth{seq: 10}
+			if tc.unsequencedRoot {
+				rootBirth = birth{}
 			}
 			tree := map[uint32]birth{root: rootBirth}
 			found := findDescendants(tc.entries, tree, table.open, table.release)
@@ -371,10 +369,10 @@ func TestFindDescendantsWindows(t *testing.T) {
 func TestFindDescendantsWindows_SkipsMembers(t *testing.T) {
 	t.Parallel()
 	table := &fakeTable{procs: map[uint32]openedProc{
-		200: {ppid: 100, born: birth{created: 20}},
-		300: {ppid: 200, born: birth{created: 30}},
+		200: {ppid: 100, born: birth{seq: 20}},
+		300: {ppid: 200, born: birth{seq: 30}},
 	}}
-	tree := map[uint32]birth{100: {created: 10}, 200: {created: 20}}
+	tree := map[uint32]birth{100: {seq: 10}, 200: {seq: 20}}
 	found := findDescendants([]processEntry{{200, 100}, {300, 200}}, tree, table.open, table.release)
 	if got := foundPIDs(found); !slices.Equal(got, []uint32{300}) {
 		t.Fatalf("found %v; want [300]", got)

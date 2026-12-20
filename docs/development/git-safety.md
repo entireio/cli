@@ -509,11 +509,14 @@ direct child, then walks the process table and terminates each descendant, as
 A table entry's parent PID survives the parent and can be reused, so a process
 counts as a descendant only if, opened by PID, it reports a tree member as its
 parent and was created after that member. Creation order comes from the
-process sequence number, which the kernel counts per boot, and falls back to
-the wall-clock creation time where the system doesn't report one (older
-Windows versions, and Wine). Every member stays open until the walk ends,
-which keeps its PID from being reused, and Go's own handle keeps the direct
-child's PID even after it exits.
+process sequence number, which the kernel counts per boot. The wall-clock
+creation time does not stand in where the system reports no sequence number
+(Wine, for one): a clock set back would let a process started by an earlier
+holder of a member's PID pass as its child, and Cancel would kill an unrelated
+process. There Cancel terminates only the direct child, as the default Cancel
+does. Every member stays open until the walk ends, which keeps its PID from
+being reused, and Go's own handle keeps the direct child's PID even after it
+exits.
 
 The first pass reads the table before the direct child is terminated, so each
 existing descendant is pinned before it can exit on seeing its parent die. The

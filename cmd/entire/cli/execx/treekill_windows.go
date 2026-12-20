@@ -28,7 +28,9 @@ const treeKillExitWait = 2 * time.Second
 // killProcessGroupOnCancel makes ctx-cancel terminate cmd's process and every
 // descendant it can prove is one. Windows has no process group to signal, and
 // a process's children keep running when it dies, so Cancel walks the process
-// table instead, as taskkill /T does.
+// table instead, as taskkill /T does. Where Windows doesn't report process
+// sequence numbers, such as under Wine, nothing can be proven, so Cancel
+// terminates only the direct child, as the default Cancel does.
 //
 // A Job Object would also catch a descendant whose own parent has already
 // exited, but a process can only join one race-free while it is suspended,
@@ -86,7 +88,7 @@ func terminateTree(rootPID uint32, root windows.Handle) error {
 
 	// The first pass reads the table before root is terminated, so it pins
 	// each existing descendant before that one can exit on seeing root die.
-	// Without root's creation time no process can be proven to be its child.
+	// Without root's sequence number no process can be proven to be its child.
 	var found []openedProc
 	if birthErr == nil {
 		found, _ = scan()
@@ -148,19 +150,17 @@ type openedProc struct {
 type birth struct {
 	// seq is the process's sequence number, which the kernel assigns from one
 	// counter per boot, so it orders processes even if the clock moved. Zero
-	// where the system doesn't report it: older Windows versions, and Wine.
+	// where the system doesn't report it, such as under Wine.
 	seq uint64
-	// created is the creation time in 100ns ticks since 1601: wall-clock time,
-	// used only when either side has no sequence number.
-	created int64
 }
 
-// after reports whether b was created after parent was.
+// after reports whether b is known to have been created after parent was.
+// Without both sequence numbers it reports false. The wall-clock creation
+// time can't stand in: a clock set back lets a process started by an earlier
+// holder of parent's PID read as created later, and that process isn't ours
+// to kill.
 func (b birth) after(parent birth) bool {
-	if b.seq != 0 && parent.seq != 0 {
-		return b.seq > parent.seq
-	}
-	return b.created >= parent.created
+	return parent.seq != 0 && b.seq > parent.seq
 }
 
 // findDescendants returns every process in entries that descends from a
@@ -271,17 +271,16 @@ func parentPID(handle windows.Handle) (uint32, error) {
 	return ppid, nil
 }
 
-// birthOf reads handle's sequence number, when Windows reports one, and its
-// creation time.
+// birthOf reads handle's sequence number. It fails where Windows doesn't
+// report one, since then the process can't be placed in creation order.
 func birthOf(handle windows.Handle) (birth, error) {
-	var created, exited, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(handle, &created, &exited, &kernel, &user); err != nil {
-		return birth{}, fmt.Errorf("read process times: %w", err)
-	}
-	b := birth{created: int64(created.HighDateTime)<<32 | int64(created.LowDateTime)}
+	var b birth
 	//nolint:gosec // G103: x/sys has no typed wrapper; the kernel fills b.seq, bounded by its size
 	if err := windows.NtQueryInformationProcess(handle, windows.ProcessSequenceNumber, unsafe.Pointer(&b.seq), uint32(unsafe.Sizeof(b.seq)), nil); err != nil {
-		b.seq = 0 // not reported here; order by creation time instead
+		return birth{}, fmt.Errorf("query process sequence number: %w", err)
+	}
+	if b.seq == 0 {
+		return birth{}, errors.New("process sequence number not reported")
 	}
 	return b, nil
 }
