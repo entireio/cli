@@ -321,8 +321,9 @@ func TestFindDescendantsWindows(t *testing.T) {
 			wantReleased: []uint32{200},
 		},
 		{
-			// Without sequence numbers only the wall clock could order them, and a
-			// clock set back makes an earlier holder's child look newer.
+			// Without the parent's sequence number nothing proves a process is its
+			// child. The wall clock can't: set back, it makes a process that an
+			// earlier holder of the parent's PID started look newer.
 			name:            "proves no child of a parent without a sequence number",
 			unsequencedRoot: true,
 			entries:         []processEntry{{200, root}},

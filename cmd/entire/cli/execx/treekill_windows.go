@@ -149,8 +149,9 @@ type openedProc struct {
 // birth places a process in creation order.
 type birth struct {
 	// seq is the process's sequence number, which the kernel assigns from one
-	// counter per boot, so it orders processes even if the clock moved. Zero
-	// where the system doesn't report it, such as under Wine.
+	// counter per boot, so it orders processes even if the clock moved.
+	// birthOf fails where the system doesn't report one, such as under Wine,
+	// so a zero seq is a birth that was never read, and proves nothing.
 	seq uint64
 }
 
