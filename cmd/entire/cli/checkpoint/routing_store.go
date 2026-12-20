@@ -24,7 +24,9 @@ import (
 //     active primary is git-refs, it also falls back to the git-branch store,
 //     because a hex checkpoint may still sit on the pre-migration v1 branch. Under
 //     a git-branch primary the branch is authoritative for hex, so refs is not
-//     consulted.
+//     consulted, except in a Claude Code cloud session that writes to the
+//     branch in place of the git-refs primary its settings name
+//     (hexReadsRefsFirst).
 //
 // List unions both backends (disjoint ID spaces). Fresh creates (Session) are NOT
 // kind-routed: they go to the configured primary (+ mirrors) via writer, since
@@ -41,6 +43,12 @@ type kindRoutingStore struct {
 	branch      PersistentStore // git-branch store; serves hex reads
 	refs        PersistentStore // git-refs store; serves ULID reads (+ hex under refs primary)
 	primaryType string
+	// hexReadsRefsFirst makes hex reads under a git-branch primary try refs
+	// before the branch, as under a git-refs primary. It is set for a
+	// repository whose settings pin git-refs while a Claude Code cloud session
+	// writes to the branch (see markHexReadsRefsFirst), so hex checkpoints
+	// already migrated into refs stay readable. Writes keep the branch order.
+	hexReadsRefsFirst bool
 	// legacy copies a hex checkpoint from the v1 branch into its own ref. It is
 	// nil unless both read stores are the built-in git stores, which is always
 	// the case outside tests.
@@ -74,9 +82,29 @@ func newKindRoutingStore(writer, branch, refs PersistentStore, primaryType strin
 	return s
 }
 
+// markHexReadsRefsFirst sets hexReadsRefsFirst on a store built by
+// newKindRoutingStore.
+func markHexReadsRefsFirst(st PersistentStore) {
+	switch s := st.(type) {
+	case *kindRoutingStore:
+		s.hexReadsRefsFirst = true
+	case *kindRoutingStoreWithAuthor:
+		s.hexReadsRefsFirst = true
+	}
+}
+
 // readOrder returns the stores to consult for checkpointID, in priority order,
 // per the routing rules above.
 func (s *kindRoutingStore) readOrder(checkpointID id.CheckpointID) []PersistentStore {
+	if s.hexReadsRefsFirst && s.primaryType == BackendTypeGitBranch && checkpointID.Kind() != id.KindULID {
+		return []PersistentStore{s.refs, s.branch}
+	}
+	return s.writeOrder(checkpointID)
+}
+
+// writeOrder is readOrder without hexReadsRefsFirst: the stores a backfill
+// tries, in priority order.
+func (s *kindRoutingStore) writeOrder(checkpointID id.CheckpointID) []PersistentStore {
 	if checkpointID.Kind() == id.KindULID {
 		return []PersistentStore{s.refs} // ULIDs only ever live in refs
 	}
@@ -553,7 +581,7 @@ func backfillTarget(req WriteRequest) (id.CheckpointID, bool) {
 // mirrors; a backfill landing on a fallback store deliberately skips mirrors
 // (mirrors follow the primary).
 func (s *kindRoutingStore) backfillOrder(checkpointID id.CheckpointID) []PersistentStore {
-	order := s.readOrder(checkpointID)
+	order := s.writeOrder(checkpointID)
 	targets := make([]PersistentStore, len(order))
 	for i, st := range order {
 		if s.isPrimary(st) {

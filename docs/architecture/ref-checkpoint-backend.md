@@ -257,6 +257,7 @@ To close that gap `List` supports **opt-in remote discovery**:
 | **ULID** | git-refs only, never the branch | ULIDs are only ever minted under git-refs |
 | **hex**, git-branch primary | branch only | branch is authoritative for hex |
 | **hex**, git-refs primary | refs first, then git-branch fallback | a hex checkpoint may still sit on the pre-migration v1 branch, or have been migrated into refs |
+| **hex**, git-branch primary in a [Claude Code cloud session](#claude-code-cloud-sessions) | refs first, then the branch (reads only; backfills keep the branch) | the repository's settings pin git-refs, so its hex checkpoints may have been migrated into refs |
 
 - `List` **unions both** backends and de-dups by ID (the same checkpoint can appear in both during coexistence), keeping the most recent.
 - The `firstResolved` helper tries stores in priority order; a non-final store that reports absent *or* errors falls through to the next, so a transient git-refs fetch error cannot hide a checkpoint that resolves on the branch. When nothing resolves, the final store's result is returned, except that an absent final store yields the first earlier error: a checkpoint one backend holds but cannot read is not absent because the fallback lacks it.
@@ -289,6 +290,24 @@ Backend selection lives in the `checkpoints` block of settings (`settings/checkp
 ### Environment override
 
 `ENTIRE_CHECKPOINTS_PRIMARY` (and the optional comma-separated `ENTIRE_CHECKPOINTS_MIRRORS`) **fully replace** any settings block — env wins over file, matching other `ENTIRE_*` overrides. This is how e2e/CI and rollout drive a specific backend without editing settings; the CI test-canary job runs a matrix over `[git-branch, git-refs]` via this variable. The env override is selection-only (no per-backend config blocks).
+
+It also wins over [Claude Code cloud detection](#claude-code-cloud-sessions): `ENTIRE_CHECKPOINTS_PRIMARY=git-refs` keeps a cloud session on git-refs.
+
+### Claude Code cloud sessions
+
+Claude Code's cloud environment (claude.ai/code) sends git traffic through a GitHub proxy that rejects pushes to `refs/entire/*` (HTTP 403) and accepts `refs/heads/*`. A git-refs checkpoint written there would stay queued in a VM that is then reclaimed.
+
+So when `CLAUDE_CODE_REMOTE=true` and the `checkpoints` block of `settings.json` or `settings.local.json` names `git-refs`, `LoadCheckpointsConfigWithSource` returns `git-branch` with source `claude-cloud` (`claudeCloudCheckpointsConfig`, detection in `cloudsession`). That process mints hex IDs, condenses onto `entire/checkpoints/v1` and pushes the branch through the proxy. Every reader already resolves hex IDs from `v1` in a git-refs repository (see [Kind routing](#kind-routing-and-coexistence)), and the server ingests `v1` pushes whatever the configured backend.
+
+- **Scope.** Only an explicit settings-file block is replaced. `ENTIRE_CHECKPOINTS_PRIMARY` wins. A user preference or per-clone decision (global enable) is left alone: a `v1` pushed from the cloud would otherwise flip later auto decisions to git-branch for good. A clone whose push policy is `manual`, or unreadable, keeps git-refs, since the policy does not apply to `v1`.
+- **Never persisted.** Nothing is recorded or written; the switch lasts as long as the process env. `entire status` names the source.
+- **Topology.** The git-refs primary's config block and a `git-branch` mirror are dropped; other mirrors stay.
+- **Reads.** Hex reads keep the git-refs order (refs, then branch), so a hex checkpoint already migrated into refs stays readable. Backfills keep the branch, which is what this process pushes.
+- **Queued refs.** A per-checkpoint ref queued by a process without the env (for example a ULID reserved outside the cloud and condensed inside it) is not pushed: pre-push prints how many stay queued.
+- **Visible branch.** The repository gains an `entire/checkpoints/v1` branch on GitHub the first time a cloud session pushes.
+- **Spoofing.** The variable is self-reported. Setting it only moves that process to a backend anyone could already pick through settings or the env override; it grants no access. If only some processes in a local clone carry it, checkpoints written by those processes wait on local `v1` until a pre-push that also carries it.
+- **Known gap.** A hex checkpoint that a laptop copied into its own ref, and that a later cloud session updates again, is updated only on `v1`. Readers and the server take the ref, so that update is not seen. It needs two writers to one hex ID across a laptop and the cloud.
+- **OPF (deprecated).** The `v1` pre-push aborts the user's push when the OPF rewrite fails; the refs path does not.
 
 ### Rollout states
 
@@ -331,7 +350,8 @@ Before copying, the write asks the remote whether the checkpoint already has a r
 | `checkpoint/routing_store.go` | `kindRoutingStore` — id-kind read, backfill and reserved-write routing across both backends; copies a `v1`-only hex checkpoint into its ref on write |
 | `checkpoint/migrate.go` | Branch→refs migration (`MigrateBranchToRefs`) and the per-checkpoint import it shares with the copy on write (`importBranchCheckpoint`) |
 | `checkpoint/id/id.go` | `ShardFor`, `Kind`/`KindOf`, ID generation |
-| `settings/checkpoints.go` | `checkpoints` block parsing + env override |
+| `settings/checkpoints.go` | `checkpoints` block parsing + env override + Claude Code cloud override |
+| `cloudsession/claude.go` | Claude Code cloud detection (`CLAUDE_CODE_REMOTE`) |
 | `strategy/manual_commit_push.go` | Pre-push: drain queue, batch push, per-ref recovery |
 | `strategy/checkpoint_push_policy.go` | Checkpoint push policy gate, `PushCheckpoints` for `entire checkpoint push` |
 | `strategy/checkpoint_push_question.go` | First-push policy question, its back-off, and the OPF deprecation line |

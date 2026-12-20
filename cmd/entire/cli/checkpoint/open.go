@@ -107,7 +107,7 @@ func Open(ctx context.Context, repo *git.Repository, opts OpenOptions) (*Stores,
 	refs := resolveOpenRefs(ctx, opts)
 	env := OpenEnv{Repo: repo, BlobFetcher: opts.BlobFetcher, RefFetcher: opts.RefFetcher, RemoteRefLister: opts.RemoteRefLister, MetadataBranchFetcher: opts.MetadataBranchFetcher, Refs: refs, ReadRemotes: opts.ReadRemotes}
 
-	cfg, err := settings.LoadCheckpointsConfig(ctx)
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve checkpoints config: %w", err)
 	}
@@ -133,8 +133,16 @@ func Open(ctx context.Context, repo *git.Repository, opts OpenOptions) (*Stores,
 		return nil, err
 	}
 
+	persistent := newKindRoutingStore(writer, branchStore, refsStore, primaryType, opts.LegacyCopyRefFetcher)
+	if source == settings.CheckpointsSourceClaudeCloud {
+		// The repository's settings pin git-refs; only this process writes to
+		// the branch. Keep reading hex checkpoints from refs first, like every
+		// other process in this repository does.
+		markHexReadsRefsFirst(persistent)
+	}
+
 	return &Stores{
-		Persistent:    newKindRoutingStore(writer, branchStore, refsStore, primaryType, opts.LegacyCopyRefFetcher),
+		Persistent:    persistent,
 		refs:          refs,
 		primaryIsRefs: primaryType == BackendTypeGitRefs,
 	}, nil

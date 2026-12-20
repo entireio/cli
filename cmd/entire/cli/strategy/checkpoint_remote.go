@@ -128,10 +128,24 @@ type pushSettings struct {
 	// checkpoints config (LoadCheckpointsConfig is uncached: two whole-file
 	// reads and JSON parses per call).
 	primaryIsRefs bool
+	// claudeCloudBranch records that the git-branch primary stands in for a
+	// git-refs settings block in a Claude Code cloud session.
+	claudeCloudBranch bool
 	// globalOnly records that global enable is on and the developer never
 	// claimed the repository, for the one-time push notice. A committed
 	// `enabled: true` does not count: anyone who can push may write it.
 	globalOnly bool
+}
+
+// pushCheckpointPrimary reports whether the primary checkpoint backend is
+// git-refs and whether it is git-branch only because this is a Claude Code
+// cloud session. Like primaryIsGitRefs, a config error reads as git-branch.
+func pushCheckpointPrimary(ctx context.Context) (isRefs, claudeCloudBranch bool) {
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	if err != nil {
+		return false, false
+	}
+	return checkpoint.PrimaryIsRefs(cfg), source == settings.CheckpointsSourceClaudeCloud
 }
 
 // pushTarget returns the target to use for git push/fetch commands for checkpoint branches.
@@ -165,11 +179,13 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		return pushSettings{remote: pushRemoteName}
 	}
 
+	primaryIsRefs, claudeCloudBranch := pushCheckpointPrimary(ctx)
 	ps := pushSettings{
-		remote:        pushRemoteName,
-		pushDisabled:  s.IsPushSessionsDisabled(),
-		primaryIsRefs: primaryIsGitRefs(ctx),
-		globalOnly:    s.UnclaimedByDeveloper(),
+		remote:            pushRemoteName,
+		pushDisabled:      s.IsPushSessionsDisabled(),
+		primaryIsRefs:     primaryIsRefs,
+		claudeCloudBranch: claudeCloudBranch,
+		globalOnly:        s.UnclaimedByDeveloper(),
 	}
 
 	config := s.GetCheckpointRemote()

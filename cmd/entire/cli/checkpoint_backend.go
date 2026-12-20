@@ -170,6 +170,8 @@ func checkpointBackendSourceText(source settings.CheckpointsSource) string {
 		return "no legacy branch found; recorded before the first checkpoint"
 	case settings.CheckpointsSourceAutoUnresolved:
 		return "legacy branch lookup failed; deciding again before the next checkpoint"
+	case settings.CheckpointsSourceClaudeCloud:
+		return "Claude Code cloud session, where the GitHub proxy rejects refs/entire/*"
 	case settings.CheckpointsSourceDefault:
 		return "default"
 	default:
