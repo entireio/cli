@@ -22,16 +22,16 @@ func (claudeImporter) Name() string { return "claude-code" }
 func (claudeImporter) AgentType() types.AgentType { return agent.AgentTypeClaudeCode }
 
 // Discover returns Claude transcript files for the repo modified within the
-// lookback window whose recorded cwd is inside repoRoot (see
+// import window (cutoff) whose recorded cwd is inside repoRoot (see
 // recordedCwdIn). overridePath replaces the default ~/.claude/projects/<slug>
 // dir; sessionFilter, when non-empty, keeps only matching session IDs (the
 // file stem).
-func (claudeImporter) Discover(repoRoot, overridePath string, now time.Time, sessionFilter []string) ([]SessionFile, error) {
+func (claudeImporter) Discover(repoRoot, overridePath string, cutoff time.Time, sessionFilter []string) ([]SessionFile, error) {
 	dir, err := resolveDir(repoRoot, overridePath, "claude", (&claudecode.ClaudeCodeAgent{}).GetSessionDir)
 	if err != nil {
 		return nil, err
 	}
-	return discoverSessionFiles(dir, now, sessionFilter, jsonlSessionResolver(identitySessionID), recordedCwdIn(repoRoot))
+	return discoverSessionFiles(dir, cutoff, sessionFilter, jsonlSessionResolver(identitySessionID), recordedCwdIn(repoRoot))
 }
 
 // SplitTurns produces one Turn per user-prompt line. Main-agent token usage for

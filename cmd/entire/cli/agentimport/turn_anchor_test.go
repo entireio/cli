@@ -79,7 +79,7 @@ func writeAndCommit(t *testing.T, wt *git.Worktree, repoDir, content, msg string
 func TestResolveTurnAnchor_PicksLastReachableCandidate(t *testing.T) {
 	t.Parallel()
 	repo, c1, c2, _ := buildAnchorTestRepo(t)
-	r := newTurnAnchorResolver(repo, c2, time.Now())
+	r := newTurnAnchorResolver(repo, c2, DefaultCutoff(time.Now()))
 
 	got, fromCandidate := r.resolve(context.Background(), []string{c1[:7], c2[:7]})
 	if got != c2 {
@@ -99,7 +99,7 @@ func TestResolveTurnAnchor_PicksLastReachableCandidate(t *testing.T) {
 func TestResolveTurnAnchor_ReportsFallback(t *testing.T) {
 	t.Parallel()
 	repo, _, c2, s1 := buildAnchorTestRepo(t)
-	r := newTurnAnchorResolver(repo, c2, time.Now())
+	r := newTurnAnchorResolver(repo, c2, DefaultCutoff(time.Now()))
 
 	got, fromCandidate := r.resolve(context.Background(), []string{s1[:7]})
 	if got != c2 || fromCandidate {
@@ -138,10 +138,18 @@ func TestResolveTurnAnchor_DateCutoffBoundsWalk(t *testing.T) {
 	}
 	tip := head.Hash().String()
 
-	r := newTurnAnchorResolver(repo, tip, time.Now())
+	r := newTurnAnchorResolver(repo, tip, DefaultCutoff(time.Now()))
 	got, fromCandidate := r.resolve(context.Background(), []string{oldHash.String()[:7]})
 	if got != tip || fromCandidate {
 		t.Fatalf("resolve = (%q, %v), want fallback %q: pre-cutoff commit must miss the bounded walk", got, fromCandidate, tip)
+	}
+
+	// An import of all history (zero cutoff) can carry a transcript that old,
+	// so its walk must reach the commit.
+	r = newTurnAnchorResolver(repo, tip, time.Time{})
+	got, fromCandidate = r.resolve(context.Background(), []string{oldHash.String()[:7]})
+	if got != oldHash.String() || !fromCandidate {
+		t.Fatalf("resolve with no cutoff = (%q, %v), want %q from the candidate", got, fromCandidate, oldHash)
 	}
 }
 
@@ -151,7 +159,7 @@ func TestResolveTurnAnchor_DateCutoffBoundsWalk(t *testing.T) {
 func TestResolveTurnAnchor_MaxWalkCapBoundsWalk(t *testing.T) {
 	t.Parallel()
 	repo, c1, c2, _ := buildAnchorTestRepo(t)
-	r := newTurnAnchorResolver(repo, c2, time.Now())
+	r := newTurnAnchorResolver(repo, c2, DefaultCutoff(time.Now()))
 	r.maxWalk = 1
 
 	got, fromCandidate := r.resolve(context.Background(), []string{c1[:7]})
@@ -167,7 +175,7 @@ func TestResolveTurnAnchor_MaxWalkCapBoundsWalk(t *testing.T) {
 func TestResolveTurnAnchor_SkipsUnreachableAndUnresolvable(t *testing.T) {
 	t.Parallel()
 	repo, _, c2, s1 := buildAnchorTestRepo(t)
-	r := newTurnAnchorResolver(repo, c2, time.Now())
+	r := newTurnAnchorResolver(repo, c2, DefaultCutoff(time.Now()))
 	ctx := context.Background()
 
 	// s1 resolves but is not an ancestor of the fallback c2.
@@ -193,7 +201,7 @@ func TestResolveTurnAnchor_SkipsUnreachableAndUnresolvable(t *testing.T) {
 func TestResolveTurnAnchor_RejectsRevisionSyntax(t *testing.T) {
 	t.Parallel()
 	repo, _, c2, _ := buildAnchorTestRepo(t)
-	r := newTurnAnchorResolver(repo, c2, time.Now())
+	r := newTurnAnchorResolver(repo, c2, DefaultCutoff(time.Now()))
 	ctx := context.Background()
 
 	if got, _ := r.resolve(ctx, []string{"HEAD"}); got != c2 {
@@ -207,7 +215,7 @@ func TestResolveTurnAnchor_RejectsRevisionSyntax(t *testing.T) {
 func TestResolveTurnAnchor_EmptyFallback(t *testing.T) {
 	t.Parallel()
 	repo, c1, _, _ := buildAnchorTestRepo(t)
-	r := newTurnAnchorResolver(repo, "", time.Now())
+	r := newTurnAnchorResolver(repo, "", DefaultCutoff(time.Now()))
 
 	if got, _ := r.resolve(context.Background(), []string{c1[:7]}); got != "" {
 		t.Fatalf("empty fallback: resolve = %q, want empty", got)
@@ -223,7 +231,7 @@ func TestResolveTurnAnchor_FallbackDoesNotResolve(t *testing.T) {
 	t.Parallel()
 	repo, c1, _, _ := buildAnchorTestRepo(t)
 	fallback := strings.Repeat("ca", 20) // valid hex, 40 chars, not a real object
-	r := newTurnAnchorResolver(repo, fallback, time.Now())
+	r := newTurnAnchorResolver(repo, fallback, DefaultCutoff(time.Now()))
 
 	got, _ := r.resolve(context.Background(), []string{c1[:7]})
 	if got != fallback {

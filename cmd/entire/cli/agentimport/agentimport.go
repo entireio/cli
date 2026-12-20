@@ -28,8 +28,15 @@ import (
 	"github.com/entireio/cli/redact"
 )
 
-// LookbackDays bounds how far back import reaches. Fixed this pass (no flag).
+// LookbackDays is how far back an import reaches by default. Options.Since
+// and Options.AllHistory widen or narrow it for one run.
 const LookbackDays = 30
+
+// DefaultCutoff is the oldest transcript modification time an import reaches
+// by default: LookbackDays before now.
+func DefaultCutoff(now time.Time) time.Time {
+	return now.AddDate(0, 0, -LookbackDays)
+}
 
 // SessionFile is one discovered agent transcript for a repo.
 type SessionFile struct {
@@ -77,13 +84,14 @@ type Importer interface {
 	Name() string
 	// AgentType is the display name stored in checkpoint metadata (e.g. "Claude Code").
 	AgentType() types.AgentType
-	// Discover returns the agent's transcript files for the repo within the
-	// lookback window. overridePath replaces the default transcript dir;
-	// sessionFilter, when non-empty, keeps only matching session IDs.
+	// Discover returns the agent's transcript files for the repo modified at
+	// or after cutoff; a zero cutoff keeps every age. overridePath replaces
+	// the default transcript dir; sessionFilter, when non-empty, keeps only
+	// matching session IDs.
 	// Imported turns are pushed with repoRoot's checkpoints, so Discover must
 	// return only sessions it can attribute to repoRoot; an agent's per-repo
 	// directory is not proof on its own when its path encoding is lossy.
-	Discover(repoRoot, overridePath string, now time.Time, sessionFilter []string) ([]SessionFile, error)
+	Discover(repoRoot, overridePath string, cutoff time.Time, sessionFilter []string) ([]SessionFile, error)
 	// SplitTurns splits one session's raw transcript bytes into per-turn units.
 	SplitTurns(sf SessionFile, full []byte) ([]Turn, error)
 }
@@ -114,6 +122,13 @@ type Options struct {
 	Now           time.Time
 	DryRun        bool
 
+	// Since, when set, imports transcripts modified at or after it instead of
+	// the default window (the LookbackDays before Now).
+	Since time.Time
+	// AllHistory imports every transcript the importer attributes to the
+	// repository, however old. It takes precedence over Since.
+	AllHistory bool
+
 	// LinkCommitSHA is the required full hexadecimal fallback commit ID written
 	// to imported checkpoint metadata as commit_sha — the commit the UI shows
 	// imported sessions against. The caller resolves it (the default branch
@@ -142,6 +157,19 @@ type Options struct {
 	// again (under a new ID format, if the primary has since changed). Callers
 	// pass the CLI's ListCheckpointRefsOnRemote.
 	RemoteRefLister cp.RemoteRefListFunc
+}
+
+// Cutoff is the oldest transcript modification time this import reaches,
+// zero when it has no bound.
+func (o Options) Cutoff() time.Time {
+	switch {
+	case o.AllHistory:
+		return time.Time{}
+	case !o.Since.IsZero():
+		return o.Since
+	default:
+		return DefaultCutoff(o.Now)
+	}
 }
 
 // Result summarizes an import run.
@@ -247,7 +275,7 @@ func turnCheckpointID(sessionID string, turn Turn, ulids bool, existing map[stri
 	return cid, false, nil
 }
 
-// Run imports the given agent's transcripts (within the lookback window) as
+// Run imports the given agent's transcripts (within opts.Cutoff) as
 // read-only checkpoints (Kind "imported") in the configured checkpoint store,
 // with IDs in that store's format. It is idempotent: turns whose deterministic
 // ID already exists are skipped.
@@ -259,7 +287,8 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 	}
 	// opts is a value, so this cannot surprise a caller reusing its Options.
 	opts.LinkCommitSHA = validatedAnchor
-	files, err := imp.Discover(opts.RepoRoot, opts.OverridePath, opts.Now, opts.SessionFilter)
+	cutoff := opts.Cutoff()
+	files, err := imp.Discover(opts.RepoRoot, opts.OverridePath, cutoff, opts.SessionFilter)
 	if err != nil {
 		return res, fmt.Errorf("discover %s sessions: %w", imp.Name(), err)
 	}
@@ -279,7 +308,7 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 	// One resolver per Run: it lazily walks and memoizes opts.LinkCommitSHA's
 	// ancestor set the first time a turn actually carries a candidate, so a
 	// whole import run pays for at most one history walk, not one per turn.
-	anchorResolver := newTurnAnchorResolver(repo, opts.LinkCommitSHA, opts.Now)
+	anchorResolver := newTurnAnchorResolver(repo, opts.LinkCommitSHA, cutoff)
 
 	// Resolve the importer's git identity once per run (not per turn):
 	// checkpoint commits otherwise carry an empty author, which the

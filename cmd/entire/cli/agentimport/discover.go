@@ -31,7 +31,7 @@ type sessionResolver func(dir string, e os.DirEntry) (sessionID, path string, ok
 
 // discoverSessionFiles lists transcripts in dir using the discovery rules every
 // flat-directory importer shares: skip entries the resolver rejects, apply the
-// session-ID filter, drop transcripts older than the lookback window (by the
+// session-ID filter, drop transcripts modified before cutoff (by the
 // transcript file's modtime), then apply keep, and sort by path. keep (nil keeps
 // everything) runs last because it may open the transcript, so the cheap
 // name and modtime filters spare it old or excluded files. A missing dir
@@ -39,7 +39,7 @@ type sessionResolver func(dir string, e os.DirEntry) (sessionID, path string, ok
 //
 // codex does not use this — its sessions live in a recursively-walked,
 // session_meta-filtered tree rather than a flat directory.
-func discoverSessionFiles(dir string, now time.Time, sessionFilter []string, resolve sessionResolver, keep func(path string) bool) ([]SessionFile, error) {
+func discoverSessionFiles(dir string, cutoff time.Time, sessionFilter []string, resolve sessionResolver, keep func(path string) bool) ([]SessionFile, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -47,7 +47,6 @@ func discoverSessionFiles(dir string, now time.Time, sessionFilter []string, res
 		}
 		return nil, fmt.Errorf("read session dir: %w", err)
 	}
-	cutoff := now.AddDate(0, 0, -LookbackDays)
 	var out []SessionFile
 	for _, e := range entries {
 		sessionID, path, ok := resolve(dir, e)

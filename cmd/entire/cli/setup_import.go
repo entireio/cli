@@ -160,14 +160,14 @@ func resolveImportAnchorForOnboarding(ctx context.Context, w io.Writer) (string,
 // discovery fails is skipped with a note saying why: the error can be a refusal
 // the user can act on (Cursor's names the --path rerun).
 func discoverImportableAgents(ctx context.Context, w io.Writer, agents []agent.Agent, repoRoot string) []eligibleImport {
-	now := time.Now()
+	cutoff := agentimport.DefaultCutoff(time.Now())
 	var out []eligibleImport
 	for _, ag := range agents {
 		imp := importerForAgent(ag)
 		if imp == nil {
 			continue
 		}
-		sessions, err := imp.Discover(repoRoot, "", now, nil)
+		sessions, err := imp.Discover(repoRoot, "", cutoff, nil)
 		if err != nil {
 			logging.Warn(ctx, "session import discovery failed", "agent", string(ag.Type()), "error", err)
 			fmt.Fprintf(w, "Note: skipping %s history import: %v\n", ag.Type(), err)

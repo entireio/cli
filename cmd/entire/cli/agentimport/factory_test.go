@@ -28,7 +28,7 @@ func TestFactoryDiscover_LookbackAndFilter(t *testing.T) {
 	writeAged("recent.jsonl", 5*24*time.Hour)
 	writeAged("old.jsonl", 60*24*time.Hour)
 
-	got, err := factoryImporter{}.Discover(repoRoot, dir, now, nil)
+	got, err := factoryImporter{}.Discover(repoRoot, dir, DefaultCutoff(now), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestFactoryDiscover_LookbackAndFilter(t *testing.T) {
 		t.Fatalf("lookback filter wrong: %v", got)
 	}
 
-	got, err = factoryImporter{}.Discover(repoRoot, dir, now, []string{"old"})
+	got, err = factoryImporter{}.Discover(repoRoot, dir, DefaultCutoff(now), []string{"old"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,10 +23,10 @@ import (
 // this anchor is display-only.
 var shaCandidatePattern = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
 
-// Ancestor-walk bounds. Candidates come from transcripts at most LookbackDays
-// old, so any anchorable commit is recent; walking further buys nothing.
-// ancestorWalkSlack absorbs committer-clock skew and rebases that backdate
-// commits. The commit cap is a backstop for repos with pathological committer
+// Ancestor-walk bounds. Candidates come from transcripts no older than the
+// import's cutoff, so any anchorable commit is no older either; walking
+// further buys nothing. ancestorWalkSlack absorbs committer-clock skew and
+// rebases that backdate commits. The commit cap is a backstop for repos with pathological committer
 // dates (the date cutoff can't be trusted to trigger there) and bounds both
 // walk time and ancestor-set memory outright.
 const (
@@ -50,7 +50,7 @@ const (
 // The fallback's ancestor set is walked and memoized once, lazily, on the
 // first turn that actually carries a candidate. The walk is bounded — it
 // emits newest-first (committer-time order) and stops at commits older than
-// the lookback window plus slack, or at ancestorWalkMaxCommits — so both walk
+// the import's cutoff plus slack, or at ancestorWalkMaxCommits — so both walk
 // time and set memory stay capped on huge histories. A commit beyond either
 // bound misses the set and its turn falls back, which is consistent: no
 // importable turn can reference a commit that old. Turns/sessions with no
@@ -60,7 +60,7 @@ const (
 type turnAnchorResolver struct {
 	repo      *git.Repository
 	fallback  string
-	cutoff    time.Time                  // commits with committer time before this are not collected
+	cutoff    time.Time                  // commits with committer time before this are not collected; zero: no date bound
 	maxWalk   int                        // hard cap on commits visited (overridable in tests)
 	ancestors map[plumbing.Hash]struct{} // nil until first candidate-bearing call
 }
@@ -68,17 +68,19 @@ type turnAnchorResolver struct {
 // newTurnAnchorResolver builds a resolver for one Run. It does no repo work
 // until resolve is first called with a non-empty candidate list. fallback
 // must be a validated full hex sha — Run guarantees this before any writes; a
-// short fallback would silently degrade to the empty ancestor-set path. now
-// anchors the walk's date cutoff (Options.Now; zero falls back to the wall
-// clock).
-func newTurnAnchorResolver(repo *git.Repository, fallback string, now time.Time) *turnAnchorResolver {
-	if now.IsZero() {
-		now = time.Now()
+// short fallback would silently degrade to the empty ancestor-set path.
+// importCutoff is the import's transcript cutoff (Options.Cutoff); the walk
+// stops ancestorWalkSlack before it, and a zero importCutoff (an import of
+// all history) leaves only the commit cap.
+func newTurnAnchorResolver(repo *git.Repository, fallback string, importCutoff time.Time) *turnAnchorResolver {
+	var cutoff time.Time
+	if !importCutoff.IsZero() {
+		cutoff = importCutoff.Add(-ancestorWalkSlack)
 	}
 	return &turnAnchorResolver{
 		repo:     repo,
 		fallback: fallback,
-		cutoff:   now.Add(-(time.Duration(LookbackDays)*24*time.Hour + ancestorWalkSlack)),
+		cutoff:   cutoff,
 		maxWalk:  ancestorWalkMaxCommits,
 	}
 }
