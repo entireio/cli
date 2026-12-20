@@ -639,6 +639,18 @@ var undocumentedNoOps = []string{
 	"ended --> ended : Compaction",
 }
 
+// undocumentedActions are run on nearly every edge and would only add noise to
+// the diagram, so the doc leaves them out. Every other action must be shown:
+// whether an edge condenses, discards or does nothing is what the scenarios
+// document is about.
+var undocumentedActions = map[string]bool{
+	ActionUpdateLastInteraction.String(): true,
+}
+
+// TestCheckpointScenariosDiagramMatchesCode keeps the hand-written diagram in
+// checkpoint-scenarios.md in step with the state machine: the doc must show
+// every transition except the listed no-ops, no transition the machine lacks,
+// and each transition's actions except the listed bookkeeping ones.
 func TestCheckpointScenariosDiagramMatchesCode(t *testing.T) {
 	t.Parallel()
 
@@ -651,27 +663,34 @@ func TestCheckpointScenariosDiagramMatchesCode(t *testing.T) {
 
 	docEdges := mermaidEdges(block)
 	codeEdges := mermaidEdges(MermaidDiagram())
+	require.NotEmpty(t, codeEdges, "no transitions parsed from MermaidDiagram(); the parser no longer matches its format")
 	omitted := make(map[string]bool, len(undocumentedNoOps))
 	for _, edge := range undocumentedNoOps {
 		omitted[edge] = true
 	}
 
-	var missing, extra []string
-	for edge := range codeEdges {
-		if !docEdges[edge] && !omitted[edge] {
+	var missing, extra, wrongActions []string
+	for edge, actions := range codeEdges {
+		docActions, shown := docEdges[edge]
+		switch {
+		case !shown && !omitted[edge]:
 			missing = append(missing, edge)
+		case shown && docActions != actions:
+			wrongActions = append(wrongActions, fmt.Sprintf("%s: doc shows %q, code runs %q", edge, docActions, actions))
 		}
 	}
 	for edge := range docEdges {
-		if !codeEdges[edge] {
+		if _, ok := codeEdges[edge]; !ok {
 			extra = append(extra, edge)
 		}
 	}
 	sort.Strings(missing)
 	sort.Strings(extra)
+	sort.Strings(wrongActions)
 
 	assert.Empty(t, missing, "transitions of the state machine that the doc neither shows nor lists as an omitted no-op")
 	assert.Empty(t, extra, "transitions in the doc that the state machine does not have")
+	assert.Empty(t, wrongActions, "transitions whose actions in the doc differ from the code (UpdateLastInteraction is left out on purpose)")
 }
 
 // firstMermaidStateDiagram returns the body of the first mermaid block that
@@ -696,11 +715,13 @@ func firstMermaidStateDiagram(doc string) (string, bool) {
 	}
 }
 
-// mermaidEdges turns a state diagram into a set of "from --> to : event" edges.
-// State declarations, the start marker and parenthetical annotations are
-// dropped, so the doc can keep its hook names next to the events.
-func mermaidEdges(diagram string) map[string]bool {
-	edges := make(map[string]bool)
+// mermaidEdges maps each "from --> to : event [condition]" edge of a state
+// diagram to its actions, sorted and comma-joined, without the ones in
+// undocumentedActions. State declarations, the start marker and parenthetical
+// annotations are dropped, so the doc can keep its hook names next to the
+// events.
+func mermaidEdges(diagram string) map[string]string {
+	edges := make(map[string]string)
 	for _, line := range strings.Split(diagram, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "stateDiagram") || strings.HasPrefix(line, "state ") {
@@ -715,15 +736,19 @@ func mermaidEdges(diagram string) map[string]bool {
 			continue
 		}
 		to, label, _ := strings.Cut(rest, ":")
-		// Keep the event and its condition, drop the action after the slash:
-		// the doc names actions where they matter and that is not what this
-		// test is checking.
-		label, _, _ = strings.Cut(label, "/")
+		label, actionList, _ := strings.Cut(label, "/")
 		label = strings.TrimSpace(label)
 		if i := strings.Index(label, "("); i >= 0 {
 			label = strings.TrimSpace(label[:i])
 		}
-		edges[fmt.Sprintf("%s --> %s : %s", strings.ToLower(from), strings.ToLower(strings.TrimSpace(to)), label)] = true
+		var actions []string
+		for action := range strings.SplitSeq(actionList, ",") {
+			if action = strings.TrimSpace(action); action != "" && !undocumentedActions[action] {
+				actions = append(actions, action)
+			}
+		}
+		sort.Strings(actions)
+		edges[fmt.Sprintf("%s --> %s : %s", strings.ToLower(from), strings.ToLower(strings.TrimSpace(to)), label)] = strings.Join(actions, ", ")
 	}
 	return edges
 }

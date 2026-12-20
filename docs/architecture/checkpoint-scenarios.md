@@ -19,34 +19,33 @@ stateDiagram-v2
     IDLE --> ACTIVE : TurnStart (UserPromptSubmit)
     ACTIVE --> IDLE : TurnEnd (Stop hook)
     ACTIVE --> ACTIVE : TurnStart (interrupted)
-    ACTIVE --> ACTIVE : SessionStart (stale)
+    ACTIVE --> ACTIVE : SessionStart (stale) / WarnStaleSession
 
-    IDLE --> IDLE : GitCommit
-    ACTIVE --> ACTIVE : GitCommit
+    IDLE --> IDLE : GitCommit / Condense
+    ACTIVE --> ACTIVE : GitCommit / Condense
     IDLE --> IDLE : GitCommit [rebase]
     ACTIVE --> ACTIVE : GitCommit [rebase]
 
-    IDLE --> IDLE : Compaction
-    ACTIVE --> ACTIVE : Compaction
+    IDLE --> IDLE : Compaction / CondenseIfFilesTouched
+    ACTIVE --> ACTIVE : Compaction / CondenseIfFilesTouched
 
     IDLE --> ENDED : SessionStop
     ACTIVE --> ENDED : SessionStop
 
-    ENDED --> ACTIVE : TurnStart
-    ENDED --> IDLE : SessionStart
-    ENDED --> ENDED : GitCommit [files]
-    ENDED --> ENDED : GitCommit [no files]
+    ENDED --> ACTIVE : TurnStart (session resume) / ClearEndedAt
+    ENDED --> IDLE : SessionStart / ClearEndedAt
+    ENDED --> ENDED : GitCommit [files] / CondenseIfFilesTouched
+    ENDED --> ENDED : GitCommit [no files] / DiscardIfNoFiles
     ENDED --> ENDED : GitCommit [rebase]
 ```
 
-TurnStart comes from the UserPromptSubmit hook and TurnEnd from the Stop hook; GitCommit comes from the
-post-commit hook and Compaction from PreCompress. A commit condenses the session. Once the session has ended,
-a commit condenses it only if the session touched files, discards it when it touched none (`DiscardIfNoFiles`),
-and does nothing at all while a rebase is in progress, which is why no checkpoint is written for a commit made
-mid-rebase. SessionStart returns an ended session to IDLE (`ClearEndedAt`) and warns about a stale session
-when the session is still active (`WarnStaleSession`). The transitions that change neither the phase nor the
-state, a TurnEnd or SessionStart while idle and a SessionStop or Compaction once ended, are left out of the
-diagram.
+For Claude Code, TurnStart comes from the UserPromptSubmit hook and TurnEnd from the Stop hook. GitCommit comes from the post-commit hook. Compaction comes from the pre-compaction hook of the agents that have one (Cursor's `preCompact`, Factory AI Droid's `PreCompact`, OpenCode's `compaction`); Claude Code sends none.
+
+A commit condenses the session. Once the session has ended, a commit condenses it only if the session touched files and discards it when it touched none. While a rebase is in progress a commit does nothing at all, which is why no checkpoint is written for a commit made mid-rebase. SessionStart returns an ended session to IDLE (`ClearEndedAt`).
+
+The diagram shows the actions the state machine declares, and only the post-commit hook carries them out. The SessionStart and Compaction hooks apply their transitions with `session.NoOpActionHandler`, so `WarnStaleSession` and the compaction `CondenseIfFilesTouched` do nothing: a compaction writes no checkpoint, and no stale-session warning is shown. Their phase changes, and `ClearEndedAt`, which the state machine applies itself, still take effect.
+
+The diagram leaves out the transitions that change neither the phase nor the state (a TurnEnd or SessionStart while idle, and a TurnEnd, SessionStop or Compaction once ended) and `UpdateLastInteraction`, which nearly every transition runs. `TestCheckpointScenariosDiagramMatchesCode` fails when the diagram and the state machine disagree.
 
 ---
 
