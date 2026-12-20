@@ -191,7 +191,7 @@ func TestWriteSessionRefFor_WaiterAlreadyQueuedSkips(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	release, err := flock.AcquireIn(root, sessionLockName(req.SessionID, "pending"))
+	release, err := flock.AcquireIn(root, sessionLockName(sessionKey(t, req), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +205,37 @@ func TestWriteSessionRefFor_WaiterAlreadyQueuedSkips(t *testing.T) {
 	}
 }
 
+// Locks are per session key, not per session ID: another agent's session
+// with the same ID (whose locks a bare-ID name would share) waiting does not
+// hold this one back.
+func TestWriteSessionRefFor_LocksPerSessionKey(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	root, err := openPersonalLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{req.SessionID, "codex:" + req.SessionID} {
+		release, err := flock.AcquireIn(root, sessionLockName(name, "pending"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("another session's waiter blocked this one: wrote=%v err=%v", wrote, err)
+	}
+}
+
+func sessionKey(t *testing.T, req SessionRefRequest) string {
+	t.Helper()
+	key, err := cpkg.SessionRefKey(req.Agent, req.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
 // An ended run queues behind a waiting one rather than leaving the write to
 // it: the waiter may predate the session end and would leave it open.
 func TestWriteSessionRefFor_EndedRunQueuesBehindWaiter(t *testing.T) {
@@ -215,7 +246,7 @@ func TestWriteSessionRefFor_EndedRunQueuesBehindWaiter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	release, err := flock.AcquireIn(root, sessionLockName(req.SessionID, "pending"))
+	release, err := flock.AcquireIn(root, sessionLockName(sessionKey(t, req), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}

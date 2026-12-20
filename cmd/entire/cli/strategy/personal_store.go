@@ -161,7 +161,11 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 	if err := RedactionRulesUnloaded(); err != nil {
 		return false, fmt.Errorf("redaction rules not applied: %w", err)
 	}
-	release, ok, err := lockSessionRef(ctx, req.SessionID, req.Ended)
+	key, err := cpkg.SessionRefKey(req.Agent, req.SessionID)
+	if err != nil {
+		return false, err //nolint:wrapcheck // names the agent or session ID
+	}
+	release, ok, err := lockSessionRef(ctx, key, req.Ended)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -169,11 +173,12 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 	return writeSessionRef(ctx, req)
 }
 
-// lockSessionRef takes sessionID's run lock, first holding its pending lock
-// while it waits. ok is false when another run already holds the pending
+// lockSessionRef takes the run lock of the session keyed key (its ref's key,
+// checkpoint.SessionRefKey), first holding its pending lock while it waits.
+// ok is false when another run already holds the pending
 // lock: that one will run after the current one. With queue set it waits for
 // the pending lock instead, and so runs after that one.
-func lockSessionRef(ctx context.Context, sessionID string, queue bool) (release func(), ok bool, err error) {
+func lockSessionRef(ctx context.Context, key string, queue bool) (release func(), ok bool, err error) {
 	root, err := openPersonalLocks()
 	if err != nil {
 		return nil, false, err
@@ -181,7 +186,7 @@ func lockSessionRef(ctx context.Context, sessionID string, queue bool) (release 
 	defer root.Close()
 	waitCtx, cancel := context.WithTimeout(ctx, sessionRefLockTimeout)
 	defer cancel()
-	pending := sessionLockName(sessionID, "pending")
+	pending := sessionLockName(key, "pending")
 	var releasePending func()
 	if queue {
 		releasePending, err = flock.AcquireContextIn(waitCtx, root, pending)
@@ -195,7 +200,7 @@ func lockSessionRef(ctx context.Context, sessionID string, queue bool) (release 
 		return nil, false, fmt.Errorf("lock the session ref: %w", err)
 	}
 	defer releasePending()
-	releaseRun, err := flock.AcquireContextIn(waitCtx, root, sessionLockName(sessionID, "run"))
+	releaseRun, err := flock.AcquireContextIn(waitCtx, root, sessionLockName(key, "run"))
 	if err != nil {
 		return nil, false, fmt.Errorf("lock the session ref: %w", err)
 	}
@@ -215,9 +220,9 @@ func openPersonalLocks() (*os.Root, error) {
 	return osroot.OpenChild(root, personalLocksDir) //nolint:wrapcheck // names the directory
 }
 
-// sessionLockName names one of sessionID's locks without the ID itself.
-func sessionLockName(sessionID, kind string) string {
-	sum := sha256.Sum256([]byte(sessionID))
+// sessionLockName names one of a session key's locks without the key itself.
+func sessionLockName(key, kind string) string {
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:16]) + "." + kind + ".lock"
 }
 
