@@ -105,6 +105,14 @@ func newHooksCmd() *cobra.Command {
 			if agentName == agent.AgentNameAntigravity {
 				sub.AddCommand(exemptFromEntireDirCheck(newAntigravityTitleTeeCmd()))
 			}
+			// The Entire plugin's capability probe: exempt from the
+			// `.entire` guard (hooks are already exempt from the config
+			// check) because it reads nothing of the repository, and a
+			// probe that failed in whatever directory it ran from would
+			// keep the plugin from capturing until it probes again.
+			if agentName == agent.AgentNameClaudeCode {
+				sub.AddCommand(exemptFromEntireDirCheck(newClaudePluginCapabilitiesCmd()))
+			}
 			cmd.AddCommand(sub)
 		}
 	}

@@ -73,6 +73,9 @@ func checkEntireDirBeforeRun(cmd *cobra.Command) (safe bool, err error) {
 		if skipsEntireDirCheck(cmd) {
 			return false, nil
 		}
+		if pluginHookStaysOut(cmd) {
+			return false, nil
+		}
 		if errors.Is(verr, paths.ErrNoWorkTree) {
 			if runsWithoutWorkTree(cmd) {
 				return false, nil

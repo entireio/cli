@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -42,7 +44,13 @@ const (
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
 func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll, flagCheckpointBackend); err != nil {
+	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll, flagCheckpointBackend, flagClaudeCapture); err != nil {
+		return err
+	}
+	// Before the disclosure, like --checkpoint-backend: a bad value agrees to
+	// nothing.
+	claudeCapture, err := claudeCaptureFlag(cmd)
+	if err != nil {
 		return err
 	}
 	// Resolved before the disclosure so a bad value agrees to nothing.
@@ -148,12 +156,22 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 
 	fmt.Fprintf(w, "Agents' user-level hooks run %s; run `entire enable --global` from another entire to switch.\n", binary)
 
+	// Before the install: plugin removes Claude Code's hooks and keeps the
+	// install from adding them back; hooks clears that so it adds them. A
+	// change that fails is reported and still lets the other agents install;
+	// the command then fails, since the switch asked for did not happen.
+	capture := applyClaudeCapture(ctx, w, cmd.ErrOrStderr(), claudeCapture)
+
 	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		reportUserHookInstall(cmd, installer, result)
+		capture.reportInstall(w, cmd.ErrOrStderr(), installer, result)
 	})
 	writeGlobalEnableCoverage(ctx, w)
 	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
-	return ruleErr
+	if ruleErr != nil {
+		return ruleErr
+	}
+	return capture.exitErr()
 }
 
 // chooseRecordingRule sets which repositories global enable records: --org
@@ -425,6 +443,12 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 		fmt.Fprintf(w, "%s is not set up here (%s not found); its hooks will be added the next time you run entire after it is.\n",
 			name, agent.UserHooksMissingDir(result.err))
 		return
+	case errors.Is(result.err, agent.ErrUserHooksViaPlugin):
+		reportUserHooksViaPlugin(ctx, w, installer)
+		return
+	case errors.Is(result.err, agent.ErrUserHooksLeftBesidePlugin):
+		reportUserHooksLeftBesidePlugin(w, installer, result.Path)
+		return
 	case result.err != nil:
 		fmt.Fprintf(cmd.ErrOrStderr(), "Could not add Entire's hooks to %s: %v\nThey will be added the next time you run entire.\n", result.Path, result.err)
 		return
@@ -451,6 +475,10 @@ func runEnableGlobalOr(global, yes *bool, checkpointBackend *string, run func(*c
 		if cmd.Flags().Changed(flagRecordOrg) || cmd.Flags().Changed(flagRecordAll) {
 			cmd.SilenceUsage = true
 			return errors.New("--org and --all apply only with --global")
+		}
+		if cmd.Flags().Changed(flagClaudeCapture) {
+			cmd.SilenceUsage = true
+			return fmt.Errorf("--%s applies only with --global", flagClaudeCapture)
 		}
 		return run(cmd, args)
 	}
@@ -492,6 +520,13 @@ func runDisableGlobal(cmd *cobra.Command) error {
 			fmt.Fprintf(w, "Removed Entire's hooks from %s's user-level config: %s\n", installer.Type(), hooksPath)
 		}
 	}
+	// The plugin choice goes with global enable: a later `entire enable
+	// --global` starts from user-level hooks again.
+	if cleared, err := claudecode.ClearAllClaudeCapture(ctx); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not forget that global enable records Claude Code sessions through the Entire plugin: %v\n", err)
+	} else if cleared {
+		fmt.Fprintf(w, "Global enable no longer records Claude Code sessions through the Entire plugin (claude_capture in %s cleared); the plugin still records them in repositories turned on otherwise (with `entire enable`, a folder rule, or the project's enabledPlugins).\n", claudePluginRecordPath())
+	}
 	if err := strategy.ClearCrossRepoPointers(); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Could not remove the cross-repository session pointers: %v\n", err)
 	}
@@ -506,8 +541,19 @@ func runDisableGlobal(cmd *cobra.Command) error {
 	fmt.Fprintln(w, "Repositories set up only through global enable keep Entire's git hooks, which do nothing now; run `entire disable --uninstall` in one to remove them.")
 	if settings.UserReposEnableAny(ctx) {
 		fmt.Fprintln(w, "A repository you ran `entire enable` in while global enable was on has no agent hooks of its own; run `entire enable --agent <name>` there to keep recording sessions.")
+		if claudePluginRecordsWhereEnabled() {
+			fmt.Fprintln(w, "  Claude Code is the exception: the Entire plugin keeps recording its sessions in those repositories.")
+		}
 	}
 	return nil
+}
+
+// claudePluginRecordsWhereEnabled reports whether the Entire plugin records
+// Claude Code sessions in repositories turned on without global enable: it ran
+// for this profile lately and Claude Code's user settings turn it on.
+func claudePluginRecordsWhereEnabled() bool {
+	profile, err := claudecode.ReadPluginProfile()
+	return err == nil && profile.SeenWithin(time.Now(), claudePluginSeenWindow) && claudecode.PluginEnabledForUser()
 }
 
 // userSettingsWritable refuses a user settings file that cannot be read,
@@ -693,12 +739,17 @@ func ensureGlobalEnableHooks(cmd *cobra.Command) {
 		logging.Debug(ctx, "global enable: cannot read the pinned entire binary", slog.String("error", err.Error()))
 		return
 	}
+	if err := agent.SyncUserHookBinaryPathFile(ctx); err != nil {
+		logging.Debug(ctx, "global enable: cannot repair the pinned entire binary's shell record", slog.String("error", err.Error()))
+	}
 	if binary != "" && !isRunningBinary(binary) {
 		return
 	}
 	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
 		switch {
-		case errors.Is(result.err, agent.ErrUserHooksNotInUse):
+		case errors.Is(result.err, agent.ErrUserHooksNotInUse), errors.Is(result.err, agent.ErrUserHooksViaPlugin),
+			errors.Is(result.err, agent.ErrUserHooksLeftBesidePlugin):
+			// Reported by status and doctor, not on every command.
 		case result.err != nil:
 			logging.Debug(ctx, "global enable: could not install user-level hooks",
 				slog.String("agent", string(installer.Name())), slog.String("error", result.err.Error()))

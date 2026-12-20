@@ -1,15 +1,18 @@
-// Which `entire` the module runs, found in the order session-start.sh uses
-// (the script also looks in its install directory before the plugin's copy):
+// Which `entire` the module runs, found in the order capture.sh and
+// session-start.sh use:
 //   1. the entireBinary option: an absolute path, or a command name looked up
 //      on PATH; a relative path is ignored, since it would depend on the
 //      session's directory;
 //   2. the binary `entire enable --global` pinned for its user-level hooks
 //      (user-hooks-binary.json in Entire's config directory, the record the
 //      CLI itself reads), when it is there: the desktop app often has no
-//      `entire` on PATH;
+//      `entire` on PATH. The scripts' one-line user-hooks-binary.path is not
+//      read here: an older CLI rewrites or removes only the JSON, which can
+//      leave that line stale;
 //   3. `entire` on PATH;
 //   4. the copy the SessionStart script installed in the plugin's data folder.
-// The module only looks for files; it never runs a candidate to check it.
+// The module only looks for files: whether a binary can capture is the
+// scripts' question, not the module's.
 
 import type { EngineInterface } from "claude-code";
 import { configDir, isAbsolutePath } from "./shared.ts";

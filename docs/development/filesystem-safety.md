@@ -671,7 +671,8 @@ comments at each site say which case applies:
   home is absent. Writes take one lock, `user-hooks.lock` in the `userdirs`
   config root, and record what Entire created (files, directories) and Claude
   Code's hook version in `user-hooks.json` there, and the pinned `entire`
-  binary in `user-hooks-binary.json`, both written through
+  binary in `user-hooks-binary.json` and, as one raw line for shell readers,
+  `user-hooks-binary.path`, all written through
   `jsonutil.WriteFileAtomicIn`; nothing of Entire's own goes in the agent's
   directory. Removal deletes only directories that record names, and never a
   symlinked directory. This covers those files only,

@@ -1,6 +1,6 @@
 {
   "name": "entire",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Use the Entire CLI from Claude Code: /entire status, login, logout, help, live session streaming, and hand-off of any other request to Claude. Installs the CLI in Claude Code on the web.",
   "author": {
     "name": "Entire",

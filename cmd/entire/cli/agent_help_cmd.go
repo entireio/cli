@@ -324,7 +324,10 @@ var agentHelpGuidance = map[string]string{
 		"through global enable (the user never ran `entire enable` here); user_hooks\n" +
 		"lists agents whose Entire hooks are in their user-level config;\n" +
 		"user_hooks_shadowed lists those whose project hooks here take over from\n" +
-		"the user-level ones; uncovered_agents lists (sorted, by agent name) agents\n" +
+		"the user-level ones; plugin_capture lists agents global enable records\n" +
+		"through their Entire plugin instead, and plugin_capture_state says for each\n" +
+		"agent set to record that way whether it does (recording, not_seen,\n" +
+		"off_for_user, off_in_project); uncovered_agents lists (sorted, by agent name) agents\n" +
 		"detected in a repository on only through global enable that it does not\n" +
 		"record; `entire enable --agent <name>` records one in this repository;\n" +
 		"checkpoint_backend is where new checkpoints go and checkpoint_backend_source\n" +

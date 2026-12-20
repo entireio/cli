@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 )
@@ -70,9 +71,14 @@ func TestClaudePluginMarketplaceSourcesExist(t *testing.T) {
 type pluginHooksFile struct {
 	Modules []string `json:"modules"`
 	Hooks   map[string][]struct {
-		Hooks []struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Type    string `json:"type"`
 			Shell   string `json:"shell"`
 			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+			If      string `json:"if"`
+			Async   bool   `json:"async"`
 		} `json:"hooks"`
 	} `json:"hooks"`
 }
@@ -141,6 +147,85 @@ func TestClaudePluginHookFilesExist(t *testing.T) {
 	}
 	if scripts == 0 {
 		t.Error("hooks.json runs no script")
+	}
+}
+
+// pluginSessionStartTimeout is the SessionStart hook's timeout: it may
+// download the CLI first, so it gets far longer than the committed hook's.
+const pluginSessionStartTimeout = 180
+
+// TestClaudePluginCaptureHooksMatchCommittedHooks checks that the plugin's
+// capture hooks are the hooks `entire enable` commits, event for event and
+// matcher for matcher, so the CLI's step-aside rules (which compare a plugin
+// hook with the committed one for the same verb) see the same set, and that
+// every verb the plugin runs is one the CLI's capability line lists.
+func TestClaudePluginCaptureHooksMatchCommittedHooks(t *testing.T) {
+	t.Parallel()
+	_, hooks := readPluginHooks(t)
+
+	capable := make(map[string]bool)
+	for _, verb := range claudecode.PluginCaptureVerbs() {
+		capable[verb] = true
+	}
+
+	got := make(map[claudecode.HookSpec]int)
+	for event, groups := range hooks.Hooks {
+		for _, g := range groups {
+			for _, h := range g.Hooks {
+				if h.Type != "command" {
+					t.Errorf("%s hook has type %q, want command", event, h.Type)
+				}
+				script, args, ok := splitPluginHookCommand(h.Command)
+				if !ok {
+					continue // reported by TestClaudePluginHookFilesExist
+				}
+				spec := claudecode.HookSpec{Event: event, Matcher: g.Matcher, Timeout: h.Timeout, If: h.If, Async: h.Async}
+				switch {
+				case script == "scripts/session-start.sh" && len(args) == 0:
+					spec.Verb = claudecode.HookNameSessionStart
+				case script == "scripts/capture.sh" && len(args) == 1:
+					spec.Verb = args[0]
+					if spec.Verb == claudecode.HookNameSessionStart {
+						t.Errorf("%s runs session-start through capture.sh; session-start.sh hands it off", event)
+					}
+				default:
+					t.Errorf("%s hook %q is neither session-start.sh nor capture.sh <verb>", event, h.Command)
+					continue
+				}
+				if !capable[spec.Verb] {
+					t.Errorf("%s hook runs %q, which the CLI's plugin-capabilities line does not list", event, spec.Verb)
+				}
+				got[spec]++
+			}
+		}
+	}
+
+	want := make(map[claudecode.HookSpec]int)
+	for _, spec := range claudecode.CommittedHookSpecs() {
+		if spec.Verb == claudecode.HookNameSessionStart {
+			spec.Timeout = pluginSessionStartTimeout
+		}
+		want[spec]++
+	}
+
+	for spec, n := range want {
+		if got[spec] != n {
+			t.Errorf("hooks.json has %d of the committed hook %+v, want %d", got[spec], spec, n)
+		}
+	}
+	for spec, n := range got {
+		if want[spec] == 0 {
+			t.Errorf("hooks.json has %d hook(s) %+v that `entire enable` does not commit", n, spec)
+		}
+	}
+	for verb := range capable {
+		found := false
+		for spec := range got {
+			found = found || spec.Verb == verb
+		}
+		if !found {
+			t.Errorf("the CLI lists %q for the plugin, but hooks.json never runs it", verb)
+		}
 	}
 }
 
@@ -259,6 +344,36 @@ func TestClaudePluginSkillReferencesExist(t *testing.T) {
 		for _, m := range matches {
 			if !slices.Contains(shipped, string(m[1])) {
 				t.Errorf("%s names entire:%s, which the plugin does not ship", rel, m[1])
+			}
+		}
+	}
+}
+
+// TestClaudePluginDocsClaimNoAbsoluteSingleCapture keeps user- and
+// model-facing text from promising that a session is never recorded twice:
+// docs/architecture/claude-code-plugin.md lists the cases where two copies
+// record (a session launched outside the hook's worktree, hand-edited project
+// hooks, managed-settings hooks, an inactive version-manager shim).
+func TestClaudePluginDocsClaimNoAbsoluteSingleCapture(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	files := []string{"plugins/claude-code/README.md", "docs/architecture/claude-code-plugin.md"}
+	for _, name := range pluginSkillNames(t) {
+		files = append(files, "plugins/claude-code/skills/"+name+"/SKILL.md")
+	}
+	banned := []string{
+		"never recorded twice", "only one copy records", "exactly once", "never duplicat", "cannot double-capture", "never double",
+		"each event is recorded once", "each event is captured by one copy",
+	}
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ToLower(strings.Join(strings.Fields(string(data)), " "))
+		for _, phrase := range banned {
+			if strings.Contains(text, phrase) {
+				t.Errorf("%s says %q; state the single-capture guarantee with its exceptions instead", rel, phrase)
 			}
 		}
 	}

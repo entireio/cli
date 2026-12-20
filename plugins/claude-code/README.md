@@ -6,8 +6,7 @@ The `entire` plugin connects Claude Code to the [Entire CLI](https://github.com/
 - `/entire stream` streams the current session live to Entire (this replaces the entireio/entire-stream plugin).
 - A skill (`entire:entire-cli`) teaches Claude to read `entire agent-help` before running anything, to respect which commands are the user's to run, and that Entire hosts git repositories and can create them.
 - In Claude Code cloud sessions (claude.ai/code) it installs the CLI, including `git-remote-entire`, at session start.
-
-It does not capture sessions. Checkpoints come from `entire enable` in each repository (see [Why there are no capture hooks](#why-there-are-no-capture-hooks)).
+- It records sessions for Entire where no other Entire hook does (see [Session capture](#session-capture)).
 
 ## Install
 
@@ -51,15 +50,35 @@ The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start
 
 ## Claude Code cloud
 
-- **Install.** At session start the plugin downloads the latest CLI release archive, trying Entire's download host and then GitHub releases (only GitHub is reachable on the default cloud network), checks it against the release's `checksums.txt`, and installs `entire` and `git-remote-entire` into `/usr/local/bin` (or the plugin's data folder when that is not writable). A session that already has `entire` on `PATH` keeps it. Set `ENTIRE_PLUGIN_CLI_VERSION` in the environment to pin a version. A copy the plugin installed is marked with an `.entire-plugin-install` file beside it and kept current: it is replaced when the pinned version changes and, when following the latest release, at most weekly. Both binaries are staged first, so a failed update keeps the old pair. A `git-remote-entire` the plugin did not install (for example a standalone helper already in `/usr/local/bin`) is left alone, and only `entire` is installed beside it. `ENTIRE_PLUGIN_RELEASE_BASES` overrides the download origins for a trusted environment; only `https://` origins are used.
+- **Install.** At session start the plugin downloads the latest CLI release archive, trying Entire's download host and then GitHub releases (only GitHub is reachable on the default cloud network), checks it against the release's `checksums.txt`, and installs `entire` and `git-remote-entire` into `/usr/local/bin` (or the plugin's data folder when that is not writable). A session that already has `entire` on `PATH` keeps it. Set `ENTIRE_PLUGIN_CLI_VERSION` in the environment to pin a version. A copy the plugin installed is marked with an `.entire-plugin-install` file beside it and kept current: it is replaced when the pinned version changes and, when following the latest release, at most weekly (daily while it is too old for session capture). Both binaries are staged first, so a failed update keeps the old pair. A `git-remote-entire` the plugin did not install (for example a standalone helper already in `/usr/local/bin`) is left alone, and only `entire` is installed beside it. `ENTIRE_PLUGIN_RELEASE_BASES` overrides the download origins for a trusted environment; only `https://` origins are used.
 - **Network.** The default "Limited" network blocks every Entire host. Add `entire.io`, `*.entire.io`, `entire.com` and `*.entire.com` to the environment's allowed domains, or login and every API command fail with `CONNECT tunnel failed, response 403`.
 - **Token store.** The cloud VM has no OS keyring, so the plugin selects Entire's file token store before you log in. Without it the login would fail after you approve the device code. Outside the cloud, on Linux with no D-Bus session (SSH boxes, containers), `/entire login` asks whether to keep the login in a file or try the keyring, and saves a file choice in Entire's `config.json`.
 - **One login per session.** Each cloud session is a fresh VM, so a login lasts only for that session; run `/entire login` again in the next one.
 - **Durable auth.** To skip the per-session login, set `ENTIRE_TOKEN` as an environment variable of the cloud environment. A personal login token placed there is never refreshed, so it stops working when it expires; a project service-account secret (see `entire service-account`) keeps working but acts as the service account, not as you. `ENTIRE_TOKEN`, when set, overrides any saved login.
 
-## Why there are no capture hooks
+## Session capture
 
-Session capture stays with the hooks `entire enable` writes into the repository's `.claude/settings.json` (or the user settings, for `entire enable --global`). A plugin copy of those hooks would run in addition to them: Claude Code dedupes identical handlers across settings files, but never a plugin's handler against a settings one, and Entire has no turn-start/turn-end dedupe for a second copy. Every prompt and turn end would be recorded twice. Run `entire enable` in a repository to capture its sessions, in the terminal or in the cloud, since the settings file is committed with the repository.
+The plugin carries the same capture hooks `entire enable` writes, and the CLI decides per event which copy records it:
+
+1. Hooks committed in the repository's `.claude/settings.json` (from `entire enable`) win.
+2. Next come the user-level hooks in `~/.claude/settings.json` (from `entire enable --global`).
+3. The plugin records only where neither will.
+
+With the hooks Entire writes, each event is normally recorded once; two copies can record the same event, or none, in these setups: a session started in one checkout that moves into a linked worktree, project hooks edited by hand, hooks in managed settings, a version-manager shim that has no `entire` selected for the project, the first session start of a fresh cloud install, and a project whose committed session-intent hook is still the one CLIs up to v0.14.1 wrote (both copies handle an intent echo until `entire enable` re-runs, and the second changes nothing). On Windows the plugin's hooks need Git Bash. [The architecture notes](../../docs/architecture/claude-code-plugin.md#what-is-guaranteed) list these cases.
+
+It records nothing in a repository where Entire is not enabled: run `entire enable` there, or use `entire enable --global` or a folder rule. Where Entire is enabled, it records Claude Code sessions only when Claude Code capture is turned on: an Entire hook in the project's Claude settings, `entire enable --global` or a folder rule covering it, or `"enabledPlugins": {"entire@entire": true}` in the project's Claude settings. `enabledPlugins` alone, in a repository Entire is not enabled in, records nothing. Setting `"entire@entire": false` in `.claude/settings.local.json` turns the plugin, capture included, off for that checkout.
+
+It needs an Entire CLI recent enough to support it; with an older one the plugin's capture hooks do nothing and the other hooks keep recording as before.
+
+**Global enable.** To let the plugin record your Claude Code sessions instead of user-level settings hooks, run:
+
+```sh
+entire enable --global --claude-capture=plugin
+```
+
+Install the plugin for your user first (the default scope of `claude plugin install`): one enabled only in some project's settings runs only there. This removes only Claude Code's user-level hooks and remembers the choice, so later `entire` runs do not put them back. Where `entire` is not on `PATH` (often the case in the desktop app), the plugin runs the binary `entire enable --global` pinned for those hooks. `entire enable --global --claude-capture=hooks` switches back. `entire doctor` offers the switch once it has seen the plugin run and your user settings turn it on, and warns if the plugin has not run for 14 days after you switched or is not turned on for your user. `entire status` and `entire agent list` then flag Claude Code instead of listing it as recorded. If the hooks cannot be removed, the command says so and exits non-zero; run it again. On Windows the switch needs Git Bash.
+
+**Committed hooks stay.** Keep running `entire enable` in repositories your team shares: committed hooks also record teammates who do not have the plugin, and Claude Code cloud sessions of the repository for anyone.
 
 ## Migrating from entire-stream
 

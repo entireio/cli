@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -163,19 +162,7 @@ func hasClaudePluginLinkMarker(dir string) bool {
 // entiresOnPath lists every executable `entire` in the absolute PATH entries,
 // in PATH order, as the shell would consider them.
 func entiresOnPath() []string {
-	name := entireBinaryName
-	if runtime.GOOS == windowsGOOS {
-		name += ".exe"
-	}
-	var found []string
-	for _, dir := range execx.PathScanDirs() {
-		// LookPath on a path with a separator checks just that file,
-		// including the executable bit.
-		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
-			found = append(found, path)
-		}
-	}
-	return found
+	return agent.EntiresOnPath()
 }
 
 // hookBinaryPlaces are the directories whose binaries user-level hooks must

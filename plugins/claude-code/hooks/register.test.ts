@@ -429,6 +429,7 @@ const PINNED = "/opt/pinned/entire";
 
 function pin(w: World, binary = PINNED): void {
   w.env.HOME = PIN_HOME;
+  w.contents[`${PIN_DIR}/user-hooks-binary.path`] = `${binary}\n`;
   w.contents[`${PIN_DIR}/user-hooks-binary.json`] = JSON.stringify({ path: binary });
   w.files.add(binary);
 }
@@ -867,7 +868,21 @@ test("as root without a passwd entry HOME stands", async ($, on) => {
   expect(w.writes.map(([path]) => path)).toEqual(["/workspace/.config/entire/config.json"]);
 });
 
-test("reads the pin's JSON record under ENTIRE_CONFIG_DIR", async ($, on) => {
+// The CLI reads only the JSON record, and an older CLI rewrites or removes
+// only that: the one-line record beside it can be stale and must not win.
+test("a stale line record never beats the JSON record", async ($, on) => {
+  const w = world(on, []);
+  pin(w, "/opt/current/entire");
+  w.contents[`${PIN_DIR}/user-hooks-binary.path`] = "/opt/stale/entire\n";
+  w.files.add("/opt/stale/entire");
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe("/opt/current/entire");
+});
+
+test("reads the pin's JSON record under ENTIRE_CONFIG_DIR when the line record is missing", async ($, on) => {
   const w = world(on, []);
   w.env.ENTIRE_CONFIG_DIR = "/srv/entire/";
   w.contents["/srv/entire/user-hooks-binary.json"] = JSON.stringify({ path: PINNED });
@@ -898,9 +913,21 @@ for (const [name, setup] of [
     pin(w);
     w.files.delete(PINNED);
   }],
+  ["of more than one line, with no JSON record", (w: World) => {
+    w.env.HOME = PIN_HOME;
+    w.contents[`${PIN_DIR}/user-hooks-binary.path`] = `${PINNED}\n/opt/other/entire\n`;
+    // Not a path, even where a file of that name were there.
+    w.files.add(`${PINNED}\n/opt/other/entire`);
+  }],
   ["that is a link", (w: World) => {
     pin(w);
+    w.links.add(`${PIN_DIR}/user-hooks-binary.path`);
     w.links.add(`${PIN_DIR}/user-hooks-binary.json`);
+  }],
+  ["left only as a line record after an older CLI removed the JSON", (w: World) => {
+    w.env.HOME = PIN_HOME;
+    w.contents[`${PIN_DIR}/user-hooks-binary.path`] = "/opt/stale/entire\n";
+    w.files.add("/opt/stale/entire");
   }],
   ["whose JSON does not parse", (w: World) => {
     w.env.HOME = PIN_HOME;
