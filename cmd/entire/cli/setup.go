@@ -547,6 +547,11 @@ func loadEnableTarget(ctx context.Context, targetFile, configDisplay string) (*E
 }
 
 func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
+	if s.Enabled {
+		if err := checkAgentMayWriteEnabled(ctx); err != nil {
+			return err
+		}
+	}
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
 		return SaveEntireSettingsLocal(ctx, s)
@@ -1177,7 +1182,7 @@ backend for repositories with no .entire settings file (those Entire is on in
 only through global enable); without it, such a repository keeps the legacy
 branch if it already has one and uses refs otherwise.`,
 		Annotations: map[string]string{skipGlobalEnableHooksAnnotation: skipGlobalEnableHooksEnabled},
-		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, func(cmd *cobra.Command, _ []string) (runErr error) {
+		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, agentRefusalIsNotAnError(func(cmd *cobra.Command, _ []string) (runErr error) {
 			// The destination report needs the choice pointer, not the answer,
 			// so it can be registered here (first, therefore run last) while
 			// the picker itself waits until every flag has been accepted.
@@ -1298,7 +1303,7 @@ branch if it already has one and uses refs otherwise.`,
 			needsIdentity := repoExisted || (bootstrap != nil && bootstrap.commit)
 			return continueEnableAfterAgentValidation(ctx, cmd, opts, selectedAgent, repoRoot, needsIdentity,
 				identityFactory(cmd.OutOrStdout(), cmd.ErrOrStderr(), insecureHTTPAuth))
-		}),
+		})),
 	}
 
 	cmd.Flags().StringSlice(flagRecordOrg, nil, "With --global, record only repositories in this org (host/org, e.g. github.com/entireio; repeatable)")
@@ -1346,11 +1351,8 @@ branch if it already has one and uses refs otherwise.`,
 
 // finishEnableRun runs after `entire enable`, whichever path it took. After
 // a successful enable it claims the repository from global enable and probes
-// trails. A refused agent session already said why; that is not a failure.
+// trails; after a failed or refused one it does nothing.
 func finishEnableRun(cmd *cobra.Command, scoped, insecureHTTPAuth bool, runErr error) error {
-	if errors.Is(runErr, errAgentEnableRefused) {
-		return nil
-	}
 	if runErr != nil {
 		return runErr
 	}
@@ -1778,9 +1780,6 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return err
 	}
 
-	if err := checkAgentMayWriteEnabled(ctx); err != nil {
-		return err
-	}
 	if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}

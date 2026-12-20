@@ -1552,15 +1552,16 @@ func TestEnable_AgentScopedEnableRefusedWhereTheUserTierDecides(t *testing.T) {
 				continue // committed off needs the committed file
 			}
 			for _, command := range scopedEnableCommands {
+				if files == "none" && len(command.steps) > 1 {
+					continue // configure needs a settings file to configure
+				}
 				t.Run(setup.name+"/"+files+"/"+command.name, func(t *testing.T) {
 					repo := prepareScopedEnableRepo(t, setup, files)
 					t.Setenv("CLAUDECODE", "1")
 					last := len(command.steps) - 1
 					for _, step := range command.steps[:last] {
 						out, err := runScopedEnableStep(t, step)
-						if err != nil {
-							t.Skipf("precondition %v failed: %v\n%s", step, err, out)
-						}
+						require.NoError(t, err, out)
 					}
 					s, err := settings.Load(t.Context())
 					require.NoError(t, err)
@@ -1570,6 +1571,7 @@ func TestEnable_AgentScopedEnableRefusedWhereTheUserTierDecides(t *testing.T) {
 					require.NoError(t, err, out)
 
 					assert.Equal(t, 1, strings.Count(out, agentRefusalPhrase), out)
+					assert.NotContains(t, out, "Checkpoint", "a refused enable reports no checkpoint destination")
 					assert.Equal(t, before, snapshotEnableState(t, repo), "the refused enable changed files\n%s", out)
 					if local, readErr := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); readErr == nil {
 						assert.NotContains(t, string(local), `"enabled"`, out)

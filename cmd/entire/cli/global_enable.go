@@ -624,9 +624,22 @@ func printAgentCannotEnable(w io.Writer, caller string, rule settings.RepoRule, 
 }
 
 // errAgentEnableRefused is returned once refuseAgentEnable has printed its
-// refusal. The enable command and `entire agent add` turn it back into
-// success after skipping their remaining steps: the refusal is the answer.
+// refusal. It stays an error through the command's own deferred steps, so
+// none of them runs or reports as if the enable succeeded, and
+// agentRefusalIsNotAnError turns it into success at the end: the refusal is
+// the answer.
 var errAgentEnableRefused = errors.New("agent session cannot enable this repository")
+
+// agentRefusalIsNotAnError wraps a command's RunE so a printed agent refusal
+// exits successfully.
+func agentRefusalIsNotAnError(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := run(cmd, args); !errors.Is(err, errAgentEnableRefused) {
+			return err
+		}
+		return nil
+	}
+}
 
 // agentEnableHeld reports whether an agent session's enable must change
 // nothing here: the user settings file decides this repository (global
@@ -651,6 +664,11 @@ func agentEnableHeld(ctx context.Context) (caller string, rule settings.RepoRule
 	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact {
 		return caller, rule, false, false
 	}
+	// Unlike enableInUserSettings, which leaves a worktree that its own local
+	// file turned off to the regular path so the user's enable rewrites that
+	// file, any off counts here: a local `enabled: false` under a rule the
+	// user settings decide is the user's choice too, and an agent cannot
+	// undo it.
 	off = !s.Enabled
 	return caller, rule, off, off || s.UnclaimedByDeveloper()
 }

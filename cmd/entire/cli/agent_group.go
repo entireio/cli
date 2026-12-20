@@ -128,7 +128,7 @@ Examples:
   entire agent add claude-code
   entire agent add codex`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: agentRefusalIsNotAnError(func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			if err := external.DiscoverAndRegisterNamedAlways(cmd.Context(), types.AgentName(name)); err != nil {
 				return fmt.Errorf("agent %s: %w", name, err)
@@ -145,12 +145,8 @@ Examples:
 				Telemetry:      true,
 				NoCommitOffer:  true,
 			}
-			err = setupAgentHooksNonInteractive(cmd.Context(), cmd.OutOrStdout(), ag, opts)
-			if errors.Is(err, errAgentEnableRefused) {
-				return nil // refused and said so
-			}
-			return err
-		},
+			return setupAgentHooksNonInteractive(cmd.Context(), cmd.OutOrStdout(), ag, opts)
+		}),
 	}
 
 	cmd.Flags().BoolVar(&forceHooks, "force", false, "Reinstall hooks even if already present")
