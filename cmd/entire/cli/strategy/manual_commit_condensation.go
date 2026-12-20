@@ -1010,6 +1010,7 @@ func buildCondensationWriteOptions(
 		HasInvestigation:            state.Kind.IsInvestigate(),
 		InvestigateRunID:            state.InvestigateRunID,
 		InvestigateTopic:            state.InvestigateTopic,
+		RemoteSession:               state.RemoteSession,
 	}, newSkillEvents
 }
 

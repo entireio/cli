@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	apicheckpoint "github.com/entireio/cli/api/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
@@ -196,6 +197,12 @@ type State struct {
 	// metadata records what the agent was investigating. Only meaningful
 	// when Kind is an investigate kind.
 	InvestigateTopic string `json:"investigate_topic,omitempty"`
+
+	// RemoteSession is the vendor-cloud session this session runs in (Claude
+	// Code on the web), adopted from the agent's env at its first turn start
+	// and never overwritten. Nil for local sessions. Copied into checkpoint
+	// metadata as remote_session; see cloudsession for what is (not) read.
+	RemoteSession *apicheckpoint.RemoteSession `json:"remote_session,omitempty"`
 
 	// TurnID is a unique identifier for the current agent turn.
 	// Lifecycle:

@@ -285,6 +285,9 @@ type WriteOptions struct {
 	// (e.g. via session.Kind.IsInvestigate) because checkpoint can't import
 	// session — the session package imports checkpoint, creating a cycle.
 	HasInvestigation bool
+
+	// RemoteSession: see Metadata.
+	RemoteSession *RemoteSession
 }
 
 // UpdateOptions contains options for updating an existing persistent checkpoint.
@@ -549,6 +552,10 @@ type Metadata struct {
 	// InvestigateTopic is the human-readable topic the investigation was
 	// asked to investigate. Only set when Kind is an investigate kind.
 	InvestigateTopic string `json:"investigate_topic,omitempty"`
+
+	// RemoteSession identifies the hosted agent session that produced this
+	// session's work when it ran in a vendor cloud. Absent otherwise.
+	RemoteSession *RemoteSession `json:"remote_session,omitempty"`
 }
 
 // GetTranscriptStart returns the transcript line offset at which this checkpoint's data begins.
@@ -708,6 +715,24 @@ type CrossRepoMarker struct {
 	// SessionID and Agent identify the home session.
 	SessionID string          `json:"session_id"`
 	Agent     types.AgentType `json:"agent,omitempty"`
+}
+
+// RemoteSession identifies the hosted agent session that produced a
+// session's work, when it ran in a vendor cloud (Claude Code on the web).
+//
+// The values are self-reported by the environment: anyone who can set the
+// agent's env or push checkpoints can write any of them, exactly as with a git
+// author. Use them for display and as a lookup hint, never for authorization
+// or to credit a person. No account, organization or email identifier is
+// stored: checkpoints are readable by everyone who can read the repository.
+type RemoteSession struct {
+	// Provider names the hosting environment, e.g. "claude-code-cloud".
+	Provider string `json:"provider"`
+	// SessionID is the provider's session ID (cse_… for Claude Code).
+	SessionID string `json:"session_id"`
+	// OwnerKind is "account", "bot", "org_service", or "unknown" when the
+	// environment's owner value could not be read; absent when not given.
+	OwnerKind string `json:"owner_kind,omitempty"`
 }
 
 // LinkedCommit is one trailer-less link from a checkpoint to a commit; see

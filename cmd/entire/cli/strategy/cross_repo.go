@@ -510,6 +510,7 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 		CheckpointID: cpID, SessionID: home.SessionID, Strategy: StrategyNameManualCommit,
 		Branch: GetCurrentBranchName(repo), FilesTouched: committedFilesExcludingMetadata(filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)),
 		Agent: home.AgentType, AuthorName: authorName, AuthorEmail: authorEmail,
+		RemoteSession: home.RemoteSession,
 		CrossRepo: &cpkg.CrossRepoMarker{
 			CommitSHA: commit.Hash.String(), Repo: repoKey, HomeRepoID: homeID,
 			SessionID: home.SessionID, Agent: home.AgentType,
