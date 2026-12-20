@@ -1558,10 +1558,29 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// untracked both before and after, so neither New nor Modified carries
 	// them, and a shell edit leaves no trace in the transcript.
 	statusModifiedFiles = mergeUnique(statusModifiedFiles, FilterAndNormalizePaths(preState.ChangedUntrackedFiles(repoRoot), repoRoot))
+	// Codex owns an authoritative child ledger. Refresh it before the
+	// no-files gate: a read-only child can finish without producing a turn-end
+	// step, but its exact availability still must replace stale coverage. It
+	// also runs before the claim below, which counts the paths the session's
+	// children edited as named, as the parent's own are: a child's edit
+	// through a link inside the repository is otherwise left out during an
+	// overlap, and its own path never reaches a commit.
+	var codexInventoryUsage *agent.TokenUsage
+	var codexLedgerVersion *uint64
+	var codexChildPaths []string
+	if ag.Type() == agent.AgentTypeCodex {
+		inventoryOffset := 0
+		if preState != nil {
+			inventoryOffset = preState.TranscriptOffset
+		}
+		codexInventoryUsage, codexLedgerVersion, codexChildPaths = refreshCodexInventory(ctx, ag, sessionID, transcriptData, inventoryOffset)
+	}
+
 	// git status lists every dirty file in the worktree, including ones the
 	// turn did not change: see statusClaim.
 	subagentLink, isSubagentSession := resolveSubagentSessionLink(ctx, ag, transcriptRef)
-	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, relModifiedFiles, agentPaths{paths: modifiedFiles, cwd: event.CWD}, subagentLink.ParentSessionID).
+	namedPaths := agentPaths{paths: append(slices.Clone(modifiedFiles), codexChildPaths...), cwd: event.CWD}
+	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, relModifiedFiles, namedPaths, subagentLink.ParentSessionID).
 		narrow(ctx, statusModifiedFiles, relNewFiles, relDeletedFiles)
 	relModifiedFiles = mergeUnique(relModifiedFiles, statusModifiedFiles)
 
@@ -1582,19 +1601,6 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// Drop paths no commit can carry (see strategy.FilterTrackableChanges).
 	relModifiedFiles, relNewFiles, relDeletedFiles = strategy.FilterTrackableChanges(ctx, repoRoot, relModifiedFiles, relNewFiles, relDeletedFiles)
 	normalizeSpan.End()
-
-	// Codex owns an authoritative child ledger. Refresh it before the
-	// no-files gate: a read-only child can finish without producing a turn-end
-	// step, but its exact availability still must replace stale coverage.
-	var codexInventoryUsage *agent.TokenUsage
-	var codexLedgerVersion *uint64
-	if ag.Type() == agent.AgentTypeCodex {
-		inventoryOffset := 0
-		if preState != nil {
-			inventoryOffset = preState.TranscriptOffset
-		}
-		codexInventoryUsage, codexLedgerVersion = refreshCodexInventory(ctx, ag, sessionID, transcriptData, inventoryOffset)
-	}
 
 	// Agents that run subagents as sessions of their own (Factory AI Droid's
 	// Workers) reach turn-end here for the subagent's own turn. Attribute that
@@ -1952,7 +1958,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 			defer cancel()
 		}
 		// Only child evidence is persisted here; rereading the parent is unused.
-		_, _ = refreshCodexInventory(ctx, ag, event.SessionID, nil, 0)
+		_, _, _ = refreshCodexInventory(ctx, ag, event.SessionID, nil, 0)
 		finalizeCodexObservedAtSessionEnd(ctx, event.SessionID)
 		completeLiveTaskRecords(ctx, ag, event.SessionID, event.SessionRef)
 		pruneRemovedWorktreesAtEnd(ctx, event.SessionID)
@@ -2127,16 +2133,16 @@ func codexRefreshCandidates(sessions []*strategy.SessionState) []*strategy.Sessi
 // potentially slow filesystem analysis outside its lock, then applies only
 // path enrichment and terminal evidence if no new child observation raced it.
 // It never manufactures an exact-empty result for an unknown/legacy ledger.
-func refreshCodexInventory(ctx context.Context, ag agent.Agent, sessionID string, parent []byte, fromOffset int) (*agent.TokenUsage, *uint64) {
+func refreshCodexInventory(ctx context.Context, ag agent.Agent, sessionID string, parent []byte, fromOffset int) (*agent.TokenUsage, *uint64, []string) {
 	state, err := strategy.LoadSessionState(ctx, sessionID)
 	if err != nil || state == nil || state.SubagentInventoryComplete == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	refs := strategy.SubagentReferences(state)
 	version := state.SubagentLedgerVersion
 	extraction, ok := agent.ExtractWithSubagentInventory(ctx, ag, parent, fromOffset, refs, state.AgentHome)
 	if !ok {
-		return nil, &version
+		return nil, &version, nil
 	}
 
 	usage := types.WithClearedSubagentTokens(extraction.TokenUsage, false)
@@ -2192,7 +2198,17 @@ func refreshCodexInventory(ctx context.Context, ag agent.Agent, sessionID string
 	}); err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Debug(ctx, "failed to persist codex inventory evidence", slog.String("error", err.Error()))
 	}
-	return usage, &version
+	return usage, &version, childModifiedFiles(extraction.Children)
+}
+
+// childModifiedFiles returns the paths children edited, as their rollouts
+// name them.
+func childModifiedFiles(children []agent.SubagentAnalysis) []string {
+	var paths []string
+	for _, child := range children {
+		paths = append(paths, child.ModifiedFiles...)
+	}
+	return paths
 }
 
 // processStart approximates when this hook process began. Package
