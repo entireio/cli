@@ -197,7 +197,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	// After OPF, which decides for these refs too, and before the deferral
 	// below: the refs live under refs/entire/, which a forge never picks as
 	// the default branch.
-	flushQueuedRefsUnderBranchPrimary(ctx, ps, opfRewriteRefs)
+	refsDelivered := flushQueuedRefsUnderBranchPrimary(ctx, ps, opfRewriteRefs, pendingCapture)
 
 	if deferAutomaticCheckpointPush {
 		// Do this only after OPF has had a chance to rewrite v1: the outer
@@ -205,6 +205,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 		logging.Info(ctx, "automatic checkpoint push deferred until the remote has a branch",
 			slog.String("remote", ps.remote),
 		)
+		settleBranchPrimaryDelivery(ctx, ps, "", nil, false, refsDelivered)
 		return nil
 	}
 
@@ -233,6 +234,15 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 		}
 	}
 	pushCheckpointsSpan.End()
+	settleBranchPrimaryDelivery(ctx, ps, pendingCapture, deliveredRefs, anyFailed, refsDelivered)
+	return nil
+}
+
+// settleBranchPrimaryDelivery records what a git-branch pre-push delivered:
+// deliveredRefs are the v1 refs that landed, anyFailed says one that was due
+// did not, and refsDelivered says queued checkpoint refs landed (they already
+// committed the capture, see flushQueuedRefsUnderBranchPrimary).
+func settleBranchPrimaryDelivery(ctx context.Context, ps pushSettings, pendingCapture string, deliveredRefs []plumbing.ReferenceName, anyFailed, refsDelivered bool) {
 	deliveredCount := len(deliveredRefs)
 
 	// Delivered: the election may now follow the push that carried it. A push that
@@ -253,11 +263,11 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	}
 	// Only a push that carried checkpoints can say "they are going somewhere
 	// other than where you said"; the gate and every early return above carry
-	// none, and hintGatedCheckpointSync speaks for the gated case.
-	if deliveredCount > 0 {
+	// none, and hintGatedCheckpointSync speaks for the gated case. Once per
+	// push, whether v1, the queued refs or both carried them.
+	if deliveredCount > 0 || refsDelivered {
 		warnIgnoredCheckpointRemote(ctx, ps)
 	}
-	return nil
 }
 
 // flushQueuedRefsUnderBranchPrimary pushes the checkpoint refs a git-branch
@@ -271,39 +281,53 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 // it. Like the git-refs path it is fail-soft: a ref that does not land stays
 // queued for the next push, and the user's push goes on. opfRewrite is this
 // push's OPF decision for v1, so the user is asked once.
-func flushQueuedRefsUnderBranchPrimary(ctx context.Context, ps pushSettings, opfRewrite bool) {
+//
+// It reports whether any ref landed, counted as on git-refs, and a delivery
+// commits pendingCapture here: this push may carry no v1 commit at all, or
+// stop at the empty-remote deferral, and the refs reached the remote either
+// way. A v1 delivery later in the same push finds the capture already in
+// force, so it neither saves nor announces it twice.
+func flushQueuedRefsUnderBranchPrimary(ctx context.Context, ps pushSettings, opfRewrite bool, pendingCapture string) bool {
 	repo, err := OpenRepository(ctx)
 	if err != nil {
 		logging.Warn(ctx, "git-branch pre-push: open repo failed; queued checkpoint refs not pushed",
 			slog.String("error", err.Error()))
-		return
+		return false
 	}
 	defer repo.Close()
 	queue, err := checkpoint.PushQueueForRepo(ctx, repo)
 	if err != nil {
 		logging.Warn(ctx, "git-branch pre-push: resolve push queue failed; queued checkpoint refs not pushed",
 			slog.String("error", err.Error()))
-		return
+		return false
 	}
 	queued, err := queue.PeekEntries()
 	if err != nil {
 		logging.Warn(ctx, "git-branch pre-push: read push queue failed; queued checkpoint refs not pushed",
 			slog.String("error", err.Error()))
-		return
+		return false
 	}
 	if len(queued) == 0 {
-		return
+		return false
 	}
 	if opfRewrite {
 		if err := RewriteQueuedCheckpointRefsWithOPF(ctx, repo); err != nil {
 			warnOPFCheckpointRefsWithheld(ctx, err)
-			return
+			return false
 		}
 	}
-	if _, err := flushCheckpointRefsWith(ctx, repo, ps, checkpointRefSelection{}, batchWithinFlushBudget); err != nil {
+	result, err := flushCheckpointRefsWith(ctx, repo, ps, checkpointRefSelection{}, batchWithinFlushBudget)
+	if err != nil {
 		logging.Warn(ctx, "git-branch pre-push: checkpoint ref push failed; refs left queued",
 			slog.String("error", err.Error()))
 	}
+	if len(result.pushed) == 0 {
+		return false
+	}
+	if pendingCapture != "" {
+		commitCapturedSyncRemote(ctx, pendingCapture)
+	}
+	return true
 }
 
 // opfPrePushDecision resolves the user's OPF decision for this push (env >

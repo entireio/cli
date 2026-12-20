@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -91,4 +92,53 @@ func TestPrePush_BranchPrimaryIgnoresStoredManualPolicy(t *testing.T) {
 	require.NoError(t, NewManualCommitStrategy().PrePush(context.Background(), "origin"))
 
 	assert.Equal(t, tip.String(), remoteRefHash(t, bare, ref))
+}
+
+// TestPrePush_BranchPrimaryRefsDeliveryCapturesSyncRemote: a push that
+// delivers only queued refs still carried checkpoints to the remote the
+// branch declares, so it elects that remote as the git-refs path does.
+// Without the capture the refs land on fork while reads keep consulting
+// origin. v1 delivering in the same push must not capture or announce twice.
+//
+// Not parallel: t.Chdir, t.Setenv.
+func TestPrePush_BranchPrimaryRefsDeliveryCapturesSyncRemote(t *testing.T) {
+	const announcement = `Checkpoints now sync to "fork"`
+
+	forkClone := func(t *testing.T) (dir, fork string, ref plumbing.ReferenceName, tip plumbing.Hash) {
+		t.Helper()
+		testutil.IsolateGitConfigEnv(t)
+		dir, _, ref, tip = branchPrimaryQueuedULIDRepo(t)
+		fork = filepath.Join(t.TempDir(), "fork.git")
+		testutil.RunGit(t, t.TempDir(), "init", "--bare", fork)
+		testutil.RunGit(t, dir, "remote", "add", "fork", fork)
+		setGitConfig(t, dir, "branch."+currentBranchName(t, dir)+".remote", "fork")
+		return dir, fork, ref, tip
+	}
+
+	t.Run("refs only, at the empty-remote deferral", func(t *testing.T) {
+		_, fork, ref, tip := forkClone(t)
+		buf := captureStderrWriter(t)
+
+		require.NoError(t, NewManualCommitStrategy().PrePushFromGitHook(context.Background(), "fork"))
+
+		assert.Equal(t, tip.String(), remoteRefHash(t, fork, ref), "precondition: the queued ref reached fork")
+		assert.Equal(t, []string{"fork"}, loadCapturedSyncRemotes(context.Background()),
+			"the refs reached fork, so fork is now where checkpoints sync")
+		assert.Equal(t, 1, strings.Count(buf.String(), announcement), buf.String())
+	})
+
+	t.Run("refs and v1 in one push", func(t *testing.T) {
+		dir, fork, ref, tip := forkClone(t)
+		testutil.RunGit(t, dir, "push", "fork", "HEAD:refs/heads/"+currentBranchName(t, dir))
+		testutil.RunGit(t, dir, "branch", paths.MetadataBranchName, "HEAD")
+		buf := captureStderrWriter(t)
+
+		require.NoError(t, NewManualCommitStrategy().PrePushFromGitHook(context.Background(), "fork"))
+
+		assert.Equal(t, tip.String(), remoteRefHash(t, fork, ref))
+		assert.Equal(t, tip.String(), remoteRefHash(t, fork, plumbing.NewBranchReferenceName(paths.MetadataBranchName)),
+			"precondition: v1 reached fork too")
+		assert.Equal(t, []string{"fork"}, loadCapturedSyncRemotes(context.Background()))
+		assert.Equal(t, 1, strings.Count(buf.String(), announcement), buf.String())
+	})
 }
