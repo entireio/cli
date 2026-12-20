@@ -357,6 +357,13 @@ type State struct {
 	// goes out on the first normal turn whether or not trails are decided yet.
 	ContextInjectionBaseDone bool `json:"context_injection_base_done,omitempty"`
 
+	// OverlapCheckDone records that the overlap check's one hand-over has been
+	// decided for this session: the fetched list of other sessions was read
+	// and its text, if any, went into the model context. A missing list leaves
+	// it false so a later turn can hand it over once the fetch has finished.
+	// Review/investigate sessions leave this false because they skip the check.
+	OverlapCheckDone bool `json:"overlap_check_done,omitempty"`
+
 	// AgentType identifies the agent that created this session (e.g., "Claude Code", "Codex", "Cursor")
 	AgentType types.AgentType `json:"agent_type,omitempty"`
 
