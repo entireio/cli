@@ -1562,9 +1562,11 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// no-files gate: a read-only child can finish without producing a turn-end
 	// step, but its exact availability still must replace stale coverage. It
 	// also runs before the claim below, which counts the paths the session's
-	// children edited as named, as the parent's own are: a child's edit
-	// through a link inside the repository is otherwise left out during an
-	// overlap, and its own path never reaches a commit.
+	// children edited as named, as the parent's own are, both as written
+	// (placed under the event's directory) and through the filesystem: a
+	// child's edit is otherwise left out during an overlap, and a path the
+	// child wrote relative to a subdirectory or through a link inside the
+	// repository never reaches a commit as written.
 	var codexInventoryUsage *agent.TokenUsage
 	var codexLedgerVersion *uint64
 	var codexChildPaths []string
@@ -1579,8 +1581,9 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// git status lists every dirty file in the worktree, including ones the
 	// turn did not change: see statusClaim.
 	subagentLink, isSubagentSession := resolveSubagentSessionLink(ctx, ag, transcriptRef)
+	namedFiles := mergeUnique(slices.Clone(relModifiedFiles), normalizeToolUsePaths(codexChildPaths, event.CWD, repoRoot))
 	namedPaths := agentPaths{paths: append(slices.Clone(modifiedFiles), codexChildPaths...), cwd: event.CWD}
-	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, relModifiedFiles, namedPaths, subagentLink.ParentSessionID).
+	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, namedFiles, namedPaths, subagentLink.ParentSessionID).
 		narrow(ctx, statusModifiedFiles, relNewFiles, relDeletedFiles)
 	relModifiedFiles = mergeUnique(relModifiedFiles, statusModifiedFiles)
 
