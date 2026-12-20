@@ -386,20 +386,15 @@ type trailMergeBeneath struct {
 // fetchTrailMergeBeneath reads the trails beneath the one at trailPath.
 // An unavailable stack still leaves the server to decide what the merge takes.
 func fetchTrailMergeBeneath(ctx context.Context, client *api.Client, trailPath string) (beneath trailMergeBeneath) {
-	resp, err := client.Get(ctx, trailPath+"/stack")
-	if err != nil {
+	stack, ok := readTrailStack(ctx, client, trailPath)
+	if !ok {
 		return trailMergeBeneath{unavailable: true}
 	}
-	defer resp.Body.Close()
-	var out trailStackResponse
-	if checkTrailResponse(resp) != nil || api.DecodeJSON(resp, &out) != nil {
-		return trailMergeBeneath{unavailable: true}
+	if stack == nil {
+		return beneath
 	}
-	if out.Stack == nil {
-		return trailMergeBeneath{unavailable: out.Unavailable}
-	}
-	beneath.base = looseJSONLabel(out.Stack.Base)
-	for _, raw := range out.Stack.PullRequests {
+	beneath.base = looseJSONLabel(stack.Base)
+	for _, raw := range stack.PullRequests {
 		var member trailStackPullRequest
 		if decodeTrailReadItem(raw, &member) != nil {
 			return trailMergeBeneath{unavailable: true}
@@ -413,6 +408,21 @@ func fetchTrailMergeBeneath(ctx context.Context, client *api.Client, trailPath s
 		beneath.numbers = append(beneath.numbers, *member.TrailNumber)
 	}
 	return trailMergeBeneath{unavailable: true}
+}
+
+// readTrailStack reads the stack of the trail at trailPath. It returns nil and
+// true for a trail in no stack, and false when the stack could not be read.
+func readTrailStack(ctx context.Context, client *api.Client, trailPath string) (*trailStack, bool) {
+	resp, err := client.Get(ctx, trailPath+"/stack")
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	var out trailStackResponse
+	if checkTrailResponse(resp) != nil || api.DecodeJSON(resp, &out) != nil {
+		return nil, false
+	}
+	return out.Stack, out.Stack != nil || !out.Unavailable
 }
 
 // members names stack members in this ref's own terms: "#5" beside a
@@ -455,7 +465,9 @@ func (b trailMergeBeneath) plan(ref trailMergeRef) string {
 	return plan
 }
 
-func finishTrailMerge(out io.Writer, jsonOut bool, result *trailMergeResultJSON, err error) error {
+// finishTrailMerge writes result as the --json output, whatever err says, and
+// returns err. Shared with `trail close`, whose result has its own shape.
+func finishTrailMerge(out io.Writer, jsonOut bool, result any, err error) error {
 	if !jsonOut {
 		return err
 	}
@@ -706,6 +718,12 @@ func confirmTrailMergeBypass(ctx context.Context, w io.Writer, t *api.TrailResou
 }
 
 func promptTrailMergeBypass(ctx context.Context, title string) (bool, error) {
+	return promptTrailConfirm(ctx, "trail merge", title)
+}
+
+// promptTrailConfirm asks a yes/no question titled title; action ("trail
+// merge") names the command in its errors.
+func promptTrailConfirm(ctx context.Context, action, title string) (bool, error) {
 	confirmed := false
 	form := NewAccessibleForm(
 		huh.NewGroup(huh.NewConfirm().Title(title).Value(&confirmed)),
@@ -714,13 +732,13 @@ func promptTrailMergeBypass(ctx context.Context, title string) (bool, error) {
 	// Before inspecting err: a cancelled context surfaces as a form error too,
 	// and it is an interruption, not an answer.
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, fmt.Errorf("trail merge confirmation cancelled: %w", ctxErr)
+		return false, fmt.Errorf("%s confirmation cancelled: %w", action, ctxErr)
 	}
 	if err != nil {
 		if errors.Is(err, huh.ErrUserAborted) {
 			return false, nil
 		}
-		return false, fmt.Errorf("trail merge prompt: %w", err)
+		return false, fmt.Errorf("%s prompt: %w", action, err)
 	}
 	return confirmed, nil
 }

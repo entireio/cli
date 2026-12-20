@@ -95,7 +95,7 @@ func newTrailCmdForMode(project bool) *cobra.Command {
 	cmd.AddCommand(newTrailCheckoutCmd(mode), newTrailResumeCmd(mode), newTrailFindingCmd(mode), newTrailWatchCmd(mode))
 	cmd.AddCommand(newTrailTimelineCmd(mode), newTrailSessionsCmd(mode), newTrailStackCmd(mode))
 	cmd.AddCommand(newTrailApproveCmd(mode), newTrailRequestChangesCmd(), newTrailApprovalsCmd(mode), newTrailMergeCmd(mode))
-	cmd.AddCommand(newTrailReadyCmd(mode), newTrailRetargetCmd(mode), newTrailAutoMergeCmd(mode))
+	cmd.AddCommand(newTrailReadyCmd(mode), newTrailRetargetCmd(mode), newTrailCloseCmd(mode), newTrailAutoMergeCmd(mode))
 	cmd.AddCommand(newTrailUpdateBranchCmd(mode), newTrailCIPullRequestCmd(mode), newTrailRerunReviewCmd(mode))
 
 	return cmd
@@ -1023,12 +1023,19 @@ func mergeStringSet(current, add, remove []string) []string {
 // sendTrailPatch sends a metadata update and returns the trail as the server
 // saved it.
 func sendTrailPatch(ctx context.Context, client *api.Client, path string, req api.TrailUpdateRequest) (*api.TrailResource, error) {
+	return sendTrailPatchChecked(ctx, client, path, req, checkTrailResponse)
+}
+
+// sendTrailPatchChecked is sendTrailPatch with the caller's response check,
+// for commands whose refusals (a 403 that is a missing permission rather than
+// an expired login) must not read as checkTrailResponse words them.
+func sendTrailPatchChecked(ctx context.Context, client *api.Client, path string, req api.TrailUpdateRequest, check func(*http.Response) error) (*api.TrailResource, error) {
 	resp, err := client.Patch(ctx, path, req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update trail: %w", err)
 	}
 	defer resp.Body.Close()
-	if err := checkTrailResponse(resp); err != nil {
+	if err := check(resp); err != nil {
 		return nil, err
 	}
 	var updateResp api.TrailUpdateResponse

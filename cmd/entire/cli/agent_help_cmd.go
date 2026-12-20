@@ -144,6 +144,8 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail unlink":    {agentHelpAudienceUserOwned, false},
 	"trail ready":     {agentHelpAudienceUserOwned, false},
 	"trail retarget":  {agentHelpAudienceUserOwned, false},
+	// Closing abandons the change; that is the user's call.
+	"trail close": {agentHelpAudienceUserOwned, false},
 	// Entire then merges the change as the user, without them looking again.
 	"trail auto-merge": {agentHelpAudienceUserOwned, false},
 	// Each acts on shared state or spends the repository's agent budget.
@@ -349,6 +351,12 @@ var agentHelpProjectTrailGuidance = map[string]string{
 		"gates pass. Pass --auto-merge to create or link, or run trail\n" +
 		"auto-merge, only when the user asked. When create or link prints that\n" +
 		"auto-merge is on, tell the user; switching it off is always fine.",
+	"trail close": "Closing a change abandons it without merging: close one only when the\n" +
+		"user asks for that change to be closed, never to tidy up on your own.\n" +
+		"Run it with --dry-run first and show the user what it reports,\n" +
+		"including any open changes stacked on top; then pass --yes only for\n" +
+		"the change they confirmed, named as <repo>/<number> --project\n" +
+		"<forge>/<project>. --undo reopens a closed change.",
 	"trail auto-merge": "Switch auto-merge on only when the user asked for it; switching it\n" +
 		"off (--off) is always fine. --head takes the full commit id of the head\n" +
 		"the user saw. A refusal names Entire's auto_merge_* reason: tell the\n" +

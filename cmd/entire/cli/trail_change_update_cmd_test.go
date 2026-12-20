@@ -28,7 +28,10 @@ func runTrailChangeUpdate(t *testing.T, project bool, args []string, respond fun
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/repos/repo-id/changes/7":
 			assert.False(t, project, "project mode must resolve through its owned route")
-			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailResource{ID: projectTrailTestChange, Number: 7, Branch: "feature/work"}))
+			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailResource{ID: projectTrailTestChange, Number: 7, Branch: "feature/work", Status: "open"}))
+		case "GET /api/v1/repos/repo-id/changes/7/stack":
+			// trail close reads it; a trail in no stack.
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"stack": nil}))
 		case "PATCH /api/v1/repos/repo-id/changes/7":
 			var request map[string]any
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))

@@ -201,12 +201,14 @@ func TestTrailWriteContracts(t *testing.T) {
 	t.Parallel()
 	base := "main"
 	no := false
+	closed := "closed"
 	for _, tc := range []struct {
 		name string
 		body any
 		want string
 	}{
 		{"update", TrailUpdateRequest{ReadyForReview: &no, Base: &base}, `{"ready_for_review":false,"base":"main"}`},
+		{"close", TrailUpdateRequest{Status: &closed}, `{"status":"closed"}`},
 		{"approve", TrailApprovalRequest{Event: "approve", Body: "Reviewed"}, `{"event":"approve","body":"Reviewed"}`},
 		{"request changes", TrailApprovalRequest{Event: "request_changes", Body: "Please fix"}, `{"event":"request_changes","body":"Please fix"}`},
 		{"discussion", TrailDiscussionCreateRequest{Title: "Design", Body: "Discuss"}, `{"title":"Design","body":"Discuss"}`},

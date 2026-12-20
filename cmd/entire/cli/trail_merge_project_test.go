@@ -37,6 +37,14 @@ type projectMergeRepos struct {
 	// mergeStatus and mergeBody answer the merge POST; zero merges it.
 	mergeStatus int
 	mergeBody   string
+
+	// detailStatus is the status the change's detail serves; empty is open.
+	detailStatus string
+	// patches are the PATCH bodies by path, as "<path> <body>".
+	patches []string
+	// patchStatus and patchBody answer a PATCH; zero applies the status sent.
+	patchStatus int
+	patchBody   string
 }
 
 var projectMergeDetailPath = regexp.MustCompile(`^/api/v1/repos/([^/]+)/changes/([0-9]+)(/merge)?$`)
@@ -66,9 +74,20 @@ func (s *projectMergeRepos) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.details = append(s.details, r.URL.Path)
 		s.mu.Unlock()
-		_, err := fmt.Fprintf(w, `{"id":%q,"number":%s,"status":"open","branch":"feature/work","base":"main","mergeability":%s,"actions":{"merge_with_bypass":{"state":"enabled","reason":null}}}`,
-			projectTrailTestChange, m[2], s.mergeability)
+		status := s.detailStatus
+		if status == "" {
+			status = "open"
+		}
+		// The parent lets a <repo>/<number> selector reach the project trail.
+		parent, err := json.Marshal(projectMergeTestParent())
 		assert.NoError(s.t, err)
+		encodedStatus, err := json.Marshal(status)
+		assert.NoError(s.t, err)
+		_, err = fmt.Fprintf(w, `{"id":%q,"number":%s,"status":%s,"branch":"feature/work","base":"main","url":%q,"parent":%s,"mergeability":%s,"actions":{"merge_with_bypass":{"state":"enabled","reason":null}}}`,
+			projectTrailTestChange, m[2], encodedStatus, projectMergeTestChangeURL(m[2]), parent, s.mergeability)
+		assert.NoError(s.t, err)
+	case m != nil && m[3] == "" && r.Method == http.MethodPatch:
+		s.servePatch(w, r, m[2])
 	case m != nil && m[3] != "" && r.Method == http.MethodPost:
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(s.t, err)
@@ -99,6 +118,49 @@ func (s *projectMergeRepos) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.t.Errorf("unexpected repository request: %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}
+}
+
+// servePatch records a change PATCH and answers it with the change as saved.
+func (s *projectMergeRepos) servePatch(w http.ResponseWriter, r *http.Request, number string) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		s.t.Errorf("read PATCH body: %v", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	s.patches = append(s.patches, r.URL.Path+" "+string(body))
+	s.mu.Unlock()
+	if s.patchStatus != 0 {
+		w.WriteHeader(s.patchStatus)
+		_, err = fmt.Fprint(w, s.patchBody)
+		assert.NoError(s.t, err)
+		return
+	}
+	var request struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &request); !assert.NoError(s.t, err) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_, err = fmt.Fprintf(w, `{"trail":{"number":%s,"status":%q,"branch":"feature/work","base":"main","url":%q}}`, number, request.Status, projectMergeTestChangeURL(number))
+	assert.NoError(s.t, err)
+}
+
+func (s *projectMergeRepos) changePatches() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.patches...)
+}
+
+func projectMergeTestParent() api.TrailParentReference {
+	return api.TrailParentReference{ID: projectTrailTestID, Number: 42, ProjectID: projectTrailTestProject,
+		Host: "gh", Project: "acme", Path: projectTrailTestPath, Jurisdiction: "eu", PrimaryProcessingCell: "project-cell"}
+}
+
+func projectMergeTestChangeURL(number string) string {
+	return "https://entire.example/gh/acme/-/trails/42/changes/widget/" + number
 }
 
 func (s *projectMergeRepos) mergePosts() []string {
