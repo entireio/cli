@@ -808,29 +808,21 @@ func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
 	require.True(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
 }
 
-// An install from before Entire wrote commandWindows gets the field on a
-// Windows host with no sh, and the user's own handler after it stays as it
-// was, in the same slot: Entire models only the fields it writes, so
-// re-encoding the handler would drop async, statusMessage and a "timeout": 0,
-// and Codex keys each handler's approval on its slot. A second copy of the
-// older handler is dropped rather than upgraded beside the first.
-func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
+// installOverStopHandlers installs Entire's hooks, on a Windows host where the
+// sh probe fails, into a hooks.json whose one Stop group holds handlers, and
+// returns that group's handlers as written.
+func installOverStopHandlers(t *testing.T, handlers ...string) []json.RawMessage {
+	t.Helper()
 	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
 		return false
 	})
 	tempDir := setupTestEnv(t)
-	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
-	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
-	require.NoError(t, err)
-	// The user added a status message to Entire's own handler.
-	oldEntireWithStatus := strings.TrimSuffix(string(oldEntire), "}") + `,"statusMessage":"Saving"}`
-	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
-	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + oldEntireWithStatus + `, ` + userHook + `, ` + string(oldEntire) + `]}]}}`
+	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + strings.Join(handlers, ", ") + `]}]}}`
 	codexDir := filepath.Join(tempDir, ".codex")
 	require.NoError(t, os.MkdirAll(codexDir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
 
-	_, err = (&CodexAgent{}).InstallHooks(context.Background(), false)
+	_, err := (&CodexAgent{}).InstallHooks(context.Background(), false)
 	require.NoError(t, err)
 
 	_, data := readHooksFile(t, tempDir)
@@ -839,7 +831,24 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(data, &document))
 	require.Len(t, document.Hooks["Stop"], 1)
-	handlers := document.Hooks["Stop"][0].Hooks
+	return document.Hooks["Stop"][0].Hooks
+}
+
+// An install from before Entire wrote commandWindows gets the field on a
+// Windows host with no sh, and the user's own handler after it stays as it
+// was, in the same slot: Entire models only the fields it writes, so
+// re-encoding the handler would drop async, statusMessage and a "timeout": 0,
+// and Codex keys each handler's approval on its slot. A second copy of the
+// older handler is dropped rather than upgraded beside the first.
+func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
+	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
+	require.NoError(t, err)
+	// The user added a status message to Entire's own handler.
+	oldEntireWithStatus := strings.TrimSuffix(string(oldEntire), "}") + `,"statusMessage":"Saving"}`
+	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
+
+	handlers := installOverStopHandlers(t, oldEntireWithStatus, userHook, string(oldEntire))
 	require.Len(t, handlers, 2)
 	var entire map[string]any
 	require.NoError(t, json.Unmarshal(handlers[0], &entire))
@@ -880,30 +889,13 @@ func TestInstallHooks_WindowsWithoutSHReadsTheCommandWindowsAlias(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
-				return false
-			})
-			tempDir := setupTestEnv(t)
 			handler, err := json.Marshal(map[string]any{
 				"type": codexCommandHandlerType, "command": stop, commandWindowsAlias: tc.alias,
 				"timeout": defaultHookTimeoutSec,
 			})
 			require.NoError(t, err)
-			existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + string(handler) + `]}]}}`
-			codexDir := filepath.Join(tempDir, ".codex")
-			require.NoError(t, os.MkdirAll(codexDir, 0o750))
-			require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
 
-			_, err = (&CodexAgent{}).InstallHooks(context.Background(), false)
-			require.NoError(t, err)
-
-			_, data := readHooksFile(t, tempDir)
-			var document struct {
-				Hooks map[string][]codexRawMatcherGroup `json:"hooks"`
-			}
-			require.NoError(t, json.Unmarshal(data, &document))
-			require.Len(t, document.Hooks["Stop"], 1)
-			handlers := document.Hooks["Stop"][0].Hooks
+			handlers := installOverStopHandlers(t, string(handler))
 			require.Len(t, handlers, 1)
 			var got map[string]any
 			require.NoError(t, json.Unmarshal(handlers[0], &got))
