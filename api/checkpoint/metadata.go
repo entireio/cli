@@ -173,8 +173,10 @@ type WriteOptions struct {
 	// links. A commit listed here can have been amended or rebased away, and
 	// an entry proves nothing about which commit carries the checkpoint now.
 	//
-	// Set only by post-commit condensation, to the commit being made. Writes
-	// that no commit makes (attach, import, doctor and session-end
+	// Set only by post-commit, to the commit being made: by condensation, and
+	// by a cross-repository marker, which records the same commit as its own
+	// CrossRepo.CommitSHA so every checkpoint carries it here. Writes that no
+	// commit makes (attach, import, doctor and session-end
 	// condensation, snapshots, backfills) leave it empty. A rewrite of the
 	// same checkpoint by a later commit (an amend that keeps the trailer and
 	// carries new session work) appends that commit and keeps the earlier

@@ -94,3 +94,40 @@ func TestCondenseSession_WithoutCommitRecordsNone(t *testing.T) {
 
 	assert.Empty(t, readCommittedSummary(t, repo, cpID).WrittenByCommits)
 }
+
+// A cross-repository marker is written by its commit's post-commit too, so it
+// records that commit like any other checkpoint; the marker's own commit_sha
+// stays as it was, and nothing becomes a link.
+func TestWriteCrossRepoMarker_RecordsItsCommit(t *testing.T) {
+	ctx := context.Background()
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	s := NewManualCommitStrategy()
+	cpID := id.MustCheckpointID("c3d4e5f6a1b2")
+
+	testutil.WriteFile(t, dir, "marked.txt", "committed by an agent homed elsewhere")
+	testutil.GitAdd(t, dir, "marked.txt")
+	testutil.GitCommit(t, dir, "agent commit")
+	head, err := repo.Head()
+	require.NoError(t, err)
+	commit, err := repo.CommitObject(head.Hash())
+	require.NoError(t, err)
+
+	home := &SessionState{SessionID: "home-session", WorktreePath: t.TempDir()}
+	require.NoError(t, s.writeCrossRepoMarker(ctx, repo, cpID, home, commit, dir))
+
+	store, err := s.getPersistentStore(ctx, repo)
+	require.NoError(t, err)
+	summary, err := store.Read(ctx, cpID)
+	require.NoError(t, err)
+	require.NotNil(t, summary)
+	assert.Equal(t, []string{commit.Hash.String()}, summary.WrittenByCommits)
+	assert.Empty(t, summary.LinkedCommits, "recording the commit must not link it")
+
+	meta, err := store.ReadSessionMetadata(ctx, cpID, 0)
+	require.NoError(t, err)
+	require.NotNil(t, meta.CrossRepo, "sanity: a marker was written")
+	assert.Equal(t, commit.Hash.String(), meta.CrossRepo.CommitSHA, "the marker's own commit_sha is unchanged")
+}
