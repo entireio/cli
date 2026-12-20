@@ -1583,6 +1583,66 @@ func TestSessionAdopt_CrossRepoStartsAFreshCheckpointList(t *testing.T) {
 	}
 }
 
+// A --force adopt from another repository into one that already has a state
+// for the session (adopted back after a round trip) keeps that repository's
+// list: those checkpoints are stored here, so the next one follows them.
+func TestSessionAdopt_CrossRepoKeepsTheTargetRepositorysList(t *testing.T) {
+	sourceRepo := setupAdoptRepo(t)
+	targetRepo := setupAdoptRepo(t)
+
+	sessionID := "test-adopt-cross-repo-round-trip"
+	sourceList := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f")}
+	targetList := []id.CheckpointID{id.MustCheckpointID("abc123def456"), id.MustCheckpointID("123456abcdef")}
+	lastInteraction := time.Now().Add(-1 * time.Minute)
+	sourceStore := session.NewStateStoreWithDir(filepath.Join(sourceRepo, ".git", session.SessionStateDirName))
+	if err := sourceStore.Save(context.Background(), &session.State{
+		SessionID:           sessionID,
+		AgentType:           agent.AgentTypeClaudeCode,
+		StartedAt:           time.Now().Add(-5 * time.Minute),
+		LastInteractionTime: &lastInteraction,
+		Phase:               session.PhaseActive,
+		BaseCommit:          testutil.GetHeadHash(t, sourceRepo),
+		WorktreePath:        sourceRepo,
+		CheckpointIDs:       sourceList,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The record this repository kept when the session was adopted away.
+	ended := time.Now().Add(-3 * time.Minute)
+	targetStore := session.NewStateStoreWithDir(filepath.Join(targetRepo, ".git", session.SessionStateDirName))
+	if err := targetStore.Save(context.Background(), &session.State{
+		SessionID:      sessionID,
+		AgentType:      agent.AgentTypeClaudeCode,
+		StartedAt:      time.Now().Add(-10 * time.Minute),
+		EndedAt:        &ended,
+		Phase:          session.PhaseEnded,
+		FullyCondensed: true,
+		BaseCommit:     testutil.GetHeadHash(t, targetRepo),
+		WorktreePath:   targetRepo,
+		CheckpointIDs:  targetList,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteFile(t, targetRepo, "feature.txt", "agent change\n")
+	t.Chdir(targetRepo)
+	var out bytes.Buffer
+	if err := runAdopt(context.Background(), &out, sessionID, adoptOptions{FromWorktree: sourceRepo, Force: true}); err != nil {
+		t.Fatalf("runAdopt failed: %v", err)
+	}
+
+	adopted, err := targetStore.Load(context.Background(), sessionID)
+	if err != nil || adopted == nil {
+		t.Fatalf("adopted state = %v, %v", adopted, err)
+	}
+	if !slices.Equal(adopted.CheckpointIDs, targetList) {
+		t.Fatalf("CheckpointIDs = %v, want this repository's list %v", adopted.CheckpointIDs, targetList)
+	}
+	if prev := adopted.PreviousCheckpointIDFor(id.MustCheckpointID("111111111111")); prev != targetList[1] {
+		t.Fatalf("next checkpoint would follow %q, want %s", prev, targetList[1])
+	}
+}
+
 // An adopt within the same repository (another worktree) keeps the
 // checkpoint list: the session's checkpoints are this repository's, so its
 // next checkpoint follows the last one.

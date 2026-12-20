@@ -179,18 +179,22 @@ func adoptFromExternalSessionStore(
 		if err != nil {
 			return err
 		}
-		// Another repository: the session's checkpoints so far are stored
-		// there, and this repository's server would wait forever for a
-		// predecessor that is never pushed here. The list starts afresh, so
-		// the first checkpoint here records none (""); the retired source
-		// keeps its list.
-		next.CheckpointIDs = nil
 		existing, err := targetStore.Load(ctx, next.SessionID)
 		if err != nil {
 			return fmt.Errorf("load current session state: %w", err)
 		}
 		if existing != nil && !opts.Force {
 			return fmt.Errorf("session %s is already tracked in this repo; rerun with --force to replace it", next.SessionID)
+		}
+		// Another repository: the source's checkpoints are stored there, and
+		// this repository's server would wait forever for a predecessor that
+		// is never pushed here. The list continues the one this repository
+		// already has for the session (adopted back after a round trip, say),
+		// and otherwise starts empty, so the first checkpoint here records
+		// none (""). The retired source keeps its list.
+		next.CheckpointIDs = nil
+		if existing != nil {
+			next.CheckpointIDs = slices.Clone(existing.CheckpointIDs)
 		}
 		if err := targetStore.Save(ctx, next); err != nil {
 			return fmt.Errorf("save adopted session state: %w", err)

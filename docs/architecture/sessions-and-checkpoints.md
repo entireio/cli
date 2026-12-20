@@ -194,7 +194,7 @@ What appends: every condensation that writes the session into a checkpoint (`Con
 
 What never clears it: turn start, turn end (including finalize), carry-forward and amend. Paths that copy or move state keep it as the agent session's own history:
 
-- `session adopt` within one repository (the session moves to another worktree) keeps it: adoption continues the same agent session, so its next checkpoint follows the source's last one. An adopt from another repository starts the list empty, so the first checkpoint there records `""`: the earlier checkpoints are stored in the source repository, and a predecessor this repository never receives would leave a reader of it waiting for that part of the log forever. The retired source keeps its list.
+- `session adopt` within one repository (the session moves to another worktree) keeps it: adoption continues the same agent session, so its next checkpoint follows the source's last one. An adopt from another repository does not carry the source's list: the earlier checkpoints are stored in the source repository, and a predecessor this repository never receives would leave a reader of it waiting for that part of the log forever. The adopted state keeps the list this repository already had for the session (a `--force` adopt back after a round trip), or starts empty, so the first checkpoint there records `""`. The retired source keeps its list.
 - Re-homing (a removed home worktree re-added at the same path) keeps it: the checkpoints made from the removed worktree are in the same repository's store.
 - A fork gets a new agent session ID, so it is a new state with its own list; its first checkpoint records `""`. The fork's parent goes into session metadata, not here.
 

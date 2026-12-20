@@ -228,8 +228,12 @@ type State struct {
 	//   - An ID already listed keeps its position: an amend restoring the
 	//     trailer, a rewrite of the same checkpoint, or a retry after a crash
 	//     (CondensationAttempt) does not move or repeat it
-	//   - Kept by turn start, turn end, carry-forward, amend, adopt (the same
-	//     agent session moving to another worktree or repository) and re-homing
+	//   - Kept by turn start, turn end, carry-forward, amend, adopt within one
+	//     repository (the same agent session moving to another worktree) and
+	//     re-homing
+	//   - Not carried by an adopt from another repository: the source's
+	//     checkpoints are stored there, so the adopted state keeps the list
+	//     this repository already had for the session, or starts empty
 	//   - A fork has another agent session ID, so it is another state and
 	//     starts its own list
 	//
