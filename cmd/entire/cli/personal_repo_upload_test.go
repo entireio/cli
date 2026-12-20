@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,10 @@ type fakePersonalCore struct {
 	// fail answers this path (without /api/v1) with failStatus (default 500).
 	fail       string
 	failStatus int
+	// pageSize, when set, serves every grant and collaborator list in pages
+	// of that size; the next page's token is its offset.
+	pageSize int
+	requests int
 
 	mu  sync.Mutex
 	url string
@@ -95,7 +100,11 @@ func (f *fakePersonalCore) server(t *testing.T) string {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v1")
-		if f.fail != "" && path == f.fail {
+		f.mu.Lock()
+		f.requests++
+		runaway := f.requests > 100 // a token never sent back pages forever
+		f.mu.Unlock()
+		if runaway || (f.fail != "" && path == f.fail) {
 			status := f.failStatus
 			if status == 0 {
 				status = http.StatusInternalServerError
@@ -126,18 +135,22 @@ func (f *fakePersonalCore) server(t *testing.T) string {
 				Placements:   []coreapi.RepoPlacement{},
 			}
 		case "/repos/" + testPersonalRepoID + "/grants":
-			body = &coreapi.ListRepoGrantsOutputBody{Grants: f.repoGrants}
+			grants, next := fakePage(f.pageSize, r, f.repoGrants)
+			body = &coreapi.ListRepoGrantsOutputBody{Grants: grants, NextPageToken: next}
 		case "/repos/" + testPersonalRepoID + "/collaborators":
-			body = &coreapi.ListRepoCollaboratorsOutputBody{Collaborators: f.repoCollaborators}
+			collaborators, next := fakePage(f.pageSize, r, f.repoCollaborators)
+			body = &coreapi.ListRepoCollaboratorsOutputBody{Collaborators: collaborators, NextPageToken: next}
 		case "/projects/" + testPersonalProject:
 			body = &coreapi.Project{
 				Provider: coreapi.ProjectProviderEntire, ID: testPersonalProject, Name: "my-sessions", OwnerId: f.ownerID, OwnerType: f.ownerType,
 				OwnerName: coreapi.NewOptString("someone"), CreatedAt: time.Unix(0, 0).UTC(), Region: "us",
 			}
 		case "/projects/" + testPersonalProject + "/members":
-			body = &coreapi.ListProjectMembersOutputBody{Members: f.projectMembers}
+			members, next := fakePage(f.pageSize, r, f.projectMembers)
+			body = &coreapi.ListProjectMembersOutputBody{Members: members, NextPageToken: next}
 		case "/projects/" + testPersonalProject + "/collaborators":
-			body = &coreapi.ListProjectCollaboratorsOutputBody{Collaborators: f.projectCollaborators}
+			collaborators, next := fakePage(f.pageSize, r, f.projectCollaborators)
+			body = &coreapi.ListProjectCollaboratorsOutputBody{Collaborators: collaborators, NextCursor: next}
 		case "/me":
 			body = &coreapi.GetMeOutputBody{Global: coreapi.MeGlobal{AccountId: testPersonalAccount, CreatedAt: time.Unix(0, 0).UTC()}}
 		default:
@@ -169,6 +182,61 @@ func TestParsePersonalRepoRef(t *testing.T) {
 
 // Every source of access is checked; each one alone makes the repository
 // shared.
+// fakePage serves items from the offset in the request's pageToken or cursor,
+// pageSize at a time (all of them when pageSize is 0), with the next page's
+// offset as its token.
+func fakePage[T any](pageSize int, r *http.Request, items []T) ([]T, coreapi.OptString) {
+	if pageSize == 0 {
+		return items, coreapi.OptString{}
+	}
+	token := r.URL.Query().Get("pageToken")
+	if token == "" {
+		token = r.URL.Query().Get("cursor")
+	}
+	start, _ := strconv.Atoi(token) //nolint:errcheck // no token is the first page
+	start = min(start, len(items))
+	end := min(start+pageSize, len(items))
+	if end == len(items) {
+		return items[start:end], coreapi.OptString{}
+	}
+	return items[start:end], coreapi.NewOptString(strconv.Itoa(end))
+}
+
+// Another reader on a later page of any list is found: every list is read
+// to its last page, each with its own token field.
+func TestCheckPersonalRepo_SharingOnALaterPage(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mutate func(*fakePersonalCore)
+		shared string
+	}{
+		"project members": {mutate: func(f *fakePersonalCore) {
+			f.projectMembers = append(f.projectMembers, coreapi.ProjectGrant{GranteeId: "01A", GranteeType: "account", Role: "read", Source: "direct"})
+		}, shared: "project my-sessions has 1 other account or team grant"},
+		"project collaborators": {mutate: func(f *fakePersonalCore) {
+			f.projectCollaborators = append(f.projectCollaborators, coreapi.ProjectCollaborator{AccountId: "01C"})
+		}, shared: "project my-sessions has 1 other collaborator"},
+		"repo grants": {mutate: func(f *fakePersonalCore) {
+			f.repoGrants = append(f.repoGrants, coreapi.RepoGrant{GranteeId: "01D", GranteeType: "account", Role: "read", Source: "direct"})
+		}, shared: "the repository has 1 other account or team grant"},
+		"repo collaborators": {mutate: func(f *fakePersonalCore) {
+			f.repoCollaborators = append(f.repoCollaborators, coreapi.RepoCollaborator{AccountId: "01E", Role: coreapi.RepoCollaboratorRoleReader})
+		}, shared: "the repository has 1 other collaborator"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := defaultFakePersonalCore()
+			f.pageSize = 1
+			tc.mutate(f)
+			check, err := checkPersonalRepo(t.Context(), f.client(t), "my-sessions", "checkpoints")
+			require.NoError(t, err)
+			require.NoError(t, check.SharingErr)
+			require.Len(t, check.Shared, 1)
+			assert.Contains(t, check.Shared[0], tc.shared)
+		})
+	}
+}
+
 func TestCheckPersonalRepo_SharingMatrix(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
