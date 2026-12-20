@@ -475,6 +475,7 @@ func recordStampedTrailer(ctx context.Context, cpID id.CheckpointID) bool {
 		CheckpointID:      cpID,
 		SessionIDs:        linkedSessions(ctx),
 		TrustedSessionIDs: trustedSessions(ctx),
+		StampedWork:       stampedWork(ctx),
 		Head:              headHash(ctx),
 	})
 	if err != nil {
@@ -515,6 +516,11 @@ type stampedSessions struct {
 	// checkpoint even without a transcript or recorded files
 	// (agentStampedFor). Older CLIs ignore the field.
 	AgentStamp string `json:"agent_stamp,omitempty"`
+	// StampedWork names the sessions prepare found work in for this trailer,
+	// each with the checkpoint it last condensed into then (withStampedWork).
+	// A post-commit that finds one condensed into another checkpoint since
+	// links its commit there (overlapLinks). Older CLIs ignore the field.
+	StampedWork map[string]id.CheckpointID `json:"stamped_work,omitempty"`
 	// Head is the commit HEAD named when prepare stamped the trailer, empty
 	// before the first commit or from a binary that did not record it. A
 	// post-commit keeps the stamps prepared on its own commit or on one made on

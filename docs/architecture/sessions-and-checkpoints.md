@@ -401,7 +401,16 @@ commit.
   claim, post-commit condenses those without overlap evidence
   (`trustedByPrepare`) even once the subagent has finished or the turn has
   ended, so a session with no tracked files still writes the checkpoint the
-  trailer names. A claimed commit is the claimant's, as before. The trailer an amend restores names an
+  trailer names. A claimed commit is the claimant's, as before. The entry also
+  names, for each session prepare found work in, the checkpoint it last
+  condensed into then (`stamped_work`). Two overlapping commits can each stamp
+  a trailer for the same pending work, and whichever post-commit reaches the
+  session first condenses it; the other finds nothing left, and its trailer
+  would name a checkpoint that is never written. When that post-commit finds,
+  under the session's lock, that such a session last condensed into another
+  checkpoint since prepare, it records its commit there as a recorded link
+  (`overlapLinks`, below) rather than store the session's range a second time.
+  The trailer an amend restores names an
   existing checkpoint and is not recorded: post-commit condenses into it for
   its owner without a stamp, keeping that owner however idle it looks
   (`ownsPreexistingTarget`), and a record a cancelled amend left would let a
@@ -1108,7 +1117,11 @@ attach the session to the new commit. The server
 verifies it only when the authenticated checkpoint pusher is the commit's
 author (otherwise it is stored as an unverified attachment; attach warns when
 the local git author differs). Rewrites of the checkpoint keep existing entries
-(`unionLinkedCommits`). Readers consult trailers first and fall back to
+(`unionLinkedCommits`). Post-commit records one too, through the
+`CommitLinks` write (which adds links to an existing checkpoint without
+touching its sessions), for a commit whose trailer names a checkpoint that is
+never written because an overlapping commit's checkpoint took the work (see
+the stamp records above). Readers consult trailers first and fall back to
 `checkpoint.CheckpointsLinkedToWithStubs` (`explain <commit>`, `blame`/`why`,
 and attach itself), which also reads git-refs stubs discovered on a remote
 that were minted no earlier than a day before the commit. Attach

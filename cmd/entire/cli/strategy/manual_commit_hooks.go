@@ -549,6 +549,7 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	// Recorded with the trailer, so post-commit keeps trusting the sessions
 	// stamped on their shape alone, however they settle in between.
 	ctx = withTrustedSessions(ctx, trustedSessionIDs(provenance.withoutForeign(sessionsWithContent), time.Now()))
+	ctx = withStampedWork(ctx, sessionsWithContent)
 
 	// Read current commit message
 	_, readCommitMessageSpan := perf.Start(ctx, "read_commit_message")
@@ -1838,6 +1839,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	condensedTelemetry := newCommitCondensedEmitter(worktreePath, newHead)
 
 	trailerOwned := anySessionOwnsCheckpoint(sessions, checkpointID)
+	overlapped := newOverlapLinks(checkpointID, stamp)
 
 	// Stale ENDED sessions still holding pending work once this commit has
 	// processed them, judged on the post-processing state: counting the
@@ -1847,6 +1849,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	loopCtx, processSessionsLoop := perf.StartLoop(withCoauthorshipFetchDeadline(ctx, time.Now()), "process_sessions")
 	for _, sess := range sessions {
 		if sess.FullyCondensed && sess.Phase == session.PhaseEnded {
+			overlapped.note(sess)
 			continue
 		}
 		sessionID := sess.SessionID
@@ -1875,6 +1878,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 				leave()
 			}
 			trailerOwned = trailerOwned || condensed
+			overlapped.note(state)
 			if IsCondensableEndedSession(state) {
 				staleEnded++
 			}
@@ -1892,6 +1896,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	}
 	processSessionsLoop.End()
 
+	overlapped.write(ctx, s, repo, newHead)
 	logUnclaimedCheckpointTrailer(logCtx, checkpointID, sessions, trailerOwned, isRebase)
 
 	if staleEnded >= staleEndedSessionWarnThreshold {
