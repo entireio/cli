@@ -122,7 +122,9 @@ var (
 	// The addressTail* patterns extend a street-line match through the
 	// locality that follows it: an optional USPS directional, ", City" (one
 	// to three Capitalized words), and a region — US "ST 12345[-6789]" or a
-	// UK postcode. They are anchored at the start of the text after the
+	// UK postcode, each with or without its inner space (OR97477, NW16XE).
+	// A US ZIP takes one dash-and-digits suffix of any length, so a
+	// truncated ZIP+4 (62701-12) is not left in clear. They are anchored at the start of the text after the
 	// street match and only consulted when addressRegex matched, so a
 	// ", City, ST ZIP" in prose is never claimed on its own. A city word
 	// allows interior '.'/'-' and an apostrophe only before a capital
@@ -131,8 +133,8 @@ var (
 	addressDirPrefix = `(?:[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\b)?[ \t]*,`
 	addressCityWords = `[A-Z][A-Za-z.-]*(?:'[A-Z][A-Za-z.-]*)*` +
 		`(?:[ \t]+[A-Z][A-Za-z.-]*(?:'[A-Z][A-Za-z.-]*)*){0,2}`
-	addressUSRegion  = `[A-Z]{2}[ \t]+\d{5}(?:-\d{4})?`
-	addressUKRegion  = `[A-Z]{1,2}\d[A-Z\d]?[ \t]+\d[A-Z]{2}`
+	addressUSRegion  = `[A-Z]{2}[ \t]*\d{5}(?:-\d+)?`
+	addressUKRegion  = `[A-Z]{1,2}\d[A-Z\d]?[ \t]*\d[A-Z]{2}`
 	addressRegionSep = `(?:,[ \t]*|[ \t]+)`
 	// addressUnitDesignators are USPS secondary-unit designators. They are
 	// address grammar, not a locality: a city-only extension never starts with
@@ -143,7 +145,9 @@ var (
 	// A secondary-unit designator plus its identifier and trailing comma,
 	// e.g. "Unit 12,", "Apt #4," or "Ste. 200," — only valid inside a
 	// region-anchored span.
-	addressUnitPrefix = `(?:` + addressUnitDesignators +
+	// The designator is matched in any case (APT #4, apt 4), as the
+	// city-only check below does.
+	addressUnitPrefix = `(?:(?i:` + addressUnitDesignators + `)` +
 		`\.?(?:[ \t]+#?|[ \t]*#)[ \t]*[A-Za-z0-9][A-Za-z0-9-]*[ \t]*,[ \t]*)?`
 
 	// City plus a required region: the postcode vouches for the whole span,
@@ -421,14 +425,10 @@ func extendAddressLocality(s string, end int) int {
 		}
 		m = strings.TrimSuffix(m, ".")
 		pos := end + len(m)
-		// A '-' + digit right after a ZIP means a truncated ZIP+4; refuse
-		// the partial region rather than leak the remainder.
-		if pos+1 < len(s) && s[pos] == '-' && isDigit(s[pos+1]) {
-			return end
-		}
 		// A city word that runs straight into a digit is the start of a
-		// token the region patterns did not take (London NW16XE): take the
-		// whole token rather than leave its tail in clear.
+		// token the region patterns did not take, such as an outward-only
+		// postcode (London NW1): take the whole token rather than leave its
+		// digits in clear.
 		if re == addressTailCity && pos < len(s) && isDigit(s[pos]) {
 			for pos < len(s) && isASCIIAlnum(s[pos]) {
 				pos++
