@@ -226,6 +226,46 @@ func TestAttachCommit_PushedHeadIsDeliveredOnGitRefs(t *testing.T) {
 	}
 }
 
+// A git-branch clone joining a teammate's git-refs checkpoint (issue 3271)
+// writes the session into that checkpoint's own ref, where readers look for a
+// ULID. Delivery used to follow the clone's primary and push only v1, so attach
+// warned that the checkpoint did not reach origin and every later push left
+// the ref behind. Not parallel: sets ENTIRE_CHECKPOINTS_PRIMARY.
+func TestAttachCommit_BranchCloneJoiningGitRefsCheckpointDeliversIt(t *testing.T) {
+	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
+	setupAttachTestRepo(t)
+	commitAt(t, "work.txt")
+	// The teammate: a git-refs attach links the commit, and both the commit and
+	// the checkpoint's ref are pushed.
+	if out, err := attachHeadless(t, "attach-teammate-refs", attachOptions{}); err != nil {
+		t.Fatalf("teammate attach: %v\n%s", err, out)
+	}
+	cpID, ok := trailers.ParseCheckpoint(headCommitOf(t).Message)
+	if !ok || cpID.Kind() != checkpointid.KindULID {
+		t.Fatalf("precondition: HEAD should carry a ULID trailer, got %q", headCommitOf(t).Message)
+	}
+	remote := pushToOrigin(t)
+	ref, err := cpkg.RefName(cpID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.RunGit(t, mustGetwd(t), "push", "-q", "origin", ref.String()+":"+ref.String())
+
+	// This clone is on git-branch and joins the pushed checkpoint.
+	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-branch")
+	out, err := attachHeadless(t, "attach-branch-clone-joins", attachOptions{})
+	if err != nil {
+		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "warning:") || !strings.Contains(out, "Pushed checkpoint metadata to origin") {
+		t.Fatalf("expected a confirmed push of the joined checkpoint, got:\n%s", out)
+	}
+	local := strings.TrimSpace(testutil.RunGit(t, mustGetwd(t), "rev-parse", ref.String()))
+	if got := strings.Fields(testutil.RunGit(t, remote, "for-each-ref", "--format=%(objectname)", ref.String())); len(got) != 1 || got[0] != local {
+		t.Fatalf("remote %s = %v, want the local tip %s", ref, got, local)
+	}
+}
+
 func setAttachCheckpointPushPolicy(t *testing.T, policy string) {
 	t.Helper()
 	path := filepath.Join(mustGetwd(t), ".git", filepath.FromSlash(settings.CheckpointPushPolicyFile))
