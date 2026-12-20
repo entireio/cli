@@ -335,6 +335,12 @@ func withArticle(name string) string {
 	return "a " + name
 }
 
+// IsClaudeCodeSession reports whether label, as DetectAgentSession returned
+// it, names a Claude Code session.
+func IsClaudeCodeSession(label string) bool {
+	return label == agentCallerLabel("CLAUDECODE")
+}
+
 func agentCallerLabel(envVar string) string {
 	if name, ok := agentCallerNames[envVar]; ok {
 		return withArticle(name) + " session"
