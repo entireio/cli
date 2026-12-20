@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -31,7 +32,8 @@ func newServiceAccountCmd() *cobra.Command {
 			"such as GitHub Actions or Buildkite, so its jobs act as the account " +
 			"without a stored secret. Anywhere else, create a secret and set it as " +
 			"ENTIRE_TOKEN.\n\n" +
-			"Commands address a service account by its svc_ ID or as <project>/<name>.",
+			"Commands address a service account by its svc_ ID or as <project>/<name>, " +
+			"where <project> is et/<name> or gh/<owner>.",
 	}
 	addControlPlaneFlags(cmd)
 	cmd.AddCommand(
@@ -48,8 +50,32 @@ var (
 	saListColumns = []string{"ID", colHeaderName, colHeaderStatus}
 )
 
-func saRow(sa coreapi.ServiceAccount) []string {
-	return []string{sa.AccountId, sa.Name, orDash(sa.ProjectID.Or("")), sa.Status}
+// saRow renders a service account; project is its project's et/ or gh/
+// reference (project IDs are internal and not shown).
+func saRow(sa coreapi.ServiceAccount, project string) []string {
+	return []string{sa.AccountId, sa.Name, orDash(project), sa.Status}
+}
+
+// saProjectRef is the reference of the service account's project. An account
+// found by <project>/<name> carries it already; one found by svc_ ID costs a
+// project lookup. When that fails the table dashes rather than print the ID,
+// and the reason goes to errW; a cancelled command still fails.
+func saProjectRef(ctx context.Context, c *coreapi.Client, errW io.Writer, r saRef, projectID string) (string, error) {
+	if r.ProjectRef != "" {
+		return r.ProjectRef, nil
+	}
+	if projectID == "" {
+		return "", nil
+	}
+	p, err := resolveProjectRefNamed(ctx, c, projectID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		fmt.Fprintf(errW, "Warning: could not read the project of service account %s: %v\n", r.ID, renderCoreError(err))
+		return "", nil
+	}
+	return p.Ref, nil
 }
 
 func saListRow(sa coreapi.ServiceAccountWithGrants) []string {
@@ -62,6 +88,9 @@ type saRef struct {
 	// Name is <project>/<name>; empty for IDs.
 	Name      string
 	ProjectID string
+	// ProjectRef is the project's et/ or gh/ reference when the lookup
+	// produced one; empty for IDs and a project ULID passed through.
+	ProjectRef string
 	// record is set for a typed ID.
 	record *coreapi.ServiceAccount
 }
@@ -97,13 +126,11 @@ func resolveSARef(ctx context.Context, c *coreapi.Client, ref string) (saRef, er
 	if err != nil {
 		return saRef{}, err
 	}
-	if proj.Name != "" {
-		project = proj.Name
-	}
+	project = resolvedRefLabel(project, proj)
 	// Names are unique per project, case-sensitive.
 	for _, sa := range accounts {
 		if sa.Name == name {
-			return saRef{ID: sa.AccountId, Name: project + "/" + sa.Name, ProjectID: proj.ID}, nil
+			return saRef{ID: sa.AccountId, Name: project + "/" + sa.Name, ProjectID: proj.ID, ProjectRef: proj.Ref}, nil
 		}
 	}
 	return saRef{}, fmt.Errorf("no service account %q in project %s", name, project)
@@ -120,13 +147,22 @@ func canonicalPrefixedULID(prefix, s string) (string, bool) {
 	return prefix + strings.ToUpper(id), true
 }
 
-// parseSAPath splits <project>/<name>.
+// parseSAPath splits <project>/<name>, where the project may also be written
+// et/<project> or gh/<owner>.
+// "et" and "gh" cannot be project names (names are at least three characters).
 func parseSAPath(ref string) (project, name string, err error) {
-	project, name, ok := strings.Cut(ref, "/")
-	if !ok || project == "" || name == "" {
-		return "", "", fmt.Errorf("service account %q: use svc_<id> or <project>/<name>", ref)
+	prefix, rest := "", trimForgeSlash(ref)
+	for _, forge := range []string{nativeCloneForge, mirrorCloneForge} {
+		if r, ok := strings.CutPrefix(rest, forge+"/"); ok {
+			prefix, rest = forge+"/", r
+			break
+		}
 	}
-	return project, name, nil
+	project, name, ok := strings.Cut(rest, "/")
+	if !ok || project == "" || name == "" {
+		return "", "", fmt.Errorf("service account %q: use svc_<id>, et/<project>/<name>, or gh/<owner>/<name>", ref)
+	}
+	return prefix + project, name, nil
 }
 
 func listProjectSAs(ctx context.Context, c *coreapi.Client, projectID string) ([]coreapi.ServiceAccountWithGrants, error) {

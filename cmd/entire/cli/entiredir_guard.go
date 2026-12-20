@@ -63,15 +63,62 @@ func exemptFromEntireDirCheck(cmd *cobra.Command) *cobra.Command {
 // The exempt path stays silent rather than warning. An exempt command has
 // nothing to do with the repo's session data, and `doctor` reports the problem
 // properly.
+//
+// In a bare repository (paths.ErrNoWorkTree) there is no `.entire`, and no work
+// tree for a command to act on, so a command refuses there with the way out,
+// unless it is marked to run without one; those get (false, nil) like an
+// exempt command, and must not fall back to the current directory.
 func checkEntireDirBeforeRun(cmd *cobra.Command) (safe bool, err error) {
 	if verr := paths.RequireEntireDir(cmd.Context()); verr != nil {
 		if skipsEntireDirCheck(cmd) {
 			return false, nil
 		}
+		if errors.Is(verr, paths.ErrNoWorkTree) {
+			if runsWithoutWorkTree(cmd) {
+				return false, nil
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), noWorkTreeMessage)
+			return false, NewSilentError(verr)
+		}
 		writeEntireDirRemedy(cmd.ErrOrStderr(), verr)
 		return false, NewSilentError(verr)
 	}
 	return true, nil
+}
+
+// noWorkTreeMessage is what a command says in a bare repository, such as the
+// root of a bare-clone layout, where Entire has nothing to act on.
+const noWorkTreeMessage = "This repository has no work tree; run it from a worktree."
+
+// runsWithoutWorkTreeAnnotation marks a command (and everything under it) as
+// able to run in a bare repository: it does its job there without a work tree,
+// or says why there is nothing to do. Every other command refuses there with
+// noWorkTreeMessage. Every marked command needs an entry in the ledger in
+// entiredir_guard_test.go.
+const (
+	runsWithoutWorkTreeAnnotation = "entire_runs_without_work_tree"
+	runsWithoutWorkTreeEnabled    = "true"
+)
+
+// runsWithoutWorkTree reports whether cmd or any ancestor carries
+// runsWithoutWorkTreeAnnotation.
+func runsWithoutWorkTree(cmd *cobra.Command) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Annotations[runsWithoutWorkTreeAnnotation] == runsWithoutWorkTreeEnabled {
+			return true
+		}
+	}
+	return false
+}
+
+// allowWithoutWorkTree marks cmd with runsWithoutWorkTreeAnnotation,
+// preserving any annotations it already carries.
+func allowWithoutWorkTree(cmd *cobra.Command) *cobra.Command {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[runsWithoutWorkTreeAnnotation] = runsWithoutWorkTreeEnabled
+	return cmd
 }
 
 // writeEntireDirRemedy prints what is wrong and what to do about it. The error
@@ -169,6 +216,15 @@ func reportBrokenEntireDir(cmd *cobra.Command) error {
 // with.
 func writeEntireDirDiagnosis(w io.Writer, err error) {
 	switch {
+	case errors.Is(err, paths.ErrNoWorkTree):
+		fmt.Fprintf(w, "Repository: NO WORK TREE\n")
+		tuiutil.FprintfTerminalText(w, "  %v\n", err)
+		fmt.Fprintf(w, "  This is a bare repository, such as the root of a bare-clone layout, so\n")
+		fmt.Fprintf(w, "  there is no %s here. Agent hooks fired here record only for a session\n", paths.EntireDir)
+		fmt.Fprintf(w, "  that started in one of the repository's worktrees; sessions started here\n")
+		fmt.Fprintf(w, "  are not recorded.\n")
+		fmt.Fprintf(w, "  Fix: run Entire, and start agent sessions, from a worktree.\n")
+
 	case errors.Is(err, paths.ErrEntireDirNotDirectory):
 		fmt.Fprintf(w, "%s: BROKEN\n", paths.EntireDir)
 		tuiutil.FprintfTerminalText(w, "  %v\n", err)

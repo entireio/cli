@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -363,6 +364,7 @@ func TestGitFetchConnectRounds(t *testing.T) {
 		stripRoundNAK bool
 		singleACK     bool
 		noSideBand    bool
+		objectFormat  string
 		args          []string
 	}
 	var cases []fetchCase
@@ -377,7 +379,7 @@ func TestGitFetchConnectRounds(t *testing.T) {
 			}
 			for _, strip := range []bool{true, false} {
 				for _, deepen := range []bool{false, true} {
-					tc := fetchCase{stripRoundNAK: strip, singleACK: singleACK, noSideBand: noSideBand}
+					tc := fetchCase{stripRoundNAK: strip, singleACK: singleACK, noSideBand: noSideBand, objectFormat: formatSHA1}
 					tc.name = "server with round NAK"
 					if strip {
 						tc.name = "server without round NAK"
@@ -397,9 +399,16 @@ func TestGitFetchConnectRounds(t *testing.T) {
 			}
 		}
 	}
+	// The rounds carry object IDs in want, have and ACK lines, so every case
+	// runs again in a SHA-256 repository.
+	for _, tc := range slices.Clone(cases) {
+		tc.objectFormat = formatSHA256
+		tc.name += ", SHA-256"
+		cases = append(cases, tc)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, run := newRealGitRepo(t)
+			dir, run := newRealGitRepoFormat(t, tc.objectFormat)
 			// Fixed dates fix the have order: local commits first.
 			commitAt := func(minute int, msg string) {
 				stamp := strconv.Itoa(1_704_067_200+minute*60) + " +0000"
@@ -412,7 +421,7 @@ func TestGitFetchConnectRounds(t *testing.T) {
 			}
 			shared := run("rev-parse", "HEAD")
 			server := t.TempDir()
-			runGit(t, "init", "-q", "--bare", "-b", "main", server)
+			runGit(t, "init", "-q", "--bare", "--object-format="+tc.objectFormat, "-b", "main", server)
 			run("push", "-q", server, "HEAD:refs/heads/main")
 			// An incompressible blob makes the pack span many side-band
 			// packets of up to 65520 bytes.

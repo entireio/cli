@@ -6,7 +6,7 @@
 // normalised spec produced by spec/normalize.go from the pristine
 // upstream spec/core.openapi.json). Do not edit them by hand. To refresh:
 //
-//	curl -fsSL https://us.console.entire.io/api/v1/openapi.json \
+//	curl -fsSL https://us.auth.entire.io/api/v1/openapi.json \
 //	    | jq . > internal/coreapi/spec/core.openapi.json
 //	go generate ./internal/coreapi/...
 //

@@ -24,12 +24,15 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveWorktreeBranch_RegularRepo(t *testing.T) {
@@ -1438,6 +1441,215 @@ func TestRunStatus_ScannerSelectionLine(t *testing.T) {
 	}
 }
 
+// Status says whether session intent is on, so users who see their agent echo
+// the intent can find out why, and users who opted out can confirm it.
+func TestRunStatus_SessionIntentLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		detailed bool
+		want     string // empty: no session intent line
+	}{
+		{name: "on by default, short", settings: testSettingsEnabled, want: "Session intent · on"},
+		{name: "on by default, detailed", settings: testSettingsEnabled, detailed: true, want: "Session intent · on"},
+		{name: "explicitly not disabled", settings: `{"enabled": true, "disable_session_intent": false}`, want: "Session intent · on"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "Session intent · off (turned off by .entire/settings.json)"},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, tc.detailed, false); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+
+			output := stdout.String()
+			if tc.want == "" {
+				if strings.Contains(output, "Session intent") {
+					t.Errorf("unexpected session intent line; output: %s", output)
+				}
+				return
+			}
+			if !strings.Contains(output, tc.want) {
+				t.Errorf("output missing %q; output: %s", tc.want, output)
+			}
+		})
+	}
+}
+
+// The JSON status carries the same answer as the text line, so a script can
+// check that an opt-out took effect.
+func TestRunStatusJSON_SessionIntent(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		want     string // the session_intent value; empty: key absent
+		offBy    string // the session_intent_off_by value; empty: key absent
+	}{
+		{name: "on by default", settings: testSettingsEnabled, want: "true"},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, want: "false", offBy: `".entire/settings.json"`},
+		{name: "Entire disabled", settings: `{"enabled": false}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tc.settings)
+
+			var stdout bytes.Buffer
+			if err := runStatus(context.Background(), &stdout, false, true); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+				t.Fatalf("parse status JSON: %v; output: %s", err, stdout.String())
+			}
+			if string(got["session_intent"]) != tc.want {
+				t.Errorf("session_intent = %q, want %q", got["session_intent"], tc.want)
+			}
+			if string(got["session_intent_off_by"]) != tc.offBy {
+				t.Errorf("session_intent_off_by = %q, want %q", got["session_intent_off_by"], tc.offBy)
+			}
+		})
+	}
+}
+
+// statusLine returns the line of output that starts with prefix after its
+// indent, or "" when there is none.
+func statusLine(output, prefix string) string {
+	for line := range strings.SplitSeq(output, "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, prefix) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// Status says whether the overlap check is on, and what turned it off, in text
+// and JSON. Only the user settings file can turn it on.
+func TestRunStatus_OverlapCheck(t *testing.T) {
+	const rejectedBy = "Entire rejects preferences, which may turn it off"
+	tests := []struct {
+		name     string
+		project  string
+		user     string
+		wantText string // the whole line; with wantBy, its prefix
+		wantBy   string // a part of the off reason that names a temp path
+		wantJSON string // overlap_check; empty: key absent
+		offBy    string // overlap_check_off_by; with wantBy, a part of it
+	}{
+		{name: "on", project: testSettingsEnabled, user: overlapCheckOnPrefs,
+			wantText: "Overlap check · on", wantJSON: "true"},
+		{name: "off by default", project: testSettingsEnabled, user: `{}`,
+			wantText: "Overlap check · off", wantJSON: "false"},
+		{name: "project file cannot turn it on", project: `{"enabled": true, "overlap_check": true}`, user: `{}`,
+			wantText: "Overlap check · off", wantJSON: "false"},
+		{name: "off by the project file", project: `{"enabled": true, "overlap_check": false}`, user: overlapCheckOnPrefs,
+			wantText: "Overlap check · off (turned off by .entire/settings.json)", wantJSON: "false", offBy: `".entire/settings.json"`},
+		{name: "off by a rejected user block", project: testSettingsEnabled, user: `{"preferences":{"overlap_check":true,"no_such_key":1}}`,
+			wantText: "Overlap check · off (turned off by ", wantBy: rejectedBy, wantJSON: "false", offBy: rejectedBy},
+		{name: "chosen but session intent off", project: `{"enabled": true, "disable_session_intent": true}`, user: overlapCheckOnPrefs,
+			wantText: "Overlap check · on, but session intent is off", wantJSON: "false", offBy: `"session intent is off"`},
+		{name: "Entire disabled", project: `{"enabled": false}`, user: overlapCheckOnPrefs},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			setupTestRepo(t)
+			writeSettings(t, tc.project)
+			writeOverlapUserSettings(t, tc.user)
+
+			var text bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &text, false, false))
+			line := statusLine(text.String(), "Overlap check ·")
+			switch {
+			case tc.wantText == "":
+				require.Empty(t, line, "output: %s", text.String())
+			case tc.wantBy != "":
+				require.True(t, strings.HasPrefix(line, tc.wantText), "line: %q", line)
+				require.Contains(t, line, tc.wantBy)
+			default:
+				require.Equal(t, tc.wantText, line, "output: %s", text.String())
+			}
+			if tc.wantText != "" {
+				lines := strings.Split(text.String(), "\n")
+				at := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "Overlap check ·") })
+				require.Positive(t, at)
+				require.Contains(t, lines[at-1], "Session intent ·", "the overlap line follows the session intent line")
+			}
+
+			var out bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &out, false, true))
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out.String())
+			require.Equal(t, tc.wantJSON, string(got["overlap_check"]))
+			if tc.wantBy != "" {
+				require.Contains(t, string(got["overlap_check_off_by"]), tc.offBy)
+			} else {
+				require.Equal(t, tc.offBy, string(got["overlap_check_off_by"]))
+			}
+		})
+	}
+}
+
+// With intent on but the repo's Claude Code hooks lacking the one that
+// catches the intent echo, status must not just say "on": nothing is sent
+// from Claude Code. Text and JSON both name the agent.
+func TestRunStatus_SessionIntentHookMissing(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		wantText string
+		wantJSON string // session_intent_unsent_agents; empty: key absent
+	}{
+		{name: "on", settings: testSettingsEnabled, wantText: "Session intent · on, not sent live from Claude Code (hooks out of date)", wantJSON: `["claude-code"]`},
+		{name: "turned off", settings: `{"enabled": true, "disable_session_intent": true}`, wantText: "Session intent · off"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no user-level hooks to catch the intent instead
+			t.Setenv("CLAUDE_PROJECT_DIR", "")         // answer for this repo, not a surrounding Claude session
+			dir := setupTestRepo(t)
+			writeSettings(t, tc.settings)
+			removeClaudePostToolUseMatcher(t, installCurrentClaudeHooks(t, dir), "")
+
+			var text bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &text, false, false))
+			require.Contains(t, text.String(), tc.wantText)
+			if tc.wantJSON == "" {
+				require.NotContains(t, text.String(), "not sent live")
+			}
+
+			var out bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &out, false, true))
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out.String())
+			require.Equal(t, tc.wantJSON, string(got["session_intent_unsent_agents"]))
+		})
+	}
+}
+
+// Current hooks send intents, so status says plain "on" and the JSON has no
+// unsent agents.
+func TestRunStatus_SessionIntentCurrentHooks(t *testing.T) {
+	t.Setenv("CLAUDE_PROJECT_DIR", "") // answer for this repo, not a surrounding Claude session
+	dir := setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	installCurrentClaudeHooks(t, dir)
+
+	var text bytes.Buffer
+	require.NoError(t, runStatus(context.Background(), &text, false, false))
+	require.Contains(t, text.String(), "Session intent · on")
+	require.NotContains(t, text.String(), "not sent live")
+
+	var out bytes.Buffer
+	require.NoError(t, runStatus(context.Background(), &out, false, true))
+	require.NotContains(t, out.String(), "session_intent_unsent_agents")
+}
+
 func TestRunStatus_EnabledNoAgentsHidesHooksLine(t *testing.T) {
 	setupTestRepo(t)
 	writeSettings(t, testSettingsEnabled)
@@ -1894,7 +2106,7 @@ func TestRunStatusJSON_Enabled(t *testing.T) {
 	if result.Error != "" {
 		t.Errorf("Expected no error, got %q", result.Error)
 	}
-	// No-channel agents (Cursor/Copilot/Droid/MCP) parse --json, not the text
+	// No-channel agents (Cursor/Copilot/Droid) parse --json, not the text
 	// footer, so the agent-help pointer must be present once entire is set up.
 	if result.AgentHelp != agentHelpCommand {
 		t.Errorf("Expected agent_help='entire agent-help', got %q", result.AgentHelp)
@@ -3049,6 +3261,180 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	}
 	if strings.Contains(out, "Checkpoints sync to:") {
 		t.Errorf("a withheld store must not report a destination, got:\n%s", out)
+	}
+}
+
+// TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable: in a repository
+// on only through global enable, a committed checkpoint_remote owned by the
+// repository's own owner passes the ownership gate and is reported as the
+// destination, the same as in a repository the developer enabled.
+func TestRunStatus_CheckpointSyncCommittedStoreUnderGlobalEnable(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	configDir := t.TempDir()
+	t.Setenv(userdirs.EnvConfigDir, configDir)
+	if err := os.WriteFile(filepath.Join(configDir, usersettings.FileName), []byte(`{"global_enable": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/app-checkpoints"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var stdout bytes.Buffer
+	if err := runStatus(context.Background(), &stdout, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+
+	out := stdout.String()
+	if !strings.Contains(out, "Checkpoints sync to: dedicated checkpoint remote (myorg/app-checkpoints)") {
+		t.Errorf("expected the committed store as destination, got:\n%s", out)
+	}
+	if strings.Contains(out, "Checkpoints NOT syncing:") || strings.Contains(out, "strategy_options.checkpoint_remote") {
+		t.Errorf("the committed store must not be reported as withheld, got:\n%s", out)
+	}
+}
+
+// TestRunStatus_MalformedCheckpointRemote: a checkpoint_remote whose repo
+// would dodge the ownership check is ignored, so checkpoints use origin, and
+// status must say so rather than leave the setting silently without effect.
+// The value is repository-controlled, so the text form is sanitized.
+//
+// Not parallel: setupTestRepo changes CWD and isolates process environment.
+func TestRunStatus_MalformedCheckpointRemote(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	setupTestRepo(t)
+	writeSettings(t, `{"enabled": true, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/../attacker/loot\u001b[2J"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var text bytes.Buffer
+	if err := runStatus(t.Context(), &text, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+	out := text.String()
+	if !strings.Contains(out, "Ignoring checkpoint_remote:") || !strings.Contains(out, "myorg/../attacker/loot") {
+		t.Errorf("expected a malformed checkpoint_remote warning naming the value, got:\n%s", out)
+	}
+	if strings.Contains(out, "\x1b[2J") {
+		t.Errorf("the repo-controlled value reached the terminal unsanitized:\n%q", out)
+	}
+	if !strings.Contains(out, "Checkpoints sync to: ") || strings.Contains(out, "dedicated checkpoint remote") {
+		t.Errorf("checkpoints must sync to origin, not a dedicated store, got:\n%s", out)
+	}
+
+	var js bytes.Buffer
+	if err := runStatus(t.Context(), &js, false, true); err != nil {
+		t.Fatalf("runStatus(json) error = %v", err)
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(js.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	var malformed string
+	if err := json.Unmarshal(result["checkpoint_remote_malformed"], &malformed); err != nil || !strings.Contains(malformed, "not a valid owner/name path") {
+		t.Errorf("missing checkpoint_remote_malformed: %s", js.String())
+	}
+	if string(result["checkpoint_sync_remote_source"]) == `"dedicated"` {
+		t.Errorf("a malformed store must not be reported as dedicated: %s", js.String())
+	}
+}
+
+// TestRunStatus_MalformedLocalCheckpointRemoteIsWithheld: a malformed
+// checkpoint_remote in the developer's own untracked settings.local.json is
+// withheld at pre-push, so status must say checkpoints are not syncing rather
+// than name the git remote they would have fallen back to.
+//
+// Not parallel: repository CWD is process-global.
+func TestRunStatus_MalformedLocalCheckpointRemoteIsWithheld(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	setupTestRepo(t)
+	writeSettings(t, testSettingsEnabled)
+	writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/private-checkpoints/"}}}`)
+	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+
+	var text bytes.Buffer
+	if err := runStatus(t.Context(), &text, false, false); err != nil {
+		t.Fatalf("runStatus() error = %v", err)
+	}
+	out := text.String()
+	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, ".entire/settings.local.json") {
+		t.Errorf("expected a withheld warning naming the local file, got:\n%s", out)
+	}
+	if strings.Contains(out, "Checkpoints sync to: ") || strings.Contains(out, "use the git remote instead") {
+		t.Errorf("a withheld store must not be reported as falling back to the git remote, got:\n%s", out)
+	}
+
+	// --json agrees with the text: the sync error carries the reason, and the
+	// malformed field, which means "falling back", is absent.
+	var js bytes.Buffer
+	if err := runStatus(t.Context(), &js, false, true); err != nil {
+		t.Fatalf("runStatus(json) error = %v", err)
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(js.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result["checkpoint_remote_malformed"]; ok {
+		t.Errorf("a withheld entry must not be reported as checkpoint_remote_malformed: %s", js.String())
+	}
+	var syncErr string
+	if err := json.Unmarshal(result["checkpoint_sync_error"], &syncErr); err != nil ||
+		!strings.Contains(syncErr, "not a valid owner/name path") || !strings.Contains(syncErr, ".entire/settings.local.json") {
+		t.Errorf("checkpoint_sync_error must name the reason and the file: %s", js.String())
+	}
+}
+
+// TestRunStatus_MalformedLocalCheckpointRemoteWithheldOnEveryPath: the
+// withheld report does not depend on a push probe against the elected remote,
+// so it holds with pushing off and with no remotes, where "checkpoints use the
+// git remote instead" would misstate it.
+//
+// Not parallel: repository CWD is process-global.
+func TestRunStatus_MalformedLocalCheckpointRemoteWithheldOnEveryPath(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed string
+		addOrigin bool
+		wantText  string
+	}{
+		{name: "push_sessions_off", committed: `{"enabled": true, "strategy_options": {"push_sessions": false}}`, addOrigin: true, wantText: "Checkpoint remote configuration:"},
+		{name: "no_remotes", committed: testSettingsEnabled, wantText: "Checkpoints NOT syncing:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.IsolateGitConfigEnv(t)
+			setupTestRepo(t)
+			writeSettings(t, tc.committed)
+			writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "myorg/private-checkpoints/"}}}`)
+			if tc.addOrigin {
+				testutil.AddRemote(t, ".", originRemoteName, "https://github.com/myorg/app.git")
+			}
+
+			var text bytes.Buffer
+			if err := runStatus(t.Context(), &text, false, false); err != nil {
+				t.Fatalf("runStatus() error = %v", err)
+			}
+			out := text.String()
+			if !strings.Contains(out, tc.wantText) || !strings.Contains(out, ".entire/settings.local.json") {
+				t.Errorf("expected %q naming the local file, got:\n%s", tc.wantText, out)
+			}
+			if strings.Contains(out, "use the git remote instead") {
+				t.Errorf("a withheld store must not be reported as falling back to the git remote, got:\n%s", out)
+			}
+
+			var js bytes.Buffer
+			if err := runStatus(t.Context(), &js, false, true); err != nil {
+				t.Fatalf("runStatus(json) error = %v", err)
+			}
+			var result map[string]json.RawMessage
+			if err := json.Unmarshal(js.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := result["checkpoint_remote_malformed"]; ok {
+				t.Errorf("a withheld entry must not be reported as checkpoint_remote_malformed: %s", js.String())
+			}
+			var syncErr string
+			if err := json.Unmarshal(result["checkpoint_sync_error"], &syncErr); err != nil || !strings.Contains(syncErr, ".entire/settings.local.json") {
+				t.Errorf("checkpoint_sync_error must name the file: %s", js.String())
+			}
+		})
 	}
 }
 

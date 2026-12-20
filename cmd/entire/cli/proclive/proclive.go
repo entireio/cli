@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 )
 
 // Liveness is the result of checking a recorded process Identity.
@@ -74,6 +75,14 @@ var (
 	// introspected (e.g. Windows). Check maps it to LivenessUnknown.
 	errUnsupported = errors.New("proclive: unsupported platform")
 )
+
+// Supported reports whether this platform can introspect processes. Where it
+// cannot (e.g. Windows), Check always yields LivenessUnknown and ResolveOwner
+// never records an owner.
+func Supported() bool {
+	_, err := bootID()
+	return !errors.Is(err, errUnsupported)
+}
 
 // maxAncestorDepth bounds the ResolveOwner walk so a pathological or cyclic
 // process tree can never loop or hang.
@@ -167,20 +176,36 @@ func ResolveOwner() (Identity, bool) {
 // start-fingerprint mismatch (PID reuse) is Dead; otherwise Alive. An
 // unsupported platform is always Unknown so callers fall back to a timeout.
 func Check(id Identity) Liveness {
-	if id.PID <= 0 {
-		return LivenessUnknown
+	return NewChecker()(id)
+}
+
+// NewChecker returns Check for judging many identities: it reads the hostname
+// and boot ID once, on first need, instead of once per identity.
+func NewChecker() func(Identity) Liveness {
+	var once sync.Once
+	var host, boot string
+	var hostErr, bootErr error
+	read := func() {
+		host, hostErr = os.Hostname()
+		boot, bootErr = bootID()
 	}
-	if id.Host != "" {
-		// Can't confirm we're on the recording host → can't trust its PIDs.
-		host, err := os.Hostname()
-		if err != nil || host != id.Host {
+	return func(id Identity) Liveness {
+		if id.PID <= 0 {
 			return LivenessUnknown
 		}
+		once.Do(read)
+		return check(id, host, hostErr, boot, bootErr)
+	}
+}
+
+func check(id Identity, host string, hostErr error, boot string, bootErr error) Liveness {
+	if id.Host != "" && (hostErr != nil || host != id.Host) {
+		// Can't confirm we're on the recording host → can't trust its PIDs.
+		return LivenessUnknown
 	}
 	if id.Boot != "" {
-		boot, err := bootID()
 		switch {
-		case err != nil || boot == "":
+		case bootErr != nil || boot == "":
 			return LivenessUnknown // can't confirm the boot → can't trust the PID
 		case boot != id.Boot:
 			return LivenessDead // rebooted: the process cannot have survived

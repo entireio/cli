@@ -310,6 +310,19 @@ func mergeSynthesizedField(v any, field string, synth func() string) (map[string
 	return obj, nil
 }
 
+// mergeSynthesizedEach is mergeSynthesizedField for each item of a list.
+func mergeSynthesizedEach[T any](items []T, field string, synth func(T) string) ([]map[string]json.RawMessage, error) {
+	out := make([]map[string]json.RawMessage, 0, len(items))
+	for i := range items {
+		obj, err := mergeSynthesizedField(&items[i], field, func() string { return synth(items[i]) })
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
+	}
+	return out, nil
+}
+
 // coreListFetchBudget bounds how many entries a bounded list command fetches
 // by default. The control plane pages but cannot filter or sort these lists,
 // so without a bound every call would walk the entire collection — thousands

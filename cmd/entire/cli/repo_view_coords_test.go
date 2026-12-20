@@ -112,7 +112,7 @@ func TestRepoView_JSONCoordinates(t *testing.T) {
 					writeJSONResponse(t, w, http.StatusOK, nativeResolution("acme/web", testDeleteULID))
 				case "/api/v1/repos/" + testDeleteULID:
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterHost":"eu.entire.io","clusterSlug":%q,"state":"active"}`, testDeleteULID, testProjectULID, euClusterSlug)
+					fmt.Fprintf(w, `{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterHost":"eu.entire.io","clusterSlug":%q,"state":"active"}`, testDeleteULID, testProjectULID, euClusterSlug)
 				case "/api/v1/repos/" + testDeleteULID + "/native-mirrors":
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprint(w, `{"nativeMirrors":[]}`)
@@ -138,7 +138,7 @@ func TestRepoView_JSONCoordinates(t *testing.T) {
 			}
 			require.Equal(t, wantID, got["repoId"])
 			require.Equal(t, euCellAPIURL, got["apiUrl"])
-			require.Equal(t, ref, got["repo"])
+			require.Equal(t, strings.TrimPrefix(ref, "/"), got["repo"])
 			require.Contains(t, got, "placements")
 			require.Equal(t, 1, int(catalogReads.Load()), "coordinates reuse the view's catalog")
 			if forge == "gh" {

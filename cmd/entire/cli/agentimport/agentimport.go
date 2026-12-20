@@ -24,6 +24,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/redact"
 )
 
@@ -263,6 +264,7 @@ func Run(ctx context.Context, repo *git.Repository, imp Importer, opts Options) 
 		return res, fmt.Errorf("discover %s sessions: %w", imp.Name(), err)
 	}
 
+	settleCheckpointBackend(ctx, opts.DryRun)
 	stores, err := cp.Open(ctx, repo, cp.OpenOptions{ReadRemotes: opts.ReadRemotes, RemoteRefLister: opts.RemoteRefLister})
 	if err != nil {
 		return res, fmt.Errorf("open checkpoint store: %w", err)
@@ -468,4 +470,14 @@ func writeTurn(ctx context.Context, stores *cp.Stores, imp Importer, cid id.Chec
 		return fmt.Errorf("write imported checkpoint %s: %w", cid, err)
 	}
 	return nil
+}
+
+// settleCheckpointBackend settles (and records) the backend before the first
+// write, as a turn's setup would: otherwise a fetch that brings in the v1
+// branch before the first prompt could decide git-branch and strand these refs
+// checkpoints. A dry run writes nothing, so it records nothing either.
+func settleCheckpointBackend(ctx context.Context, dryRun bool) {
+	if !dryRun {
+		strategy.EnsureCheckpointBackendDecided(ctx)
+	}
 }

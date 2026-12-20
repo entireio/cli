@@ -1,0 +1,25 @@
+name: release-download-stats
+
+# Daily snapshot of GitHub release asset download counts into PostHog. See
+# "Download metrics" in docs/architecture/release-origins.md.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 0 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Send release download counts to PostHog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          POSTHOG_ENDPOINT: ${{ vars.POSTHOG_ENDPOINT }}
+        run: scripts/publish-release-downloads.sh

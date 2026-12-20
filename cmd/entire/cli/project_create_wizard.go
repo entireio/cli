@@ -17,12 +17,12 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/uiform"
 	"github.com/entireio/cli/internal/coreapi"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 // projectCreateNameRe is the shape the server accepts for a NEW project's name:
@@ -274,9 +274,7 @@ func projectOwners(me *coreapi.GetMeOutputBody, orgs []coreapi.Org) ([]projectOw
 	}
 	creatable := make([]coreapi.Org, 0, len(orgs))
 	for _, o := range orgs {
-		// An org that reports no capabilities is offered: the server still
-		// refuses a create the caller may not make.
-		if caps, ok := o.Capabilities.Get(); !ok || caps.CanCreateProject {
+		if o.Capabilities.CanCreateProject {
 			creatable = append(creatable, o)
 		}
 	}

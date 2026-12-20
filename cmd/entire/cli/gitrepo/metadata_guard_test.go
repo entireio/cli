@@ -1,6 +1,7 @@
-package gitrepo
+package gitrepo_test
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -9,11 +10,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 func TestGitMetadataTraversalHasCanonicalOwner(t *testing.T) {
@@ -35,7 +37,7 @@ func TestGitMetadataTraversalHasCanonicalOwner(t *testing.T) {
 		{source: "dispatch/mode_local.go:resolveRepoRoots", flag: "--show-toplevel"}:                    "local dispatch resolves explicit repository candidates",
 		{source: "dispatch_wizard.go:resolveGitTopLevel", flag: "--show-toplevel"}:                      "dispatch discovery resolves explicit repository candidates",
 		{source: "gitdir/gitdir.go:CommonDir", flag: "--git-common-dir"}:                                "session removes the current-worktree resolver in the session split",
-		{source: "gitdir/gitdir.go:CommonDirForWorktree", flag: "--git-common-dir"}:                     "session removes the explicit-worktree resolver in the session split",
+		{source: "gitdir/gitdir.go:commonDirForWorktree", flag: "--git-common-dir"}:                     "session removes the explicit-worktree resolver in the session split",
 		{source: "paths/paths.go:resolveWorktreeRoot", flag: "--show-toplevel"}:                         "worktree-root discovery remains separate from explicit-root metadata resolution",
 		{source: "session_adopt.go:stateStoreForWorktree", flag: "--git-common-dir"}:                    "adoption validates an arbitrary source repository in the session split",
 		{source: "session_adopt.go:stateStoreForWorktree", flag: "--show-toplevel"}:                     "adoption validates an arbitrary source repository in the session split",
@@ -54,18 +56,17 @@ func TestGitMetadataTraversalHasCanonicalOwner(t *testing.T) {
 		"agent/codex/hook_root.go:rootOwnsGitDir":       "Codex ownership policy migrates with the remaining consumers",
 	}
 
-	_, thisFile, _, ok := runtime.Caller(0)
+	repoRoot, ok := testutil.GitGrepGuardRepoRoot(t)
 	if !ok {
-		t.Fatal("resolve guard source path")
+		return
 	}
-	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", ".."))
 	policy := gitMetadataGuardPolicy{
 		legacyTraversalOwners:   legacyTraversalOwners,
 		policyDotGitInspections: policyDotGitInspections,
 		allowedMetadataQueries:  allowedMetadataQueries,
 		allowedLegacyCalls:      allowedLegacyResolverCalls,
 	}
-	result, err := scanGitMetadataSources(repoRoot, policy)
+	result, err := scanGitMetadataSources(t, repoRoot, policy)
 	if err != nil {
 		t.Fatalf("scan Go sources: %v", err)
 	}
@@ -102,9 +103,10 @@ type gitMetadataGuardResult struct {
 	violations              []string
 }
 
-func scanGitMetadataSources(repoRoot string, policy gitMetadataGuardPolicy) (gitMetadataGuardResult, error) {
+func scanGitMetadataSources(t *testing.T, repoRoot string, policy gitMetadataGuardPolicy) (gitMetadataGuardResult, error) {
+	t.Helper()
 	fset := token.NewFileSet()
-	packages, err := collectGuardPackages(fset, repoRoot)
+	packages, err := collectGuardPackages(t, fset, repoRoot)
 	if err != nil {
 		return gitMetadataGuardResult{}, fmt.Errorf("collect guard packages: %w", err)
 	}
@@ -321,6 +323,7 @@ func TestGitMetadataGuardScansCompleteRepository(t *testing.T) {
 	t.Parallel()
 
 	repoRoot := t.TempDir()
+	testutil.InitRepo(t, repoRoot)
 	writeGuardSource(t, repoRoot, "probe/tokens.go", `package probe; const dotGitName = ".git"; const gitDir = ".git"`)
 	writeGuardSource(t, repoRoot, "probe/use.go", `package probe; import "os"; func crossFileConstant() { _, _ = os.Stat(dotGitName) }`)
 	writeGuardSource(t, repoRoot, "internal/probe/probe.go", `package probe; import "os"; func internalReadlink() { _, _ = os.Readlink(".git") }`)
@@ -331,9 +334,15 @@ func TestGitMetadataGuardScansCompleteRepository(t *testing.T) {
 	// selector, and resolving it by name instead reported this as a traversal.
 	writeGuardSource(t, repoRoot, "probe/layout.go", `package probe; type layout struct{ gitDir string }`)
 	writeGuardSource(t, repoRoot, "probe/method.go", `package probe; import "os"; func (l layout) crossFileField() { _, _ = os.Stat(l.gitDir) }`)
+	// Ignored nested worktrees hold other branches' code. Walking the directory
+	// tree instead of asking git for the repository's files scanned them and
+	// reported their violations against this checkout.
+	writeGuardSource(t, repoRoot, ".gitignore", ".claude/worktrees/\n.entire/worktrees/\n")
+	writeGuardSource(t, repoRoot, ".claude/worktrees/other/probe/nested.go", `package probe; import "os"; func nestedClaudeWorktree() { _, _ = os.Readlink(".git") }`)
+	writeGuardSource(t, repoRoot, ".entire/worktrees/other/probe/nested.go", `package probe; import "os"; func nestedEntireWorktree() { _, _ = os.Readlink(".git") }`)
 
 	allowedQuery := guardMetadataQuery{source: "probe/query.go:existingException", flag: "--show-toplevel"}
-	result, err := scanGitMetadataSources(repoRoot, gitMetadataGuardPolicy{
+	result, err := scanGitMetadataSources(t, repoRoot, gitMetadataGuardPolicy{
 		allowedMetadataQueries: map[guardMetadataQuery]string{allowedQuery: "fixture exception"},
 	})
 	if err != nil {
@@ -351,7 +360,7 @@ func TestGitMetadataGuardScansCompleteRepository(t *testing.T) {
 			t.Errorf("violations do not contain %q:\n%s", want, violations)
 		}
 	}
-	for _, notWant := range []string{"probe/shadow.go", "probe/method.go", "--show-toplevel"} {
+	for _, notWant := range []string{"probe/shadow.go", "probe/method.go", "--show-toplevel", "worktrees/"} {
 		if strings.Contains(violations, notWant) {
 			t.Errorf("violations unexpectedly contain %q:\n%s", notWant, violations)
 		}
@@ -396,33 +405,30 @@ type guardPackage struct {
 // so identifiers can later be resolved against the whole package rather than
 // against one file in isolation. Packages come back in key order so a scan
 // reports violations deterministically.
-func collectGuardPackages(fset *token.FileSet, repoRoot string) ([]guardPackage, error) {
+//
+// Files come from git (testutil.GuardGoFiles), not a directory walk: a walk
+// also descends into ignored nested checkouts such as .claude/worktrees/ and
+// .entire/worktrees/, which parsed tens of thousands of other branches' files
+// and reported their violations against this one.
+func collectGuardPackages(t *testing.T, fset *token.FileSet, repoRoot string) ([]guardPackage, error) {
+	t.Helper()
 	byKey := map[string][]guardSourceFile{}
-	err := filepath.WalkDir(repoRoot, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(repoRoot, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
+	for _, rel := range testutil.GuardGoFiles(t, repoRoot) {
 		if !isGuardSourceFile(rel) {
-			return nil
+			continue
 		}
+		path := filepath.Join(repoRoot, filepath.FromSlash(rel))
 		file, err := parser.ParseFile(fset, path, nil, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			// A tracked file missing from the working tree (deleted, or
+			// outside a sparse checkout) is not compiled here either.
+			continue
+		}
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("parse %s: %w", rel, err)
 		}
 		key := guardPackageKey(rel, file)
 		byKey[key] = append(byKey[key], guardSourceFile{rel: rel, file: file})
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	packages := make([]guardPackage, 0, len(byKey))

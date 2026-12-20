@@ -27,7 +27,7 @@ const (
 //
 // It names refs as the default rather than merely "recommended", because that is
 // what a first-time `entire enable` writes, with no prompt (see
-// resolveFirstRunCheckpointBackend). branch is labelled legacy: it is an explicit
+// enableCheckpointBackend). branch is labelled legacy: it is an explicit
 // escape hatch for interoperating with older clients, not a co-equal choice.
 const checkpointBackendFlagUsage = "Checkpoint storage backend: " +
 	checkpointBackendRefsAlias + " (default; one git ref per checkpoint) or " +
@@ -128,10 +128,51 @@ func updateCheckpointBackend(ctx context.Context, w io.Writer, opts EnableOption
 
 	applyCheckpointBackend(s, typ)
 
-	if err := saveSettingsToTarget(ctx, s, targetFile); err != nil {
+	if err := settings.SaveOptionsToFile(ctx, s, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
 	fmt.Fprintf(w, "✓ Checkpoint backend set to %s (%s)\n", typ, configDisplay)
 	return nil
+}
+
+// checkpointBackendInEffect is the primary backend checkpoints are written to
+// and where that choice came from, for `entire status`. ok is false when the
+// checkpoints config is invalid; that error surfaces through checkpoint.Open.
+func checkpointBackendInEffect(ctx context.Context) (backend string, source settings.CheckpointsSource, ok bool) {
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	backend = checkpoint.BackendTypeGitBranch
+	if cfg != nil && cfg.Primary.Type != "" {
+		backend = cfg.Primary.Type
+	}
+	return backend, source, true
+}
+
+// checkpointBackendSourceText describes a CheckpointsSource for status text.
+func checkpointBackendSourceText(source settings.CheckpointsSource) string {
+	switch source {
+	case settings.CheckpointsSourceEnv:
+		return settings.EnvCheckpointsPrimary
+	case settings.CheckpointsSourceLocal:
+		return settings.EntireSettingsLocalFile
+	case settings.CheckpointsSourceProject:
+		return settings.EntireSettingsFile
+	case settings.CheckpointsSourceUser:
+		return "your user settings"
+	case settings.CheckpointsSourceAuto:
+		return "decided for this clone"
+	case settings.CheckpointsSourceAutoV1Branch:
+		return "this clone has the legacy branch"
+	case settings.CheckpointsSourceAutoUndecided:
+		return "no legacy branch found; recorded before the first checkpoint"
+	case settings.CheckpointsSourceAutoUnresolved:
+		return "legacy branch lookup failed; deciding again before the next checkpoint"
+	case settings.CheckpointsSourceDefault:
+		return "default"
+	default:
+		return string(source)
+	}
 }

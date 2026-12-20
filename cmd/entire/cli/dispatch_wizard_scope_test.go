@@ -107,7 +107,7 @@ func TestNewDispatchWizardScope(t *testing.T) {
 
 func TestDispatchWizardPlacements_ReadyOnlyKeyedBySlug(t *testing.T) {
 	withFakeCellCore(t, &fakeCellCore{repos: &coreapi.ListReposOutputBody{Repos: []coreapi.RepoIndexEntry{
-		{FullName: "Acme/Widget", Provider: coreapi.NewOptString("github"), Placements: []coreapi.RepoPlacement{
+		{FullName: "Acme/Widget", Provider: "github", Placements: []coreapi.RepoPlacement{
 			{ID: "p1", Jurisdiction: "US", Status: coreapi.RepoPlacementStatusReady},
 			{ID: "p2", Jurisdiction: "eu", Status: coreapi.RepoPlacementStatusProcessing},
 		}},
@@ -145,7 +145,7 @@ func stubDispatchWizardScopeSources(t *testing.T, repos []string, home string) {
 	listDispatchWizardIndex = func(context.Context) ([]coreapi.RepoIndexEntry, error) {
 		entries := make([]coreapi.RepoIndexEntry, 0, len(repos))
 		for _, repo := range repos {
-			entries = append(entries, coreapi.RepoIndexEntry{FullName: repo, Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(1)})
+			entries = append(entries, coreapi.RepoIndexEntry{FullName: repo, Provider: "github", CheckpointCount: coreapi.NewOptInt64(1)})
 		}
 		return entries, nil
 	}

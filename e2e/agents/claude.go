@@ -186,7 +186,7 @@ func (c *Claude) StartSession(ctx context.Context, dir string) (Session, error) 
 			_ = s.Close()
 			return nil, fmt.Errorf("waiting for startup prompt: %w", err)
 		}
-		if !strings.Contains(content, "Enter to confirm") {
+		if !claudeStartupIsDialog(content) {
 			break
 		}
 		// Permission and workspace-trust dialogs both default to a negative
@@ -217,6 +217,14 @@ func (c *Claude) StartSession(ctx context.Context, dir string) (Session, error) 
 	s.stableAtSend = ""
 
 	return s, nil
+}
+
+// claudeStartupIsDialog reports whether the pane shows a startup dialog that
+// waits for Enter. Claude Code 2.1.341 lowercased its footer to "enter to
+// confirm", so the match ignores case; a case-sensitive match missed the trust
+// dialog and sent the test prompt into "No, exit".
+func claudeStartupIsDialog(content string) bool {
+	return strings.Contains(strings.ToLower(content), "enter to confirm")
 }
 
 // claudeStartupOffersYes reports whether the dialog presents an affirmative

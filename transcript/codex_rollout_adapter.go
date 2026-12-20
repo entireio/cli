@@ -8,7 +8,8 @@ package transcript
 // Use it only for a rollout decided item true (CodexItemRolloutDecider, or
 // CodexItemRolloutDecided on the whole file). A rollout decided false, or
 // still undecided once final, converts through the response_item path,
-// which it doesn't implement; while undecided, wait for the decision.
+// which CodexResponseRolloutAdapter streams; while undecided, wait for the
+// decision.
 // Usage-only lines are keyed by their line number, counted
 // from 1 over every line fed, empty ones included, so a consumer that
 // resumes replays from line 1 with a fresh adapter: there is no StartLine and
