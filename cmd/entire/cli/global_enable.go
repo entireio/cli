@@ -591,14 +591,14 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, rep
 	if !onlyByGlobal && !off && !staleExactOff {
 		return false, nil
 	}
-	if caller := review.DetectAgentSession(); caller != "" {
-		if staleExactOff && !onlyByGlobal && !off {
+	// An agent session never writes here. Whether it is told so is the same
+	// decision refuseAgentEnable makes before any enable path, kept here as
+	// the second layer, so the two cannot drift apart.
+	if caller, heldRule, heldOff, held := agentEnableHeld(ctx); caller != "" {
+		if !held {
 			return false, nil // the agent cannot turn other clones on; this worktree's enable stands
 		}
-		if onlyByGlobal && includeDisabled {
-			return false, nil // the regular path runs, and the claim after it says so
-		}
-		printAgentCannotEnable(w, caller, rule, off)
+		printAgentCannotEnable(w, caller, heldRule, heldOff)
 		return true, nil
 	}
 	keys, err := setRepoEnabledHere(ctx, true)

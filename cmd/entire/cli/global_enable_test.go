@@ -1643,3 +1643,27 @@ func TestEnabledWriters_RefuseAnAgentWhereTheUserTierDecides(t *testing.T) {
 	require.NoError(t, setEnabledFlag(t.Context(), false, false))
 	assert.Equal(t, false, readJSONFile(t, filepath.Join(repo, EntireSettingsLocalFile))["enabled"])
 }
+
+// enableInUserSettings and the early refusal decide an agent session through
+// one predicate: wherever agentEnableHeld holds, the user-settings enable
+// prints the same refusal once and writes nothing.
+//
+// Not parallel: sets the agent-caller environment and changes directory.
+func TestEnableInUserSettings_AgentFollowsTheSharedPredicate(t *testing.T) {
+	for _, setup := range scopedEnableSetups {
+		t.Run(setup.name, func(t *testing.T) {
+			repo := prepareScopedEnableRepo(t, setup, "committed+local")
+			t.Setenv("CLAUDECODE", "1")
+			_, _, _, held := agentEnableHeld(t.Context())
+			require.True(t, held)
+			before := snapshotEnableState(t, repo)
+
+			var out bytes.Buffer
+			handled, err := enableInUserSettings(t.Context(), &out, true, false)
+			require.NoError(t, err)
+			assert.True(t, handled)
+			assert.Equal(t, 1, strings.Count(out.String(), agentRefusalPhrase), out.String())
+			assert.Equal(t, before, snapshotEnableState(t, repo))
+		})
+	}
+}
