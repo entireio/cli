@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,9 +81,11 @@ type attributionLine struct {
 	// `checkpoint explain`, since the prompt may not appear in this checkpoint's
 	// own transcript slice.
 	PromptSessionLevel bool `json:"prompt_session_level,omitempty"`
-	// RecordedLink is set when the commit has no Entire-Checkpoint trailer and
-	// its checkpoint was found through a link recorded in checkpoint metadata
-	// (entire session attach on a pushed commit). The CLI can't verify who
+	// RecordedLink is set when the commit has no Entire-Checkpoint trailer, or
+	// none naming a checkpoint that can be found, and its checkpoint was
+	// found through a link recorded in checkpoint metadata (entire session
+	// attach on a pushed commit, or the commit's own post-commit when an
+	// overlapping commit's checkpoint took its work). The CLI can't verify who
 	// recorded it: anyone who can push checkpoints can name any commit.
 	RecordedLink bool                   `json:"recorded_link,omitempty"`
 	Content      string                 `json:"content"`
@@ -148,6 +151,8 @@ type attributionResolver struct {
 
 	commitCache     map[string]*object.Commit
 	checkpointCache map[string]attributionCheckpointContext
+	// absent names the checkpoints a read found no checkpoint for.
+	absent map[string]bool
 	// linked lists checkpoints once, for commits linked without a trailer
 	// (`entire session attach --commit`). nil until first needed.
 	linked []checkpoint.CheckpointInfo
@@ -441,24 +446,41 @@ func (r *attributionResolver) resolveLine(raw rawBlameLine, file string) attribu
 		return line
 	}
 
-	cpIDs := trailers.ParseAllCheckpoints(commit.Message)
-	if len(cpIDs) == 0 {
-		cpIDs = r.linkedCheckpoints(commit)
-		line.RecordedLink = len(cpIDs) > 0
-	}
-	if len(cpIDs) == 0 {
+	candidates, recorded := r.lineCandidates(commit, file)
+	if len(candidates) == 0 {
 		return line
 	}
-
-	candidates := make([]attributionCandidate, 0, len(cpIDs))
-	for _, cpID := range cpIDs {
-		candidates = append(candidates, r.checkpointContext(cpID, file))
-	}
+	line.RecordedLink = recorded
 
 	applyPreferredToLine(&line, preferredAttributionCandidate(candidates, file))
 	line.Status = lineStatusCheckpoint
 	line.Candidates = candidates
 	return line
+}
+
+// lineCandidates returns the checkpoints commit's lines are attributed to:
+// the ones its trailers name, else the ones whose recorded links name the
+// commit. A recorded link also stands in when no checkpoint the trailers name
+// can be found: an overlapping commit's post-commit can condense the work
+// a trailer was stamped for into its own checkpoint, and the commit's
+// post-commit then records the commit there. recorded reports a link.
+func (r *attributionResolver) lineCandidates(commit *object.Commit, file string) (candidates []attributionCandidate, recorded bool) {
+	cpIDs := trailers.ParseAllCheckpoints(commit.Message)
+	for _, cpID := range cpIDs {
+		candidates = append(candidates, r.checkpointContext(cpID, file))
+	}
+	if slices.ContainsFunc(cpIDs, func(cpID id.CheckpointID) bool { return !r.absent[cpID.String()] }) {
+		return candidates, false
+	}
+	linked := r.linkedCheckpoints(commit)
+	if len(linked) == 0 {
+		return candidates, false
+	}
+	candidates = candidates[:0]
+	for _, cpID := range linked {
+		candidates = append(candidates, r.checkpointContext(cpID, file))
+	}
+	return candidates, true
 }
 
 func (r *attributionResolver) commit(sha string) (*object.Commit, error) {
@@ -527,6 +549,12 @@ func (r *attributionResolver) readCheckpointContext(cpID id.CheckpointID, file s
 	if err != nil {
 		ctx.MetadataMissing = true
 		ctx.MetadataMissingReason = metadataMissingReason(r.ctx, cpID, err)
+		if errors.Is(err, checkpoint.ErrCheckpointNotFound) {
+			if r.absent == nil {
+				r.absent = make(map[string]bool)
+			}
+			r.absent[cpID.String()] = true
+		}
 		return ctx
 	}
 
@@ -959,7 +987,7 @@ func largestRemainderPercent(counts []int, total int) []int {
 }
 
 // recordedLinkNote explains a checkpoint found through a recorded link.
-const recordedLinkNote = "The commit has no Entire-Checkpoint trailer; this checkpoint names it in a link recorded by entire session attach. The CLI can't verify who recorded the link: anyone who can push checkpoints can name any commit."
+const recordedLinkNote = "The commit has no Entire-Checkpoint trailer, or none naming a checkpoint that can be found; this checkpoint names it in a link recorded by entire session attach, or by the commit's post-commit when an overlapping commit's checkpoint took its work. The CLI can't verify who recorded the link: anyone who can push checkpoints can name any commit."
 
 // attributionLineMarker returns a one-character flag for the blame tables:
 // "~" when the agent/checkpoint shown is a best-effort guess (the file is not in

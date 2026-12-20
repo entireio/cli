@@ -1124,7 +1124,9 @@ never written because an overlapping commit's checkpoint took the work (see
 the stamp records above). Readers consult trailers first and fall back to
 `checkpoint.CheckpointsLinkedToWithStubs` (`explain <commit>`, `blame`/`why`,
 and attach itself), which also reads git-refs stubs discovered on a remote
-that were minted no earlier than a day before the commit. Attach
+that were minted no earlier than a day before the commit. `explain <commit>`
+and `blame`/`why` also fall back when no checkpoint the trailer names can be
+found (`explain` not for one deleted from this clone). Attach
 pushes the checkpoint itself through the pre-push path, since no later push may
 carry it, and confirms the remote's ref now matches before reporting success:
 for a pushed commit the checkpoint is the only record of the link, so a skipped
