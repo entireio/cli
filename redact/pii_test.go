@@ -554,6 +554,13 @@ func TestDetectPII_AddressLocalityTail(t *testing.T) {
 		{"5 Main St, Springfield, IL 62701-12", "[REDACTED_ADDRESS]"},
 		{"5 Main St, OR 97477-12 today", "[REDACTED_ADDRESS] today"},
 		{"5 Main St, OR97477-12", "[REDACTED_ADDRESS]"},
+		{"5 Main St, Springfield, OR97477", "[REDACTED_ADDRESS]"},
+		{"5 Main St, Springfield, OR97477-12", "[REDACTED_ADDRESS]"},
+		// Only one dash suffix belongs to a US ZIP, and none to a UK
+		// postcode: what follows stays as written.
+		{"5 Main St, Springfield, IL 62701-1234-5", "[REDACTED_ADDRESS]-5"},
+		{"5 Main St, Springfield, IL 62701-12pm", "[REDACTED_ADDRESS]-12pm"},
+		{"221 Baker Street, London NW1 6XE-2pm", "[REDACTED_ADDRESS]-2pm"},
 		// Unit designators match in any case inside a region-anchored span.
 		{"456 Oak Ave, APT #4, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
 		{"456 Oak Ave, apt 4, Springfield, IL 62701", "[REDACTED_ADDRESS]"},
@@ -561,6 +568,8 @@ func TestDetectPII_AddressLocalityTail(t *testing.T) {
 		// A city word running into a token the region patterns did not
 		// take keeps the whole token, not just its letters.
 		{"221 Baker Street, London NW16XE", "[REDACTED_ADDRESS]"},
+		{"221 Baker Street, London NW1", "[REDACTED_ADDRESS]"},
+		{"221 Baker Street, Unit 2, London NW16XE", "[REDACTED_ADDRESS]"},
 		{"5 Main St, OR97477 today", "[REDACTED_ADDRESS] today"},
 		// No street line, no claim: locality text alone is untouched.
 		{"Springfield, OR 97477", "Springfield, OR 97477"},
