@@ -4,7 +4,7 @@ The `entire` plugin connects Claude Code to the [Entire CLI](https://github.com/
 
 - `/entire` shows Entire status; `/entire login`, `/entire logout` and the other subcommands below run the CLI without leaving the session.
 - `/entire stream` streams the current session live to Entire (this replaces the entireio/entire-stream plugin).
-- A skill (`entire:using-entire`) teaches Claude to read `entire agent-help` before running anything, to respect which commands are the user's to run, and that Entire hosts git repositories and can create them.
+- A skill (`entire:entire-cli`) teaches Claude to read `entire agent-help` before running anything, to respect which commands are the user's to run, and that Entire hosts git repositories and can create them.
 - In Claude Code cloud sessions (claude.ai/code) it installs the CLI, including `git-remote-entire`, at session start.
 
 It does not capture sessions. Checkpoints come from `entire enable` in each repository (see [Why there are no capture hooks](#why-there-are-no-capture-hooks)).
@@ -26,7 +26,7 @@ Or inside Claude Code:
 
 For Claude Code cloud sessions, add the plugin at [claude.ai/customize/plugins](https://claude.ai/customize/plugins); cloud sessions only load plugins enabled on your account, not ones a repository lists.
 
-If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), set the plugin's **Entire binary** option in `/config` to the full path of `entire`.
+If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), set the plugin's **Entire binary** option in `/config` to the full path of `entire`. Without it the plugin uses, in order, the binary `entire enable --global` pinned, `entire` on `PATH`, then the copy it installed. A relative path in the option is ignored. When a binary the plugin did not install (the option, the pinned binary) is not the `entire` on `PATH`, Claude's shell commands get it as `entire` through a link in the plugin's data folder, never by putting that binary's own directory on `PATH`.
 
 ## Commands
 
@@ -36,7 +36,7 @@ If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), s
 | `/entire status` | Same as bare `/entire` |
 | `/entire help` | List the `/entire` subcommands and the CLI's command map (`entire agent-help`) |
 | `/entire login` | Log in with a device code: open the URL shown and enter the code |
-| `/entire logout` | Log out of Entire |
+| `/entire logout` | Log out of Entire (cancels a pending `/entire login` first) |
 | `/entire stream` | Start streaming this session live to Entire (needs the CLI's stream plugin: `entire plugin install stream`) |
 | `/entire stream off` | Stop streaming (the session stays resumable) |
 | `/entire stream status` | Show whether this session is streaming |
@@ -45,11 +45,13 @@ If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), s
 
 `login` is a Claude Code built-in, so `/login` is Claude's own login; use `/entire login`.
 
-The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first.
+The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first. The `start` prompt says which redaction rules apply; if they change before the stream starts, nothing is streamed and Claude has to ask again. If that prompt could not say which rules apply and your `user_redaction` rules would not be applied, the tool asks the same question `/entire stream` does.
+
+`/entire stream` asks before it streams when your `user_redaction` rules would not be applied (for example a symlinked user settings file) or only the built-in rules would; it streams nothing if you decline or cannot be asked (`claude -p`). `/entire stream off` also cancels a start that has not begun streaming yet.
 
 ## Claude Code cloud
 
-- **Install.** At session start the plugin downloads the latest CLI release archive, trying Entire's download host and then GitHub releases (only GitHub is reachable on the default cloud network), checks it against the release's `checksums.txt`, and installs `entire` and `git-remote-entire` into `/usr/local/bin` (or the plugin's data folder when that is not writable). A session that already has `entire` on `PATH` keeps it. Set `ENTIRE_PLUGIN_CLI_VERSION` in the environment to pin a version.
+- **Install.** At session start the plugin downloads the latest CLI release archive, trying Entire's download host and then GitHub releases (only GitHub is reachable on the default cloud network), checks it against the release's `checksums.txt`, and installs `entire` and `git-remote-entire` into `/usr/local/bin` (or the plugin's data folder when that is not writable). A session that already has `entire` on `PATH` keeps it. Set `ENTIRE_PLUGIN_CLI_VERSION` in the environment to pin a version. A copy the plugin installed is marked with an `.entire-plugin-install` file beside it and kept current: it is replaced when the pinned version changes and, when following the latest release, at most weekly. Both binaries are staged first, so a failed update keeps the old pair. A `git-remote-entire` the plugin did not install (for example a standalone helper already in `/usr/local/bin`) is left alone, and only `entire` is installed beside it. `ENTIRE_PLUGIN_RELEASE_BASES` overrides the download origins for a trusted environment; only `https://` origins are used.
 - **Network.** The default "Limited" network blocks every Entire host. Add `entire.io`, `*.entire.io`, `entire.com` and `*.entire.com` to the environment's allowed domains, or login and every API command fail with `CONNECT tunnel failed, response 403`.
 - **Token store.** The cloud VM has no OS keyring, so the plugin selects Entire's file token store before you log in. Without it the login would fail after you approve the device code. Outside the cloud, on Linux with no D-Bus session (SSH boxes, containers), `/entire login` asks whether to keep the login in a file or try the keyring, and saves a file choice in Entire's `config.json`.
 - **One login per session.** Each cloud session is a fresh VM, so a login lasts only for that session; run `/entire login` again in the next one.
@@ -77,7 +79,7 @@ claude plugin validate --strict plugins/claude-code   # manifest, hooks, module 
 claude plugin validate --strict .                     # marketplace manifest
 claude plugin test plugins/claude-code                # module tests (hooks/*.test.ts)
 claude --plugin-dir plugins/claude-code               # load this checkout interactively
-go test ./scripts -run ClaudePlugin                   # installer script tests
+go test ./scripts -run ClaudePlugin                   # hook script and hooks.json layout tests
 ```
 
 An interactive `--plugin-dir` session writes Claude Code's module API types to `plugins/claude-code/.claude-plugin/types/` (git-ignored); `tsconfig.json` points editors at them.

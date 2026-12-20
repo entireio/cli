@@ -2,8 +2,9 @@
 // hand-off of any other request to Claude.
 
 import type { CommandRunResult, EngineInterface } from "claude-code";
+import { cancelLogin } from "./login.ts";
 import type { Ctx } from "./shared.ts";
-import { authStatus, capText, couldNotRun, describeAuth, isCloud, outputOf, runEntire, USAGE } from "./shared.ts";
+import { authStatus, capText, cloudOf, couldNotRun, describeAuth, outputOf, runEntire, USAGE } from "./shared.ts";
 
 /** How much of `entire status` the answer shows. */
 const STATUS_LINES = 40;
@@ -11,7 +12,7 @@ const STATUS_LINES = 40;
 const HELP_CHARS = 32 * 1024;
 
 export async function statusCommand($: EngineInterface, ctx: Ctx): Promise<string> {
-  const cloud = await isCloud($);
+  const cloud = await cloudOf($, ctx);
   const [auth, status] = await Promise.all([authStatus($, ctx, cloud), runEntire($, ctx, ["status"], cloud)]);
   const parts = [describeAuth(auth)];
   if (status.error !== undefined) {
@@ -28,7 +29,7 @@ export async function statusCommand($: EngineInterface, ctx: Ctx): Promise<strin
 }
 
 export async function helpCommand($: EngineInterface, ctx: Ctx): Promise<string> {
-  const cloud = await isCloud($);
+  const cloud = await cloudOf($, ctx);
   const ran = await runEntire($, ctx, ["agent-help"], cloud);
   const lines = [
     "Entire plugin commands:",
@@ -45,13 +46,19 @@ export async function helpCommand($: EngineInterface, ctx: Ctx): Promise<string>
   return `${lines.join("\n")}\n\n${cli}`;
 }
 
+/**
+ * `/entire logout`: first stops a pending `/entire login` (its code could
+ * otherwise still be approved, logging the person back in) and any login
+ * still being set up, then runs `entire logout`.
+ */
 export async function logoutCommand($: EngineInterface, ctx: Ctx): Promise<string> {
-  const cloud = await isCloud($);
+  const cancelled = (await cancelLogin(ctx)) ? "Cancelled the pending `/entire login`.\n" : "";
+  const cloud = await cloudOf($, ctx);
   const ran = await runEntire($, ctx, ["logout"], cloud);
-  if (ran.error !== undefined) return couldNotRun(ctx.bin, ran.error);
+  if (ran.error !== undefined) return cancelled + couldNotRun(ctx.bin, ran.error);
   const out = outputOf(ran);
-  if (ran.exitCode !== 0) return `\`entire logout\` failed (exit ${ran.exitCode})${out ? `:\n${out}` : "."}`;
-  return out || "Logged out of Entire.";
+  if (ran.exitCode !== 0) return `${cancelled}\`entire logout\` failed (exit ${ran.exitCode})${out ? `:\n${out}` : "."}`;
+  return cancelled + (out || "Logged out of Entire.");
 }
 
 /**

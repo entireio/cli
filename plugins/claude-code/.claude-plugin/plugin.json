@@ -14,7 +14,7 @@
     "entireBinary": {
       "type": "string",
       "title": "Entire binary",
-      "description": "Path to the entire CLI, for when Claude Code's PATH does not include it (often the case in the desktop app). Leave empty to use the copy this plugin installed, or `entire` from PATH.",
+      "description": "Path to the entire CLI (absolute, or a command name looked up on PATH; a relative path is ignored), for when Claude Code's PATH does not include it (often the case in the desktop app). Leave empty to use, in order, the binary `entire enable --global` pinned, `entire` from PATH, or the copy this plugin installed.",
       "default": ""
     }
   }

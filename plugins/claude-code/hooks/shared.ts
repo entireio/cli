@@ -17,13 +17,42 @@ export const USAGE =
   "`/entire stream` (`stream off`, `stream status`), `/entire help`, or `/entire <request>` to ask Claude to do it with the Entire CLI.";
 
 export type Ctx = {
-  /** The `entire` executable: the configured path, the plugin's own copy, or `entire` from PATH. */
+  /** The `entire` executable, as binary.ts finds it: the option, the pinned binary, `entire` from PATH, or the plugin's own copy. */
   bin: string;
+  /** The PATH the `entire stream attach` child gets (binary.ts streamChildPath); undefined to keep the session's. */
+  streamPath: string | undefined;
+  /** Whether this is Claude Code on the web, as session start found it; undefined before then. */
+  cloud: boolean | undefined;
   /** Live streams, by Claude session id. */
   sessions: Map<string, Stream>;
+  /** How many sessions have ended: a stream start that sees it move may belong to a session that is gone. */
+  endSeq: number;
+  /** The `endSeq` at which each session id last ended. */
+  endedAt: Map<string, number>;
+  /** Stream starts still looking things up, by session id: a stop marks one cancelled and it starts nothing. */
+  pending: Map<string, { cancelled: boolean }>;
+  /** The redaction policy each stream tool start prompt described, by tool_use_id, until its run takes it. */
+  toolConsent: Map<string, string>;
   /** The one `entire login` child, while it waits for approval. */
   login: Login | undefined;
+  /** Moves on every logout and cancelled login: a login still being set up when it moves starts nothing. */
+  loginEpoch: number;
 };
+
+export function newCtx(bin: string): Ctx {
+  return {
+    bin,
+    streamPath: undefined,
+    cloud: undefined,
+    sessions: new Map(),
+    endSeq: 0,
+    endedAt: new Map(),
+    pending: new Map(),
+    toolConsent: new Map(),
+    login: undefined,
+    loginEpoch: 0,
+  };
+}
 
 export type RunOutcome = {
   /** The exit code, or undefined when the command could not run at all. */
@@ -77,6 +106,88 @@ export async function isCloud($: EngineInterface): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Whether this is Claude Code on the web: as session start found it, else asked now. */
+export async function cloudOf($: EngineInterface, ctx: Ctx): Promise<boolean> {
+  return ctx.cloud ?? (await isCloud($));
+}
+
+/** An absolute path: POSIX, or a Windows drive or UNC path. */
+export function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/**
+ * The CLI's user config directory, as userdirs resolves it: $ENTIRE_CONFIG_DIR
+ * when absolute, else <userHome>/.config/entire; undefined when neither can be
+ * found (a relative ENTIRE_CONFIG_DIR is not used).
+ */
+export async function configDir($: EngineInterface): Promise<string | undefined> {
+  const dir = await $.env.get("ENTIRE_CONFIG_DIR");
+  if (dir) return isAbsolutePath(dir) ? dir.replace(/[\\/]+$/, "") : undefined;
+  const home = await userHome($);
+  return home ? `${home.replace(/[\\/]+$/, "")}/.config/entire` : undefined;
+}
+
+/**
+ * The home directory the CLI uses, as userdirs.Home resolves it: on Windows
+ * USERPROFILE, which is Go's home there; elsewhere $HOME, except that root, or
+ * a process without HOME, uses its passwd entry. Containers often run as root
+ * with HOME pointing elsewhere, and a config.json written under that HOME is
+ * one the CLI never reads. scripts/lib.sh's user_home (used by
+ * session-start.sh) applies the same root rule on Linux, but reads $HOME on
+ * Windows.
+ *
+ * The uid comes from /proc/self/status (Claude Code and the `entire` it starts
+ * run as the same user), so this needs no child process. Where /proc is
+ * missing or unreadable, $HOME is used: on macOS that differs from the CLI
+ * only for Claude Code running as root with a HOME other than /var/root.
+ */
+export async function userHome($: EngineInterface): Promise<string | undefined> {
+  const home = await $.env.get("HOME");
+  const profile = await $.env.get("USERPROFILE");
+  const platform = await sessionPlatform($);
+  if (platform === "windows") return profile || home || undefined;
+  if (platform === "linux" || platform === "wsl") {
+    const uid = await processUid($);
+    if (uid !== undefined && (uid === "0" || !home)) {
+      const entry = await passwdHome($, uid);
+      if (entry) return entry;
+    }
+  }
+  return home || profile || undefined;
+}
+
+async function sessionPlatform($: EngineInterface): Promise<string | undefined> {
+  try {
+    return (await $.session.info()).platform;
+  } catch {
+    return undefined;
+  }
+}
+
+/** This process's real uid, from the Uid line of /proc/self/status. */
+async function processUid($: EngineInterface): Promise<string | undefined> {
+  try {
+    const status = await $.fs.read("/proc/self/status");
+    return /^Uid:\s+(\d+)/m.exec(status)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** The home field of uid's /etc/passwd entry (name:pw:uid:gid:gecos:home:shell). */
+async function passwdHome($: EngineInterface, uid: string): Promise<string | undefined> {
+  try {
+    for (const line of (await $.fs.read("/etc/passwd")).split("\n")) {
+      const fields = line.split(":");
+      if (fields.length >= 7 && fields[2] === uid && fields[5]?.startsWith("/")) return fields[5];
+    }
+  } catch {
+    // No readable passwd file: $HOME stands.
+  }
+  return undefined;
 }
 
 /** The environment every `entire` child the module starts gets; `fileStore` keeps its login in a file. */

@@ -28,9 +28,10 @@ import {
   appendBounded,
   authStatus,
   childEnv,
+  cloudOf,
+  configDir,
   couldNotRun,
   errorMessage,
-  isCloud,
   lastLines,
   stripAnsi,
 } from "./shared.ts";
@@ -161,10 +162,15 @@ function startLogin($: EngineInterface, ctx: Ctx, cloud: boolean, fileStore: boo
   return login;
 }
 
-/** Stops a pending login (session end). */
-export async function cancelLogin(ctx: Ctx): Promise<void> {
+/**
+ * Stops a pending login (session end, `/entire logout`), and any login still
+ * being set up: one that has not started its child yet starts nothing.
+ * Answers whether a login child was waiting.
+ */
+export async function cancelLogin(ctx: Ctx): Promise<boolean> {
+  ctx.loginEpoch += 1;
   const login = ctx.login;
-  if (!login) return;
+  if (!login) return false;
   ctx.login = undefined;
   login.cancelled = true;
   try {
@@ -172,14 +178,20 @@ export async function cancelLogin(ctx: Ctx): Promise<void> {
   } catch {
     // The child may have exited already.
   }
+  return true;
 }
 
+const ALREADY_STARTING = "An Entire login is already starting: run `/entire login` again in a moment to see its code.";
+const LOGGED_OUT_MEANWHILE = "Entire login not started: you logged out meanwhile. Run `/entire login` again to log in.";
+
 export async function loginCommand($: EngineInterface, ctx: Ctx): Promise<string> {
+  // A logout (or session end) while this checks or asks moves the epoch.
+  const epoch = ctx.loginEpoch;
   const pending = ctx.login;
   if (pending) {
     return pending.code && pending.url
       ? `An Entire login is already waiting for approval. ${approvalText(pending)}`
-      : "An Entire login is already starting: run `/entire login` again in a moment to see its code.";
+      : ALREADY_STARTING;
   }
 
   let envToken: string | undefined;
@@ -192,7 +204,7 @@ export async function loginCommand($: EngineInterface, ctx: Ctx): Promise<string
     return "ENTIRE_TOKEN is set in this environment, and it overrides any saved Entire login: unset it to use `/entire login`.";
   }
 
-  const cloud = await isCloud($);
+  const cloud = await cloudOf($, ctx);
   const auth = await authStatus($, ctx, cloud);
   if (auth.kind === "in") {
     return `Already logged in to Entire as ${auth.who}. Run \`/entire logout\` first to log in as someone else.`;
@@ -218,6 +230,7 @@ export async function loginCommand($: EngineInterface, ctx: Ctx): Promise<string
           'Run `/entire login` again and pick, or put {"token_store": "file"} in the Entire config.json first.'
         );
       }
+      if (ctx.loginEpoch !== epoch) return LOGGED_OUT_MEANWHILE;
       if (answer === FILE_CHOICE) {
         fileStore = true;
         saved = await rememberFileStore($, config);
@@ -226,8 +239,12 @@ export async function loginCommand($: EngineInterface, ctx: Ctx): Promise<string
       }
     }
   }
+  // A choice that could not be saved is said whatever the answer: this
+  // session will not ask again (ENTIRE_TOKEN_STORE is set now).
+  const withSaved = (text: string) => (saved ? `${saved}\n${text}` : text);
+  if (ctx.loginEpoch !== epoch) return withSaved(LOGGED_OUT_MEANWHILE);
   // Another /entire login may have started one while this one checked or asked.
-  if (ctx.login) return "An Entire login is already starting: run `/entire login` again in a moment to see its code.";
+  if (ctx.login) return withSaved(ALREADY_STARTING);
 
   const login = startLogin($, ctx, cloud, fileStore);
   const timer = new AbortController();
@@ -240,9 +257,6 @@ export async function loginCommand($: EngineInterface, ctx: Ctx): Promise<string
   ]);
   timer.abort();
 
-  // A choice that could not be saved is said whatever the answer: this
-  // session will not ask again (ENTIRE_TOKEN_STORE is set now).
-  const withSaved = (text: string) => (saved ? `${saved}\n${text}` : text);
   if (login.ended && !(login.code && login.url)) {
     return withSaved(login.ended.code === 0 ? successText(login).replace(/^Entire: /, "") : failureText(login, ctx.bin));
   }
@@ -279,12 +293,10 @@ async function keyringUnlikely($: EngineInterface): Promise<false | string | und
   }
 }
 
-/** The CLI's config.json: $ENTIRE_CONFIG_DIR when absolute, else ~/.config/entire, as userdirs resolves it. */
+/** The CLI's config.json, in its config directory (shared.ts configDir). */
 async function configPath($: EngineInterface): Promise<string | undefined> {
-  const dir = await $.env.get("ENTIRE_CONFIG_DIR");
-  if (dir) return dir.startsWith("/") ? `${dir.replace(/\/+$/, "")}/config.json` : undefined;
-  const home = await $.env.get("HOME");
-  return home ? `${home.replace(/\/+$/, "")}/.config/entire/config.json` : undefined;
+  const dir = await configDir($);
+  return dir === undefined ? undefined : `${dir}/config.json`;
 }
 
 /** A config.json's object, or undefined when it is not one (then it is left alone). */
@@ -322,26 +334,61 @@ async function rememberFileStore($: EngineInterface, path: string | undefined): 
   try {
     if (!(await $.fs.exists(path))) {
       const created = await $.fs.write(path, '{"token_store":"file"}\n', { ifVersion: 0 });
-      return created.isSet ? savedNote(path) : unsaved;
+      if (created.isSet) return savedNote(path);
+      // Another writer created it meanwhile: add to what it wrote.
     }
-    // The CLI refuses a linked config.json; leave one alone.
-    if ((await $.fs.stat(path)).isLink) return unsaved;
-    const parsed = parseConfig(await $.fs.read(path));
-    if (parsed === undefined) return unsaved;
-    // Every `entire` reads config.json, and a plain write can leave it empty or
-    // half written (for good, when it fails): the new text lands by rename.
-    const tmp = `${path}.tmp`;
-    try {
-      await $.fs.write(tmp, `${JSON.stringify({ ...parsed, token_store: "file" }, null, 2)}\n`);
-      await $.fs.rename(tmp, path);
-    } catch (err) {
-      await $.fs.remove(tmp).catch(() => undefined);
-      throw err;
-    }
-    return savedNote(path);
+    return (await mergeFileStore($, path)) ? savedNote(path) : unsaved;
   } catch {
     return unsaved;
   }
+}
+
+/**
+ * Adds "token_store": "file" to an existing config.json, keeping its other
+ * keys. Every `entire` reads the file, and a plain write can leave it empty or
+ * half written (for good, when it fails), so the new text goes to a temporary
+ * file of this writer's own, created exclusively, and lands by rename; only
+ * while config.json still stands as it was read: when another writer changed
+ * it meanwhile, nothing is replaced, and it counts as saved only if that
+ * writer set the file store too. Answers whether the file store is set.
+ */
+async function mergeFileStore($: EngineInterface, path: string): Promise<boolean> {
+  const before = await $.fs.stat(path);
+  // The CLI refuses a linked config.json; leave one alone.
+  if (before.isLink) return false;
+  const parsed = parseConfig(await $.fs.read(path));
+  if (parsed === undefined) return false;
+  if (parsed.token_store === "file") return true;
+  const tmp = `${path}.${uniqueSuffix()}.tmp`;
+  let written = false;
+  try {
+    const created = await $.fs.write(tmp, `${JSON.stringify({ ...parsed, token_store: "file" }, null, 2)}\n`, { ifVersion: 0 });
+    if (!created.isSet) return false;
+    written = true;
+    const now = await $.fs.stat(path);
+    if (now.isLink || !sameFile(before, now)) {
+      return parseConfig(await $.fs.read(path))?.token_store === "file";
+    }
+    await $.fs.rename(tmp, path);
+    written = false;
+    return true;
+  } finally {
+    // Only this writer's own temporary file, never another's.
+    if (written) await $.fs.remove(tmp).catch(() => undefined);
+  }
+}
+
+/** A name no other writer, in this session or another, picks at the same time. */
+function uniqueSuffix(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+type FileStamp = { version?: number; mtimeMs: number; size: number };
+
+/** Whether a file still stands as it did: by version where the engine gives one, else by time and size. */
+function sameFile(a: FileStamp, b: FileStamp): boolean {
+  if (a.version !== undefined && b.version !== undefined) return a.version === b.version;
+  return a.mtimeMs === b.mtimeMs && a.size === b.size;
 }
 
 function savedNote(path: string): string {

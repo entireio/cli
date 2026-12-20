@@ -4,7 +4,7 @@
 //   /entire, /entire status — login state and `entire status`
 //   /entire help            — plugin usage and `entire agent-help`
 //   /entire login           — device-code login, answered once the code shows
-//   /entire logout          — `entire logout`
+//   /entire logout          — cancels a pending login, then `entire logout`
 //   /entire stream [off|status] — live streaming of this session (stream.ts)
 //   /entire <request>       — handed to Claude to do with the Entire CLI
 //
@@ -14,42 +14,54 @@
 // `entire enable` installs. A plugin copy would fire beside them, and
 // neither Claude Code nor Entire dedupes the two.
 
-import type { EngineInterface, Register } from "claude-code";
+import type { Register } from "claude-code";
+import { configuredBinary, findBinary, streamChildPath } from "./binary.ts";
 import { handoffCommand, helpCommand, logoutCommand, statusCommand } from "./commands.ts";
 import { cancelLogin, loginCommand } from "./login.ts";
-import type { Ctx } from "./shared.ts";
-import { errorMessage, isCloud } from "./shared.ts";
+import { errorMessage, isCloud, newCtx } from "./shared.ts";
 import { endStreaming, streamCommand, streamToolCheck, streamToolRun } from "./stream.ts";
 
 export const register: Register = (on, options) => {
-  const configured = String(options.entireBinary ?? "").trim();
-  const ctx: Ctx = { bin: configured || "entire", sessions: new Map(), login: undefined };
+  const configured = configuredBinary(options.entireBinary);
+  const ctx = newCtx(configured && "bin" in configured ? configured.bin : "entire");
   on("session.start", async ($, e, next) => {
     const started = await next(e);
 
-    // The SessionStart script installs the CLI into the plugin's data folder
-    // when it cannot write /usr/local/bin: use that copy, and put it on PATH
-    // for Claude's own shell commands too.
-    // An `entire` already on PATH wins, as it does for the script: the
-    // plugin's copy never shadows one the person installed.
-    if (!configured) {
+    // Which `entire` to run when the option names none (binary.ts): the
+    // binary global enable pinned, `entire` on PATH, or the copy the
+    // SessionStart script installs into the plugin's data folder when it
+    // cannot write /usr/local/bin. That copy also goes on PATH for Claude's
+    // own shell commands; it never shadows an `entire` the person installed.
+    if (configured && "ignored" in configured) {
+      $.ui.log(
+        `Entire: ignoring the Entire binary option ${JSON.stringify(configured.ignored)}: ` +
+          "a relative path depends on the session's folder. Use an absolute path or a command name.",
+      );
+    }
+    if (!configured || "ignored" in configured) {
       try {
-        const data = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA;
-        const dir = data ? `${data}/bin` : "";
         const path = (await $.env.get("PATH")) ?? "";
-        if (dir && !(await onPath($, path)) && (await $.fs.exists(`${dir}/entire`))) {
-          ctx.bin = `${dir}/entire`;
-          if (!path.split(":").includes(dir)) await $.env.set("PATH", path ? `${dir}:${path}` : dir);
-        }
+        const found = await findBinary($, path, (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA);
+        ctx.bin = found.bin;
+        const dir = found.pathDir;
+        if (dir && !path.split(":").includes(dir)) await $.env.set("PATH", path ? `${dir}:${path}` : dir);
       } catch {
         // Keep `entire` from PATH.
       }
     }
+    try {
+      ctx.streamPath = streamChildPath(ctx.bin, (await $.env.get("PATH")) ?? "");
+    } catch {
+      // The stream child keeps the session's PATH.
+    }
 
+    // Once per session: a stream start then has nothing to await between
+    // its last check and the spawn (stream.ts).
     // No OS keyring in Claude Code on the web: Claude's own `entire` commands
     // keep their login in a file, as /entire login does there.
+    ctx.cloud = await isCloud($);
     try {
-      if (await isCloud($)) await $.env.set("ENTIRE_TOKEN_STORE", "file");
+      if (ctx.cloud) await $.env.set("ENTIRE_TOKEN_STORE", "file");
     } catch {
       // The SessionStart script's config file covers it.
     }
@@ -116,7 +128,7 @@ export const register: Register = (on, options) => {
     return handoffCommand($, ctx, args, byUser ? undefined : e.origin.kind);
   });
 
-  on("tool.check", { tool: "mcp__entire__stream" }, async ($, e) => streamToolCheck($, e.input)).catch(() => ({
+  on("tool.check", { tool: "mcp__entire__stream" }, async ($, e) => streamToolCheck($, ctx, e.input, e.tool_use_id)).catch(() => ({
     decision: "ask" as const,
     reason: "Confirm running the Entire stream tool?",
   }));
@@ -137,11 +149,3 @@ export const register: Register = (on, options) => {
 
 /** Origins that are the person's own act: typed, sent from their phone, `-p`, their scheduled prompt. */
 const USER_ORIGINS: ReadonlySet<string> = new Set(["composer", "bridge", "sdk", "scheduled-trigger", "slack-ping"]);
-
-/** Whether a directory on PATH holds `entire`. */
-async function onPath($: EngineInterface, path: string): Promise<boolean> {
-  for (const dir of path.split(":")) {
-    if (dir && (await $.fs.exists(`${dir}/entire`))) return true;
-  }
-  return false;
-}

@@ -1,5 +1,5 @@
 ---
-name: using-entire
+name: entire-cli
 description: How to drive the Entire CLI (`entire`) correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire.
 ---
 
@@ -49,4 +49,4 @@ Read `entire agent-help repo <subcommand>` and `entire agent-help project <subco
 
 ## Session capture
 
-Checkpoints and session capture are set up per repository with `entire enable`, which is the user's to run. This plugin does not capture sessions itself.
+Checkpoints and session capture are set up with `entire enable`, per repository or for every repository with `entire enable --global`; enabling is the user's to run. This plugin does not capture sessions itself.

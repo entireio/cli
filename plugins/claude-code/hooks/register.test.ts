@@ -25,6 +25,27 @@ function liveLine(id: string): string {
 const LOGIN_URL = "https://auth.example.test/cli/auth?user_code=ABCD-EFGH";
 const DEVICE_LINES = ["Device code: ABCD-EFGH\n", `Login URL:\n  ${LOGIN_URL}\n\n`, "Waiting for approval… "];
 
+// What `entire redaction-config --json` prints (cmd/entire/cli/redaction_config.go).
+const REDACTION_BUILTIN = JSON.stringify({ scanners: { betterleaks: true, goredact: true }, pii: { enabled: false }, user_rules_checked: true });
+const REDACTION_ALL = JSON.stringify({
+  scanners: { betterleaks: true, goredact: true },
+  pii: { enabled: false },
+  inline: { ticket: "TICKET-[0-9]+" },
+  user_rules: [{ label: "user:all/acme_ticket", pattern: "ACME-[0-9]+" }],
+  user_rules_checked: true,
+});
+const REDACTION_USER_IGNORED = JSON.stringify({
+  scanners: { betterleaks: true, goredact: true },
+  pii: { enabled: false },
+  inline: { ticket: "TICKET-[0-9]+" },
+  user_rules_checked: false,
+  warnings: ["user settings ignored (settings file /home/u/.config/entire/settings.json is a symlink); user_redaction rules not applied"],
+});
+const REDACTION_UNKNOWN: Ran = {
+  exitCode: 1,
+  stderr: 'Error: unknown command "redaction-config" for "entire"\nRun \'entire --help\' for usage.\n',
+};
+
 const LOGGED_OUT = JSON.stringify({ logged_in: false });
 const LOGGED_IN = JSON.stringify({ logged_in: true, user: "github:octocat", display_name: "Octo Cat" });
 
@@ -97,6 +118,16 @@ function unstartable(message: string): Child {
 
 type Ran = Partial<ProcessRunResult> | Error;
 
+/** A promise a test opens when it wants: holds an engine call until then. */
+type Gate = { promise: Promise<void>; open: () => void };
+function gate(): Gate {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
 type World = {
   statuses: (string | undefined)[];
   logs: string[];
@@ -132,6 +163,16 @@ type World = {
   /** Variables whose $.env.set the engine holds, with why. */
   envDeny: Record<string, string>;
   sessionId: string;
+  /** Engine calls held until their gate opens, by `session.id`, `env:<NAME>`, `run:<args>` or `ask`. */
+  gates: Record<string, Promise<void> | undefined>;
+  /** Holds a $.fs.write of a path until what it answers settles. */
+  writeGate?: (path: string) => Promise<void> | undefined;
+  /** The version $.fs.stat answers per path: it moves on every write and rename. */
+  versions: Record<string, number>;
+  /** Writes that reject, by a test on the path. */
+  writeError?: (path: string) => string | undefined;
+  removes: string[];
+  renames: [string, string][];
 };
 
 // The engine beneath the plugin: each spawn takes the next of `children`,
@@ -144,7 +185,7 @@ function world(on: On, children: Child[], sessionId = SID): World {
     spawned: [],
     spawnEnv: [],
     runs: [],
-    answers: { "auth status --json": { stdout: LOGGED_OUT } },
+    answers: { "auth status --json": { stdout: LOGGED_OUT }, "redaction-config --json": { stdout: REDACTION_BUILTIN } },
     registered: [],
     registeredTools: [],
     order: [],
@@ -160,13 +201,21 @@ function world(on: On, children: Child[], sessionId = SID): World {
     links: new Set(),
     envDeny: {},
     sessionId,
+    gates: {},
+    versions: {},
+    removes: [],
+    renames: [],
   };
-  on("session.id", () => ({ value: w.sessionId }));
+  on("session.id", async () => {
+    await w.gates["session.id"];
+    return { value: w.sessionId };
+  });
   on("session.info", () => ({ value: { transcriptPath: "", platform: w.platform } }));
   // $.ui.ask is a tool.call of AskUserQuestion beneath the plugin.
-  on("tool.call", { tool: "AskUserQuestion" }, (_, e) => {
+  on("tool.call", { tool: "AskUserQuestion" }, async (_, e) => {
     const q = e.questions[0];
     w.asked.push({ question: q?.question ?? "", options: q?.options.map((o) => o.label) });
+    await w.gates.ask;
     if (w.askAnswer instanceof Error) throw w.askAnswer;
     if (w.askAnswer === undefined) throw new Error("unexpected ui.ask");
     return { result: { questions: e.questions, answers: { [q?.question ?? ""]: w.askAnswer } } };
@@ -176,24 +225,36 @@ function world(on: On, children: Child[], sessionId = SID): World {
     if (text === undefined) throw new Error(`ENOENT: ${e.path}`);
     return { value: text };
   });
-  on("fs.write", (_, e) => {
+  on("fs.write", async (_, e) => {
+    await w.writeGate?.(e.path);
+    const refused = w.writeError?.(e.path);
+    if (refused) throw new Error(refused);
+    // { ifVersion: 0 } writes only while the file is absent.
+    if (e.ifVersion === 0 && e.path in w.contents) return { value: { isSet: false, version: w.versions[e.path] ?? 1 } };
     w.writes.push([e.path, e.text]);
     w.contents[e.path] = e.text;
-    return { value: e.ifVersion !== undefined ? { isSet: true, version: 1 } : undefined };
+    const version = (w.versions[e.path] ?? 1) + 1;
+    w.versions[e.path] = version;
+    return { value: e.ifVersion !== undefined ? { isSet: true, version } : undefined };
   });
   on("fs.stat", (_, e) => {
     const text = w.contents[e.path];
     if (text === undefined) throw new Error(`ENOENT: ${e.path}`);
-    return { value: { kind: "file", size: text.length, mtimeMs: 0, isLink: w.links.has(e.path) } };
+    return {
+      value: { kind: "file", size: text.length, mtimeMs: 0, isLink: w.links.has(e.path), version: w.versions[e.path] ?? 1 },
+    };
   });
   on("fs.rename", (_, e) => {
     const text = w.contents[e.from];
     if (text === undefined) throw new Error(`ENOENT: ${e.from}`);
+    w.renames.push([e.from, e.to]);
     delete w.contents[e.from];
     w.contents[e.to] = text;
+    w.versions[e.to] = (w.versions[e.to] ?? 1) + 1;
     return { value: undefined };
   });
   on("fs.remove", (_, e) => {
+    w.removes.push(e.path);
     delete w.contents[e.path];
     return { value: undefined };
   });
@@ -225,7 +286,10 @@ function world(on: On, children: Child[], sessionId = SID): World {
     w.submitted.push(e.text);
     return { text: e.text };
   });
-  on("env.get", (_, e) => ({ value: w.env[e.name] }));
+  on("env.get", async (_, e) => {
+    await w.gates[`env:${e.name}`];
+    return { value: w.env[e.name] };
+  });
   on("env.set", (_, e) => {
     const deny = w.envDeny[e.name];
     if (deny !== undefined) return { value: { deny } };
@@ -238,8 +302,9 @@ function world(on: On, children: Child[], sessionId = SID): World {
   on("process.hookEnv", () => ({ value: w.hookEnv }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("session.end", (_, e) => ({ sessionId: e.sessionId }));
-  on("process.run", (_, e) => {
+  on("process.run", async (_, e) => {
     w.runs.push({ argv: e.argv, env: e.init?.env });
+    await w.gates[`run:${e.argv.slice(1).join(" ")}`];
     const ran = w.answers[e.argv.slice(1).join(" ")];
     if (ran instanceof Error) throw ran;
     if (!ran) throw new Error(`unexpected run: ${e.argv.join(" ")}`);
@@ -345,6 +410,223 @@ test("a configured binary wins over the installed copy", { options: { entireBina
   await entire($, "status");
   expect(w.runs[0]?.argv[0]).toBe("/opt/entire");
   expect(w.envSets).toEqual([]);
+});
+
+// The binary `entire enable --global` pinned, as the CLI records it.
+const PIN_HOME = "/home/u";
+const PIN_DIR = `${PIN_HOME}/.config/entire`;
+const PINNED = "/opt/pinned/entire";
+
+function pin(w: World, binary = PINNED): void {
+  w.env.HOME = PIN_HOME;
+  w.contents[`${PIN_DIR}/user-hooks-binary.json`] = JSON.stringify({ path: binary });
+  w.files.add(binary);
+}
+
+test("uses the binary global enable pinned where entire is not on PATH (the desktop app)", async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  pin(w);
+  w.env.PATH = "/usr/bin:/bin";
+  w.answers["status"] = { stdout: "ok\n" };
+  mock.clock(on);
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs.map((r) => r.argv[0])).toEqual([PINNED, PINNED]);
+  await entire($, "stream");
+  expect(w.spawned[0]?.[0]).toBe(PINNED);
+  // The stream child runs `entire` from PATH for its token and redaction
+  // rules, so its PATH finds the pinned binary first.
+  expect(w.spawnEnv[0]?.PATH).toBe("/opt/pinned:/usr/bin:/bin");
+  // Claude's own shell commands are not given the pinned binary's whole directory.
+  expect(w.envSets.filter(([name]) => name === "PATH")).toEqual([]);
+});
+
+test("the stream child keeps the session's PATH when it already finds the binary", async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("/opt/homebrew/bin/entire");
+  w.env.PATH = "/opt/homebrew/bin:/usr/bin";
+  w.answers["status"] = { stdout: "ok\n" };
+  mock.clock(on);
+
+  await start($);
+  await entire($, "stream");
+  expect(w.spawned[0]?.[0]).toBe("entire");
+  expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+});
+
+test("reads the pin under USERPROFILE where HOME is unset (native Windows)", async ($, on) => {
+  const w = world(on, []);
+  w.env.USERPROFILE = "/c/Users/dev";
+  w.contents["/c/Users/dev/.config/entire/user-hooks-binary.json"] = JSON.stringify({ path: PINNED });
+  w.files.add(PINNED);
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe(PINNED);
+});
+
+// userdirs.Home: on Windows Go's home is USERPROFILE, even where Git Bash sets HOME.
+test("reads the pin under USERPROFILE on Windows even when HOME is set", async ($, on) => {
+  const w = world(on, []);
+  w.platform = "windows";
+  w.env.HOME = "/c/Users/dev/msys-home";
+  w.env.USERPROFILE = "/c/Users/dev";
+  w.contents["/c/Users/dev/.config/entire/user-hooks-binary.json"] = JSON.stringify({ path: PINNED });
+  w.files.add(PINNED);
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe(PINNED);
+});
+
+// /proc/self/status's Uid line: real, effective, saved, filesystem.
+const ROOT_STATUS = "Name:\tclaude\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n";
+const USER_STATUS = "Name:\tclaude\nUid:\t1000\t1000\t1000\t1000\n";
+const PASSWD = "root:x:0:0:root:/root:/bin/bash\nu:x:1000:1000::/home/u:/bin/sh\n";
+
+// userdirs.Home: root uses its passwd entry, not HOME (containers often point HOME elsewhere).
+test("as root on Linux the config directory is under the passwd home, not HOME", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  w.platform = "linux";
+  w.env.HOME = "/workspace";
+  w.contents["/proc/self/status"] = ROOT_STATUS;
+  w.contents["/etc/passwd"] = PASSWD;
+  w.askAnswer = FILE_CHOICE;
+  mock.clock(on);
+
+  await entire($, "login");
+  expect(w.writes.map(([path]) => path)).toEqual(["/root/.config/entire/config.json"]);
+});
+
+test("a non-root Linux user keeps HOME even when the passwd entry differs", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  w.platform = "linux";
+  w.env.HOME = "/home/elsewhere";
+  w.contents["/proc/self/status"] = USER_STATUS;
+  w.contents["/etc/passwd"] = PASSWD;
+  w.askAnswer = FILE_CHOICE;
+  mock.clock(on);
+
+  await entire($, "login");
+  expect(w.writes.map(([path]) => path)).toEqual(["/home/elsewhere/.config/entire/config.json"]);
+});
+
+test("a Linux process without HOME uses its passwd entry", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  w.platform = "linux";
+  w.contents["/proc/self/status"] = USER_STATUS;
+  w.contents["/etc/passwd"] = PASSWD;
+  w.askAnswer = FILE_CHOICE;
+  mock.clock(on);
+
+  await entire($, "login");
+  expect(w.writes.map(([path]) => path)).toEqual(["/home/u/.config/entire/config.json"]);
+});
+
+test("as root without a passwd entry HOME stands", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  w.platform = "linux";
+  w.env.HOME = "/workspace";
+  w.contents["/proc/self/status"] = ROOT_STATUS;
+  w.contents["/etc/passwd"] = "u:x:1000:1000::/home/u:/bin/sh\n";
+  w.askAnswer = FILE_CHOICE;
+  mock.clock(on);
+
+  await entire($, "login");
+  expect(w.writes.map(([path]) => path)).toEqual(["/workspace/.config/entire/config.json"]);
+});
+
+test("reads the pin's JSON record under ENTIRE_CONFIG_DIR", async ($, on) => {
+  const w = world(on, []);
+  w.env.ENTIRE_CONFIG_DIR = "/srv/entire/";
+  w.contents["/srv/entire/user-hooks-binary.json"] = JSON.stringify({ path: PINNED });
+  w.files.add(PINNED);
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe(PINNED);
+});
+
+test("the pinned binary wins over entire on PATH and the plugin's copy", async ($, on) => {
+  const w = world(on, []);
+  pin(w);
+  w.files.add("/opt/homebrew/bin/entire");
+  w.files.add("/data/entire/bin/entire");
+  w.env.PATH = "/opt/homebrew/bin:/usr/bin";
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe(PINNED);
+});
+
+for (const [name, setup] of [
+  ["relative", (w: World) => pin(w, "bin/entire")],
+  ["whose binary is gone", (w: World) => {
+    pin(w);
+    w.files.delete(PINNED);
+  }],
+  ["that is a link", (w: World) => {
+    pin(w);
+    w.links.add(`${PIN_DIR}/user-hooks-binary.json`);
+  }],
+  ["whose JSON does not parse", (w: World) => {
+    w.env.HOME = PIN_HOME;
+    w.contents[`${PIN_DIR}/user-hooks-binary.json`] = `{"path":"${PINNED}"`;
+    w.files.add(PINNED);
+  }],
+] as const) {
+  test(`ignores a pin ${name}`, async ($, on) => {
+    const w = world(on, []);
+    setup(w);
+    w.env.PATH = "/usr/bin";
+    w.answers["status"] = { stdout: "ok\n" };
+
+    await start($);
+    await entire($, "status");
+    expect(w.runs[0]?.argv[0]).toBe("entire");
+  });
+}
+
+test("a configured binary wins over the pinned one", { options: { entireBinary: "/opt/entire" } }, async ($, on) => {
+  const w = world(on, []);
+  pin(w);
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe("/opt/entire");
+});
+
+test("a configured command name runs from PATH", { options: { entireBinary: "entire-dev" } }, async ($, on) => {
+  const w = world(on, []);
+  pin(w);
+  w.answers["status"] = { stdout: "ok\n" };
+
+  await start($);
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe("entire-dev");
+});
+
+test("ignores a relative configured path, says so, and finds the binary as if unset", { options: { entireBinary: "bin/entire" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  pin(w);
+  w.answers["status"] = { stdout: "ok\n" };
+  mock.clock(on);
+
+  // Before the session starts, nothing relative runs either.
+  await entire($, "status");
+  expect(w.runs[0]?.argv[0]).toBe("entire");
+
+  await start($);
+  expect(w.logs.some((m) => m.includes('ignoring the Entire binary option "bin/entire"'))).toBe(true);
+  await entire($, "stream");
+  expect(w.spawned[0]?.[0]).toBe(PINNED);
+  expect(w.spawned.flat()).not.toContain("bin/entire");
 });
 
 test("in the cloud, Claude's own entire commands keep their login in a file", async ($, on) => {
@@ -538,8 +820,10 @@ test("/entire login keeps the file choice where ENTIRE_CONFIG_DIR points", async
   const res = await entire($, "login");
   expect(JSON.parse(w.contents["/srv/entire/config.json"] ?? "")).toEqual({ no_auto_update: true, token_store: "file" });
   expect(w.contents[CONFIG]).toBeUndefined();
-  // Replaced by rename, never rewritten in place.
-  expect(w.writes.map(([path]) => path)).toEqual(["/srv/entire/config.json.tmp"]);
+  // Replaced by rename from a temporary file of its own, never rewritten in place.
+  expect(w.writes.length).toBe(1);
+  expect(w.writes[0]?.[0]).toMatch(/^\/srv\/entire\/config\.json\.[0-9a-z]+-[0-9a-z]+\.tmp$/);
+  expect(w.renames).toEqual([[w.writes[0]?.[0], "/srv/entire/config.json"]]);
   expect(res.text).toMatch(/^Entire will keep your login in a file: "token_store": "file" is now set in .*config\.json\.\nOpen https:\/\//);
 });
 
@@ -568,6 +852,78 @@ test("/entire login leaves a linked config.json alone", async ($, on) => {
   const res = await entire($, "login");
   expect(w.writes).toEqual([]);
   expect(res.text).toMatch(new RegExp(`for this session only: put .* in ${CONFIG}`));
+});
+
+test("two logins adding the file store at once each write a temporary file of their own", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  noKeyring(w);
+  w.contents[CONFIG] = '{"no_auto_update":true}\n';
+  w.askAnswer = FILE_CHOICE;
+  // The first temporary file's write is held until the second login is done.
+  const g = gate();
+  let held = false;
+  w.writeGate = (path) => {
+    if (held || !path.endsWith(".tmp")) return undefined;
+    held = true;
+    return g.promise;
+  };
+  const clock = mock.clock(on);
+
+  const first = entire($, "login");
+  await clock.settle();
+  // As another session would: its environment does not have the first one's choice.
+  delete w.env.ENTIRE_TOKEN_STORE;
+  const second = await entire($, "login");
+  expect(second.text).toMatch(/^Entire will keep your login in a file: "token_store": "file" is now set/);
+  g.open();
+  const firstText = (await first).text;
+
+  const tmps = w.writes.map(([path]) => path);
+  expect(tmps.length).toBe(2);
+  expect(tmps.every((path) => path.startsWith(`${CONFIG}.`) && path.endsWith(".tmp"))).toBe(true);
+  expect(tmps[0]).not.toBe(tmps[1]);
+  // The other writer set it meanwhile: saved, without replacing its file.
+  expect(firstText).toMatch(/"token_store": "file" is now set/);
+  expect(w.renames.length).toBe(1);
+  expect(JSON.parse(w.contents[CONFIG] ?? "")).toEqual({ no_auto_update: true, token_store: "file" });
+  expect(Object.keys(w.contents).filter((path) => path.endsWith(".tmp"))).toEqual([]);
+});
+
+test("/entire login replaces nothing when config.json changed after it was read", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  noKeyring(w);
+  w.contents[CONFIG] = '{"no_auto_update":true}\n';
+  w.askAnswer = FILE_CHOICE;
+  // Someone edits config.json while the temporary file is written.
+  w.writeGate = (path) => {
+    if (!path.endsWith(".tmp")) return undefined;
+    w.contents[CONFIG] = '{"no_auto_update":false}\n';
+    w.versions[CONFIG] = (w.versions[CONFIG] ?? 1) + 1;
+    return undefined;
+  };
+  mock.clock(on);
+
+  const res = await entire($, "login");
+  expect(res.text).toMatch(/^Entire will keep this login in a file for this session only/);
+  expect(w.renames).toEqual([]);
+  expect(w.contents[CONFIG]).toBe('{"no_auto_update":false}\n');
+  expect(w.removes).toEqual([w.writes[0]?.[0]]);
+});
+
+test("/entire login whose temporary file cannot be written removes no other writer's file", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  noKeyring(w);
+  w.contents[CONFIG] = '{"no_auto_update":true}\n';
+  w.contents[`${CONFIG}.tmp`] = "another writer's";
+  w.writeError = (path) => (path.endsWith(".tmp") ? "ENOSPC: no space left on device" : undefined);
+  w.askAnswer = FILE_CHOICE;
+  mock.clock(on);
+
+  const res = await entire($, "login");
+  expect(res.text).toMatch(/^Entire will keep this login in a file for this session only/);
+  expect(w.contents[CONFIG]).toBe('{"no_auto_update":true}\n');
+  expect(w.contents[`${CONFIG}.tmp`]).toBe("another writer's");
+  expect(w.removes).toEqual([]);
 });
 
 test("/entire login says a choice it could not keep even when the login fails", async ($, on) => {
@@ -792,6 +1148,52 @@ test("/entire logout reports a failure", async ($, on) => {
 
   expect((await entire($, "logout")).text).toMatch(/`entire logout` failed \(exit 1\):\nError: keyring locked/);
 });
+
+test("/entire logout cancels a pending login first and says so", async ($, on) => {
+  const c = child(DEVICE_LINES);
+  const w = world(on, [c]);
+  const clock = mock.clock(on);
+
+  await entire($, "login");
+  w.answers["logout"] = { stdout: "Not logged in.\n" };
+  expect((await entire($, "logout")).text).toBe("Cancelled the pending `/entire login`.\nNot logged in.");
+  await clock.settle();
+  expect(c.closed).toBe(true);
+
+  // A code approved after the logout logs no one in, and nothing says so.
+  c.push("✓ Login complete.\n");
+  c.exit(0);
+  await clock.settle();
+  expect(w.toasts).toEqual([]);
+  expect(w.logs).toEqual([]);
+});
+
+for (const [name, held, setup] of [
+  ["it checks the login", "run:auth status --json", (_w: World) => {}],
+  ["it asks where to keep the login", "ask", (w: World) => {
+    noKeyring(w);
+    w.askAnswer = FILE_CHOICE;
+  }],
+] as const) {
+  test(`/entire logout while /entire login ${name}: the login starts nothing`, async ($, on) => {
+    const w = world(on, [child(DEVICE_LINES)]);
+    setup(w);
+    const g = gate();
+    w.gates[held] = g.promise;
+    const clock = mock.clock(on);
+
+    const pending = entire($, "login");
+    await clock.settle();
+    w.answers["logout"] = { stdout: "Not logged in.\n" };
+    expect((await entire($, "logout")).text).toBe("Not logged in.");
+    g.open();
+
+    const res = await pending;
+    expect(res.text).toMatch(/^Entire login not started: you logged out meanwhile/);
+    expect(w.spawned).toEqual([]);
+    expect(w.writes).toEqual([]);
+  });
+}
 
 // ---- /entire <request> ------------------------------------------------------
 
@@ -1111,7 +1513,9 @@ test("stream tool requires user confirmation on start and stop", async ($, on) =
   expect(startCheck.decision).toBe("ask");
   expect(startCheck.reason).toMatch(/Claude session s1/);
   expect(startCheck.reason).toMatch(/conversation so far/);
-  expect(startCheck.reason).toMatch(/built-in, repository, and user redaction/);
+  // What the CLI resolves, not a fixed promise: here only the built-in rules.
+  expect(startCheck.reason).toMatch(/with built-in redaction rules applied/);
+  expect(startCheck.reason).not.toMatch(/repository redaction|user redaction|user_redaction/);
 
   const stopCheck = await $.tool.check({ tool: TOOL, tool_use_id: "tc_2", input: { action: "stop" } });
   expect(stopCheck.decision).toBe("ask");
@@ -1169,6 +1573,10 @@ test("tool.check fails closed with ask when session lookup fails", async ($, on)
   on("session.id", () => {
     throw new Error("session unavailable");
   });
+  on("env.get", () => ({ value: undefined }));
+  on("process.run", () => ({
+    value: { exitCode: 0, stdout: REDACTION_BUILTIN, stderr: "", isStdoutTruncated: false, isStderrTruncated: false },
+  }));
 
   const checkFallback = await $.tool.check({ tool: TOOL, tool_use_id: "tc_err", input: { action: "start" } });
   expect(checkFallback.decision).toBe("ask");
@@ -1183,4 +1591,446 @@ test("tool.run error fallback returns isError when session lookup fails", async 
   const runFallback = await $.tool.run({ tool: TOOL, tool_use_id: "tu_catch", action: "status" } as never);
   expect(runFallback.isError).toBe(true);
   expect(runFallback.result).toMatch(/Could not run entire stream tool:/);
+});
+
+// ---- a session that ends while a stream starts ------------------------------
+
+const STREAM_WINDOWS = [
+  ["the environment", "env:CLAUDE_CODE_REMOTE"],
+  ["the session id", "session.id"],
+  ["the redaction rules", "run:redaction-config --json"],
+] as const;
+
+const STREAM_PATHS = [
+  ["/entire stream", async ($: Engine) => (await entire($, "stream")).text ?? ""],
+  ["the stream tool", async ($: Engine) => String((await $.tool.run({ tool: TOOL, tool_use_id: "tu_end", action: "start" } as never)).result)],
+] as const;
+
+for (const [path, run] of STREAM_PATHS) {
+  for (const [what, held] of STREAM_WINDOWS) {
+    for (const reason of ["clear", "resume", "prompt_input_exit"] as const) {
+      test(`${path} starts nothing when the session ends (${reason}) while it looks up ${what}`, async ($, on) => {
+        const w = world(on, [child([liveLine("s1")])], "s1");
+        const g = gate();
+        w.gates[held] = g.promise;
+        const clock = mock.clock(on);
+
+        const starting = run($);
+        await clock.settle();
+        await end($, reason, "s1");
+        // A /clear or /resume moves on to the next session.
+        w.sessionId = "s2";
+        g.open();
+
+        const text = await starting;
+        expect(text).toMatch(/session ended while streaming was starting, so nothing was streamed/);
+        expect(w.spawned).toEqual([]);
+        expect(w.statuses).toEqual([]);
+        expect((await entire($, "stream status")).text).toMatch(/Not streaming/);
+      });
+    }
+
+    test(`${path} held on ${what} still starts once it answers`, async ($, on) => {
+      const w = world(on, [child([liveLine("s1")])], "s1");
+      const g = gate();
+      w.gates[held] = g.promise;
+      const clock = mock.clock(on);
+
+      const starting = run($);
+      await clock.settle();
+      expect(w.spawned).toEqual([]);
+      g.open();
+      expect(await starting).toMatch(/Streaming this session \(s1\)/);
+      expect(w.spawned.length).toBe(1);
+    });
+  }
+}
+
+test("a session that ended once can stream again when it is resumed", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")])], "s1");
+  mock.clock(on);
+
+  await end($, "resume", "s1");
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session \(s1\)/);
+  expect(w.spawned.length).toBe(1);
+});
+
+test("after session start a stream start reads no environment", async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  mock.clock(on);
+
+  await start($);
+  // Held for good: a start that asked would never answer.
+  w.gates["env:CLAUDE_CODE_REMOTE"] = gate().promise;
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+});
+
+// ---- what the stream says it redacts ----------------------------------------
+
+const SCOPES: [string, Ran, Record<string, string>, RegExp, RegExp][] = [
+  [
+    "repository and user rules",
+    { stdout: REDACTION_ALL },
+    {},
+    /\(with built-in, repository, and your user redaction rules applied\)/,
+    /NOT applied|warning/,
+  ],
+  [
+    "user settings it ignored (a symlink)",
+    { stdout: REDACTION_USER_IGNORED },
+    {},
+    /\(with built-in and repository redaction rules applied; your user_redaction rules are NOT applied; warning: user settings ignored \(settings file \/home\/u\/\.config\/entire\/settings\.json is a symlink\); user_redaction rules not applied\)/,
+    /your user redaction rules applied/,
+  ],
+  [
+    "an older CLI with ENTIRE_STREAM_ALLOW_BUILTIN_REDACTION=1",
+    REDACTION_UNKNOWN,
+    { ENTIRE_STREAM_ALLOW_BUILTIN_REDACTION: "1" },
+    /\(with built-in redaction rules only: this entire CLI is too old for repository and user rules/,
+    /repository redaction rules applied|your user redaction/,
+  ],
+];
+
+for (const [name, answer, env, want, notWant] of SCOPES) {
+  test(`the stream tool's prompt says what is redacted: ${name}`, async ($, on) => {
+    const w = world(on, [], "s1");
+    w.answers["redaction-config --json"] = answer;
+    Object.assign(w.env, env);
+
+    const check = await $.tool.check({ tool: TOOL, tool_use_id: "tc_scope", input: { action: "start" } });
+    expect(check.decision).toBe("ask");
+    expect(check.reason).toMatch(want);
+    expect(check.reason).not.toMatch(notWant);
+  });
+
+  for (const [path, run] of STREAM_PATHS) {
+    test(`${path} says what is redacted once it streams: ${name}`, async ($, on) => {
+      const w = world(on, [child([liveLine("s1")])], "s1");
+      w.answers["redaction-config --json"] = answer;
+      Object.assign(w.env, env);
+      // /entire stream asks before streaming without the person's own rules.
+      w.askAnswer = "Stream anyway";
+      mock.clock(on);
+
+      const text = await run($);
+      expect(text).toMatch(/Streaming this session \(s1\)/);
+      expect(text).toMatch(want);
+      expect(text).not.toMatch(notWant);
+    });
+  }
+}
+
+const REFUSED: [string, Ran, RegExp][] = [
+  ["an older CLI", REDACTION_UNKNOWN, /too old for repository\/user redaction rules: upgrade `entire`/],
+  [
+    "rules that do not resolve",
+    { exitCode: 1, stderr: 'Error: invalid redaction.custom_redactions["ticket"]: missing closing )\n' },
+    /redaction rules could not be resolved[\s\S]*missing closing \)/,
+  ],
+  ["a CLI that will not run", new Error("ENOENT: entire"), /^Could not run `entire`/],
+];
+
+for (const [name, answer, want] of REFUSED) {
+  test(`the stream tool is refused, not offered, with ${name}`, async ($, on) => {
+    const w = world(on, [], "s1");
+    w.answers["redaction-config --json"] = answer;
+
+    const check = await $.tool.check({ tool: TOOL, tool_use_id: "tc_refused", input: { action: "start" } });
+    expect(check.decision).toBe("deny");
+    expect(check.reason).toMatch(want);
+  });
+
+  for (const [path, run] of STREAM_PATHS) {
+    test(`${path} starts nothing with ${name}`, async ($, on) => {
+      const w = world(on, [child([liveLine("s1")])], "s1");
+      w.answers["redaction-config --json"] = answer;
+      mock.clock(on);
+
+      expect(await run($)).toMatch(want);
+      expect(w.spawned).toEqual([]);
+      expect(w.statuses).toEqual([]);
+    });
+  }
+}
+
+// ---- a stop while a start is still looking things up -------------------------
+
+const STOP_PATHS = [
+  ["/entire stream off", async ($: Engine) => (await entire($, "stream off")).text ?? ""],
+  ["the stream tool's stop", async ($: Engine) => String((await $.tool.run({ tool: TOOL, tool_use_id: "tu_stop", action: "stop" } as never)).result)],
+] as const;
+
+const PENDING_WINDOWS = [
+  ["the environment", "env:CLAUDE_CODE_REMOTE"],
+  ["the redaction rules", "run:redaction-config --json"],
+] as const;
+
+for (const [path, run] of STREAM_PATHS) {
+  for (const [stopPath, stop] of STOP_PATHS) {
+    for (const [what, held] of PENDING_WINDOWS) {
+      test(`${stopPath} cancels a ${path} start still looking up ${what}`, async ($, on) => {
+        const w = world(on, [child([liveLine("s1")])], "s1");
+        const g = gate();
+        w.gates[held] = g.promise;
+        const clock = mock.clock(on);
+
+        const starting = run($);
+        await clock.settle();
+        expect((await entire($, "stream status")).text).toMatch(/^Starting to stream this session \(s1\)/);
+        expect((await entire($, "stream")).text).toMatch(/still waiting on the redaction rules or an answer, so this one started nothing/);
+        expect(await stop($)).toMatch(/Cancelled the pending start/);
+        expect((await entire($, "stream status")).text).toMatch(/Not streaming/);
+        g.open();
+
+        expect(await starting).toMatch(/cancelled before it started: nothing was streamed/);
+        expect(w.spawned).toEqual([]);
+        expect(w.statuses).toEqual([]);
+
+        // A start the person makes afterwards still streams.
+        expect(await run($)).toMatch(/Streaming this session \(s1\)/);
+        expect(w.spawned.length).toBe(1);
+      });
+    }
+  }
+}
+
+test("/entire stream off cancels a start waiting on its redaction question", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")])], "s1");
+  w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+  w.askAnswer = "Stream anyway";
+  const g = gate();
+  w.gates.ask = g.promise;
+  const clock = mock.clock(on);
+
+  const starting = entire($, "stream");
+  await clock.settle();
+  expect(w.asked.length).toBe(1);
+  expect((await entire($, "stream off")).text).toMatch(/Cancelled the pending start/);
+  g.open();
+
+  expect((await starting).text).toMatch(/cancelled before it started/);
+  expect(w.spawned).toEqual([]);
+});
+
+test("a start that finds another still waiting says that one may yet stream nothing", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")]), child([liveLine("s1")])], "s1");
+  w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+  w.askAnswer = "Don't stream";
+  const g = gate();
+  w.gates.ask = g.promise;
+  const clock = mock.clock(on);
+
+  const slash = entire($, "stream");
+  await clock.settle();
+  expect(w.asked.length).toBe(1);
+  // The tool's own prompt described these rules and was approved, but the
+  // slash start's question is still open: the tool must not say "starting".
+  await $.tool.check({ tool: TOOL, tool_use_id: "tu_second", input: { action: "start" } } as never);
+  const tool = await $.tool.run({ tool: TOOL, tool_use_id: "tu_second", action: "start" } as never);
+  expect(tool.isError).toBe(true);
+  expect(String(tool.result)).toMatch(/^Another start of this session \(s1\) is still waiting .* may yet stream nothing\. Call the stream tool with action "status"/);
+  expect(String(tool.result)).not.toMatch(/Already starting/);
+  const second = (await entire($, "stream")).text ?? "";
+  expect(second).toMatch(/may yet stream nothing\. Run `\/entire stream status`/);
+  g.open();
+
+  expect((await slash).text).toMatch(/^Streaming not started: .*not confirmed/);
+  expect(w.spawned).toEqual([]);
+  expect((await entire($, "stream status")).text).toMatch(/Not streaming/);
+});
+
+test("a cancelled start that resumes leaves a newer pending start cancellable", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")]), child([liveLine("s1")])], "s1");
+  const first = gate();
+  w.gates["run:redaction-config --json"] = first.promise;
+  const clock = mock.clock(on);
+
+  const a = entire($, "stream");
+  await clock.settle();
+  expect((await entire($, "stream off")).text).toMatch(/Cancelled the pending start/);
+  const second = gate();
+  w.gates["run:redaction-config --json"] = second.promise;
+  const b = entire($, "stream");
+  await clock.settle();
+  // A resumes and ends while B is still pending: B's mark must survive it.
+  first.open();
+  expect((await a).text).toMatch(/cancelled before it started/);
+  await clock.settle();
+
+  expect((await entire($, "stream status")).text).toMatch(/^Starting to stream this session \(s1\)/);
+  expect((await entire($, "stream off")).text).toMatch(/Cancelled the pending start/);
+  second.open();
+  expect((await b).text).toMatch(/cancelled before it started/);
+  expect(w.spawned).toEqual([]);
+  expect(w.statuses).toEqual([]);
+});
+
+// ---- the rules a stream runs under are the ones the person was shown ---------
+
+// The same labels as REDACTION_ALL (built-in, repository, user), other rules.
+const REDACTION_ALL_OTHER_PATTERN = JSON.stringify({
+  scanners: { betterleaks: true, goredact: true },
+  pii: { enabled: false },
+  inline: { ticket: "T-[0-9]" },
+  user_rules: [{ label: "user:all/acme_ticket", pattern: "ACME-[0-9]+" }],
+  user_rules_checked: true,
+});
+// REDACTION_ALL with its keys in another order: the same rules.
+const REDACTION_ALL_REORDERED = JSON.stringify({
+  user_rules_checked: true,
+  user_rules: [{ pattern: "ACME-[0-9]+", label: "user:all/acme_ticket" }],
+  inline: { ticket: "TICKET-[0-9]+" },
+  pii: { enabled: false },
+  scanners: { goredact: true, betterleaks: true },
+});
+
+const CHANGED_RULES: [string, string][] = [
+  ["the user rules are no longer applied", REDACTION_USER_IGNORED],
+  ["a rule changed under the same labels", REDACTION_ALL_OTHER_PATTERN],
+];
+
+for (const [name, after] of CHANGED_RULES) {
+  test(`the stream tool starts nothing when, after its prompt, ${name}`, async ($, on) => {
+    const w = world(on, [child([liveLine("s1")]), child([liveLine("s1")])], "s1");
+    w.answers["redaction-config --json"] = { stdout: REDACTION_ALL };
+    mock.clock(on);
+
+    const check = await $.tool.check({ tool: TOOL, tool_use_id: "tu_bind", input: { action: "start" } } as never);
+    expect(check.decision).toBe("ask");
+    w.answers["redaction-config --json"] = { stdout: after };
+
+    const res = await $.tool.run({ tool: TOOL, tool_use_id: "tu_bind", action: "start" } as never);
+    expect(res.isError).toBe(true);
+    expect(String(res.result)).toMatch(/redaction rules changed after the permission prompt/);
+    expect(String(res.result)).toMatch(/action "start" again/);
+    expect(w.spawned).toEqual([]);
+    expect(w.statuses).toEqual([]);
+
+    // A fresh prompt describes the rules as they are now, and its run streams.
+    const again = await $.tool.check({ tool: TOOL, tool_use_id: "tu_bind_2", input: { action: "start" } } as never);
+    expect(again.decision).toBe("ask");
+    expect(String((await $.tool.run({ tool: TOOL, tool_use_id: "tu_bind_2", action: "start" } as never)).result)).toMatch(
+      /Streaming this session \(s1\)/,
+    );
+    expect(w.spawned.length).toBe(1);
+  });
+}
+
+test("the same rules in another key order are the rules the prompt described", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")])], "s1");
+  w.answers["redaction-config --json"] = { stdout: REDACTION_ALL };
+  mock.clock(on);
+
+  await $.tool.check({ tool: TOOL, tool_use_id: "tu_same", input: { action: "start" } } as never);
+  w.answers["redaction-config --json"] = { stdout: REDACTION_ALL_REORDERED };
+  const res = await $.tool.run({ tool: TOOL, tool_use_id: "tu_same", action: "start" } as never);
+  expect(res.isError).toBeUndefined();
+  expect(String(res.result)).toMatch(/Streaming this session \(s1\)/);
+  expect(w.spawned.length).toBe(1);
+});
+
+test("the stream tool asks nothing more when its prompt already said the user rules are off", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")])], "s1");
+  w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+  mock.clock(on);
+
+  const check = await $.tool.check({ tool: TOOL, tool_use_id: "tu_degraded", input: { action: "start" } } as never);
+  expect(check.reason).toMatch(/your user_redaction rules are NOT applied/);
+  const res = await $.tool.run({ tool: TOOL, tool_use_id: "tu_degraded", action: "start" } as never);
+  expect(String(res.result)).toMatch(/Streaming this session \(s1\)/);
+  expect(w.asked).toEqual([]);
+  expect(w.spawned.length).toBe(1);
+});
+
+const DEGRADED: [string, Ran, Record<string, string>][] = [
+  ["without the user rules", { stdout: REDACTION_USER_IGNORED }, {}],
+  ["with built-in rules only", REDACTION_UNKNOWN, { ENTIRE_STREAM_ALLOW_BUILTIN_REDACTION: "1" }],
+];
+
+for (const [name, answer, env] of DEGRADED) {
+  test(`/entire stream ${name} asks before it spawns, and streams once confirmed`, async ($, on) => {
+    const w = world(on, [child([liveLine("s1")])], "s1");
+    w.answers["redaction-config --json"] = answer;
+    Object.assign(w.env, env);
+    w.askAnswer = "Stream anyway";
+    const g = gate();
+    w.gates.ask = g.promise;
+    const clock = mock.clock(on);
+
+    const starting = entire($, "stream");
+    await clock.settle();
+    expect(w.asked.length).toBe(1);
+    expect(w.asked[0]?.question).toMatch(/Stream it anyway\?$/);
+    expect(w.asked[0]?.options).toEqual(["Stream anyway", "Don't stream"]);
+    expect(w.spawned).toEqual([]);
+    g.open();
+
+    expect((await starting).text).toMatch(/Streaming this session \(s1\)/);
+    expect(w.spawned.length).toBe(1);
+  });
+
+  for (const [refusal, reply] of [
+    ["declined", "Don't stream"],
+    ["dismissed or unanswerable (-p)", new Error("no one to ask")],
+  ] as const) {
+    test(`/entire stream ${name} starts nothing when the question is ${refusal}`, async ($, on) => {
+      const w = world(on, [child([liveLine("s1")])], "s1");
+      w.answers["redaction-config --json"] = answer;
+      Object.assign(w.env, env);
+      w.askAnswer = reply;
+      mock.clock(on);
+
+      expect((await entire($, "stream")).text).toMatch(/^Streaming not started: .*not confirmed/);
+      expect(w.asked.length).toBe(1);
+      expect(w.spawned).toEqual([]);
+      expect(w.statuses).toEqual([]);
+      expect((await entire($, "stream status")).text).toMatch(/Not streaming/);
+    });
+  }
+}
+
+// A run with no kept prompt: the check hook failed (the generic fallback
+// prompt named no rules), or no check ran for this call at all.
+for (const [refusal, reply] of [
+  ["declined", "Don't stream"],
+  ["dismissed or unanswerable (-p)", new Error("no one to ask")],
+] as const) {
+  test(`the stream tool's run whose prompt named no rules starts nothing without the user rules when the question is ${refusal}`, async ($, on) => {
+    const w = world(on, [child([liveLine("s1")])], "s1");
+    w.answers["redaction-config --json"] = { stdout: REDACTION_ALL };
+    w.askAnswer = reply;
+    mock.clock(on);
+
+    // A prompt for another call keeps nothing for this one.
+    await $.tool.check({ tool: TOOL, tool_use_id: "tu_other", input: { action: "start" } } as never);
+    w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+    const res = await $.tool.run({ tool: TOOL, tool_use_id: "tu_unchecked", action: "start" } as never);
+    expect(res.isError).toBe(true);
+    expect(String(res.result)).toMatch(/^Streaming not started: .*not confirmed\. Call the stream tool with action "start" again/);
+    expect(w.asked.length).toBe(1);
+    expect(w.asked[0]?.question).toMatch(/your user_redaction rules are NOT applied.*Stream it anyway\?$/);
+    expect(w.spawned).toEqual([]);
+    expect(w.statuses).toEqual([]);
+  });
+}
+
+test("the stream tool's run whose prompt named no rules streams once the question is confirmed", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")])], "s1");
+  w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+  w.askAnswer = "Stream anyway";
+  mock.clock(on);
+
+  const res = await $.tool.run({ tool: TOOL, tool_use_id: "tu_unchecked", action: "start" } as never);
+  expect(String(res.result)).toMatch(/Streaming this session \(s1\)/);
+  expect(w.asked.length).toBe(1);
+  expect(w.spawned.length).toBe(1);
+});
+
+test("/entire stream with every rule applied asks nothing", async ($, on) => {
+  const w = world(on, [child([liveLine("s1")])], "s1");
+  w.answers["redaction-config --json"] = { stdout: REDACTION_ALL };
+  mock.clock(on);
+
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session \(s1\)/);
+  expect(w.asked).toEqual([]);
 });

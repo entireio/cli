@@ -39,7 +39,12 @@ const scaffoldedSearchSkill = "entire-search"
 // entireSkillNames are the leaf names shipped by the "entire" plugin.
 //
 // Upstream is entireio/skills (marketplace plugin "entire"); entireio/
-// claude-plugins ships an "explain" command under the same namespace. This
+// claude-plugins ships an "explain" command under the same namespace, and
+// this repository's Claude Code plugin (plugins/claude-code, also named
+// "entire") ships "entire-cli". Its skill names must not repeat an
+// entireio/skills name, since both plugins qualify them as "entire:<name>";
+// scripts/claude_plugin_layout_test.go keeps a copy of the upstream names
+// to enforce that. This
 // list is hand-maintained across repositories, so a skill released upstream
 // before this list is updated reports as unlistedEntireSkill rather than
 // vanishing into customSkillCategory — see skillNameForTelemetry.
@@ -47,6 +52,7 @@ const scaffoldedSearchSkill = "entire-search"
 //nolint:gochecknoglobals // package-level allowlist, mirroring officialPlugins.
 var entireSkillNames = map[string]struct{}{
 	"address-findings":  {},
+	"entire-cli":        {},
 	"explain":           {},
 	"recall":            {},
 	"replay":            {},
