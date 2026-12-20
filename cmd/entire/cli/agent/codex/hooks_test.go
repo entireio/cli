@@ -850,6 +850,68 @@ func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
 	require.JSONEq(t, userHook, string(handlers[1]))
 }
 
+// Codex also reads commandWindows as command_windows, and rejects a handler
+// that has both. An Entire handler that carries its Windows form under the
+// alias is current when the alias holds the wanted form, so it is left as it
+// was; one whose alias holds another form is rewritten with the canonical
+// field alone.
+func TestInstallHooks_WindowsWithoutSHReadsTheCommandWindowsAlias(t *testing.T) {
+	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	for _, tc := range []struct {
+		name  string
+		alias string
+		want  map[string]any
+	}{
+		{
+			name:  "alias holds the wanted form",
+			alias: stop,
+			want: map[string]any{
+				"type": codexCommandHandlerType, "command": stop, commandWindowsAlias: stop,
+				"timeout": float64(defaultHookTimeoutSec),
+			},
+		},
+		{
+			name:  "alias holds another form",
+			alias: "old-wrapper.cmd",
+			want: map[string]any{
+				"type": codexCommandHandlerType, "command": stop, "commandWindows": stop,
+				"timeout": float64(defaultHookTimeoutSec),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
+				return false
+			})
+			tempDir := setupTestEnv(t)
+			handler, err := json.Marshal(map[string]any{
+				"type": codexCommandHandlerType, "command": stop, commandWindowsAlias: tc.alias,
+				"timeout": defaultHookTimeoutSec,
+			})
+			require.NoError(t, err)
+			existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + string(handler) + `]}]}}`
+			codexDir := filepath.Join(tempDir, ".codex")
+			require.NoError(t, os.MkdirAll(codexDir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
+
+			_, err = (&CodexAgent{}).InstallHooks(context.Background(), false)
+			require.NoError(t, err)
+
+			_, data := readHooksFile(t, tempDir)
+			var document struct {
+				Hooks map[string][]codexRawMatcherGroup `json:"hooks"`
+			}
+			require.NoError(t, json.Unmarshal(data, &document))
+			require.Len(t, document.Hooks["Stop"], 1)
+			handlers := document.Hooks["Stop"][0].Hooks
+			require.Len(t, handlers, 1)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(handlers[0], &got))
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // A rewrite that would take hooks.json past the size every reader accepts is
 // refused, leaving the file as it was rather than replacing a file Entire can
 // read with one it cannot.
@@ -907,6 +969,27 @@ func TestHookEntryMarshalJSON_ReplacesAModeledKeyInAnotherCase(t *testing.T) {
 	changed, err := json.Marshal(entry)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type": "command", "command": "my-hook", "commandWindows": "my-hook.cmd", "statusMessage": "Checking"}`, string(changed))
+}
+
+// A handler that sets commandWindows only through Codex's command_windows alias
+// reads as having that field. Written back unchanged it keeps the alias; once
+// Entire changes the field, the canonical key replaces the alias rather than
+// joining it, since Codex rejects a handler with both.
+func TestHookEntryMarshalJSON_ReplacesTheCommandWindowsAlias(t *testing.T) {
+	t.Parallel()
+	const handler = `{"type": "command", "command": "my-hook", "command_windows": "my-hook.cmd", "statusMessage": "Checking"}`
+	var entry HookEntry
+	require.NoError(t, json.Unmarshal([]byte(handler), &entry))
+	require.Equal(t, "my-hook.cmd", entry.CommandWindows)
+
+	kept, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, handler, string(kept))
+
+	entry.CommandWindows = "new-hook.cmd"
+	changed, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "commandWindows": "new-hook.cmd", "statusMessage": "Checking"}`, string(changed))
 }
 
 // compactHooksFileNearLimit returns tempDir's installed hooks.json as compact

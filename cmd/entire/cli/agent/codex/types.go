@@ -54,10 +54,34 @@ type HookEntry struct {
 // hookEntryJSON is HookEntry without its JSON methods.
 type hookEntryJSON HookEntry
 
-func (e *HookEntry) UnmarshalJSON(data []byte) error {
+// commandWindowsAlias is the other spelling Codex accepts for commandWindows
+// (codexCommandHandler reads both). Codex rejects a handler that has both.
+const commandWindowsAlias = "command_windows"
+
+// decodeHookEntry decodes a handler's modeled fields. A handler that sets
+// commandWindows only through its alias gets it from the alias, so Entire
+// compares and updates the field the handler already has instead of adding
+// the canonical spelling beside it.
+func decodeHookEntry(data []byte) (hookEntryJSON, error) {
 	var fields hookEntryJSON
 	if err := json.Unmarshal(data, &fields); err != nil {
-		return err //nolint:wrapcheck // returned to encoding/json, which adds the context
+		return hookEntryJSON{}, err //nolint:wrapcheck // returned to encoding/json, which adds the context
+	}
+	if fields.CommandWindows == "" {
+		var alias struct {
+			CommandWindows string `json:"command_windows"`
+		}
+		if json.Unmarshal(data, &alias) == nil {
+			fields.CommandWindows = alias.CommandWindows
+		}
+	}
+	return fields, nil
+}
+
+func (e *HookEntry) UnmarshalJSON(data []byte) error {
+	fields, err := decodeHookEntry(data)
+	if err != nil {
+		return err
 	}
 	*e = HookEntry(fields)
 	e.read = slices.Clone(data)
@@ -69,20 +93,21 @@ func (e HookEntry) MarshalJSON() ([]byte, error) {
 	if err != nil || e.read == nil {
 		return modeled, err //nolint:wrapcheck // returned to encoding/json, which adds the context
 	}
-	var read hookEntryJSON
-	if json.Unmarshal(e.read, &read) == nil && read.Type == e.Type && read.Command == e.Command &&
+	if read, err := decodeHookEntry(e.read); err == nil && read.Type == e.Type && read.Command == e.Command &&
 		read.CommandWindows == e.CommandWindows && read.Timeout == e.Timeout {
 		return slices.Clone(e.read), nil
 	}
 	return withUnmodeledFields(e.read, modeled)
 }
 
-// hookEntryKeys are the keys HookEntry models.
-var hookEntryKeys = []string{"type", "command", "commandWindows", "timeout"}
+// hookEntryKeys are the keys HookEntry models, commandWindows under both of
+// its spellings.
+var hookEntryKeys = []string{"type", "command", "commandWindows", commandWindowsAlias, "timeout"}
 
 // withUnmodeledFields returns the modeled fields with every other field of
 // read beside them. encoding/json matches keys without regard to case, so a
 // read key that folds to a modeled one is a modeled field too and is replaced.
+// So is the alias of commandWindows: the modeled field carries its value.
 func withUnmodeledFields(read, modeled []byte) ([]byte, error) {
 	fields, readIsObject := decodeObject(read)
 	modeledFields, modeledIsObject := decodeObject(modeled)
