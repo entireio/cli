@@ -58,15 +58,11 @@ current branch (or --branch).`, `Close one change of a project trail without mer
 the current branch's change. A project trail with one open change closes it, in
 any repository; with several, they are listed so you can pass one as
 <repo>/<number> or select it with --branch and --repo. Closing one change never
-closes the trail's other changes, nor the ones beneath it in its stack.`) + mode.help(`
+closes the trail's other changes, nor the ones beneath it in its stack.`) + `
 
 The trail is read first. A merged trail cannot be closed or reopened, and one
 already in the requested state is left as it is. Open trails stacked on top of
-it (based on its branch) are listed; they stay open.`, `
-
-The change is read first. A merged change cannot be closed or reopened, and one
-already in the requested state is left as it is. Open changes stacked on top of
-it (based on its branch) are listed; they stay open.`) + `
+it (based on its branch) are listed; they stay open.
 
 Closing asks for confirmation unless --yes is passed; without a terminal to
 prompt on (or with --json), it requires --yes. Reopening does not ask.
@@ -104,9 +100,8 @@ type trailCloseResultJSON struct {
 	Trail   int    `json:"trail,omitempty"`
 	Branch  string `json:"branch"`
 	Base    string `json:"base"`
-	// Status is the change's status after the command, empty when the server
-	// accepted the request without reporting it; PreviousStatus is the one
-	// read before it.
+	// Status is the change's status after the command; PreviousStatus is the
+	// one read before it.
 	Status         string `json:"status"`
 	PreviousStatus string `json:"previousStatus"`
 	DryRun         bool   `json:"dryRun"`
@@ -116,9 +111,6 @@ type trailCloseResultJSON struct {
 	URL      string `json:"url,omitempty"`
 	// StackedAbove names the open changes based on this one's branch.
 	StackedAbove []string `json:"stackedAbove,omitempty"`
-	// StackUnavailable is true when the stack could not be read, so changes
-	// based on this one may exist although StackedAbove names none.
-	StackUnavailable bool `json:"stackUnavailable,omitempty"`
 	// Reasons explains a refusal or a close that had nothing to do.
 	Reasons []string `json:"reasons"`
 }
@@ -151,22 +143,6 @@ func trailCloseStatus(status string) string {
 	return strings.ToLower(strings.TrimSpace(status))
 }
 
-// trailCloseHintArgs is ref.Args plus what else names the same change when the
-// hint is run from this clone: a legacy number is repository-local, so it keeps
-// --repo; both keep the --context the command ran as.
-func trailCloseHintArgs(cmd *cobra.Command, ref trailChangeRef, legacy bool) string {
-	args := ref.Args
-	if repo := trailRepoFlag(cmd); legacy && repo != "" {
-		args += " --repo " + shellArg(repo)
-	}
-	if f := cmd.Flags().Lookup("context"); f != nil && f.Changed {
-		if name := strings.TrimSpace(f.Value.String()); name != "" {
-			args += " --context " + shellArg(name)
-		}
-	}
-	return args
-}
-
 // runTrailClose closes (or reopens) the one change the selector resolves to,
 // through that change's repository, which need not be this clone's.
 func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) error {
@@ -187,7 +163,6 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 	if selected.Target != nil {
 		ref = projectTrailChangeRef(selected.Repo, selected.Work.Number, selected.Parent.Number, selected.Target.Host+"/"+selected.Target.Project)
 	}
-	ref.Args = trailCloseHintArgs(cmd, ref, selected.Target == nil)
 	base := selected.BasePath
 	current, err := fetchTrailDetailAtPath(ctx, selected.Client, base, selected.Work.Number)
 	if err != nil {
@@ -203,20 +178,18 @@ func runTrailClose(cmd *cobra.Command, mode *trailMode, opts trailCloseOptions) 
 func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Client, path string, current *api.TrailResource, ref trailChangeRef, opts trailCloseOptions, result *trailCloseResultJSON) error {
 	verb := trailCloseVerbFor(opts.Undo)
 	previous := trailCloseStatus(current.Status)
-	refusal := trailCloseRefusal(ref, verb, previous)
 	var above trailCloseAbove
-	// The stack matters only to a close that will be requested.
-	if !opts.Undo && refusal == nil && previous != verb.target {
+	if !opts.Undo {
 		above = fetchTrailCloseAbove(ctx, client, path, ref)
 		// An interrupt during the read is not an unreadable stack.
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read trail stack: %w", err)
 		}
-		result.StackedAbove, result.StackUnavailable = above.names, above.unavailable
+		result.StackedAbove = above.names
 	}
 	printTrailClosePlan(w, current, ref, verb, previous, above)
 
-	if refusal != nil {
+	if refusal := trailCloseRefusal(ref, verb, previous); refusal != nil {
 		return result.refuse(refusal)
 	}
 	if previous == verb.target {
@@ -238,36 +211,17 @@ func closeResolvedTrailChange(ctx context.Context, w io.Writer, client *api.Clie
 			return nil
 		}
 	}
-	updated, err := patchTrailChangeStatus(ctx, client, path, ref, verb)
-	var refused *trailCloseAPIError
-	if errors.As(err, &refused) {
-		return result.refuse(err)
-	}
+	updated, err := patchTrailChangeStatus(ctx, client, path, verb)
 	if err != nil {
-		// Lost in transport or unreadable: the server may have applied it.
-		return recordTrailCloseUnconfirmed(ref, verb, current, err, result)
+		return result.refuse(err)
 	}
 	return recordTrailCloseResult(w, ref, verb, current, updated, opts.Undo, result)
 }
 
-// recordTrailCloseUnconfirmed reports a request whose outcome is unknown: no
-// claim that the change is unchanged, and a pointer to where to check it.
-func recordTrailCloseUnconfirmed(ref trailChangeRef, verb trailCloseVerb, current *api.TrailResource, cause error, result *trailCloseResultJSON) error {
-	result.Status = ""
-	msg := fmt.Sprintf("cannot confirm whether %s was %s", ref.Label, verb.target)
-	if page := strings.TrimSpace(current.URL); page != "" {
-		msg += "; check it at " + tuiutil.SanitizeTerminalText(page)
-	}
-	return result.refuse(fmt.Errorf("%s: %w", msg, cause))
-}
-
 // trailCloseRefusal refuses a change the requested status cannot be set on.
 func trailCloseRefusal(ref trailChangeRef, verb trailCloseVerb, status string) error {
-	switch status {
-	case string(trail.StatusMerged):
+	if status == string(trail.StatusMerged) {
 		return fmt.Errorf("cannot %s %s: it is merged", verb.present, ref.Label)
-	case "":
-		return fmt.Errorf("cannot %s %s: the server did not report its status; nothing was changed", verb.present, ref.Label)
 	}
 	return nil
 }
@@ -280,26 +234,9 @@ func recordTrailCloseResult(w io.Writer, ref trailChangeRef, verb trailCloseVerb
 		page = strings.TrimSpace(current.URL)
 	}
 	result.URL = page
-	got := trailCloseStatus(updated.Status)
-	if got == "" {
-		// The request may have been applied: the status is unknown, not the
-		// one read before it, and a reason says why closed stays false.
-		result.Status = ""
-		reason := fmt.Sprintf("the server accepted the request to %s %s but did not report its status", verb.present, ref.Label)
-		if page != "" {
-			reason += "; check it at " + page
-		}
-		result.Reasons = append(result.Reasons, reason)
-		fmt.Fprintf(w, "Requested %s of %s, but the server did not report its status", verb.present, ref.Label)
-		if page != "" {
-			fmt.Fprintf(w, "; check it at %s", tuiutil.SanitizeTerminalText(page))
-		}
-		fmt.Fprintln(w)
-		return nil
-	}
-	result.Status = got
-	if got != verb.target {
-		return result.refuse(fmt.Errorf("the server accepted the request but %s is still %s", ref.Label, tuiutil.SanitizeDisplayText(got)))
+	result.Status = trailCloseStatus(updated.Status)
+	if result.Status != verb.target {
+		return result.refuse(fmt.Errorf("trail API did not confirm %s of %s", verb.present, ref.Label))
 	}
 	result.setDone(undo, true)
 	fmt.Fprintf(w, "%s %s\n", verb.past, ref.Label)
@@ -334,8 +271,7 @@ func printTrailClosePlan(w io.Writer, t *api.TrailResource, ref trailChangeRef, 
 // based on its branch, directly or through others.
 type trailCloseAbove struct {
 	// names are the members above, bottom first: <repo>/<n> beside a project
-	// change, #<n> beside a repository trail, or PR #<n> for a pull request no
-	// change links (a GitHub stack can hold those).
+	// change, #<n> beside a repository trail.
 	names       []string
 	unavailable bool
 }
@@ -355,10 +291,7 @@ func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath str
 	for _, raw := range stack.PullRequests {
 		var member trailStackPullRequest
 		if decodeTrailReadItem(raw, &member) != nil {
-			if seen {
-				return trailCloseAbove{unavailable: true}
-			}
-			continue
+			return trailCloseAbove{unavailable: true}
 		}
 		if member.Current {
 			seen = true
@@ -367,29 +300,15 @@ func fetchTrailCloseAbove(ctx context.Context, client *api.Client, trailPath str
 		if !seen || !trailStackMemberOpen(member) {
 			continue
 		}
-		name := trailCloseMemberName(member, ref)
-		if name == "" {
+		if member.TrailNumber == nil {
 			return trailCloseAbove{unavailable: true}
 		}
-		above.names = append(above.names, name)
+		above.names = append(above.names, ref.members([]int{*member.TrailNumber}))
 	}
 	if !seen {
 		return trailCloseAbove{unavailable: true}
 	}
 	return above
-}
-
-// trailCloseMemberName names a stack member, or "" when it carries neither a
-// change number nor a pull request number. On GitHub trail_number is null for a
-// pull request no change links; its pr_number still names it.
-func trailCloseMemberName(member trailStackPullRequest, ref trailChangeRef) string {
-	switch {
-	case member.TrailNumber != nil:
-		return ref.members([]int{*member.TrailNumber})
-	case member.PRNumber != nil:
-		return fmt.Sprintf("PR #%d", *member.PRNumber)
-	}
-	return ""
 }
 
 // trailStackMemberOpen counts a member whose status is not reported as open:
@@ -463,44 +382,26 @@ func confirmTrailClose(ctx context.Context, w, promptOut io.Writer, ref trailCha
 
 // patchTrailChangeStatus sends the status alone to the change's repository-ID
 // route and returns the change as the server saved it.
-func patchTrailChangeStatus(ctx context.Context, client *api.Client, path string, ref trailChangeRef, verb trailCloseVerb) (*api.TrailResource, error) {
+func patchTrailChangeStatus(ctx context.Context, client *api.Client, path string, verb trailCloseVerb) (*api.TrailResource, error) {
 	status := verb.target
 	return sendTrailPatchChecked(ctx, client, path, api.TrailUpdateRequest{Status: &status}, func(resp *http.Response) error {
-		return trailCloseResponseError(resp, ref, verb)
+		return trailCloseResponseError(resp, verb)
 	})
 }
 
-// trailCloseAPIError carries a sanitized message for an API refusal while
-// still unwrapping to the *api.HTTPError behind it.
-type trailCloseAPIError struct {
-	text string
-	err  error
-}
-
-func (e *trailCloseAPIError) Error() string { return e.text }
-func (e *trailCloseAPIError) Unwrap() error { return e.err }
-
-// trailCloseResponseError maps a refused PATCH. Not checkTrailResponse: it
-// would report a missing permission (403) as an expired login.
-func trailCloseResponseError(resp *http.Response, ref trailChangeRef, verb trailCloseVerb) error {
+// trailCloseResponseError maps a refused PATCH as postTrailMerge does. Not
+// checkTrailResponse: it would report a missing permission (403) as an
+// expired login.
+func trailCloseResponseError(resp *http.Response, verb trailCloseVerb) error {
 	checkErr := api.CheckResponse(resp)
 	if checkErr == nil {
 		return nil
 	}
-	var httpErr *api.HTTPError
-	if !errors.As(checkErr, &httpErr) {
-		return &trailCloseAPIError{text: fmt.Sprintf("cannot %s %s: trail API: %s", verb.present, ref.Label, tuiutil.SanitizeDisplayText(checkErr.Error())), err: checkErr}
-	}
-	reason := tuiutil.SanitizeDisplayText(httpErr.Error())
-	if detail := tuiutil.SanitizeDisplayText(httpErr.Detail); detail != "" && detail != tuiutil.SanitizeDisplayText(httpErr.Message) {
-		reason += ": " + detail
-	}
-	text := fmt.Sprintf("cannot %s %s: %s", verb.present, ref.Label, reason)
-	switch httpErr.StatusCode {
+	switch resp.StatusCode {
 	case http.StatusUnauthorized:
-		text += " (run 'entire login' to re-authenticate)"
+		return fmt.Errorf("%w (run 'entire login' to re-authenticate)", checkErr)
 	case http.StatusForbidden:
-		text += fmt.Sprintf(" (you may not have permission to %s changes in this repo)", verb.present)
+		return fmt.Errorf("%w (you may not have permission to %s changes in this repo)", checkErr, verb.present)
 	}
-	return &trailCloseAPIError{text: text, err: checkErr}
+	return fmt.Errorf("trail API: %w", checkErr)
 }

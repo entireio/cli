@@ -288,14 +288,6 @@ var agentHelpGuidance = map[string]string{
 
 	"trail": agentHelpTrailSandboxGuidance,
 
-	// Repository trails; agentHelpProjectTrailGuidance words it for changes.
-	"trail close": "Closing a trail abandons it without merging: close one only when the\n" +
-		"user asks for that trail to be closed, never to tidy up on your own.\n" +
-		"Run it with --dry-run first and show the user what it reports,\n" +
-		"including any open trails stacked on top; then pass --yes only for the\n" +
-		"trail they confirmed, by number (with --repo when it is not this\n" +
-		"clone's). --undo reopens a closed trail.",
-
 	// Shared by both trail models: comments are human conversation, findings
 	// are the agent's channel. The write verbs refuse in agent sessions
 	// (guardTrailCommentWrites); this is the copy an agent reads first.

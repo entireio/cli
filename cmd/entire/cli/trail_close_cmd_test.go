@@ -298,7 +298,7 @@ func TestTrailClosePromptKeepsTheProject(t *testing.T) {
 }
 
 // PATCH refusals: 401 is a login problem, 403 a missing permission, 409 the
-// server's own words, all sanitized. Not parallel: replaces client constructors.
+// server's own words. Not parallel: replaces client constructors.
 func TestTrailClosePatchErrors(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -308,7 +308,7 @@ func TestTrailClosePatchErrors(t *testing.T) {
 	}{
 		{http.StatusUnauthorized, `{"error":"unauthenticated"}`, "(run 'entire login' to re-authenticate)", ""},
 		{http.StatusForbidden, `{"error":"forbidden"}`, "(you may not have permission to close changes in this repo)", "entire login"},
-		{http.StatusConflict, `{"error":"Change was modified \u001b[31mconcurrently","detail":"reload and retry"}`, "Change was modified concurrently", "\x1b"},
+		{http.StatusConflict, `{"error":"Change was modified concurrently"}`, "Change was modified concurrently", ""},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			serveProjectMergeTrail(t)
@@ -318,15 +318,11 @@ func TestTrailClosePatchErrors(t *testing.T) {
 			out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--yes")
 			require.Error(t, err)
 			require.Len(t, repos.changePatches(), 1)
-			require.True(t, strings.HasPrefix(err.Error(), "cannot close change widget/7 of trail #42: "), err.Error())
 			require.Contains(t, err.Error(), tc.want)
 			require.True(t, api.IsHTTPErrorStatus(err, tc.status), "the API error stays reachable")
 			require.NotContains(t, out, "Closed change")
 			if tc.not != "" {
 				require.NotContains(t, err.Error(), tc.not)
-			}
-			if tc.status == http.StatusConflict {
-				require.Contains(t, err.Error(), "reload and retry")
 			}
 		})
 	}
@@ -406,148 +402,15 @@ func TestTrailCloseLegacyTrail(t *testing.T) {
 	require.Contains(t, out, "Closed trail #7")
 }
 
-// A GitHub stack can hold pull requests no change links (trail_number null);
-// they are named by pull request number rather than making the stack read as
-// unreadable. A member with neither number still does.
-// Not parallel: replaces client constructors.
-func TestTrailCloseNamesUnlinkedPullRequestsAbove(t *testing.T) {
-	for _, tc := range []struct {
-		name, stack, says string
-		above             []string
-		unavailable       bool
-	}{
-		{"unlinked pull request",
-			`{"pull_requests":[{"pr_number":10,"trail_number":6},{"pr_number":11,"trail_number":7,"current":true},{"pr_number":12,"trail_number":null,"status":"open"},{"pr_number":13,"trail_number":8}]}`,
-			"Stacked:    PR #12, widget/8 are based on it and stay open", []string{"PR #12", "widget/8"}, false},
-		{"member without any number",
-			`{"pull_requests":[{"trail_number":7,"current":true},{"pr_number":null,"trail_number":null}]}`,
-			"Stacked:    the stack could not be read; any changes based on this one stay open", nil, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			serveProjectMergeTrail(t)
-			repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
-			repos.stack = tc.stack
-
-			out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run")
-			require.NoError(t, err)
-			require.Contains(t, out, tc.says)
-			require.NotContains(t, out, "widget/6", "the change beneath is not listed")
-
-			out, _, err = executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run", "--json")
-			require.NoError(t, err)
-			result := decodeTrailCloseResult(t, out)
-			require.Equal(t, tc.above, result.StackedAbove)
-			require.Equal(t, tc.unavailable, result.StackUnavailable, "JSON tells an unreadable stack from an empty one")
-			require.Empty(t, repos.changePatches())
-		})
-	}
-}
-
 // The plan shows a status transition only when the command will request it,
 // never just before refusing. Not parallel: replaces client constructors.
 func TestTrailClosePlanShowsNoTransitionBeforeARefusal(t *testing.T) {
-	for _, tc := range []struct{ status, line string }{
-		{"merged", "Status:     merged\n"},
-		// Whitespace trims to no status: the server did not report one.
-		{"  ", "Status:     unknown\n"},
-	} {
-		t.Run(tc.line, func(t *testing.T) {
-			serveProjectMergeTrail(t)
-			repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
-			repos.detailStatus = tc.status
+	serveProjectMergeTrail(t)
+	repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
+	repos.detailStatus = "merged"
 
-			out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run")
-			require.Error(t, err)
-			require.Contains(t, out, tc.line)
-			require.NotContains(t, out, "→ closed")
-		})
-	}
-}
-
-// A PATCH the server accepts without reporting the status claims nothing: the
-// text says so, and --json leaves status empty with a reason, so a script can
-// tell it from a close that never ran. Not parallel: replaces client constructors.
-func TestTrailCloseUnconfirmedStatus(t *testing.T) {
-	page := projectMergeTestChangeURL("7")
-	setup := func(t *testing.T) *projectMergeRepos {
-		t.Helper()
-		serveProjectMergeTrail(t)
-		repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
-		repos.patchStatus, repos.patchBody = http.StatusOK, `{"trail":{"number":7,"url":"`+page+`"}}`
-		return repos
-	}
-
-	t.Run("text", func(t *testing.T) {
-		repos := setup(t)
-		out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--yes")
-		require.NoError(t, err)
-		require.Len(t, repos.changePatches(), 1)
-		require.Contains(t, out, "Requested close of change widget/7 of trail #42, but the server did not report its status; check it at "+page)
-		require.NotContains(t, out, "Closed change")
-	})
-	t.Run("json", func(t *testing.T) {
-		setup(t)
-		out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--yes", "--json")
-		require.NoError(t, err)
-		result := decodeTrailCloseResult(t, out)
-		require.Empty(t, result.Status, "the status is unknown, not the one read before")
-		require.Equal(t, "open", result.PreviousStatus)
-		require.False(t, *result.Closed)
-		require.Equal(t, []string{"the server accepted the request to close change widget/7 of trail #42 but did not report its status; check it at " + page}, result.Reasons)
-	})
-}
-
-// A response the CLI cannot read may follow an applied close: the error says
-// the outcome is unknown and where to check, and --json claims no status.
-// Not parallel: replaces client constructors.
-func TestTrailCloseUnreadableResponseIsUnconfirmed(t *testing.T) {
-	page := projectMergeTestChangeURL("7")
-	for _, jsonOut := range []bool{false, true} {
-		serveProjectMergeTrail(t)
-		repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
-		repos.patchStatus, repos.patchBody = http.StatusOK, `not json`
-		args := []string{"close", "42", "--repo", "gh/acme/widget", "--yes"}
-		if jsonOut {
-			args = append(args, "--json")
-		}
-
-		out, _, err := executeProjectTrailTest(t, args...)
-		require.Error(t, err)
-		require.Len(t, repos.changePatches(), 1)
-		require.Contains(t, err.Error(), "cannot confirm whether change widget/7 of trail #42 was closed; check it at "+page)
-		if jsonOut {
-			result := decodeTrailCloseResult(t, out)
-			require.Empty(t, result.Status)
-			require.False(t, *result.Closed)
-			require.Equal(t, []string{err.Error()}, result.Reasons)
-		}
-	}
-}
-
-// A close that will not be requested reads no stack and lists none.
-// Not parallel: replaces client constructors.
-func TestTrailCloseNoOpListsNoStack(t *testing.T) {
-	for _, status := range []string{"closed", "merged"} {
-		serveProjectMergeTrail(t)
-		repos := setupProjectMergeRepos(t, trailMergeability(t), map[string]string{"widget": "repo-id"})
-		repos.detailStatus = status
-		repos.stack = `{"pull_requests":[{"trail_number":7,"current":true},{"trail_number":8,"status":"open"}]}`
-
-		out, _, _ := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run") //nolint:errcheck // merged refuses; only the output matters
-		require.NotContains(t, out, "Stacked:", status)
-		require.Empty(t, repos.changePatches())
-	}
-}
-
-// Undo hints name the same trail when run from this clone: a legacy number
-// keeps --repo, and both keep --context; a project change is already global.
-func TestTrailCloseHintArgsKeepTheTarget(t *testing.T) {
-	t.Parallel()
-	closeCmd, _, err := newTrailCmdForMode(false).Find([]string{"close"})
-	require.NoError(t, err)
-	closeCmd.Flags().String("context", "", "")
-	require.NoError(t, closeCmd.ParseFlags([]string{"--repo", "gh/acme/api", "--context", "work"}))
-
-	require.Equal(t, "7 --repo gh/acme/api --context work", trailCloseHintArgs(closeCmd, legacyTrailChangeRef(7), true))
-	require.Equal(t, "widget/7 --project gh/acme --context work", trailCloseHintArgs(closeCmd, projectTrailChangeRef("widget", 7, 42, "gh/acme"), false))
+	out, _, err := executeProjectTrailTest(t, "close", "42", "--repo", "gh/acme/widget", "--dry-run")
+	require.Error(t, err)
+	require.Contains(t, out, "Status:     merged\n")
+	require.NotContains(t, out, "→ closed")
 }
