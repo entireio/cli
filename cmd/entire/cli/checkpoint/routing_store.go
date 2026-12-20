@@ -542,6 +542,8 @@ func backfillTarget(req WriteRequest) (id.CheckpointID, bool) {
 		return r.CheckpointID, true
 	case Tasks:
 		return r.CheckpointID, true
+	case CommitLinks:
+		return r.CheckpointID, true
 	default:
 		return id.EmptyCheckpointID, false
 	}

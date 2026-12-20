@@ -21,6 +21,8 @@ func (s *GitStore) Write(ctx context.Context, req WriteRequest) error {
 		return s.backfillSummary(ctx, r.CheckpointID, r.Summary)
 	case Tasks:
 		return s.backfillTasks(ctx, r)
+	case CommitLinks:
+		return s.backfillCommitLinks(ctx, r)
 	default:
 		return fmt.Errorf("checkpoint: unsupported write request %T", req)
 	}

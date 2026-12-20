@@ -126,6 +126,8 @@ func (s *gitRefsStore) Write(ctx context.Context, req WriteRequest) error {
 		return s.backfillSummary(ctx, r.CheckpointID, r.Summary)
 	case Tasks:
 		return s.backfillTasks(ctx, r)
+	case CommitLinks:
+		return s.backfillCommitLinks(ctx, r)
 	default:
 		return fmt.Errorf("checkpoint: unsupported write request %T", req)
 	}
@@ -680,6 +682,27 @@ func (s *gitRefsStore) backfillTasks(ctx context.Context, req Tasks) error {
 			}
 			authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
 			commitMsg := fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID)
+			return CreateCommit(ctx, s.repo, checkpointSubtree, parentHash, commitMsg, authorName, authorEmail)
+		},
+	)
+}
+
+func (s *gitRefsStore) backfillCommitLinks(ctx context.Context, req CommitLinks) error {
+	if err := ctx.Err(); err != nil {
+		return err //nolint:wrapcheck // Propagating context cancellation
+	}
+
+	return s.updateCheckpointRef(ctx, req.CheckpointID,
+		func() (plumbing.Hash, *object.Tree, error) {
+			return s.refBaseForBackfill(ctx, req.CheckpointID)
+		},
+		func(parentHash plumbing.Hash, existing *object.Tree) (plumbing.Hash, error) {
+			checkpointSubtree, changed, err := s.applyCommitLinksBackfill(ctx, existing, "", req.LinkedCommits)
+			if err != nil || !changed {
+				return parentHash, err
+			}
+			authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
+			commitMsg := fmt.Sprintf("Link commits to checkpoint %s", req.CheckpointID)
 			return CreateCommit(ctx, s.repo, checkpointSubtree, parentHash, commitMsg, authorName, authorEmail)
 		},
 	)

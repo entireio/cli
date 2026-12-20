@@ -75,7 +75,8 @@ type PersistentStore interface {
 // mirror/fan-out store forwards the same value to each backend's Write.
 //
 // Four requests are session-level (Session, ReservedSession,
-// SessionTranscript, SessionSummary); Tasks is checkpoint-level.
+// SessionTranscript, SessionSummary); Tasks and CommitLinks are
+// checkpoint-level.
 // Adding a write operation is a new request type plus one dispatch case in every
 // backend. The Store interface stays unchanged, so seam tests must exercise the
 // full union because Go does not exhaustively check type switches.
@@ -114,11 +115,23 @@ type Tasks struct {
 	Tasks        []TaskPayload
 }
 
+// CommitLinks adds trailer-less commit links (LinkedCommits) to an existing
+// checkpoint without touching its sessions, keeping the links it already has.
+// A commit whose sessions' work another commit's checkpoint took while their
+// hooks overlapped records itself there, since its own trailer then names a
+// checkpoint nothing was written into. Never creates a checkpoint: an absent
+// one is ErrCheckpointNotFound. (checkpoint-level)
+type CommitLinks struct {
+	CheckpointID  id.CheckpointID
+	LinkedCommits []LinkedCommit
+}
+
 func (Session) isWriteRequest()           {}
 func (ReservedSession) isWriteRequest()   {}
 func (SessionTranscript) isWriteRequest() {}
 func (SessionSummary) isWriteRequest()    {}
 func (Tasks) isWriteRequest()             {}
+func (CommitLinks) isWriteRequest()       {}
 
 // Writer is the persistent-store write surface: a single Write that accepts any
 // WriteRequest. It is the natural type for mirror fan-out.

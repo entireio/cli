@@ -20,7 +20,7 @@ import (
 
 // TestSeam_GitPrimaryWithFsMirror exercises the full pluggable seam: a git
 // primary with the fsstore as a configured mirror, driven through
-// checkpoint.Open. It writes all five WriteRequest variants and asserts each
+// checkpoint.Open. It writes all six WriteRequest variants and asserts each
 // lands in BOTH backends, while reads resolve from the git primary.
 //
 // Not parallel: uses t.Chdir so settings + ref resolution target the test repo.
@@ -79,6 +79,11 @@ func TestSeam_GitPrimaryWithFsMirror(t *testing.T) {
 			Transcript: redact.AlreadyRedacted([]byte("subagent transcript")),
 		}},
 	}))
+	// 6. CommitLinks: link a commit to the existing checkpoint.
+	require.NoError(t, stores.Persistent.Write(ctx, cp.CommitLinks{
+		CheckpointID:  cid,
+		LinkedCommits: []cp.LinkedCommit{{SHA: seamLinkedCommit}},
+	}))
 	// Reads resolve from the git primary.
 	t.Run("git primary", func(t *testing.T) {
 		assertAllVariants(t, stores.Persistent, cid, reservedCID)
@@ -91,7 +96,10 @@ func TestSeam_GitPrimaryWithFsMirror(t *testing.T) {
 	})
 }
 
-// assertAllVariants verifies that all five writes are visible in a backend.
+// seamLinkedCommit is the commit the CommitLinks write links.
+const seamLinkedCommit = "3333333333333333333333333333333333333333"
+
+// assertAllVariants verifies that all six writes are visible in a backend.
 func assertAllVariants(t *testing.T, store cp.PersistentStore, cid, reservedCID id.CheckpointID) {
 	t.Helper()
 	ctx := context.Background()
@@ -100,6 +108,9 @@ func assertAllVariants(t *testing.T, store cp.PersistentStore, cid, reservedCID 
 	require.NoError(t, err)
 	require.NotNil(t, summary, "checkpoint should exist")
 	require.Len(t, summary.Sessions, 1)
+
+	// CommitLinks landed.
+	assert.Equal(t, []cp.LinkedCommit{{SHA: seamLinkedCommit}}, summary.LinkedCommits)
 
 	// SessionTranscript landed.
 	content, err := store.ReadSessionContent(ctx, cid, 0)
