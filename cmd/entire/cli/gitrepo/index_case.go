@@ -4,42 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 )
 
-// IndexPathsIgnoringCase returns the paths git's index tracks that equal one
-// of paths (relative to repoRoot) when case is ignored, grouped by their
-// lower-cased form (strings.ToLower), from `git ls-files -z --cached` calls
-// with literal, case-insensitive pathspecs. A path the index tracks under its
-// own spelling is returned too. Bounded by PathClassificationBudget on top of
-// the caller's context.
+// TrackedPathsIgnoringCase returns the paths git's index or HEAD tracks that
+// equal one of paths (relative to repoRoot) when case is ignored, grouped by
+// their lower-cased form (strings.ToLower), from `git ls-files -z --cached
+// --with-tree=HEAD` calls with literal, case-insensitive pathspecs. A path
+// tracked under its own spelling is returned too. A case-only rename staged
+// in the index returns both spellings: HEAD's and the index's. An unborn HEAD
+// adds nothing. Bounded by PathClassificationBudget on top of the caller's
+// context.
 //
-// It reads repoRoot's own index, whatever index an enclosing hook names. A
-// commit hook asking about the commit it is preparing uses
-// CommitIndexPathsIgnoringCase instead.
-func IndexPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
-	return indexPathsIgnoringCase(ctx, repoRoot, paths, EnvWithoutRepoOverrides())
-}
-
-// CommitIndexPathsIgnoringCase is IndexPathsIgnoringCase for a commit hook
-// running in repoRoot, asking about the commit git is preparing: it keeps the
-// hook's GIT_INDEX_FILE. `git commit -a` and path-limited commits prepare the
-// commit in a temporary index, which can spell a path otherwise than the
-// worktree's index does. The other repository selectors are still dropped,
-// so repoRoot names the repository.
-func CommitIndexPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
-	env := EnvWithoutRepoOverrides()
-	if index, ok := os.LookupEnv("GIT_INDEX_FILE"); ok {
-		env = append(env, "GIT_INDEX_FILE="+index)
-	}
-	return indexPathsIgnoringCase(ctx, repoRoot, paths, env)
-}
-
-// indexPathsIgnoringCase is IndexPathsIgnoringCase with the environment the
-// git calls run in.
-func indexPathsIgnoringCase(ctx context.Context, repoRoot string, paths, env []string) (map[string][]string, error) {
+// It reads repoRoot's own index, whatever index an enclosing hook names.
+func TrackedPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
 	found := make(map[string][]string)
 	if len(paths) == 0 {
 		return found, nil
@@ -47,23 +26,18 @@ func indexPathsIgnoringCase(ctx context.Context, repoRoot string, paths, env []s
 	ctx, cancel := context.WithTimeout(ctx, PathClassificationBudget)
 	defer cancel()
 
+	withHead := true
 	for start := 0; start < len(paths); start += pathClassificationChunk {
 		chunk := paths[start:min(start+pathClassificationChunk, len(paths))]
-		args := make([]string, 0, len(chunk)+4)
-		args = append(args, "ls-files", "-z", "--cached", "--")
-		for _, path := range chunk {
-			args = append(args, ":(literal,icase)"+path)
+		out, err := lsFilesIgnoringCase(ctx, repoRoot, chunk, withHead)
+		if err != nil && withHead {
+			if unborn, checkErr := headIsUnborn(ctx, repoRoot); checkErr == nil && unborn {
+				withHead = false
+				out, err = lsFilesIgnoringCase(ctx, repoRoot, chunk, withHead)
+			}
 		}
-		cmd := worktreeGitCommand(ctx, repoRoot, args...)
-		// Per-pathspec magic: an inherited GIT_LITERAL_PATHSPECS would make
-		// git read ":(literal,icase)" as part of the name.
-		cmd.Env = slices.DeleteFunc(withoutPathspecMagicEnv(env), func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return strings.EqualFold(name, "GIT_LITERAL_PATHSPECS")
-		})
-		out, err := cmd.Output()
 		if err != nil {
-			return found, fmt.Errorf("git ls-files: %w", err)
+			return found, err
 		}
 		for _, name := range bytes.Split(out, []byte{0}) {
 			if len(name) == 0 {
@@ -76,4 +50,30 @@ func indexPathsIgnoringCase(ctx context.Context, repoRoot string, paths, env []s
 		}
 	}
 	return found, nil
+}
+
+// lsFilesIgnoringCase lists the index's paths matching paths ignoring case,
+// with HEAD's added when withHead is set.
+func lsFilesIgnoringCase(ctx context.Context, repoRoot string, paths []string, withHead bool) ([]byte, error) {
+	args := make([]string, 0, len(paths)+5)
+	args = append(args, "ls-files", "-z", "--cached")
+	if withHead {
+		args = append(args, "--with-tree=HEAD")
+	}
+	args = append(args, "--")
+	for _, path := range paths {
+		args = append(args, ":(literal,icase)"+path)
+	}
+	cmd := worktreeGitCommand(ctx, repoRoot, args...)
+	// Per-pathspec magic: an inherited GIT_LITERAL_PATHSPECS would make git
+	// read ":(literal,icase)" as part of the name.
+	cmd.Env = slices.DeleteFunc(withoutPathspecMagicEnv(cmd.Env), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(name, "GIT_LITERAL_PATHSPECS")
+	})
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files: %w", err)
+	}
+	return out, nil
 }
