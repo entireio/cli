@@ -279,20 +279,9 @@ func (c *CodexAgent) GetTranscriptPosition(path string) (int, error) {
 	}
 	defer file.Close()
 
-	reader := bufio.NewReader(file)
-	lineCount := 0
-	for {
-		line, readErr := reader.ReadBytes('\n')
-		if readErr != nil {
-			if readErr == io.EOF {
-				if len(line) > 0 {
-					lineCount++
-				}
-				break
-			}
-			return 0, fmt.Errorf("failed to read transcript: %w", readErr)
-		}
-		lineCount++
+	lineCount, err := agent.CountTranscriptLines(file)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read transcript: %w", err)
 	}
 	return lineCount, nil
 }
