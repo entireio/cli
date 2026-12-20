@@ -124,6 +124,27 @@ func TestCommitProvenance_SharedActiveOwnerIsAmbiguous(t *testing.T) {
 	require.Equal(t, originAgentShared, provenance.origin("b"))
 }
 
+// An owner recorded before Identity.OS existed and the same owner recorded
+// since are one owner: during an upgrade, two ACTIVE sessions of one OpenCode
+// service must stay ambiguous rather than both earn whole-commit credit.
+//
+// Not parallel: clears caller-session environment variables.
+func TestCommitProvenance_SharedOwnerAcrossUpgradeIsAmbiguous(t *testing.T) {
+	clearCallerSessionEnv(t)
+	owner := selfAncestorOwner(t)
+	require.NotEmpty(t, owner.OS, "today's records name their OS")
+	legacy := *owner
+	legacy.OS = ""
+	states := []*SessionState{
+		{SessionID: "before-upgrade", Owner: &legacy, Phase: session.PhaseActive},
+		{SessionID: "after-upgrade", Owner: owner, Phase: session.PhaseActive},
+	}
+
+	provenance := newCommitProvenance(t.Context(), states)
+	require.Equal(t, originAgentShared, provenance.origin("before-upgrade"))
+	require.Equal(t, originAgentShared, provenance.origin("after-upgrade"))
+}
+
 // A caller-session claim earns whole-commit credit only for a listed session
 // whose owner is alive: a variable inherited by a later process must not
 // credit an ended session, and a claim naming no session here credits none.

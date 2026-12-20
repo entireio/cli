@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -89,6 +90,8 @@ func TestSelectCrossRepoPointer_SharedOwner(t *testing.T) {
 	s1 := crossRepoPointer{SessionID: "s1", Owner: ownerA}
 	s2 := crossRepoPointer{SessionID: "s2", Owner: ownerA}
 	other := crossRepoPointer{SessionID: "s3", Owner: ownerB}
+	s2Upgraded := s2
+	s2Upgraded.Owner.OS = runtime.GOOS
 	activeSet := func(ids ...string) func(crossRepoPointer) bool {
 		return func(p crossRepoPointer) bool { return slices.Contains(ids, p.SessionID) }
 	}
@@ -103,6 +106,9 @@ func TestSelectCrossRepoPointer_SharedOwner(t *testing.T) {
 		"no active session is unlinked":    {[]crossRepoPointer{s1, s2}, activeSet(), map[proclive.Identity]int{ownerA: 0}, ""},
 		// Activity never breaks a tie between different owners.
 		"two owners are unlinked": {[]crossRepoPointer{s1, other}, activeSet("s1"), map[proclive.Identity]int{ownerA: 0, ownerB: 1}, ""},
+		// A pointer filed before Identity.OS existed and one filed since by
+		// the same owner are one owner.
+		"one owner across an upgrade": {[]crossRepoPointer{s1, s2Upgraded}, activeSet("s2"), map[proclive.Identity]int{ownerA: 0, s2Upgraded.Owner: 0}, "s2"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +147,11 @@ func TestCrossRepoPointers_OneOwnerKeepsEverySession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "legacy-name.json"), []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gcCrossRepoPointers(context.Background(), crossRepoPointer{SessionID: "s2", Owner: ownerA})
+	// The legacy pointer names no OS; the owner's new record, from an
+	// upgraded binary, names this one. They are still one owner.
+	upgraded := ownerA
+	upgraded.OS = runtime.GOOS
+	gcCrossRepoPointers(context.Background(), crossRepoPointer{SessionID: "s2", Owner: upgraded})
 	for _, p := range readCrossRepoPointers() {
 		if p.SessionID == "old" {
 			t.Fatal("the ended session's pointer under a legacy name survived gc")
