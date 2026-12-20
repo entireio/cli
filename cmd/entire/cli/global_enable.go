@@ -598,15 +598,7 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, rep
 		if onlyByGlobal && includeDisabled {
 			return false, nil // the regular path runs, and the claim after it says so
 		}
-		state := "enabled here only through global enable"
-		if rule.Source == settings.RuleFolder {
-			state = "enabled here only through a folder rule"
-		}
-		if off {
-			state = "disabled here"
-		}
-		fmt.Fprintf(w, "Entire stays %s: %s cannot enable a repository for the user; ask the user to run `entire enable` here themselves.\n",
-			state, caller)
+		printAgentCannotEnable(w, caller, rule, off)
 		return true, nil
 	}
 	keys, err := setRepoEnabledHere(ctx, true)
@@ -615,6 +607,75 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, rep
 	}
 	fmt.Fprintf(w, "Entire is now enabled in %s (repos in %s).\n", describeRepoKeys(keys), usersettings.Path())
 	return true, nil
+}
+
+// printAgentCannotEnable explains that an enable did not claim or turn on the
+// repository because an agent session ran it.
+func printAgentCannotEnable(w io.Writer, caller string, rule settings.RepoRule, off bool) {
+	state := "enabled here only through global enable"
+	if rule.Source == settings.RuleFolder {
+		state = "enabled here only through a folder rule"
+	}
+	if off {
+		state = "disabled here"
+	}
+	fmt.Fprintf(w, "Entire stays %s: %s cannot enable a repository for the user; ask the user to run `entire enable` here themselves.\n",
+		state, caller)
+}
+
+// errAgentEnableRefused is returned once refuseAgentEnable has printed its
+// refusal. The enable command and `entire agent add` turn it back into
+// success after skipping their remaining steps: the refusal is the answer.
+var errAgentEnableRefused = errors.New("agent session cannot enable this repository")
+
+// agentEnableHeld reports whether an agent session's enable must change
+// nothing here: the user settings file decides this repository (global
+// enable, a folder rule, or its own `repos` entry), and the repository is
+// either on only through a broad rule the user never claimed, or off. Every
+// `enabled: true` an enable can write, in the local file or the committed
+// one, would claim it or turn it on for the user, so all of them are
+// refused: --local, --project, --agent, `entire agent add` and a bare
+// enable alike. Nothing lifts this for an agent session. A user's own
+// enable, and a repository the user settings file does not decide, are
+// unaffected.
+func agentEnableHeld(ctx context.Context) (caller string, rule settings.RepoRule, off, held bool) {
+	caller = review.DetectAgentSession()
+	if caller == "" {
+		return "", settings.RepoRule{}, false, false
+	}
+	s, err := LoadEntireSettings(ctx)
+	if err != nil {
+		return caller, settings.RepoRule{}, false, false // the enable path reports a settings error
+	}
+	rule = s.RepoRule()
+	if !settings.UserTierEnablesEverywhere(ctx) && rule.Source != settings.RuleFolder && rule.Source != settings.RuleExact {
+		return caller, rule, false, false
+	}
+	off = !s.Enabled
+	return caller, rule, off, off || s.UnclaimedByDeveloper()
+}
+
+// refuseAgentEnable prints the refusal and returns errAgentEnableRefused
+// when agentEnableHeld, before an enable writes anything: no settings, no
+// hooks, no checkpoint remote.
+func refuseAgentEnable(ctx context.Context, w io.Writer) error {
+	caller, rule, off, held := agentEnableHeld(ctx)
+	if !held {
+		return nil
+	}
+	printAgentCannotEnable(w, caller, rule, off)
+	return errAgentEnableRefused
+}
+
+// checkAgentMayWriteEnabled is the writers' backstop for refuseAgentEnable:
+// a path that missed the early refusal still cannot write `enabled: true`
+// for an agent session where agentEnableHeld. It fails loudly rather than
+// skipping the write, so the missed path shows.
+func checkAgentMayWriteEnabled(ctx context.Context) error {
+	if caller, _, _, held := agentEnableHeld(ctx); held {
+		return fmt.Errorf("%s cannot enable this repository for the user; ask the user to run `entire enable` here themselves", caller)
+	}
+	return nil
 }
 
 // setRepoEnabledHere writes `enabled` to this repository's `repos` entries in

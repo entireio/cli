@@ -145,7 +145,11 @@ Examples:
 				Telemetry:      true,
 				NoCommitOffer:  true,
 			}
-			return setupAgentHooksNonInteractive(cmd.Context(), cmd.OutOrStdout(), ag, opts)
+			err = setupAgentHooksNonInteractive(cmd.Context(), cmd.OutOrStdout(), ag, opts)
+			if errors.Is(err, errAgentEnableRefused) {
+				return nil // refused and said so
+			}
+			return err
 		},
 	}
 
