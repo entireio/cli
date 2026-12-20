@@ -170,6 +170,15 @@ An isolated temp repo is not the same as an isolated git *config*. `testutil.Ini
 
 `gitenv` deliberately imports nothing from this repo, so internal tests of packages `testutil` itself imports (e.g. `gitrepo`) can use it without an import cycle; everywhere else prefer the `testutil` spelling.
 
+**Every test package that runs git through `os/exec` calls `gitenv.IsolateMain()` in its `TestMain`, before `m.Run()`.** Per-call `Env` covers only the call it is written on, while `IsolateMain` also covers the next bare `exec.Command("git", ...)` in the package and every git the code under test spawns with `os.Environ()`. `TestGitSpawningTestPackagesIsolateInTestMain` (`testutil/gitenv`) enforces this for each directory whose `_test.go` files call `exec.Command` or `exec.CommandContext` with the literal program `"git"`, and names the call sites when it fails. A package with no `TestMain` gets one:
+
+```go
+func TestMain(m *testing.M) {
+	gitenv.IsolateMain()
+	os.Exit(m.Run())
+}
+```
+
 Two failure modes are worth recognizing, because neither names the host config in its error:
 
 - `commit.gpgSign` / `tag.gpgSign` make go-git writes fail with "cannot auto-sign … or register an ObjectSigner plugin" where no signer is registered, and turn a lightweight `git tag` into an annotated one that git then rejects for want of a message.
@@ -262,7 +271,8 @@ A prompt that runs Bubble Tea on a separately opened terminal (plugin confirmati
 Source-level guards scan this repo's own source with `git grep` to enforce
 invariants the compiler cannot. Examples include `TestRootBasesAreTrusted` (root bases are trusted paths),
 `TestTranscriptReadsOnlyShrink` (the unconfined transcript-read ratchet),
-`TestGitStatusCallSitesPassNoOptionalLocks`, and
+`TestGitStatusCallSitesPassNoOptionalLocks`,
+`TestGitSpawningTestPackagesIsolateInTestMain`, and
 `TestAllHookConfigRelPaths_CoversEveryWorktreeConfigAgent`.
 
 **Guards discover files through testutil's guard helpers: `GitGrepGuard` for

@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 )
 
 // Set by helperStub; read by TestMain.
@@ -31,6 +33,9 @@ func TestMain(m *testing.M) {
 	}
 	serverURL := os.Getenv(helperServerEnv)
 	if serverURL == "" {
+		// The test run itself, not a helper invocation: keep the host's git
+		// config out of every git these tests start.
+		gitenv.IsolateMain()
 		os.Exit(m.Run())
 	}
 	protocolVersion := 2

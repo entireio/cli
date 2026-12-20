@@ -17,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 )
 
 // TestMain builds the CLI binary once before running all tests.
@@ -72,6 +73,13 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// Isolate git config process-wide too, so a git this package starts
+	// without GitIsolatedEnv, or that the in-process code under test starts,
+	// cannot read the developer's ~/.gitconfig either. It must come after the
+	// loop above: the isolation config file is written once, on first use,
+	// and only includes the hermetic proxy if testutil.EnvGitHermetic is
+	// already set.
+	gitenv.IsolateMain()
 
 	// Unset the agents' caller-session variables, for the same reason as the
 	// config isolation above and with the same mechanism: the developer running
