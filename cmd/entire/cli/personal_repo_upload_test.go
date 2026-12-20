@@ -180,8 +180,6 @@ func TestParsePersonalRepoRef(t *testing.T) {
 	}
 }
 
-// Every source of access is checked; each one alone makes the repository
-// shared.
 // fakePage serves items from the offset in the request's pageToken or cursor,
 // pageSize at a time (all of them when pageSize is 0), with the next page's
 // offset as its token.
@@ -237,6 +235,8 @@ func TestCheckPersonalRepo_SharingOnALaterPage(t *testing.T) {
 	}
 }
 
+// Every source of access is checked; each one alone makes the repository
+// shared.
 func TestCheckPersonalRepo_SharingMatrix(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
