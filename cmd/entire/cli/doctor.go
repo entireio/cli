@@ -1475,6 +1475,10 @@ func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOut
 			continue
 		}
 		displayName := string(ag.Type())
+		if err := checkClaudeHookVersion(ctx, ag.Name()); err != nil {
+			fmt.Fprintf(w, "%s hooks: VERSION CHECK FAILED\n  %v\n", displayName, err)
+			continue
+		}
 		switch hf.CheckHookConfig(ctx) {
 		case agent.HooksAbsent:
 			// Not installed in this repo — nothing to report.
