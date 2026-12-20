@@ -25,11 +25,12 @@ import (
 // Uploading the personal store. Each session ref is queued in the bare
 // repository's own push queue when it is written; the drain pushes the queue
 // to the Entire repository the user-level personal_store setting names. Every
-// push is a fast-forward of the queued ref (never a force); a ref the remote
-// rejects as not a fast-forward, because the local store lost the history the
-// remote has, is recovered by writing the local tree as one commit on top of
-// the remote's tip (checkpoint.RebaseSessionRef) and pushed again. Unset, the
-// queue just accumulates.
+// push is a fast-forward of the queued ref (never a force). Each ref has one
+// writer, this store, which only fast-forwards it, so a ref the remote
+// rejects as not a fast-forward (a store restored from an older backup) stays
+// queued and is reported rather than overwriting what the remote has. A
+// reset store writes the session under a new logID, beside the old copy.
+// Nothing is fetched into the store. Unset, the queue just accumulates.
 
 // personalStorePushLock is the personal store's one lock. Every read or write
 // of the personal_store setting and the push queue by set, disable and the
@@ -48,9 +49,6 @@ const maxPersonalStoreDrainPasses = 3
 
 // sessionRefPushChunk bounds the refs one git push carries.
 const sessionRefPushChunk = 100
-
-// sessionRefFetchPrefix is where recovery fetches a remote tip into the store.
-const sessionRefFetchPrefix = "refs/entire-fetch-tmp/"
 
 // ErrPersonalStoreDrainBusy reports that an upload holds the lock and another
 // is already waiting for it.
@@ -131,10 +129,8 @@ func (l *PersonalStoreLock) Release() {
 
 // PersonalStorePushResult is what one drain did.
 type PersonalStorePushResult struct {
-	// Pushed counts the refs that reached the remote, Recovered included.
+	// Pushed counts the refs that reached the remote.
 	Pushed int
-	// Recovered counts the refs written on top of the remote's tip first.
-	Recovered int
 	// Failed counts the refs that stay queued after a failure.
 	Failed int
 }
@@ -176,7 +172,6 @@ func (l *PersonalStoreLock) Push(ctx context.Context, target string, verify func
 		}
 		pass := up.pushAll(ctx, entries)
 		res.Pushed += pass.Pushed
-		res.Recovered += pass.Recovered
 		res.Failed = pass.Failed
 		if pass.err != nil || pass.Pushed == 0 {
 			return res, pass.err
@@ -201,8 +196,8 @@ type sessionRefPass struct {
 }
 
 // pushAll pushes entries' refs at their current local tips in chunks and
-// removes each delivered entry from the queue. A non-fast-forward rejection
-// is recovered (recoverRef); any other failure leaves the entry queued.
+// removes each delivered entry from the queue; any failure, a
+// non-fast-forward rejection included, leaves the entry queued.
 func (u *sessionRefUpload) pushAll(ctx context.Context, entries []cpkg.PushQueueEntry) sessionRefPass {
 	var pass sessionRefPass
 	fail := func(err error) {
@@ -236,14 +231,6 @@ func (u *sessionRefUpload) pushAll(ctx context.Context, entries []cpkg.PushQueue
 			case st.landed:
 				pass.Pushed++
 				u.dequeue(ctx, []cpkg.PushQueueEntry{e})
-			case st.nonFastForward:
-				if rerr := u.recoverRef(ctx, e.Ref); rerr != nil {
-					fail(fmt.Errorf("recover %s onto the remote's history: %w", e.Ref, rerr))
-					continue
-				}
-				pass.Pushed++
-				pass.Recovered++
-				u.dequeue(ctx, []cpkg.PushQueueEntry{e})
 			case st.summary != "":
 				fail(fmt.Errorf("the remote refused %s: %s", e.Ref, st.summary))
 			case err != nil:
@@ -265,8 +252,7 @@ func (u *sessionRefUpload) dequeue(ctx context.Context, entries []cpkg.PushQueue
 
 // refPushStatus is git push --porcelain's verdict on one ref.
 type refPushStatus struct {
-	landed         bool
-	nonFastForward bool
+	landed bool
 	// summary is the remote's reason for any other rejection.
 	summary string
 }
@@ -304,48 +290,10 @@ func parsePorcelainPush(output string) map[plumbing.ReferenceName]refPushStatus 
 		case " ", "*", "=":
 			status[ref] = refPushStatus{landed: true}
 		case "!":
-			summary := strings.TrimSpace(fields[2])
-			status[ref] = refPushStatus{
-				nonFastForward: strings.Contains(summary, "non-fast-forward") || strings.Contains(summary, "fetch first"),
-				summary:        summary,
-			}
+			status[ref] = refPushStatus{summary: strings.TrimSpace(fields[2])}
 		}
 	}
 	return status
-}
-
-// recoverRef handles a ref the remote has with history the store lacks (the
-// store was reset or lost): it fetches the remote's tip, writes the local
-// tree as one commit on top of it, and pushes that fast-forward.
-func (u *sessionRefUpload) recoverRef(ctx context.Context, ref plumbing.ReferenceName) error {
-	tmp := plumbing.ReferenceName(sessionRefFetchPrefix + strings.TrimPrefix(ref.String(), "refs/"))
-	if _, err := remote.Fetch(ctx, remote.FetchOptions{
-		Remote: u.target, RefSpecs: []string{"+" + ref.String() + ":" + tmp.String()},
-		NoTags: true, NoFilter: true, Dir: u.dir,
-	}); err != nil {
-		return fmt.Errorf("fetch the remote tip: %w", err)
-	}
-	defer func() {
-		_ = u.repo.Storer.RemoveReference(tmp) //nolint:errcheck // a leftover temp ref is harmless
-	}()
-	fetched, err := u.repo.Reference(tmp, true)
-	if err != nil {
-		return fmt.Errorf("read the fetched remote tip: %w", err)
-	}
-	tip, err := cpkg.RebaseSessionRef(ctx, u.repo, ref, fetched.Hash())
-	if err != nil {
-		return err //nolint:wrapcheck // checkpoint names the ref
-	}
-	status, err := u.push(ctx, []cpkg.PushQueueEntry{{Ref: ref}}, map[plumbing.ReferenceName]plumbing.Hash{ref: tip})
-	if st := status[ref]; st.landed {
-		return nil
-	} else if st.summary != "" {
-		return fmt.Errorf("the remote refused it: %s", st.summary)
-	}
-	if err == nil {
-		err = errors.New("git push reported nothing")
-	}
-	return err
 }
 
 // DropQueued empties the push queue, so the session refs already written stay
@@ -386,7 +334,9 @@ func (l *PersonalStoreLock) QueueAll(ctx context.Context) (int, error) {
 		}
 		names := make([]plumbing.ReferenceName, 0, len(refs))
 		for name := range refs {
-			names = append(names, name)
+			if cpkg.IsSessionRefName(name) {
+				names = append(names, name)
+			}
 		}
 		if err := queue.EnqueueRefs(repo, names); err != nil {
 			return fmt.Errorf("queue the personal store's sessions: %w", err)

@@ -61,7 +61,7 @@ type crossRepoPointer struct {
 	// UpdatedAt, StartedAt and Ended are set on homeless pointers only.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	// StartedAt is the session's first recorded event, kept by every later
-	// one: its session ref's month.
+	// one: its session ref's started_at.
 	StartedAt time.Time `json:"started_at,omitzero"`
 	Ended     bool      `json:"ended,omitempty"`
 }

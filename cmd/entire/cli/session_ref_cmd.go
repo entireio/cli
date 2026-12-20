@@ -84,16 +84,16 @@ const (
 
 func (f *sessionRefFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.sessionID, sessionRefFlagSession, "", "session ID")
-	cmd.Flags().StringVar(&f.agent, sessionRefFlagAgent, "", "agent type")
+	cmd.Flags().StringVar(&f.agent, sessionRefFlagAgent, "", "agent name")
 	cmd.Flags().StringVar(&f.transcript, sessionRefFlagTranscript, "", "transcript path")
 	cmd.Flags().StringVar(&f.startDir, sessionRefFlagStartDir, "", "directory the session started in")
-	cmd.Flags().StringVar(&f.started, sessionRefFlagStarted, "", "session start time (RFC 3339)")
+	cmd.Flags().StringVar(&f.started, sessionRefFlagStarted, "", "session start time (RFC 3339): metadata.json's started_at")
 	cmd.Flags().BoolVar(&f.ended, sessionRefFlagEnded, false, "the session ended")
 }
 
 func (f *sessionRefFlags) request() (strategy.SessionRefRequest, error) {
 	req := strategy.SessionRefRequest{
-		SessionID: f.sessionID, Agent: types.AgentType(f.agent), TranscriptPath: f.transcript,
+		SessionID: f.sessionID, Agent: types.AgentName(f.agent), TranscriptPath: f.transcript,
 		StartDir: f.startDir, Ended: f.ended,
 	}
 	if f.transcript == "" || f.startDir == "" {

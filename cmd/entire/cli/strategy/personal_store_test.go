@@ -38,7 +38,7 @@ func sessionRefEnv(t *testing.T, body string) SessionRefRequest {
 		t.Fatal(err)
 	}
 	return SessionRefRequest{
-		SessionID: "sess-1", Agent: agent.AgentTypeClaudeCode, TranscriptPath: transcript,
+		SessionID: "sess-1", Agent: agent.AgentNameClaudeCode, TranscriptPath: transcript,
 		StartDir: t.TempDir(), StartedAt: time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC),
 	}
 }
@@ -62,9 +62,9 @@ func storeRefs(t *testing.T) map[plumbing.ReferenceName]plumbing.Hash {
 	return refs
 }
 
-// A turn end writes the session's ref under the month it started, holding
-// its redacted transcript.
-func TestWriteSessionRefFor_WritesUnderStartMonth(t *testing.T) {
+// A turn end writes the session's ref, named by its agent, session ID and a
+// new logID, holding its redacted transcript.
+func TestWriteSessionRefFor_WritesSessionRef(t *testing.T) {
 	req := sessionRefEnv(t, userLine+`{"type":"assistant","message":{"content":"key ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2"}}`+"\n")
 	wrote, err := WriteSessionRefFor(context.Background(), req)
 	if err != nil {
@@ -74,15 +74,20 @@ func TestWriteSessionRefFor_WritesUnderStartMonth(t *testing.T) {
 		t.Fatal("nothing written")
 	}
 	refs := storeRefs(t)
-	want, err := cpkg.SessionRefName("sess-1", req.StartedAt)
-	if err != nil {
-		t.Fatal(err)
+	if len(refs) != 1 {
+		t.Fatalf("refs = %v, want one", refs)
 	}
-	if _, ok := refs[want]; len(refs) != 1 || !ok {
-		t.Fatalf("refs = %v, want only %s", refs, want)
+	var want plumbing.ReferenceName
+	for name := range refs {
+		want = name
 	}
-	if !strings.Contains(want.String(), "/202611/") {
-		t.Fatalf("ref %s is not under the start month", want)
+	logID := want.String()[strings.LastIndexByte(want.String(), '/')+1:]
+	if name, err := cpkg.SessionRefName(agent.AgentNameClaudeCode, "sess-1", logID); err != nil || name != want {
+		t.Fatalf("ref %s is not the session's (%s, %v)", want, name, err)
+	}
+	if meta := readStoreFile(t, want, "metadata.json"); !strings.Contains(meta, `"log_id": "`+logID+`"`) ||
+		!strings.Contains(meta, `"started_at": "2026-11-30T23:00:00Z"`) {
+		t.Fatalf("metadata.json = %s", meta)
 	}
 	stored := readStoreFile(t, want, "transcript/000000.jsonl")
 	if strings.Contains(stored, "ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2") || !strings.Contains(stored, "REDACTED") {
@@ -237,6 +242,28 @@ func TestWriteSessionRefFor_ReusesExistingRef(t *testing.T) {
 	}
 	if refs := storeRefs(t); len(refs) != 1 {
 		t.Fatalf("refs = %v, want one", refs)
+	}
+}
+
+// Refs under the session prefix without the session ref layout (the
+// month-named refs of unreleased builds) are not sessions.
+func TestPersonalStoreUsage_CountsOnlySessionRefs(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	if _, err := WriteSessionRefFor(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	path, _, size, err := PersonalStoreUsage(context.Background())
+	if err != nil || size == 0 {
+		t.Fatalf("usage: size=%d err=%v", size, err)
+	}
+	for name := range storeRefs(t) {
+		old := cpkg.SessionRefPrefix + "202611/" + strings.Repeat("a", 64)
+		if out, err := exec.CommandContext(context.Background(), "git", "-C", path, "update-ref", old, name.String()).CombinedOutput(); err != nil {
+			t.Fatalf("update-ref: %v %s", err, out)
+		}
+	}
+	if _, sessions, _, err := PersonalStoreUsage(context.Background()); err != nil || sessions != 1 {
+		t.Fatalf("usage: sessions=%d err=%v, want 1", sessions, err)
 	}
 }
 

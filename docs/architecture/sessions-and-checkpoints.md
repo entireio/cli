@@ -578,7 +578,7 @@ store; nothing links its commits yet.
   session start (resume). It is the homed pointer with
   `worktree: ""`, `updated_at`, `started_at` and `ended`. `started_at` is set
   by the session's first event and kept by every later one (a resume
-  included): it is the session ref's month.
+  included): it is the session ref's `started_at`.
 - **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
   `session-owners/`, whose files v0.13.7 and older rewrite with their older
   struct. `entire disable --global` removes both.
@@ -596,15 +596,28 @@ store; nothing links its commits yet.
   `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
   directory, without repository selectors; its argv holds paths and IDs only)
   and make no git call themselves. The child writes
-  `refs/entire/sessions/<YYYYMM>/<sha256(session ID)>` in the bare repository
-  `userdirs.DataRoot()/personal/sessions.git`; an existing ref for the session
-  under any month is reused, so a session never gets two. The tree is
-  `metadata.json` (session ID, agent, start and update times, prompt count,
-  token usage, `ended`, CLI version, redaction rule-set fingerprint, and the
-  stored redacted transcript's `prefix_sha256` and `lines`), `prompt.txt` and
-  `transcript/NNNNNN.jsonl`. While the stored prefix still matches under the
-  same rule set, a write appends the new lines as one chunk; a changed prefix
-  (a regenerated transcript), a new rule set or 256 chunks rewrites them all.
+  `refs/entire/sessions/<shard>/<hash>/<logID>` in the bare repository
+  `userdirs.DataRoot()/personal/sessions.git`. `<hash>` is the hex sha256 of
+  the session's key, `<agent name>:<agent session ID>` (the turn anchor's
+  `session` form; both are validated first), and `<shard>` its first two
+  characters. `<logID>` is a ULID the store mints on its first write of the
+  session; the ref itself is where it is kept, since the local store holds
+  only refs this machine wrote, so later writes list
+  `refs/entire/sessions/<shard>/<hash>/` and reuse it, and a run that fails
+  before the ref exists leaves nothing behind. Each ref has one writer: the
+  session resumed on another machine, or after `entire personal-repo reset`,
+  gets a new logID and its own ref, and listing that directory finds every
+  copy. Refs under `refs/entire/sessions/` without this layout (the
+  month-named refs of unreleased builds) are ignored. The tree is
+  `metadata.json` (session ID, agent, `entire_session_id` (the key),
+  `log_id`, `revision`, start and update times, prompt count, token usage,
+  `ended`, CLI version, redaction rule-set fingerprint, and the stored
+  redacted transcript's `prefix_sha256` and `lines`), `prompt.txt` and
+  `transcript/NNNNNN.jsonl`. `started_at` is the first write's start time,
+  so a reader lists a month from it, not from the ref name. While the stored
+  prefix still matches under the same rule set, a write appends the new lines
+  as one chunk; a changed prefix (a regenerated transcript), a new rule set
+  or 256 chunks rewrites them all and increments `revision`.
   An unchanged tree commits nothing; each commit's parent is the previous tip,
   so the ref only fast-forwards, under the checkpoint refs' writer lock and
   compare-and-swap retry. Runs for one session are serialized, and a run that
@@ -623,11 +636,12 @@ store; nothing links its commits yet.
   `.push.lock` (shared with `set` and `disable`; one more upload may wait on
   `.push.wait`, others exit), pushes each queued ref's local tip non-force
   from the store's directory and removes the exact queued generation once
-  delivered. A non-fast-forward rejection means the store lost history the
-  remote has (a reset, another machine): the upload fetches the remote tip,
-  writes the local tree as one commit on top of it
-  (`checkpoint.RebaseSessionRef`) and pushes again; nothing is cherry-picked.
-  Other rejections leave the ref queued. Before every push the repository is
+  delivered. Each ref has one writer, so a non-fast-forward rejection means
+  the store went back in time (restored from an older backup): the ref stays
+  queued and the rejection is reported, never overwriting the remote. A reset
+  store writes the session under a new logID, beside the old copy, which the
+  remote keeps. Nothing is fetched into the store. Other rejections leave the
+  ref queued too. Before every push the repository is
   checked again to have no reader but its owner (see
   [Security and privacy](../security-and-privacy.md)); otherwise nothing is
   pushed, the refs stay queued and the reason is kept for `doctor` and

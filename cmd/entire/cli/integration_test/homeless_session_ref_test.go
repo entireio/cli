@@ -3,10 +3,13 @@
 package integration
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +19,7 @@ import (
 
 // A session started outside any repository (global enable) is stored as a
 // session ref in the personal store: its turn end starts the detached child,
-// which writes refs/entire/sessions/<YYYYMM>/<hash> with the redacted
+// which writes refs/entire/sessions/<shard>/<hash>/<logID> with the redacted
 // transcript; a later turn appends a chunk on top of the previous tip. Each
 // write queues the ref for upload.
 func TestHomelessSessionRef_TurnEndWritesRef(t *testing.T) {
@@ -70,7 +73,9 @@ func TestHomelessSessionRef_TurnEndWritesRef(t *testing.T) {
 	hook("user-prompt-submit")
 	hook("stop")
 	ref, first := refTip(1)
-	if !strings.HasPrefix(ref, "refs/entire/sessions/"+time.Now().UTC().Format("200601")+"/") || strings.Contains(ref, "homeless-1") {
+	sum := sha256.Sum256([]byte("claude-code:homeless-1"))
+	hash := hex.EncodeToString(sum[:])
+	if !regexp.MustCompile(`^refs/entire/sessions/` + hash[:2] + `/` + hash + `/[0-9A-HJKMNP-TV-Z]{26}$`).MatchString(ref) {
 		t.Fatalf("ref = %s", ref)
 	}
 	chunk, err := exec.CommandContext(t.Context(), "git", "-C", store, "show", first+":transcript/000000.jsonl").Output()
@@ -90,7 +95,10 @@ func TestHomelessSessionRef_TurnEndWritesRef(t *testing.T) {
 	}
 	_ = f.Close()
 	hook("stop")
-	_, second := refTip(2)
+	again, second := refTip(2)
+	if again != ref {
+		t.Fatalf("second turn wrote %s, want the first turn's %s", again, ref)
+	}
 	parent, err := exec.CommandContext(t.Context(), "git", "-C", store, "rev-parse", second+"^").Output()
 	if err != nil || strings.TrimSpace(string(parent)) != first {
 		t.Fatalf("second commit's parent = %s (%v), want %s", parent, err, first)

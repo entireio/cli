@@ -3,9 +3,11 @@ package checkpoint
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -18,13 +20,22 @@ import (
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	ulid "github.com/oklog/ulid/v2"
 )
 
 // Session refs: the personal store's record of a session started outside any
-// repository, one ref per session at refs/entire/sessions/<YYYYMM>/<hash>.
-// <hash> is sha256 of the session ID, so the ID never appears in a ref name;
-// <YYYYMM> is the month the session started, so a reader can list one month
-// by prefix. The tree is this package's own, not a checkpoint's:
+// repository, one ref per session and writer:
+//
+//	refs/entire/sessions/<shard>/<hash>/<logID>
+//
+// <hash> is the lowercase hex sha256 of the session's key, "<agent name>:<agent
+// session ID>" (SessionRefKey), so neither appears in a ref name; <shard> is
+// its first two characters. <logID> is a ULID the writer mints the first time
+// it writes the session (ResolveSessionRef): a session resumed on another
+// machine gets that machine's own ref, so each ref has exactly one writer, and
+// refs/entire/sessions/<shard>/<hash>/ lists every copy. A month is not part
+// of the name: a reader takes it from metadata.json's started_at. The tree is
+// this package's own, not a checkpoint's:
 //
 //	metadata.json              SessionRefMetadata
 //	prompt.txt                 the session's prompts, redacted
@@ -32,8 +43,9 @@ import (
 //
 // Each write appends the lines added since the last one as a new chunk while
 // the stored prefix still matches; a changed prefix, a new redaction rule set
-// or more than maxSessionChunks chunks rewrites them all. Each commit's parent
-// is the previous tip, so the ref only fast-forwards.
+// or more than maxSessionChunks chunks rewrites them all and bumps the
+// metadata's revision. Each commit's parent is the previous tip, so the ref
+// only fast-forwards.
 
 // SessionRefPrefix is the namespace of session refs.
 const SessionRefPrefix = "refs/entire/sessions/"
@@ -54,8 +66,17 @@ var maxSessionChunks = 256
 
 // SessionRefMetadata is a session ref's metadata.json.
 type SessionRefMetadata struct {
-	SessionID  string            `json:"session_id"`
-	Agent      types.AgentType   `json:"agent,omitempty"`
+	SessionID string          `json:"session_id"`
+	Agent     types.AgentType `json:"agent,omitempty"`
+	// EntireSessionID is the session's key, "<agent name>:<session ID>",
+	// whose hash names the ref.
+	EntireSessionID string `json:"entire_session_id"`
+	// LogID is the ref's writer: the last component of its name.
+	LogID string `json:"log_id"`
+	// Revision counts the writes that rewrote stored chunks rather than
+	// appending to them; 0 until the first rewrite. A tip whose metadata.json
+	// cannot be read counts as 0.
+	Revision   int               `json:"revision"`
 	StartedAt  time.Time         `json:"started_at"`
 	UpdatedAt  time.Time         `json:"updated_at"`
 	Turns      int               `json:"turns"`
@@ -73,8 +94,11 @@ type SessionRefMetadata struct {
 // SessionRefContent is one write of a session ref. Prompt and Transcript are
 // already redacted.
 type SessionRefContent struct {
-	SessionID  string
-	Agent      types.AgentType
+	SessionID string
+	Agent     types.AgentType
+	// AgentName and LogID name the ref with SessionID (SessionRefName).
+	AgentName  types.AgentName
+	LogID      string
 	StartedAt  time.Time
 	Turns      int
 	TokenUsage *types.TokenUsage
@@ -87,46 +111,99 @@ type SessionRefContent struct {
 	Now time.Time
 }
 
-// SessionRefMonth formats t as a session ref's month component.
-func SessionRefMonth(t time.Time) string {
-	return t.UTC().Format("200601")
-}
-
-// sessionRefHash is a session ref's leaf: lowercase hex sha256 of the ID.
-func sessionRefHash(sessionID string) string {
-	return hashBytes([]byte(sessionID))
-}
-
-// SessionRefName is the ref of sessionID, started at startedAt.
-func SessionRefName(sessionID string, startedAt time.Time) (plumbing.ReferenceName, error) {
+// SessionRefKey is the session's key, "<agent name>:<session ID>", after
+// validating both: the agent name is path-safe (no ":"), the session ID a
+// valid session ID.
+func SessionRefKey(agentName types.AgentName, sessionID string) (string, error) {
+	if agentName == "" {
+		return "", errors.New("agent name cannot be empty")
+	}
+	if err := validation.ValidateAgentID(string(agentName)); err != nil {
+		return "", err //nolint:wrapcheck // names the agent
+	}
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		return "", err //nolint:wrapcheck // names the session ID
 	}
-	return plumbing.ReferenceName(SessionRefPrefix + SessionRefMonth(startedAt) + "/" + sessionRefHash(sessionID)), nil
+	return string(agentName) + ":" + sessionID, nil
 }
 
-// ResolveSessionRef returns the ref sessionID already has in the store at
-// repoPath, under any month, or else its ref for startedAt. So a resumed
-// session, or one that runs past a month boundary, keeps one ref.
-func ResolveSessionRef(ctx context.Context, repoPath, sessionID string, startedAt time.Time) (plumbing.ReferenceName, error) {
-	want, err := SessionRefName(sessionID, startedAt)
+// sessionRefDir is the key's ref directory, refs/entire/sessions/<shard>/<hash>/,
+// under which every writer's ref for the session lies.
+func sessionRefDir(agentName types.AgentName, sessionID string) (string, error) {
+	key, err := SessionRefKey(agentName, sessionID)
 	if err != nil {
 		return "", err
 	}
-	refs, err := gitrepo.ListRefs(ctx, repoPath, SessionRefPrefix+"*/"+sessionRefHash(sessionID))
+	hash := hashBytes([]byte(key))
+	return SessionRefPrefix + hash[:2] + "/" + hash + "/", nil
+}
+
+// SessionRefName is the ref of the session's writer logID, a canonical
+// (uppercase) ULID.
+func SessionRefName(agentName types.AgentName, sessionID, logID string) (plumbing.ReferenceName, error) {
+	dir, err := sessionRefDir(agentName, sessionID)
 	if err != nil {
-		return "", fmt.Errorf("look up the session ref: %w", err)
+		return "", err
+	}
+	if !isLogID(logID) {
+		return "", fmt.Errorf("invalid session log ID %q", logID)
+	}
+	return plumbing.ReferenceName(dir + logID), nil
+}
+
+// isLogID reports whether s is a canonical (uppercase) ULID: ParseStrict
+// alone accepts lowercase, which would name a second ref for one ULID.
+func isLogID(s string) bool {
+	u, err := ulid.ParseStrict(s)
+	return err == nil && u.String() == s
+}
+
+// IsSessionRefName reports whether name has the session ref layout,
+// refs/entire/sessions/<shard>/<hash>/<logID>. Anything else under
+// SessionRefPrefix (a malformed leaf, or the month-named refs of unreleased
+// builds) is not a session ref.
+func IsSessionRefName(name plumbing.ReferenceName) bool {
+	rest, ok := strings.CutPrefix(name.String(), SessionRefPrefix)
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	return len(parts) == 3 && len(parts[1]) == sha256.Size*2 && isLowerHex(parts[1]) &&
+		parts[0] == parts[1][:2] && isLogID(parts[2])
+}
+
+func isLowerHex(s string) bool {
+	return strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// ResolveSessionRef returns this store's ref for the session and its logID:
+// the one it already has, or one with a new logID. The local store at
+// repoPath holds only refs this machine wrote (nothing fetches into its
+// SessionRefPrefix; keep it so), so its ref is the persisted
+// logID: nothing else records it, and a run that fails before writing the
+// ref leaves nothing behind. Callers serialize runs for one session, so two
+// refs never appear; if they did, the lowest is taken.
+func ResolveSessionRef(ctx context.Context, repoPath string, agentName types.AgentName, sessionID string) (plumbing.ReferenceName, string, error) {
+	dir, err := sessionRefDir(agentName, sessionID)
+	if err != nil {
+		return "", "", err
+	}
+	refs, err := gitrepo.ListRefs(ctx, repoPath, dir)
+	if err != nil {
+		return "", "", fmt.Errorf("look up the session ref: %w", err)
 	}
 	var found plumbing.ReferenceName
 	for name := range refs {
-		if found == "" || name < found {
+		if IsSessionRefName(name) && (found == "" || name < found) {
 			found = name
 		}
 	}
 	if found != "" {
-		return found, nil
+		return found, strings.TrimPrefix(found.String(), dir), nil
 	}
-	return want, nil
+	logID := ulid.Make().String()
+	ref, err := SessionRefName(agentName, sessionID, logID)
+	return ref, logID, err
 }
 
 // WriteSessionRef writes c to ref in repo and reports whether it committed:
@@ -134,14 +211,18 @@ func ResolveSessionRef(ctx context.Context, repoPath, sessionID string, startedA
 // are updated (updatePersistentRef): under the ref's writer lock, rebuilding
 // from the tip it finds after a lost compare-and-swap.
 func WriteSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, c SessionRefContent) (bool, error) {
-	if err := validation.ValidateSessionID(c.SessionID); err != nil {
-		return false, err //nolint:wrapcheck // names the session ID
+	want, err := SessionRefName(c.AgentName, c.SessionID, c.LogID)
+	if err != nil {
+		return false, err
+	}
+	if want != ref {
+		return false, fmt.Errorf("session content for %s written to %s", want, ref)
 	}
 	if len(c.Transcript.Bytes()) == 0 {
 		return false, errors.New("empty transcript")
 	}
 	var wrote bool
-	err := updatePersistentRef(ctx, repo, ref, func() (plumbing.Hash, plumbing.Hash, error) {
+	err = updatePersistentRef(ctx, repo, ref, func() (plumbing.Hash, plumbing.Hash, error) {
 		commit, tip, err := buildSessionCommit(ctx, repo, ref, c)
 		wrote = commit != tip
 		return commit, tip, err
@@ -164,7 +245,7 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 	if err != nil {
 		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
-	chunks, err := sessionChunks(repo, tip, data, ruleset)
+	chunks, rewrote, err := sessionChunks(repo, tip, data, ruleset)
 	if err != nil {
 		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
@@ -174,8 +255,13 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 	if !tip.meta.StartedAt.IsZero() {
 		started = tip.meta.StartedAt
 	}
+	revision := tip.meta.Revision
+	if rewrote {
+		revision++
+	}
 	meta := SessionRefMetadata{
-		SessionID: c.SessionID, Agent: c.Agent, StartedAt: started.UTC(), UpdatedAt: tip.meta.UpdatedAt,
+		SessionID: c.SessionID, Agent: c.Agent, EntireSessionID: string(c.AgentName) + ":" + c.SessionID,
+		LogID: c.LogID, Revision: revision, StartedAt: started.UTC(), UpdatedAt: tip.meta.UpdatedAt,
 		Turns: c.Turns, TokenUsage: c.TokenUsage, Ended: c.Ended, CLIVersion: versioninfo.Version,
 		RedactionRuleset: ruleset, PrefixSHA256: hashBytes(data), Lines: countLines(data),
 	}
@@ -238,29 +324,29 @@ func readSessionTip(repo *git.Repository, ref plumbing.ReferenceName) (sessionTi
 
 // sessionChunks returns the transcript chunks for data: tip's chunks plus one
 // of the lines added since, when tip's stored prefix still matches under the
-// same rules and below the chunk cap; otherwise data rechunked whole.
-func sessionChunks(repo *git.Repository, tip sessionTip, data []byte, ruleset string) ([]object.TreeEntry, error) {
+// same rules and below the chunk cap; otherwise data rechunked whole, with
+// rewrote set when tip had chunks.
+func sessionChunks(repo *git.Repository, tip sessionTip, data []byte, ruleset string) (chunks []object.TreeEntry, rewrote bool, err error) {
 	if end, ok := prefixEnd(data, tip.meta.Lines); ok && len(tip.chunks) > 0 && len(tip.chunks) < maxSessionChunks &&
 		tip.meta.RedactionRuleset == ruleset && hashBytes(data[:end]) == tip.meta.PrefixSHA256 {
-		chunks := tip.chunks
+		chunks = tip.chunks
 		if end < len(data) {
 			entry, err := chunkEntry(repo, len(chunks), data[end:])
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			chunks = append(chunks[:len(chunks):len(chunks)], entry)
 		}
-		return chunks, nil
+		return chunks, false, nil
 	}
-	var chunks []object.TreeEntry
 	for i, part := range splitSessionChunks(data, maxSessionChunkBytes) {
 		entry, err := chunkEntry(repo, i, part)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		chunks = append(chunks, entry)
 	}
-	return chunks, nil
+	return chunks, len(tip.chunks) > 0, nil
 }
 
 func chunkEntry(repo *git.Repository, index int, data []byte) (object.TreeEntry, error) {
@@ -338,30 +424,4 @@ func splitSessionChunks(data []byte, maxBytes int) [][]byte {
 		start = end
 	}
 	return chunks
-}
-
-// RebaseSessionRef writes ref's current tree as one commit whose parent is
-// onto, the remote's tip, and returns it: how an upload recovers when the
-// local store lost the history the remote already has. The local tree is
-// complete, so nothing of the remote's is replayed; the remote's commits stay
-// as ancestors and the next push fast-forwards. It runs under the ref's writer
-// lock, rebuilding from the tip it finds after a lost compare-and-swap.
-func RebaseSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, onto plumbing.Hash) (plumbing.Hash, error) {
-	var commit plumbing.Hash
-	err := updatePersistentRef(ctx, repo, ref, func() (plumbing.Hash, plumbing.Hash, error) {
-		tip, err := readSessionTip(repo, ref)
-		if err != nil {
-			return plumbing.ZeroHash, plumbing.ZeroHash, err
-		}
-		if tip.commit.IsZero() {
-			return plumbing.ZeroHash, plumbing.ZeroHash, fmt.Errorf("no local %s to recover", ref)
-		}
-		name, email := GetGitAuthorFromRepo(repo)
-		commit, err = CreateCommit(ctx, repo, tip.tree, onto, "Session "+tip.meta.SessionID+" (recovered onto the remote tip)\n", name, email)
-		return commit, tip.commit, err
-	})
-	if err != nil {
-		return plumbing.ZeroHash, err
-	}
-	return commit, nil
 }

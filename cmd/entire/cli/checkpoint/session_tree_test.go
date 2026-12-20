@@ -13,32 +13,57 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	ulid "github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestSessionRefName_HashedMonthPrefixed(t *testing.T) {
+// testLogID is a fixed logID for tests that do not resolve one.
+const testLogID = "01KCZ8Y4ZQ3N5V9X2B7H6M4T1R"
+
+func TestSessionRefName_ShardHashLogID(t *testing.T) {
 	t.Parallel()
-	started := time.Date(2026, time.December, 31, 23, 59, 0, 0, time.UTC)
-	ref, err := SessionRefName("sess-1", started)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
-	sum := sha256.Sum256([]byte("sess-1"))
-	assert.Equal(t, plumbing.ReferenceName("refs/entire/sessions/202612/"+hex.EncodeToString(sum[:])), ref)
+	sum := sha256.Sum256([]byte("claude-code:sess-1"))
+	hash := hex.EncodeToString(sum[:])
+	assert.Equal(t, plumbing.ReferenceName("refs/entire/sessions/"+hash[:2]+"/"+hash+"/"+testLogID), ref)
 	assert.NotContains(t, ref.String(), "sess-1", "the session ID must not appear in the ref name")
+	assert.NotContains(t, ref.String(), "claude-code", "the agent must not appear in the ref name")
+
+	other, err := SessionRefName("codex", "sess-1", testLogID)
+	require.NoError(t, err)
+	assert.NotEqual(t, ref, other, "the same session ID under another agent is another session")
 }
 
-func TestSessionRefName_RejectsInvalidSessionID(t *testing.T) {
+func TestSessionRefName_RejectsInvalidParts(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"", "../x", "a/b"} {
-		_, err := SessionRefName(id, time.Now())
-		assert.Error(t, err, "session ID %q", id)
+		_, err := SessionRefName("claude-code", id, testLogID)
+		require.Error(t, err, "session ID %q", id)
 	}
+	for _, name := range []string{"", "a:b", "a/b", "../x"} {
+		_, err := SessionRefName(types.AgentName(name), "sess-1", testLogID)
+		require.Error(t, err, "agent %q", name)
+	}
+	for _, logID := range []string{"", "not-a-ulid", "01kcz8y4zq3n5v9x2b7h6m4t1r", "../" + testLogID} {
+		_, err := SessionRefName("claude-code", "sess-1", logID)
+		require.Error(t, err, "logID %q", logID)
+	}
+}
+
+func TestSessionRefKey(t *testing.T) {
+	t.Parallel()
+	key, err := SessionRefKey("claude-code", "sess-1")
+	require.NoError(t, err)
+	assert.Equal(t, "claude-code:sess-1", key)
 }
 
 // newBareStore creates an empty bare repository for a test.
@@ -67,6 +92,8 @@ func content(transcript string) SessionRefContent {
 	return SessionRefContent{
 		SessionID:  "sess-1",
 		Agent:      "Claude Code",
+		AgentName:  "claude-code",
+		LogID:      testLogID,
 		StartedAt:  time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC),
 		Prompt:     "hello",
 		Transcript: redact.AlreadyRedacted([]byte(transcript)),
@@ -113,7 +140,7 @@ func TestWriteSessionRef_AppendsChunksWithFastForwardParents(t *testing.T) {
 	t.Parallel()
 	repo, _ := newBareStore(t)
 	ctx := context.Background()
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 
 	wrote, err := WriteSessionRef(ctx, repo, ref, content(lines(3, 0)))
@@ -123,6 +150,9 @@ func TestWriteSessionRef_AppendsChunksWithFastForwardParents(t *testing.T) {
 	assert.Equal(t, []string{lines(3, 0)}, first.chunks)
 	assert.Equal(t, 3, first.meta.Lines)
 	assert.Equal(t, "sess-1", first.meta.SessionID)
+	assert.Equal(t, "claude-code:sess-1", first.meta.EntireSessionID)
+	assert.Equal(t, testLogID, first.meta.LogID)
+	assert.Zero(t, first.meta.Revision)
 	assert.Empty(t, first.commit.ParentHashes)
 
 	later := content(lines(5, 0))
@@ -134,6 +164,7 @@ func TestWriteSessionRef_AppendsChunksWithFastForwardParents(t *testing.T) {
 	assert.True(t, second.meta.StartedAt.Equal(first.meta.StartedAt), "the first start time stays")
 	assert.Equal(t, []string{lines(3, 0), lines(2, 3)}, second.chunks, "only the new lines become a new chunk")
 	assert.Equal(t, 5, second.meta.Lines)
+	assert.Zero(t, second.meta.Revision, "an append is not a rewrite")
 	assert.Equal(t, []plumbing.Hash{first.commit.Hash}, second.commit.ParentHashes, "each commit's parent is the previous tip")
 	sum := sha256.Sum256([]byte(lines(5, 0)))
 	assert.Equal(t, hex.EncodeToString(sum[:]), second.meta.PrefixSHA256)
@@ -143,7 +174,7 @@ func TestWriteSessionRef_SkipsUnchangedTree(t *testing.T) {
 	t.Parallel()
 	repo, _ := newBareStore(t)
 	ctx := context.Background()
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	c := content(lines(2, 0))
 	_, err = WriteSessionRef(ctx, repo, ref, c)
@@ -166,7 +197,7 @@ func TestWriteSessionRef_RewritesWhenPrefixChanges(t *testing.T) {
 	t.Parallel()
 	repo, _ := newBareStore(t)
 	ctx := context.Background()
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	_, err = WriteSessionRef(ctx, repo, ref, content(lines(3, 0)))
 	require.NoError(t, err)
@@ -180,13 +211,14 @@ func TestWriteSessionRef_RewritesWhenPrefixChanges(t *testing.T) {
 	got := readStored(t, repo, ref)
 	assert.Equal(t, []string{regenerated}, got.chunks, "a changed prefix rewrites every chunk")
 	assert.Equal(t, 2, got.meta.Lines)
+	assert.Equal(t, 1, got.meta.Revision, "a rewrite bumps the revision")
 }
 
 func TestWriteSessionRef_RewritesWhenRulesetChanges(t *testing.T) {
 	t.Parallel()
 	repo, _ := newBareStore(t)
 	ctx := context.Background()
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	_, err = WriteSessionRef(ctx, repo, ref, content(lines(1, 0)))
 	require.NoError(t, err)
@@ -201,6 +233,7 @@ func TestWriteSessionRef_RewritesWhenRulesetChanges(t *testing.T) {
 	got := readStored(t, repo, ref)
 	assert.Equal(t, []string{lines(3, 0)}, got.chunks, "a new ruleset rewrites every chunk once")
 	assert.Equal(t, "a different ruleset", got.meta.RedactionRuleset)
+	assert.Equal(t, 1, got.meta.Revision, "a rewrite bumps the revision")
 }
 
 // Not parallel: it lowers the package-wide chunk cap, since 256 writes
@@ -211,7 +244,7 @@ func TestWriteSessionRef_MergesChunksPastTheCap(t *testing.T) {
 	t.Cleanup(func() { maxSessionChunks = saved })
 	repo, _ := newBareStore(t)
 	ctx := context.Background()
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	for n := 1; n <= maxSessionChunks; n++ {
 		_, err = WriteSessionRef(ctx, repo, ref, content(lines(n, 0)))
@@ -223,6 +256,7 @@ func TestWriteSessionRef_MergesChunksPastTheCap(t *testing.T) {
 	require.NoError(t, err)
 	got := readStored(t, repo, ref)
 	assert.Equal(t, []string{lines(maxSessionChunks+1, 0)}, got.chunks, "past the cap the chunks merge into fewer, larger ones")
+	assert.Equal(t, 1, got.meta.Revision, "a merge rewrites the chunks")
 }
 
 func TestSplitSessionChunks_BoundsChunkSize(t *testing.T) {
@@ -246,25 +280,107 @@ func stringsOf(b [][]byte) []string {
 	return out
 }
 
-func TestFindSessionRef_ReusesAnExistingMonth(t *testing.T) {
+func TestResolveSessionRef_MintsOnceThenReuses(t *testing.T) {
 	t.Parallel()
 	repo, dir := newBareStore(t)
 	ctx := context.Background()
-	november := time.Date(2026, time.November, 30, 23, 0, 0, 0, time.UTC)
-	ref, err := SessionRefName("sess-1", november)
+	ref, logID, err := ResolveSessionRef(ctx, dir, "claude-code", "sess-1")
+	require.NoError(t, err)
+	_, err = ulid.ParseStrict(logID)
+	require.NoError(t, err, "a new logID is a ULID")
+	want, err := SessionRefName("claude-code", "sess-1", logID)
+	require.NoError(t, err)
+	assert.Equal(t, want, ref)
+
+	again, againID, err := ResolveSessionRef(ctx, dir, "claude-code", "sess-1")
+	require.NoError(t, err)
+	assert.NotEqual(t, ref, again, "nothing written yet: nothing persisted, a fresh logID")
+	assert.NotEqual(t, logID, againID)
+
+	c := content(lines(1, 0))
+	c.LogID = logID
+	_, err = WriteSessionRef(ctx, repo, ref, c)
+	require.NoError(t, err)
+	got, gotID, err := ResolveSessionRef(ctx, dir, "claude-code", "sess-1")
+	require.NoError(t, err)
+	assert.Equal(t, ref, got, "this machine's ref is reused on every later write")
+	assert.Equal(t, logID, gotID)
+
+	other, _, err := ResolveSessionRef(ctx, dir, "codex", "sess-1")
+	require.NoError(t, err)
+	assert.NotEqual(t, ref, other, "another agent's session with the same ID is another key")
+}
+
+// A ref under the session's directory that is not a session ref (a junk or
+// lowercase leaf) is never taken as this store's: every write would fail.
+func TestResolveSessionRef_IgnoresMalformedLeaves(t *testing.T) {
+	t.Parallel()
+	repo, dir := newBareStore(t)
+	ctx := context.Background()
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	_, err = WriteSessionRef(ctx, repo, ref, content(lines(1, 0)))
 	require.NoError(t, err)
+	tip, err := repo.Reference(ref, true)
+	require.NoError(t, err)
+	base := strings.TrimSuffix(ref.String(), testLogID)
+	for _, leaf := range []string{"0-junk", strings.ToLower(testLogID)} {
+		require.NoError(t, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.ReferenceName(base+leaf), tip.Hash())))
+	}
+	require.NoError(t, repo.Storer.RemoveReference(ref))
 
-	got, err := ResolveSessionRef(ctx, dir, "sess-1", time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC))
+	got, logID, err := ResolveSessionRef(ctx, dir, "claude-code", "sess-1")
 	require.NoError(t, err)
-	assert.Equal(t, ref, got, "a session that crosses a month keeps its first ref")
+	assert.True(t, IsSessionRefName(got), "a well-formed ref, not %s", got)
+	assert.NotEqual(t, strings.ToLower(testLogID), logID)
+}
 
-	other, err := ResolveSessionRef(ctx, dir, "sess-2", november)
+func TestIsSessionRefName(t *testing.T) {
+	t.Parallel()
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
-	want, err := SessionRefName("sess-2", november)
+	assert.True(t, IsSessionRefName(ref))
+	hash := strings.Split(ref.String(), "/")[4]
+	for _, bad := range []string{
+		"refs/entire/sessions/202612/" + hash,
+		"refs/entire/sessions/" + hash[:2] + "/" + hash + "/" + strings.ToLower(testLogID),
+		"refs/entire/sessions/zz/" + hash + "/" + testLogID,
+		"refs/entire/sessions/" + hash[:2] + "/" + hash[:10] + "/" + testLogID,
+		"refs/heads/main",
+	} {
+		assert.False(t, IsSessionRefName(plumbing.ReferenceName(bad)), bad)
+	}
+}
+
+// A second machine (another store) resuming the session mints its own logID,
+// so each ref has one writer and both copies list under one key prefix.
+func TestResolveSessionRef_SecondStoreGetsItsOwnRef(t *testing.T) {
+	t.Parallel()
+	repoA, dirA := newBareStore(t)
+	_, dirB := newBareStore(t)
+	ctx := context.Background()
+	refA, logA, err := ResolveSessionRef(ctx, dirA, "claude-code", "sess-1")
 	require.NoError(t, err)
-	assert.Equal(t, want, other)
+	c := content(lines(1, 0))
+	c.LogID = logA
+	_, err = WriteSessionRef(ctx, repoA, refA, c)
+	require.NoError(t, err)
+
+	refB, logB, err := ResolveSessionRef(ctx, dirB, "claude-code", "sess-1")
+	require.NoError(t, err)
+	assert.NotEqual(t, logA, logB)
+	prefixA, _ := strings.CutSuffix(refA.String(), logA)
+	prefixB, _ := strings.CutSuffix(refB.String(), logB)
+	assert.Equal(t, prefixA, prefixB, "both copies list under refs/entire/sessions/<shard>/<hash>/")
+}
+
+func TestWriteSessionRef_RefusesContentOfAnotherRef(t *testing.T) {
+	t.Parallel()
+	repo, _ := newBareStore(t)
+	ref, err := SessionRefName("claude-code", "sess-2", testLogID)
+	require.NoError(t, err)
+	_, err = WriteSessionRef(context.Background(), repo, ref, content(lines(1, 0)))
+	require.Error(t, err)
 }
 
 // The redaction prefix cache lives in a bare store's own directory.
@@ -283,7 +399,7 @@ func TestRedactTranscriptCached_BareRepository(t *testing.T) {
 func TestWriteSessionRef_ConcurrentWritersAllLand(t *testing.T) {
 	t.Parallel()
 	_, dir := newBareStore(t)
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
+	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	const writers = 8
 	errs := make(chan error, writers)
@@ -315,43 +431,4 @@ func TestWriteSessionRef_ConcurrentWritersAllLand(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Equal(t, writers-1, commits, "every write is one commit on a linear history")
-}
-
-// Recovering lost local history writes the local tree as one commit on top of
-// the remote tip, so the next push fast-forwards and the remote's commits stay
-// in its history.
-func TestRebaseSessionRef_WritesLocalTreeOnRemoteTip(t *testing.T) {
-	t.Parallel()
-	repo, _ := newBareStore(t)
-	ctx := context.Background()
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
-	require.NoError(t, err)
-	remoteRef := plumbing.ReferenceName("refs/entire-fetch-tmp/remote")
-	_, err = WriteSessionRef(ctx, repo, remoteRef, content(lines(2, 100)))
-	require.NoError(t, err)
-	remoteTip := readStored(t, repo, remoteRef).commit
-	_, err = WriteSessionRef(ctx, repo, ref, content(lines(4, 0)))
-	require.NoError(t, err)
-	local := readStored(t, repo, ref)
-
-	got, err := RebaseSessionRef(ctx, repo, ref, remoteTip.Hash)
-	require.NoError(t, err)
-	rebased := readStored(t, repo, ref)
-	assert.Equal(t, got, rebased.commit.Hash)
-	assert.Equal(t, []plumbing.Hash{remoteTip.Hash}, rebased.commit.ParentHashes)
-	assert.Equal(t, local.commit.TreeHash, rebased.commit.TreeHash, "the local tree is kept whole")
-
-	// The next write appends on top of the rebased tip.
-	_, err = WriteSessionRef(ctx, repo, ref, content(lines(5, 0)))
-	require.NoError(t, err)
-	assert.Equal(t, []plumbing.Hash{got}, readStored(t, repo, ref).commit.ParentHashes)
-}
-
-func TestRebaseSessionRef_MissingRef(t *testing.T) {
-	t.Parallel()
-	repo, _ := newBareStore(t)
-	ref, err := SessionRefName("sess-1", content("").StartedAt)
-	require.NoError(t, err)
-	_, err = RebaseSessionRef(context.Background(), repo, ref, plumbing.ZeroHash)
-	require.Error(t, err)
 }

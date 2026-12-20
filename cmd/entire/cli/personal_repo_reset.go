@@ -18,7 +18,8 @@ func newPersonalRepoResetCmd() *cobra.Command {
 		Short: "Remove the local store of sessions started outside a repository",
 		Long: "Removes the local personal store and everything in it: the stored sessions, their " +
 			"redaction cache and locks. The next turn of a session started outside a repository " +
-			"creates it again. Asks for confirmation; pass --force to skip it.",
+			"creates it again, as a new copy: what was already uploaded to the personal repository " +
+			"stays there. Asks for confirmation; pass --force to skip it.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()

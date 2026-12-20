@@ -100,7 +100,7 @@ func runPersonalRepoPush(ctx context.Context, w io.Writer, newClient func(contex
 	holdPersonalRepoUploads(ctx, "")
 	res, err := lock.Push(ctx, url, personalRepoRecheck(c, ps))
 	logging.Info(ctx, "personal store upload",
-		slog.Int("pushed", res.Pushed), slog.Int("recovered", res.Recovered), slog.Int("failed", res.Failed))
+		slog.Int("pushed", res.Pushed), slog.Int("failed", res.Failed))
 	if err != nil {
 		return fmt.Errorf("upload sessions (%d uploaded, %d stay queued): %w", res.Pushed, res.Failed, err)
 	}

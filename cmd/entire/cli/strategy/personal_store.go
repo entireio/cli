@@ -69,14 +69,16 @@ const sessionRefLockTimeout = 50 * time.Second
 // ref. Paths and IDs only: the child reads everything else itself.
 type SessionRefRequest struct {
 	SessionID string
-	Agent     types.AgentType
+	// Agent is the agent's registry name, as the hook was invoked with: with
+	// SessionID it is the session's key (checkpoint.SessionRefKey).
+	Agent types.AgentName
 	// TranscriptPath is the agent's transcript, read through the agent's
 	// session store for StartDir.
 	TranscriptPath string
 	// StartDir is the directory the session started in.
 	StartDir string
-	// StartedAt is the session's start (its homeless pointer's): the ref's
-	// month when the session has no ref yet.
+	// StartedAt is the session's start (its homeless pointer's): the
+	// metadata's started_at when the session has no ref yet.
 	StartedAt time.Time
 	Ended     bool
 }
@@ -221,7 +223,7 @@ func sessionLockName(sessionID, kind string) string {
 }
 
 func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
-	ag, err := agent.GetByAgentType(req.Agent)
+	ag, err := agent.Get(req.Agent)
 	if err != nil {
 		return false, fmt.Errorf("agent: %w", err)
 	}
@@ -236,18 +238,21 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	defer repo.Close()
 	// Sanitize, then drop images (redaction cannot see into them), then
 	// redact. The prefix cache lives in the store's own directory.
-	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(req.Agent, raw))
+	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(ag.Type(), raw))
 	redacted, err := cpkg.RedactTranscriptCached(ctx, repo, req.SessionID, content, redactSessionJSONLBytes)
 	if err != nil {
 		return false, fmt.Errorf("redact the transcript: %w", err)
 	}
 	prompts := sessionPrompts(ctx, ag, content)
-	ref, err := cpkg.ResolveSessionRef(ctx, dir, req.SessionID, req.StartedAt)
+	// Under the session's run lock (WriteSessionRefFor), so the logID a
+	// first write mints is the one its ref is written under.
+	ref, logID, err := cpkg.ResolveSessionRef(ctx, dir, req.Agent, req.SessionID)
 	if err != nil {
 		return false, err //nolint:wrapcheck // checkpoint names the step
 	}
 	wrote, err := cpkg.WriteSessionRef(ctx, repo, ref, cpkg.SessionRefContent{
-		SessionID: req.SessionID, Agent: req.Agent, StartedAt: req.StartedAt, Ended: req.Ended,
+		SessionID: req.SessionID, Agent: ag.Type(), AgentName: req.Agent, LogID: logID,
+		StartedAt: req.StartedAt, Ended: req.Ended,
 		Turns: len(prompts), TokenUsage: agent.CalculateTokenUsage(ctx, ag, content, 0, ""),
 		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
 	})
@@ -416,6 +421,11 @@ func PersonalStoreUsage(ctx context.Context) (path string, sessions int, size in
 	if err != nil {
 		return path, 0, 0, fmt.Errorf("list the personal store's sessions: %w", err)
 	}
+	for name := range refs {
+		if cpkg.IsSessionRefName(name) {
+			sessions++
+		}
+	}
 	err = osroot.WalkDirNoSymlinks(root, personalStoreRepo, func(_ string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -428,9 +438,9 @@ func PersonalStoreUsage(ctx context.Context) (path string, sessions int, size in
 		return nil
 	})
 	if err != nil {
-		return path, len(refs), size, fmt.Errorf("measure the personal store: %w", err)
+		return path, sessions, size, fmt.Errorf("measure the personal store: %w", err)
 	}
-	return path, len(refs), size, nil
+	return path, sessions, size, nil
 }
 
 // PersonalStoreLocation returns the personal store's directory and whether it

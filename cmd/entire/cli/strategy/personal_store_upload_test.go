@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,7 +112,7 @@ func TestPersonalStorePush_FastForwards(t *testing.T) {
 	}
 	remoteDir := newSessionRemote(t)
 	res, err := uploadStore(t, remoteDir, nil)
-	if err != nil || res.Pushed != 1 || res.Recovered != 0 {
+	if err != nil || res.Pushed != 1 {
 		t.Fatalf("push: %+v, %v", res, err)
 	}
 	first := gitHash(t, remoteDir, ref.String())
@@ -131,10 +132,9 @@ func TestPersonalStorePush_FastForwards(t *testing.T) {
 	}
 }
 
-// A store that lost its history (reset, new machine) writes the session from
-// scratch; the remote refuses that as not a fast-forward, so the upload
-// writes the local tree on top of the remote tip and pushes again.
-func TestPersonalStorePush_RecoversLostLocalHistory(t *testing.T) {
+// A reset store writes the session under a new logID: the upload pushes it
+// as a new ref beside the old one, never over it.
+func TestPersonalStorePush_ResetStoreWritesANewRef(t *testing.T) {
 	req, ref := writeQueuedSession(t)
 	remoteDir := newSessionRemote(t)
 	if _, err := uploadStore(t, remoteDir, nil); err != nil {
@@ -146,30 +146,55 @@ func TestPersonalStorePush_RecoversLostLocalHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendTurn(t, req)
-	localTree := gitHash(t, personalStoreTestDir(t), ref.String()+"^{tree}")
-
+	var fresh plumbing.ReferenceName
+	for name := range storeRefs(t) {
+		fresh = name
+	}
+	if fresh == ref || path.Dir(fresh.String()) != path.Dir(ref.String()) {
+		t.Fatalf("after reset the session is %s, want a new logID beside %s", fresh, ref)
+	}
 	res, err := uploadStore(t, remoteDir, nil)
-	if err != nil || res.Pushed != 1 || res.Recovered != 1 || res.Failed != 0 {
+	if err != nil || res.Pushed != 1 || res.Failed != 0 {
 		t.Fatalf("push: %+v, %v", res, err)
 	}
-	if parent := gitHash(t, remoteDir, ref.String()+"^"); parent != old {
-		t.Fatalf("remote parent = %s, want the remote's old tip %s", parent, old)
+	if got := gitHash(t, remoteDir, ref.String()); got != old {
+		t.Fatalf("the old copy moved: %s, want %s", got, old)
 	}
-	if tree := gitHash(t, remoteDir, ref.String()+"^{tree}"); tree != localTree {
-		t.Fatalf("remote tree = %s, want the local tree %s", tree, localTree)
-	}
-	if got := gitHash(t, personalStoreTestDir(t), ref.String()); got != gitHash(t, remoteDir, ref.String()) {
-		t.Fatalf("local %s and remote differ", got)
-	}
-	if leftover := gitHash(t, personalStoreTestDir(t), sessionRefFetchPrefix+strings.TrimPrefix(ref.String(), "refs/")); leftover != "" {
-		t.Fatalf("temporary fetch ref left behind: %s", leftover)
-	}
-	if n := unpushed(t); n != 0 {
-		t.Fatalf("unpushed = %d", n)
+	if got := gitHash(t, remoteDir, fresh.String()); got != storeRefs(t)[fresh].String() {
+		t.Fatalf("remote %s = %s, want the local tip", fresh, got)
 	}
 }
 
-// A refusal recovery cannot fix (a remote hook) leaves the ref queued and the
+// A store restored from an older backup diverges from what it uploaded: the
+// remote refuses it as not a fast-forward, and it stays queued with the
+// remote untouched rather than overwriting newer history.
+func TestPersonalStorePush_DivergedRefStaysQueued(t *testing.T) {
+	req, ref := writeQueuedSession(t)
+	remoteDir := newSessionRemote(t)
+	if _, err := uploadStore(t, remoteDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	appendTurn(t, req)
+	if _, err := uploadStore(t, remoteDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	newer := gitHash(t, remoteDir, ref.String())
+	testutil.RunGit(t, personalStoreTestDir(t), "update-ref", ref.String(), ref.String()+"^")
+	appendTurn(t, req)
+
+	res, err := uploadStore(t, remoteDir, nil)
+	if err == nil || res.Failed != 1 || res.Pushed != 0 || !strings.Contains(err.Error(), "non-fast-forward") {
+		t.Fatalf("push: %+v, %v", res, err)
+	}
+	if got := gitHash(t, remoteDir, ref.String()); got != newer {
+		t.Fatalf("remote moved to %s, want %s", got, newer)
+	}
+	if n := unpushed(t); n != 1 {
+		t.Fatalf("unpushed = %d, want 1", n)
+	}
+}
+
+// A remote refusal (a remote hook) leaves the ref queued and the
 // remote untouched, and is reported.
 func TestPersonalStorePush_RemoteRefusalStaysQueued(t *testing.T) {
 	_, ref := writeQueuedSession(t)
@@ -207,9 +232,11 @@ func TestPersonalStorePush_VerifyFailurePushesNothing(t *testing.T) {
 	}
 }
 
-// --no-backfill drops what is queued; set's backfill queues every session.
+// --no-backfill drops what is queued; set's backfill queues every session,
+// and nothing else under the session prefix (unreleased month-named refs).
 func TestPersonalStore_DropAndQueueAll(t *testing.T) {
-	writeQueuedSession(t)
+	_, ref := writeQueuedSession(t)
+	testutil.RunGit(t, personalStoreTestDir(t), "update-ref", cpkg.SessionRefPrefix+"202611/"+strings.Repeat("a", 64), ref.String())
 	lock, err := LockPersonalStore(context.Background(), PersonalStoreLockWait, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -284,14 +311,11 @@ func TestParsePorcelainPush(t *testing.T) {
 			t.Errorf("%s not landed", leaf)
 		}
 	}
-	for _, leaf := range []string{"d", "e"} {
-		if !got[plumbing.ReferenceName(cpkg.SessionRefPrefix+"202612/"+leaf)].nonFastForward {
-			t.Errorf("%s not non-fast-forward", leaf)
+	for leaf, want := range map[string]string{"d": "non-fast-forward", "e": "fetch first", "f": "pre-receive"} {
+		st := got[plumbing.ReferenceName(cpkg.SessionRefPrefix+"202612/"+leaf)]
+		if st.landed || !strings.Contains(st.summary, want) {
+			t.Errorf("%s = %+v", leaf, st)
 		}
-	}
-	f := got[plumbing.ReferenceName(cpkg.SessionRefPrefix+"202612/f")]
-	if f.landed || f.nonFastForward || !strings.Contains(f.summary, "pre-receive") {
-		t.Errorf("f = %+v", f)
 	}
 	if len(got) != 6 {
 		t.Errorf("parsed %d refs, want 6", len(got))
