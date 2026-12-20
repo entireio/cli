@@ -28,19 +28,25 @@ type CapabilityDeclarer interface {
 //   - ChildSessionSubagents
 //   - ContextInjector
 //   - EffectiveHookDiagnostics
+//   - EventHookSuperseder
 //   - HomeLayoutProvider
 //   - HomeScopedInventoryExtractor
 //   - HookConfigLocator
 //   - HookFreshness
 //   - HookTimeoutRepairer
+//   - IDEHostedAgent
 //   - InventoryAwareExtractor
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
+//   - MissingHookInstaller
 //   - ModelExtractor
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
 //   - PermissionConfigOwner
+//   - ProjectCopySuperseder
+//   - PromptRepeatReporter
 //   - ProtectedFilesProvider
+//   - RequiredHooksReporter
 //   - RestoredSessionPathResolver
 //   - SessionBaseDirProvider
 //   - SessionEndBudgeter
@@ -55,8 +61,11 @@ type CapabilityDeclarer interface {
 //   - ToolInvocationScanner
 //   - TranscriptFetcher
 //   - TranscriptSanitizer
+//   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
+//   - TurnSessionIntentReader (refuses CapabilityDeclarer agents)
 //   - UsageCounterSource (refuses CapabilityDeclarer agents)
+//   - UserHookInstaller
 //
 // Their As* helpers resolve through builtinCapability, or through
 // nonDeclarerCapability for the entries marked as refusing CapabilityDeclarer
@@ -141,6 +150,12 @@ func AsStaleHookReporter(ag Agent) (StaleHookReporter, bool) {
 // add the hook timeouts an older CLI wrote its config without.
 func AsHookTimeoutRepairer(ag Agent) (HookTimeoutRepairer, bool) {
 	return builtinCapability[HookTimeoutRepairer](ag)
+}
+
+// AsMissingHookInstaller returns the agent as MissingHookInstaller if it can
+// add absent hooks without touching the rest of its config. Built-in only.
+func AsMissingHookInstaller(ag Agent) (MissingHookInstaller, bool) {
+	return builtinCapability[MissingHookInstaller](ag)
 }
 
 // AsEffectiveHookDiagnostics returns the agent as EffectiveHookDiagnostics if
@@ -392,4 +407,12 @@ func AsSessionEndBudgeter(ag Agent) (SessionEndBudgeter, bool) {
 // process, and the external-agent protocol carries no host hook timeout.
 func AsTurnEndHookTimeouter(ag Agent) (TurnEndHookTimeouter, bool) {
 	return builtinCapability[TurnEndHookTimeouter](ag)
+}
+
+// AsTurnSessionIntentReader returns the agent as TurnSessionIntentReader if it
+// implements the interface. External agents are refused: Entire cannot check
+// that their transcript matches what their hook records, and the reader
+// publishes what it returns.
+func AsTurnSessionIntentReader(ag Agent) (TurnSessionIntentReader, bool) {
+	return nonDeclarerCapability[TurnSessionIntentReader](ag)
 }

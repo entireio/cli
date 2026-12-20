@@ -2579,3 +2579,44 @@ func TestGetGitDir_HookRetriesAFailedRead(t *testing.T) {
 	_, err = GetGitDir(ctx)
 	assert.NoError(t, err, "the failure must not be cached")
 }
+
+// A core.hooksPath inside the working tree is a tracked hooks folder; the
+// default hooks directory under .git is not, though it too is under the
+// worktree root.
+//
+// Not parallel: t.Chdir.
+func TestHooksDirInWorktree(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	ClearHooksDirCache()
+	paths.ClearWorktreeRootCache()
+	assert.False(t, HooksDirInWorktree(t.Context()), ".git/hooks is not a tracked folder")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".githooks"), 0o755))
+	testutil.RunGit(t, dir, "config", "core.hooksPath", ".githooks")
+	ClearHooksDirCache()
+	paths.ClearWorktreeRootCache()
+	assert.True(t, HooksDirInWorktree(t.Context()), ".githooks is in the worktree")
+	assert.True(t, HooksDirOutsideGitDir(t.Context()), ".githooks is outside the git directory")
+}
+
+// A core.hooksPath outside the repository (a global ~/.githooks) is not in the
+// worktree but is still outside the git directory; .git/hooks is neither.
+//
+// Not parallel: t.Chdir.
+func TestHooksDirOutsideGitDir(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	ClearHooksDirCache()
+	paths.ClearWorktreeRootCache()
+	assert.False(t, HooksDirOutsideGitDir(t.Context()), ".git/hooks is the repository's own")
+
+	shared := t.TempDir()
+	testutil.RunGit(t, dir, "config", "core.hooksPath", shared)
+	ClearHooksDirCache()
+	paths.ClearWorktreeRootCache()
+	assert.False(t, HooksDirInWorktree(t.Context()), "a shared hooks directory is not in the worktree")
+	assert.True(t, HooksDirOutsideGitDir(t.Context()), "a shared hooks directory is outside the git directory")
+}

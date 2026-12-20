@@ -364,3 +364,34 @@ rules:
 		}
 	}
 }
+
+func TestConfigureCustomRules_UserRulesApplyAlongsideSameLabel(t *testing.T) {
+	resetCustomRulesForTest(t)
+
+	ConfigureCustomRules(CustomRulesConfig{
+		Inline: map[string]string{"token": `repo_[0-9]{6}`},
+		User:   []LabeledPattern{{Label: "token", Pattern: `mine_[0-9]{6}`}},
+	})
+	if got := ActiveCustomRules(); got != 2 {
+		t.Fatalf("ActiveCustomRules() = %d, want 2", got)
+	}
+	got := String("a repo_123456 b mine_654321 c")
+	if strings.Contains(got, "repo_123456") || strings.Contains(got, "mine_654321") {
+		t.Fatalf("both same-label rules must redact, got %q", got)
+	}
+}
+
+func TestValidatePattern_ErrorOmitsPattern(t *testing.T) {
+	t.Parallel()
+	const secret = "(hunter2-secret"
+	err := ValidatePattern(secret)
+	if err == nil {
+		t.Fatal("want an error for an unbalanced pattern")
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("error leaks the pattern: %v", err)
+	}
+	if ValidatePattern("a*") == nil || ValidatePattern("ab+") != nil {
+		t.Fatal("empty-matching must fail and a normal pattern must pass")
+	}
+}

@@ -42,6 +42,11 @@ type PIIConfig struct {
 	// Example: {"employee_id": `EMP-\d{6}`} produces [REDACTED_EMPLOYEE_ID].
 	CustomPatterns map[string]string
 
+	// UserPatterns are custom patterns from the user settings file
+	// (user_redaction), compiled alongside CustomPatterns. A label that appears
+	// in both keeps both patterns; each produces [REDACTED_<LABEL>].
+	UserPatterns []LabeledPattern
+
 	// Logger receives diagnostics (invalid CustomPatterns regexes). nil
 	// means slog.Default(); the CLI injects its entry-point-initialized
 	// logger so warnings land in .entire/logs/.
@@ -113,6 +118,55 @@ var (
 	// addressRegex is word-bounded at both ends so a suffix such as St or Pl
 	// cannot match the start of a longer word (Started, Plan).
 	addressRegex = regexp.MustCompile(`\b\d{1,5}\s+[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)*\s+(?:St(?:reet)?|Ave(?:nue)?|Blvd|Boulevard|Dr(?:ive)?|Ln|Lane|Rd|Road|Ct|Court|Pl(?:ace)?|Way|Cir(?:cle)?|Ter(?:race)?|Pkwy|Parkway)\b\.?`)
+
+	// The addressTail* patterns extend a street-line match through the
+	// locality that follows it: an optional USPS directional, ", City" (one
+	// to three Capitalized words), and a region — US "ST 12345[-6789]" or a
+	// UK postcode, each with or without its inner space (OR97477, NW16XE).
+	// A US ZIP takes one dash-and-digits suffix of any length, so a
+	// truncated ZIP+4 (62701-12) is not left in clear. They are anchored at the start of the text after the
+	// street match and only consulted when addressRegex matched, so a
+	// ", City, ST ZIP" in prose is never claimed on its own. A city word
+	// allows interior '.'/'-' and an apostrophe only before a capital
+	// (O'Fallon, but not the possessive 's); a trailing '.' is trimmed by
+	// the caller as sentence punctuation.
+	addressDirPrefix = `(?:[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\b)?[ \t]*,`
+	addressCityWords = `[A-Z][A-Za-z.-]*(?:'[A-Z][A-Za-z.-]*)*` +
+		`(?:[ \t]+[A-Z][A-Za-z.-]*(?:'[A-Z][A-Za-z.-]*)*){0,2}`
+	addressUSRegion  = `[A-Z]{2}[ \t]*\d{5}(?:-\d+)?`
+	addressUKRegion  = `[A-Z]{1,2}\d[A-Z\d]?[ \t]*\d[A-Z]{2}`
+	addressRegionSep = `(?:,[ \t]*|[ \t]+)`
+	// addressUnitDesignators are USPS secondary-unit designators. They are
+	// address grammar, not a locality: a city-only extension never starts with
+	// one, and a region-anchored extension may skip over one ("Unit 12,").
+	addressUnitDesignators = `(?:Suite|Ste|Unit|Apt|Apartment|Floor|Fl|Room|Rm|Dept|Department|` +
+		`Building|Bldg|Bldng|Lot|Space|Box|Po|Pmb|Hangar|Hanger|Slip|Trlr|` +
+		`Trailer|Camp|Pier|Dock|Berth)`
+	// A secondary-unit designator plus its identifier and trailing comma,
+	// e.g. "Unit 12,", "Apt #4," or "Ste. 200," — only valid inside a
+	// region-anchored span.
+	// The designator is matched in any case (APT #4, apt 4), as the
+	// city-only check below does.
+	addressUnitPrefix = `(?:(?i:` + addressUnitDesignators + `)` +
+		`\.?(?:[ \t]+#?|[ \t]*#)[ \t]*[A-Za-z0-9][A-Za-z0-9-]*[ \t]*,[ \t]*)?`
+
+	// City plus a required region: the postcode vouches for the whole span,
+	// so a secondary-unit segment may precede the city.
+	addressTailFull = regexp.MustCompile(
+		`^` + addressDirPrefix + `[ \t]*` + addressUnitPrefix + addressCityWords +
+			addressRegionSep + `(?:` + addressUSRegion + `|` + addressUKRegion + `)\b`)
+	// Region with no city: ", OR 97477" or ", NW1 6XE".
+	addressTailRegion = regexp.MustCompile(
+		`^` + addressDirPrefix + `[ \t]*` + `(?:` + addressUSRegion + `|` + addressUKRegion + `)\b`)
+	// City alone: ", Springfield" or ", St. Louis". Rejected in code when
+	// the first word is a secondary-unit designator.
+	addressTailCity = regexp.MustCompile(`^` + addressDirPrefix + `[ \t]*` + addressCityWords)
+	// Directional alone: " NW" after the street suffix.
+	addressDirOnly = regexp.MustCompile(`^[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\b`)
+	// First-word check for the city-only extension.
+	addressUnitDesignator = regexp.MustCompile(
+		`(?i)^[ \t]*(?:[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\b)?[ \t]*,[ \t]*` +
+			addressUnitDesignators + `\b`)
 )
 
 // emailAllowPatterns are email patterns that should NOT be treated as PII.
@@ -236,6 +290,7 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 			continue
 		}
 		builtinIP := p.regex == ipv4CandidateRegex || p.regex == ipv6CandidateRegex
+		builtinAddress := p.regex == addressRegex
 		for _, loc := range piiMatches(p.regex, text) {
 			// Skip allowlisted email addresses (noreply, bot accounts, etc.)
 			// and the git login of a remote.
@@ -256,6 +311,9 @@ func detectPII(cfg *PIIConfig, s string) []taggedRegion {
 					continue
 				}
 				loc[0], loc[1] = start, end
+			}
+			if builtinAddress {
+				loc[1] = extendAddressLocality(text, loc[1])
 			}
 			regions = append(regions, taggedRegion{
 				region:    region{loc[0], loc[1]},
@@ -344,6 +402,46 @@ func mayMatchPII(re *regexp.Regexp, s string) bool {
 	return true
 }
 
+// extendAddressLocality returns the end offset of a street-line match
+// extended through the locality that follows it. Patterns are tried from
+// most to least anchored: city+region, region alone, city alone, then a
+// bare directional. A city-only span whose first word is a secondary-unit
+// designator (Suite, Unit, ...) is address grammar rather than a locality
+// and is rejected; a region-anchored span is always taken because the
+// postcode vouches for it.
+//
+// s must be the text the street line was matched in: for the built-in
+// patterns that is the unemphasized text, so a closing markdown underscore
+// does not hide the word boundary after a ZIP or postcode.
+func extendAddressLocality(s string, end int) int {
+	rest := s[end:]
+	for _, re := range []*regexp.Regexp{addressTailFull, addressTailRegion, addressTailCity} {
+		m := re.FindString(rest)
+		if m == "" {
+			continue
+		}
+		if re == addressTailCity && addressUnitDesignator.MatchString(m) {
+			break
+		}
+		m = strings.TrimSuffix(m, ".")
+		pos := end + len(m)
+		// A city word that runs straight into a digit is the start of a
+		// token the region patterns did not take, such as an outward-only
+		// postcode (London NW1): take the whole token rather than leave its
+		// digits in clear.
+		if re == addressTailCity && pos < len(s) && isDigit(s[pos]) {
+			for pos < len(s) && isASCIIAlnum(s[pos]) {
+				pos++
+			}
+		}
+		return pos
+	}
+	if m := addressDirOnly.FindString(rest); m != "" {
+		return end + len(m)
+	}
+	return end
+}
+
 // compilePIIPatterns builds the pattern list from config.
 // Builtin regexes are pre-compiled package vars; only custom patterns
 // need compilation here.
@@ -367,6 +465,17 @@ func compilePIIPatterns(cfg *PIIConfig) []piiPattern {
 			continue
 		}
 		patterns = append(patterns, piiPattern{regex: compiled, label: strings.ToUpper(label)})
+	}
+	for _, p := range cfg.UserPatterns {
+		compiled, err := compileUserPattern(p.Pattern)
+		if err != nil {
+			logger.Warn("skipping invalid user_redaction PII pattern",
+				componentAttr,
+				slog.String("label", p.Label),
+				compileErrorAttr(err))
+			continue
+		}
+		patterns = append(patterns, piiPattern{regex: compiled, label: strings.ToUpper(p.Label)})
 	}
 	return patterns
 }

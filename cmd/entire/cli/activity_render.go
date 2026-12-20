@@ -159,15 +159,21 @@ func externalAgentName(raw string) string {
 	if runes := []rune(raw); len(runes) > maxExternalAgentNameRunes {
 		raw = string(runes[:maxExternalAgentNameRunes])
 	}
-	cleaned := strings.Map(func(r rune) rune {
+	return strings.TrimFunc(terminalSafe(raw), func(r rune) bool {
+		return unicode.IsSpace(r) || r == zeroWidthJoiner
+	})
+}
+
+// terminalSafe drops control and invisible format characters (escape
+// sequences, bidi controls, zero-width spaces, BOM, soft hyphens) from text
+// another user or agent supplied, keeping the joiner emoji sequences need.
+func terminalSafe(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != zeroWidthJoiner) {
 			return -1
 		}
 		return r
-	}, raw)
-	return strings.TrimFunc(cleaned, func(r rune) bool {
-		return unicode.IsSpace(r) || r == zeroWidthJoiner
-	})
+	}, s)
 }
 
 // agentCounts re-keys counts by agentKey, so raw names that clean to the same

@@ -42,10 +42,10 @@ func isSweepableZombie(st *session.State, now time.Time) bool {
 	if !st.IsEnded() {
 		return st.OwnerExited()
 	}
-	// FullyCondensed sessions are excluded outright, as before: condensing one
-	// again resets its phase to IDLE while FullyCondensed and EndedAt stay set,
-	// so PostCommit's FullyCondensed+ENDED skip stops matching and the dead
-	// session is re-evaluated on every commit.
+	// FullyCondensed sessions are excluded outright, as before: a task record
+	// still in flight survives condensation (removeCompletedTaskRecords), so
+	// the session would keep its pending work and nominate a sweep on every
+	// session start.
 	if st.Phase != session.PhaseEnded || st.FullyCondensed || !st.HasPendingWork() {
 		return false
 	}
@@ -215,9 +215,9 @@ func sweepRecentlySpawned(commonDir string, now time.Time) bool {
 }
 
 // maybeSpawnSessionSweep fires one detached __sweep_sessions child when the
-// session-state files nominate a zombie. Called from the session-start hook:
-// listing the state files is a small shared-directory read, and the sweep
-// itself runs detached, so the hook's latency budget is untouched. Best-effort
+// session states nominate a zombie. Called from the session-start hook with
+// the states it listed (a small shared-directory read); the sweep itself runs
+// detached, so the hook's latency budget is untouched. Best-effort
 // throughout — a failure here must never fail the hook.
 //
 // Spawns are throttled through a flock-serialized marker in the shared
@@ -226,7 +226,7 @@ func sweepRecentlySpawned(commonDir string, now time.Time) bool {
 // Redundant sweeps re-check under the per-session lock and no-op once one has
 // succeeded; a zombie that persistently fails to condense is retried — and
 // fails — once per throttle window, which we accept.
-func maybeSpawnSessionSweep(ctx context.Context) {
+func maybeSpawnSessionSweep(ctx context.Context, states []*strategy.SessionState) {
 	logCtx := logging.WithComponent(ctx, "session-sweep")
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
@@ -245,11 +245,6 @@ func maybeSpawnSessionSweep(ctx context.Context) {
 	// the whole throttle window on the overwhelmingly common no-zombie case. A
 	// read-only marker check would permit reordering if this scan becomes a
 	// measurable hook-latency cost.
-	states, err := strategy.ListSessionStates(ctx)
-	if err != nil {
-		logging.Warn(logCtx, "skipping sweep check", slog.String("error", err.Error()))
-		return
-	}
 	n := countSweepableZombies(states, time.Now())
 	if n == 0 {
 		return

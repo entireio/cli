@@ -136,10 +136,7 @@ var legacyHookCommandPrefixes = []string{
 // WrapProductionSilentHookCommand exits successfully without output when the
 // Entire CLI is missing from PATH.
 func WrapProductionSilentHookCommand(command string) string {
-	return fmt.Sprintf(
-		`sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec %s'`,
-		command,
-	)
+	return WrapSilentHookCommand("", command)
 }
 
 // WrapProductionJSONWarningHookCommand emits a JSON hook response with a
@@ -408,7 +405,8 @@ func ManagedHookListState[E any](entries []E, commandOf func(E) string, want []s
 
 // IsManagedHookCommand reports whether command is one Entire wrote: the current
 // form or any shape an older version wrote, either bare or inside one of Entire's
-// production wrapper forms.
+// production wrapper forms, including the pinned forms user-level hooks use
+// (see hook_binary.go).
 //
 // The recognized set is owned here rather than passed in. Each agent previously
 // declared its own copy, which meant six near-identical literals that a new agent
@@ -416,6 +414,9 @@ func ManagedHookListState[E any](entries []E, commandOf func(E) string, want []s
 // an old hook installed forever.
 func IsManagedHookCommand(command string) bool {
 	if hasManagedHookPrefix(command) {
+		return true
+	}
+	if _, ok := pinnedShBinary(command); ok {
 		return true
 	}
 	if strings.HasPrefix(command, productionHookWrapperPrefix) {

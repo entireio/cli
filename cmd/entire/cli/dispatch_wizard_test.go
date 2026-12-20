@@ -396,10 +396,10 @@ func TestDiscoverAuthenticatedDispatchWizardRepos_FiltersEmptyCheckpointsAndPres
 	t.Parallel()
 
 	slugs := checkpointRepoSlugs([]coreapi.RepoIndexEntry{
-		{FullName: "entireio/most-recent", Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(3)},
-		{FullName: "entireio/never-dispatched", Provider: coreapi.NewOptString("github")},
-		{FullName: "entireio/older", Provider: coreapi.NewOptString("entire"), CheckpointCount: coreapi.NewOptInt64(1)},
-		{FullName: "", Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(5)},
+		{FullName: "entireio/most-recent", Provider: "github", CheckpointCount: coreapi.NewOptInt64(3)},
+		{FullName: "entireio/never-dispatched", Provider: "github"},
+		{FullName: "entireio/older", Provider: "entire", CheckpointCount: coreapi.NewOptInt64(1)},
+		{FullName: "", Provider: "github", CheckpointCount: coreapi.NewOptInt64(5)},
 	})
 	// The index lists GitHub mirrors bare; the picker names the forge.
 	if got := strings.Join(slugs, ","); got != "gh/entireio/most-recent,et/entireio/older" {
@@ -524,7 +524,7 @@ func TestDiscoverRepoSlug_NamesItsForge(t *testing.T) {
 			if tt.origin != "" {
 				testutil.RunGit(t, dir, "remote", "add", "origin", tt.origin)
 			}
-			if got := discoverRepoSlug(dir); got != tt.want {
+			if got := discoverRepoSlug(t.Context(), dir); got != tt.want {
 				t.Fatalf("discoverRepoSlug() = %q, want %q", got, tt.want)
 			}
 		})

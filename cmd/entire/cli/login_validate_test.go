@@ -25,7 +25,7 @@ func makeJWT(t *testing.T, headerJSON, payloadJSON string) string {
 
 // Opaque and otherwise claim-free tokens are rejected up front with an
 // error naming the requirement: RecordLoginContext (the sole persistence
-// path) keys the context on iss/handle claims, so they could never
+// path) keys the context on iss/sub claims, so they could never
 // complete a login anyway.
 func TestValidateReceivedToken_RejectsClaimFreeTokens(t *testing.T) {
 	t.Parallel()
@@ -52,20 +52,20 @@ func TestValidateReceivedToken_RejectsClaimFreeTokens(t *testing.T) {
 func TestValidateReceivedToken_RejectsMissingIss(t *testing.T) {
 	t.Parallel()
 
-	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"handle":"alice"}`)
+	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"sub":"alice","handle":"alice"}`)
 	err := validateReceivedToken(jwt, "https://example.test", time.Now())
 	if err == nil || !strings.Contains(err.Error(), "no iss claim") {
 		t.Fatalf("validateReceivedToken(no iss) = %v, want no-iss error", err)
 	}
 }
 
-func TestValidateReceivedToken_RejectsMissingHandleAndSub(t *testing.T) {
+func TestValidateReceivedToken_RejectsMissingSub(t *testing.T) {
 	t.Parallel()
 
-	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test"}`)
+	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test","handle":"alice"}`)
 	err := validateReceivedToken(jwt, "https://example.test", time.Now())
-	if err == nil || !strings.Contains(err.Error(), "no handle or sub claim") {
-		t.Fatalf("validateReceivedToken(no handle/sub) = %v, want no-handle error", err)
+	if err == nil || !strings.Contains(err.Error(), "no sub claim") {
+		t.Fatalf("validateReceivedToken(no sub) = %v, want no-sub error", err)
 	}
 }
 
@@ -91,7 +91,7 @@ func TestValidateReceivedToken_RejectsUnsignedJWT(t *testing.T) {
 func TestValidateReceivedToken_RejectsIssuerMismatch(t *testing.T) {
 	t.Parallel()
 
-	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://impostor.test","handle":"alice"}`)
+	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://impostor.test","sub":"alice","handle":"alice"}`)
 	err := validateReceivedToken(jwt, "https://example.test", time.Now())
 	if err == nil || !strings.Contains(err.Error(), "iss mismatch") {
 		t.Fatalf("validateReceivedToken(iss mismatch) = %v, want iss-mismatch error", err)
@@ -101,7 +101,7 @@ func TestValidateReceivedToken_RejectsIssuerMismatch(t *testing.T) {
 func TestValidateReceivedToken_AllowsIssuerTrailingSlashDiff(t *testing.T) {
 	t.Parallel()
 
-	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test/","handle":"alice"}`)
+	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test/","sub":"alice","handle":"alice"}`)
 	if err := validateReceivedToken(jwt, "https://example.test", time.Now()); err != nil {
 		t.Fatalf("validateReceivedToken(trailing slash) = %v, want nil", err)
 	}
@@ -111,7 +111,7 @@ func TestValidateReceivedToken_RejectsAlreadyExpired(t *testing.T) {
 	t.Parallel()
 
 	now := time.Unix(1_700_000_000, 0)
-	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test","handle":"alice","exp":1700000000}`)
+	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test","sub":"alice","handle":"alice","exp":1700000000}`)
 	err := validateReceivedToken(jwt, "https://example.test", now.Add(time.Minute))
 	if err == nil || !strings.Contains(err.Error(), "already expired") {
 		t.Fatalf("validateReceivedToken(expired) = %v, want already-expired error", err)
@@ -122,7 +122,7 @@ func TestValidateReceivedToken_AllowsFutureExp(t *testing.T) {
 	t.Parallel()
 
 	now := time.Unix(1_700_000_000, 0)
-	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test","handle":"alice","exp":1700009000}`)
+	jwt := makeJWT(t, `{"alg":"RS256"}`, `{"iss":"https://example.test","sub":"alice","handle":"alice","exp":1700009000}`)
 	if err := validateReceivedToken(jwt, "https://example.test", now); err != nil {
 		t.Fatalf("validateReceivedToken(future exp) = %v, want nil", err)
 	}

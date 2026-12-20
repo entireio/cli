@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 )
 
 // ActiveContext reads; ActingContext acts. The split is the contract — a caller

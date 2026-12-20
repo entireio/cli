@@ -226,6 +226,14 @@ func (c *codexItemsConverter) line(line []byte, n int) []Record {
 	if bytes.Contains(line, []byte(`"turn_context"`)) && c.turnContext(line) {
 		return nil
 	}
+	// The context a hook added is not an item: Codex stores it only as a
+	// developer response_item, right after the turn's user message. Its
+	// anchor changes nothing about the open call.
+	if bytes.Contains(line, turnAnchorMarker) {
+		if records := codexItemAnchor(line, n); records != nil {
+			return records
+		}
+	}
 	switch {
 	case !bytes.Contains(line, []byte(`"event_msg"`)):
 		// Not an item or a token count: response_item, session_meta, ...
@@ -253,6 +261,25 @@ func (c *codexItemsConverter) line(line []byte, n int) []Record {
 		return c.tokenCount(line, n)
 	}
 	return nil
+}
+
+// codexItemAnchor is the anchor record of rollout line n when it is a
+// developer response_item holding a turn anchor. It is keyed apart from item
+// IDs by the message's ID, or by the line number when it has none.
+func codexItemAnchor(line []byte, n int) []Record {
+	var cl codexLine
+	if json.Unmarshal(line, &cl) != nil || cl.Type != codexTypeResponseItem {
+		return nil
+	}
+	a, id, ok := codexTurnAnchor(cl.Payload)
+	if !ok {
+		return nil
+	}
+	key := "codex-anchor:" + id
+	if id == "" {
+		key = fmt.Sprintf("codex-anchor:line-%d", n)
+	}
+	return []Record{anchorRecord(key, id, codexTSJSON(cl.ts()), a)}
 }
 
 // turnContext reports whether line is a turn_context line, and takes the

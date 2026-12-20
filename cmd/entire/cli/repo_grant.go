@@ -142,7 +142,7 @@ var mirrorGrantListing = &grantListBranch{
 			return err
 		}
 		if target.forge != mirrorCloneForge {
-			return fmt.Errorf("repo %q is not a GitHub mirror: only a /%s/<owner>/<repo> ref lists upstream collaborators", ref, mirrorCloneForge)
+			return fmt.Errorf("repo %q is not a GitHub mirror: only a %s/<owner>/<repo> ref lists upstream collaborators", ref, mirrorCloneForge)
 		}
 		return listMirrorCollaborators(cmd, target.owner, target.repo)
 	},
@@ -308,7 +308,7 @@ func mirrorLoginHint() string {
 // affiliation-scoped repo directory, so it cannot see what the broader
 // pull-gated lookup could not.
 func mirrorPlacementsHint(owner, repo string) string {
-	return fmt.Sprintf("`entire repo view /%s/%s/%s` lists its placements.", mirrorCloneForge, owner, repo)
+	return fmt.Sprintf("`entire repo view %s/%s/%s` lists its placements.", mirrorCloneForge, owner, repo)
 }
 
 // mirrorReadCluster picks which placement answers for the mirror. Any of them

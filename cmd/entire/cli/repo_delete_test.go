@@ -72,7 +72,7 @@ func (f *repoDeleteFake) handler(t *testing.T) http.Handler {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"id":%q,"owningProjectId":"01HZX7QABCDEFGHJKMNPQRSTVX","name":"web","state":"deleting"}`, testDeleteULID)
+			fmt.Fprintf(w, `{"id":%q,"owningProjectId":"01HZX7QABCDEFGHJKMNPQRSTVX","name":"web","provider":"entire","capabilities":{"canManage":true,"canPush":true,"canPull":true},"state":"deleting"}`, testDeleteULID)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
@@ -184,9 +184,9 @@ func TestRepoDelete_Cascade(t *testing.T) {
 		// No leading slash: the spelling that used to fall back to `entire api`.
 		out, stderr, err := runCoreCmd(t, newRepoDeleteCmd, srv.URL, "et/"+testDeletePath, "--force", "--cascade", "--wait-timeout", "20ms")
 		require.Error(t, err)
-		require.Contains(t, out, "Deleting repo /et/"+testDeletePath+" and its 2 mirrors…")
-		require.Contains(t, stderr, "The server is still deleting repo /et/"+testDeletePath+" and its 2 mirrors.")
-		require.Contains(t, stderr, "Check with: entire repo view /et/"+testDeletePath+"\n")
+		require.Contains(t, out, "Deleting repo et/"+testDeletePath+" and its 2 mirrors…")
+		require.Contains(t, stderr, "The server is still deleting repo et/"+testDeletePath+" and its 2 mirrors.")
+		require.Contains(t, stderr, "Check with: entire repo view et/"+testDeletePath+"\n")
 		require.NotContains(t, out+stderr, testDeleteULID, "the ULID stays internal")
 	})
 
@@ -374,5 +374,5 @@ func TestRepoDelete_TakesPathsOnly(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	_, _, err := runCoreCmd(t, newRepoDeleteCmd, srv.URL, "web", "--force")
-	require.EqualError(t, err, `repo "web" must be a /et/<project>/<repo> path`)
+	require.EqualError(t, err, `repo "web" must be an et/<project>/<repo> path`)
 }
