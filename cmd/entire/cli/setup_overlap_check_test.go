@@ -284,3 +284,30 @@ func TestConfigureCmd_OverlapCheckRefusesSeparatedValue(t *testing.T) {
 	require.ErrorContains(t, err, `unexpected argument "false"`)
 	assert.Empty(t, userSettingsJSON(t), "user settings written")
 }
+
+// Changing another setting in a repository file keeps that file's
+// overlap_check off when the key is repeated: decoding keeps only the last
+// occurrence, which alone would turn the false the reader honors into a true.
+func TestConfigureCmd_OtherSettingKeepsRepeatedOverlapCheckOff(t *testing.T) {
+	tests := map[string]struct {
+		scope string
+		write func(t *testing.T, content string)
+		load  rawSettingsLoader
+	}{
+		"--project": {"--project", writeSettings, settings.LoadProjectRaw},
+		"--local":   {"--local", writeLocalSettings, settings.LoadLocalRaw},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			sessionIntentUserRepo(t)
+			runConfigure(t, "--overlap-check")
+			tt.write(t, `{"enabled": true, "overlap_check": false, "overlap_check": true}`)
+			require.False(t, overlapCheckOn(t), "the repeated key's false keeps it off")
+
+			runConfigure(t, tt.scope, "--session-intent")
+
+			assert.Equal(t, "false", rawOverlap(t, tt.load))
+			assert.False(t, overlapCheckOn(t), "on after an unrelated write")
+		})
+	}
+}

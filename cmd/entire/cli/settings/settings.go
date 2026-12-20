@@ -1066,6 +1066,12 @@ func loadRaw(ctx context.Context, file, label string) (path string, raw map[stri
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return path, nil, true, fmt.Errorf("parsing %s settings: %w", label, err)
 	}
+	// Callers write this map back. Decoding keeps only the last of a repeated
+	// overlap_check, so without this a write of any other key could turn a
+	// false the reader honors into a lone true.
+	if err := keepOverlapCheckOff(data, raw); err != nil {
+		return path, nil, true, fmt.Errorf("parsing %s settings: %w", label, err)
+	}
 	return path, raw, true, nil
 }
 
