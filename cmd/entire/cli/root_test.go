@@ -9,6 +9,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/experimental"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -474,35 +475,57 @@ func TestCommandGroupsRejectUnknownSubcommands(t *testing.T) {
 	}
 }
 
-// TestRepoGroupsPrintHelpOutsideARepository pins that the bare checkpoint and
-// session groups still print their help outside a git repository. requireSubcommand
-// gives them a RunE, which makes cobra run their "not a git repository" check
-// first; requireWorktreeBelow exempts the bare group from it. Their verbs must
-// still refuse to run there, and a typo must still fail.
+// TestRepoGroupsPrintHelpOutsideARepository pins that a bare checkpoint or
+// session group still prints its help where its verbs cannot run: outside a git
+// repository and in a bare repository. requireSubcommand gives the group a RunE,
+// which makes cobra run every persistent hook before it; requireWorktreeBelow
+// exempts the bare group from the group's own repository check, and
+// isBareHelpOnlyGroup keeps the root's hooks (config and `.entire` checks,
+// telemetry, version check) out of it. It runs through NewRootCmd so the
+// root's hooks are part of the test. The verbs must still refuse, and a typo
+// must still fail.
 //
 // Not parallel: it changes the working directory.
 func TestRepoGroupsPrintHelpOutsideARepository(t *testing.T) {
-	t.Chdir(t.TempDir())
-	paths.ClearWorktreeRootCache()
-	session.ClearGitCommonDirCache()
+	runRoot := func(t *testing.T, args ...string) (string, error) {
+		t.Helper()
+		root := NewRootCmd()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs(args)
+		err := root.ExecuteContext(t.Context())
+		return out.String(), err
+	}
 
-	for _, tc := range []struct {
-		group string
-		verb  string
+	for _, location := range []struct {
+		name  string
+		setup func(t *testing.T, dir string)
 	}{
-		{group: cmdCheckpoint, verb: cmdList},
-		{group: cmdSession, verb: cmdList},
+		{name: "no repository", setup: func(*testing.T, string) {}},
+		{name: "bare repository", setup: func(t *testing.T, dir string) {
+			t.Helper()
+			testutil.RunGit(t, dir, "init", "--bare", "-q")
+		}},
 	} {
-		t.Run(tc.group, func(t *testing.T) {
-			out, err := runDetachedGroup(t, NewRootCmd, []string{tc.group})
-			require.NoError(t, err, "the bare group must print help outside a repository")
-			require.Contains(t, out, "Usage:")
+		for _, group := range []string{cmdCheckpoint, cmdSession} {
+			t.Run(location.name+"/"+group, func(t *testing.T) {
+				dir := t.TempDir()
+				location.setup(t, dir)
+				t.Chdir(dir)
+				paths.ClearWorktreeRootCache()
+				session.ClearGitCommonDirCache()
 
-			_, err = runDetachedGroup(t, NewRootCmd, []string{tc.group}, tc.verb)
-			require.ErrorContains(t, err, "not a git repository", "a verb must still need a repository")
+				out, err := runRoot(t, group)
+				require.NoError(t, err, "the bare group must print its help")
+				require.Contains(t, out, "Usage:")
 
-			_, err = runDetachedGroup(t, NewRootCmd, []string{tc.group}, "definitely-not-a-subcommand")
-			require.ErrorContains(t, err, "unknown command", "a typo must fail outside a repository too")
-		})
+				_, err = runRoot(t, group, cmdList)
+				require.Error(t, err, "a verb must still need a work tree")
+
+				_, err = runRoot(t, group, "definitely-not-a-subcommand")
+				require.ErrorContains(t, err, "unknown command", "a typo must fail here too")
+			})
+		}
 	}
 }
