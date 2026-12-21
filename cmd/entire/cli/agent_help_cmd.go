@@ -160,6 +160,12 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail attachment download": {agentHelpAudienceTaskDriven, false},
 	"trail attachment add":      {agentHelpAudienceTaskDriven, false},
 	"trail attachment remove":   {agentHelpAudienceTaskDriven, false},
+	// A change's description is what reviewers read on its page. Defaulted to
+	// user-owned per the classification policy; revisit if agents should
+	// write descriptions unprompted, as they do for findings.
+	"trail description":      {agentHelpAudienceUserOwned, false},
+	"trail description show": {agentHelpAudienceReadOnly, false},
+	"trail description set":  {agentHelpAudienceUserOwned, false},
 
 	// ---- Unlisted: real commands, just not the default view. ---------------
 	"changelog":        {agentHelpAudienceReadOnly, false},
