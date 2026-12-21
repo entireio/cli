@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,4 +108,73 @@ func TestSessionCopy_InheritedCheckpointRemoteFollowsThePushRemote(t *testing.T)
 	tg := readTargets(t).Targets[0]
 	assert.Equal(t, copyActive, tg.State)
 	assert.Equal(t, "repo:gh/someone/widgets", tg.Dest)
+}
+
+// A push through a remote whose checkpoints go elsewhere than the sync
+// remote's holds the copies for a push there, and leaves the target active.
+// Here the sync remote is upstream, whose owner refuses acme's
+// checkpoint_remote, while a push through origin uses it.
+func TestSessionCopy_PushToAnotherCheckpointDestinationHolds(t *testing.T) {
+	_, _, _ = copyEnv(t, "")
+	b := newCopyRepo(t, `, "strategy_options": {"checkpoint_push_remote": "upstream", "checkpoint_remote": {"provider": "github", "repo": "acme/checkpoints"}}`,
+		"git@github.com:acme/widgets.git")
+	t.Chdir(b)
+	paths.ClearWorktreeRootCache()
+	testutil.RunGit(t, b, "remote", "add", "upstream", "git@github.com:someone/widgets.git")
+	ctx := context.Background()
+	linkAt(t, b, copyT0)
+	require.Equal(t, "repo:gh/someone/widgets", readTargets(t).Targets[0].Dest)
+	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	require.NoError(t, settings.SaveSessionCopies(ctx, true, copyT0))
+	res, err := DrainSessionCopies(ctx, "origin")
+	require.NoError(t, err)
+	assert.Contains(t, res.Held, "copies wait for a push to upstream")
+	assert.Zero(t, res.Pushed)
+	assert.Equal(t, copyActive, readTargets(t).Targets[0].State)
+}
+
+// With a checkpoint_remote, copies go with a push through any remote, like
+// checkpoints; without one, only through the sync remote.
+func TestSessionCopyPushHeld_CheckpointRemoteSkipsTheSyncGate(t *testing.T) {
+	_, _, _ = copyEnv(t, "")
+	b := newCopyRepo(t, `, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "acme/checkpoints"}}`,
+		"git@github.com:acme/widgets.git")
+	t.Chdir(b)
+	paths.ClearWorktreeRootCache()
+	testutil.RunGit(t, b, "remote", "add", "mirror", "git@github.com:acme/mirror.git")
+	ctx := context.Background()
+	repo, err := OpenRepository(ctx)
+	require.NoError(t, err)
+	defer repo.Close()
+	assert.Empty(t, sessionCopyPushHeld(ctx, repo, resolvePushSettings(ctx, "mirror")))
+	assert.Equal(t, "checkpoints do not sync to this remote",
+		sessionCopyPushHeld(ctx, repo, pushSettings{remote: "mirror", primaryIsRefs: true}))
+}
+
+// The push target is the remote's first push URL, read in the worktree; a
+// remote with no URL is an error, not its name.
+func TestSessionCopyPushTarget(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	testutil.RunGit(t, b, "config", "remote.origin.pushurl", "file:///elsewhere/push.git")
+	ctx := context.Background()
+	got, err := sessionCopyPushTarget(ctx, b, pushSettings{remote: "origin"})
+	require.NoError(t, err)
+	assert.Equal(t, "file:///elsewhere/push.git", got)
+	got, err = sessionCopyPushTarget(ctx, b, pushSettings{remote: "origin", checkpointURL: "https://github.com/org/checkpoints.git"})
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/org/checkpoints.git", got)
+	_, err = sessionCopyPushTarget(ctx, b, pushSettings{remote: "missing"})
+	require.Error(t, err)
+}
+
+// A checkpoint_remote with no forge repository keys by repository and
+// store, never shared with another clone.
+func TestSessionCopyDestKey_NonForgeCheckpointRemote(t *testing.T) {
+	t.Parallel()
+	ps := pushSettings{remote: "origin", checkpointURL: "https://user:secret@git.example.internal/team/store.git"}
+	got := sessionCopyDestKey(context.Background(), t.TempDir(), ps, "origin", "/repo/.git")
+	assert.True(t, strings.HasPrefix(got, "cr:/repo/.git:"), got)
+	assert.NotContains(t, got, "secret")
 }

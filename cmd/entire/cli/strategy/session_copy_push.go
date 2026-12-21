@@ -14,6 +14,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
@@ -373,12 +374,24 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 	if err != nil || len(entries) == 0 {
 		return res, err //nolint:wrapcheck // checkpoint names the step
 	}
+	// Keyed as the link keyed it: the checkpoint_remote's repository, else
+	// the sync remote's, which the held gate proved this push reaches. A
+	// push whose checkpoints go elsewhere than the sync remote's (the
+	// checkpoint_remote applies to one remote and not the other) leaves the
+	// copies for a push through the sync remote.
+	dest := sessionCopyDestKey(ctx, worktree, ps, sync.Name, commonDir)
+	if remoteName != sync.Name && dest != sessionCopyDestKey(ctx, worktree, resolvePushSettings(ctx, sync.Name), sync.Name, commonDir) {
+		res.Held = "this push's checkpoints go elsewhere than " + sync.Name + "'s; copies wait for a push to " + sync.Name
+		return res, nil
+	}
+	target, err := sessionCopyPushTarget(ctx, worktree, ps)
+	if err != nil {
+		res.Held = "could not resolve where checkpoints go: " + err.Error()
+		return res, nil
+	}
 	d := sessionCopyDrain{
 		repo: repo, queue: queue, worktree: worktree, commonDir: commonDir,
-		target: sessionCopyPushTarget(ctx, ps),
-		// Keyed as the link keyed it: the checkpoint_remote's repository, else
-		// the sync remote's, which the held gate proved this push reaches.
-		dest: sessionCopyDestKey(ctx, worktree, ps, sync.Name, commonDir),
+		target: target, dest: dest,
 	}
 	pushing := d.admit(ctx, entries)
 	for start := 0; start < len(pushing); start += sessionCopyPushChunk {
@@ -392,18 +405,23 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 
 // sessionCopyPushTarget resolves, once, where the copies go: the URL the
 // checkpoint refs use (resolveRefsPushDestination), a remote name turned into
-// its first push URL here, so the push, the takeover fetch and the lease all
+// its first push URL here (an error when it has none), so the push, the takeover fetch and the lease all
 // use the URL the destination key was derived for, never one git resolves
 // again from the name.
-func sessionCopyPushTarget(ctx context.Context, ps pushSettings) string {
+func sessionCopyPushTarget(ctx context.Context, worktree string, ps pushSettings) (string, error) {
 	target := resolveRefsPushDestination(ctx, ps).target
 	if remote.IsURL(target) {
-		return target
+		return target, nil
 	}
-	if urls, err := remote.GetPushURLs(ctx, target); err == nil && len(urls) > 0 {
-		return urls[0]
+	// Read as sessionCopyDestKey reads it.
+	urls, err := gitremote.GetPushURLsInDir(ctx, worktree, gitrepo.EnvWithoutRepoOverrides(), target)
+	if err != nil {
+		return "", fmt.Errorf("push URL of %s: %w", target, err)
 	}
-	return target
+	if len(urls) == 0 {
+		return "", fmt.Errorf("%s has no push URL", target)
+	}
+	return urls[0], nil
 }
 
 // sessionCopyPushHeld says why copies may not go with a push to ps, or "".

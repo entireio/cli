@@ -736,9 +736,13 @@ marker-only checkpoints.
     starts the detached `entire __session_ref_push --remote <name>` worker.
     The worker resolves the destination once (`sessionCopyPushTarget`: the
     checkpoint refs' `resolveRefsPushDestination`, a remote name turned into
-    its first push URL) and uses that URL for the push, the takeover fetch
+    its first push URL, read in the worktree as the key reads it; no URL
+    holds the copies) and uses that URL for the push, the takeover fetch
     and the lease. With a `checkpoint_remote` the sync-remote gate does not
-    apply, as for checkpoints, and the store's auth is the checkpoint refs'
+    apply, as for checkpoints; a push through a remote whose checkpoints go
+    elsewhere than the sync remote's (its `checkpoint_remote` verdict
+    differs) holds the copies for a push through the sync remote, leaving
+    the target active. The store's auth is the checkpoint refs'
     (`ENTIRE_CHECKPOINT_TOKEN` is kept on purpose). It runs with
     non-interactive credentials, without `GIT_CONFIG_*` or store selectors
     (`GIT_OBJECT_DIRECTORY`, `GIT_NAMESPACE`, …), one at a time under
