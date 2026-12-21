@@ -9,15 +9,18 @@ import (
 const (
 	mirrorPlacementsFileName = "mirror_placements.json"
 
-	// MirrorPlacementsTTL is how long core's answer to "which clusters mirror
-	// this repository" is reused. A mirror added to or removed from a cluster
+	// MirrorPlacementsTTL is how long core's answer naming the clusters that
+	// mirror a repository is reused. A mirror added to or removed from a cluster
 	// is noticed within this window.
 	MirrorPlacementsTTL = time.Hour
 
-	// MirrorPlacementsFailureTTL is how long a lookup that got no answer is
-	// remembered, so a run of hooks while core is unreachable does not wait on
-	// the lookup every time.
-	MirrorPlacementsFailureTTL = 5 * time.Minute
+	// MirrorPlacementsRetryTTL is how long a lookup that got no answer, or an
+	// answer that no cluster mirrors the repository, is remembered. Either can
+	// change soon (core comes back, a new mirror finishes onboarding), and
+	// either sends checkpoints somewhere other than a mirror, so it is retried
+	// sooner; remembering it at all keeps a run of hooks from waiting on the
+	// lookup every time.
+	MirrorPlacementsRetryTTL = 5 * time.Minute
 )
 
 // MirrorPlacementsCache maps a cluster host and a GitHub repository to the
@@ -52,8 +55,8 @@ func (e *MirrorPlacementsEntry) expired(now time.Time) bool {
 }
 
 func (e *MirrorPlacementsEntry) ttl() time.Duration {
-	if e.Failed {
-		return MirrorPlacementsFailureTTL
+	if e.Failed || len(e.Hosts) == 0 {
+		return MirrorPlacementsRetryTTL
 	}
 	return MirrorPlacementsTTL
 }

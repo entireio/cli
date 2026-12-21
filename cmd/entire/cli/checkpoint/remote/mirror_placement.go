@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/coreapi"
@@ -97,6 +98,17 @@ func coreMirrorPlacements(ctx context.Context, clusterHost, owner, repo string) 
 	if err != nil {
 		return nil, fmt.Errorf("core client: %w", err)
 	}
+	return placementHosts(ctx, client, owner, repo)
+}
+
+// placementsClient is the part of the core client coreMirrorPlacements uses.
+type placementsClient interface {
+	ResolveMirrorPlacements(ctx context.Context, params coreapi.ResolveMirrorPlacementsParams) (*coreapi.ResolvePlacementsOutputBody, error)
+}
+
+// placementHosts asks client for the clusters mirroring the GitHub repository
+// owner/repo and returns their hosts.
+func placementHosts(ctx context.Context, client placementsClient, owner, repo string) ([]string, error) {
 	out, err := client.ResolveMirrorPlacements(ctx, coreapi.ResolveMirrorPlacementsParams{
 		Provider: coreapi.ResolveMirrorPlacementsProviderGithub,
 		Owner:    owner,
@@ -106,7 +118,7 @@ func coreMirrorPlacements(ctx context.Context, clusterHost, owner, repo string) 
 		// Core answers 404 for a repository it mirrors nowhere the caller can
 		// pull, which is an answer rather than a failure.
 		if coreapi.APIErrorStatus(err) == http.StatusNotFound {
-			return nil, nil
+			return []string{}, nil
 		}
 		return nil, fmt.Errorf("resolve mirror placements: %w", err)
 	}
@@ -145,8 +157,14 @@ func deriveCheckpointURL(ctx context.Context, info *Info, config *settings.Check
 		return derived, nil
 	}
 
-	hosts, answered := r.placements(ctx, info.Host, owner, repo)
+	listed, answered := r.placements(ctx, info.Host, owner, repo)
 	if !answered {
+		return derived, nil
+	}
+	hosts := usableMirrorHosts(ctx, listed)
+	if len(listed) > 0 && len(hosts) == 0 {
+		// Core named mirrors, none of them usable: that says nothing about
+		// whether the remote's cluster has one.
 		return derived, nil
 	}
 	host, mirrored := pickMirrorHost(info.Host, hosts)
@@ -163,6 +181,24 @@ func deriveCheckpointURL(ctx context.Context, info *Info, config *settings.Check
 	)
 	// Another cluster's address: the remote's port belongs to its own cluster.
 	return fmt.Sprintf("entire://%s/%s/%s", host, info.Forge, config.Repo), nil
+}
+
+// usableMirrorHosts drops hosts that are not a bare host[:port]. A host goes
+// into the entire:// URL git pushes checkpoints to with the user's credentials,
+// so one carrying URL syntax (`in.entire.io@elsewhere.example`) could send them
+// to another server. Applied to the cached list as well as a fresh one.
+func usableMirrorHosts(ctx context.Context, hosts []string) []string {
+	usable := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		if err := gitremote.ValidateClusterHost(h); err != nil {
+			logging.Warn(ctx, "checkpoint-remote: ignoring an invalid cluster host in core's mirror placements",
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
+		usable = append(usable, h)
+	}
+	return usable
 }
 
 // pickMirrorHost chooses the cluster to reach the checkpoint mirror through:
@@ -206,6 +242,11 @@ func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, o
 	found, err := r.lookup(lookupCtx, clusterHost, owner, repo)
 	cancel()
 	entry := discovery.MirrorPlacementsEntry{Hosts: found, CheckedAt: r.now()}
+	if err != nil && ctx.Err() != nil {
+		// The caller gave up (an interrupted hook): that says nothing about
+		// core, so nothing is remembered for other processes.
+		return nil, false
+	}
 	if err != nil {
 		logging.Debug(ctx, "checkpoint-remote: mirror placement lookup failed; keeping the remote's cluster",
 			slog.String("cluster", clusterHost),

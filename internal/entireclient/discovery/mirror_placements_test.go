@@ -54,11 +54,13 @@ func TestMirrorPlacements_Fresh(t *testing.T) {
 		entry MirrorPlacementsEntry
 		want  bool
 	}{
-		{"answer within its TTL", MirrorPlacementsEntry{CheckedAt: now.Add(-MirrorPlacementsTTL + time.Second)}, true},
-		{"answer at its TTL", MirrorPlacementsEntry{CheckedAt: now.Add(-MirrorPlacementsTTL)}, false},
-		{"failure within its TTL", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-MirrorPlacementsFailureTTL + time.Second)}, true},
-		{"failure past its shorter TTL", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-MirrorPlacementsFailureTTL)}, false},
-		{"dated in the future", MirrorPlacementsEntry{CheckedAt: now.Add(time.Minute)}, false},
+		{"answer within its TTL", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now.Add(-MirrorPlacementsTTL + time.Second)}, true},
+		{"answer at its TTL", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now.Add(-MirrorPlacementsTTL)}, false},
+		{"failure within its TTL", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-MirrorPlacementsRetryTTL + time.Second)}, true},
+		{"failure past its shorter TTL", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-MirrorPlacementsRetryTTL)}, false},
+		{"no mirrors within the retry TTL", MirrorPlacementsEntry{Hosts: []string{}, CheckedAt: now.Add(-MirrorPlacementsRetryTTL + time.Second)}, true},
+		{"no mirrors past the retry TTL", MirrorPlacementsEntry{Hosts: []string{}, CheckedAt: now.Add(-MirrorPlacementsRetryTTL)}, false},
+		{"dated in the future", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now.Add(time.Minute)}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -113,7 +115,7 @@ func TestMirrorPlacements_WritePrunesExpired(t *testing.T) {
 
 	if err := ModifyMirrorPlacements(dir, func(c MirrorPlacementsCache) error {
 		c.Set("in.entire.io", "acme/old", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now.Add(-2 * MirrorPlacementsTTL)})
-		c.Set("in.entire.io", "acme/old-failure", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-2 * MirrorPlacementsFailureTTL)})
+		c.Set("in.entire.io", "acme/old-failure", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-2 * MirrorPlacementsRetryTTL)})
 		c.Set("in.entire.io", "acme/current", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now})
 		return nil
 	}); err != nil {

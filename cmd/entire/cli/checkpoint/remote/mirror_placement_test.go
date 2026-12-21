@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 )
 
@@ -107,6 +109,20 @@ func TestDeriveCheckpointURL_MirrorPlacement(t *testing.T) {
 			remoteURL: "entire://in.entire.io:8443/gh/acme/app",
 			hosts:     []string{"us.entire.io"},
 			wantURL:   "entire://us.entire.io/gh/acme/checkpoints",
+			wantCalls: 1,
+		},
+		{
+			name:      "a host carrying URL syntax is never used",
+			remoteURL: "entire://in.entire.io/gh/acme/app",
+			hosts:     []string{"a.entire.io@evil.example", "us.entire.io", "b.entire.io/x"},
+			wantURL:   "entire://us.entire.io/gh/acme/checkpoints",
+			wantCalls: 1,
+		},
+		{
+			name:      "only unusable hosts keeps the remote's cluster",
+			remoteURL: "entire://in.entire.io/gh/acme/app",
+			hosts:     []string{"a.entire.io@evil.example"},
+			wantURL:   "entire://in.entire.io/gh/acme/checkpoints",
 			wantCalls: 1,
 		},
 		{
@@ -246,7 +262,7 @@ func TestMirrorPlacementResolver_FailureRememberedBriefly(t *testing.T) {
 		t.Fatalf("lookup calls while the failure is remembered = %d, want 1", n)
 	}
 
-	clock.advance(discovery.MirrorPlacementsFailureTTL)
+	clock.advance(discovery.MirrorPlacementsRetryTTL)
 	f.mu.Lock()
 	f.err = nil
 	f.hosts = []string{"in.entire.io"}
@@ -257,6 +273,116 @@ func TestMirrorPlacementResolver_FailureRememberedBriefly(t *testing.T) {
 	}
 	if n := f.callCount(); n != 2 {
 		t.Fatalf("lookup calls after the failure expired = %d, want 2", n)
+	}
+}
+
+// A lookup cut short because the caller gave up says nothing about core, so it
+// is not remembered for later resolutions or other processes.
+func TestMirrorPlacementResolver_CancelledLookupNotRemembered(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := testCacheDir(t)
+	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	f := &fakePlacements{hosts: []string{"us.entire.io"}}
+	r := newTestResolver(f, cacheDir, clock)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.mu.Lock()
+	f.err = cancelled.Err()
+	f.mu.Unlock()
+	if _, answered := r.placements(cancelled, "in.entire.io", "acme", "checkpoints"); answered {
+		t.Fatal("placements() answered = true for a cancelled lookup")
+	}
+	dir, err := cacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache, err := discovery.LoadMirrorPlacements(dir); err != nil || len(cache) != 0 {
+		t.Fatalf("cache after a cancelled lookup = %v, %v; want empty", cache, err)
+	}
+
+	f.mu.Lock()
+	f.err = nil
+	f.mu.Unlock()
+	hosts, answered := r.placements(context.Background(), "in.entire.io", "acme", "checkpoints")
+	if !answered || !slices.Equal(hosts, []string{"us.entire.io"}) {
+		t.Fatalf("placements() after a cancelled lookup = %v, %v; want [us.entire.io], true", hosts, answered)
+	}
+	if n := f.callCount(); n != 2 {
+		t.Fatalf("lookup calls = %d, want 2", n)
+	}
+}
+
+// fakePlacementsClient serves one ResolveMirrorPlacements response.
+type fakePlacementsClient struct {
+	out    *coreapi.ResolvePlacementsOutputBody
+	err    error
+	params coreapi.ResolveMirrorPlacementsParams
+}
+
+func (c *fakePlacementsClient) ResolveMirrorPlacements(_ context.Context, params coreapi.ResolveMirrorPlacementsParams) (*coreapi.ResolvePlacementsOutputBody, error) {
+	c.params = params
+	return c.out, c.err
+}
+
+func TestPlacementHosts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		out     *coreapi.ResolvePlacementsOutputBody
+		err     error
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "lists every placement's cluster host, dropping blank ones",
+			out: &coreapi.ResolvePlacementsOutputBody{Placements: []coreapi.ResolvedPlacement{
+				{ClusterHost: "us.entire.io"},
+				{ClusterHost: "  "},
+				{ClusterHost: " eu.entire.io "},
+			}},
+			want: []string{"us.entire.io", "eu.entire.io"},
+		},
+		{
+			name: "404 is an answer: mirrored nowhere",
+			err:  &coreapi.ErrorModelStatusCode{StatusCode: http.StatusNotFound},
+			want: []string{},
+		},
+		{
+			name:    "any other status is a failure",
+			err:     &coreapi.ErrorModelStatusCode{StatusCode: http.StatusInternalServerError},
+			wantErr: true,
+		},
+		{
+			name:    "a transport error is a failure",
+			err:     errors.New("connection refused"),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := &fakePlacementsClient{out: tt.out, err: tt.err}
+			got, err := placementHosts(context.Background(), client, "acme", "checkpoints")
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("placementHosts() = %v, nil; want an error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("placementHosts() error = %v", err)
+			}
+			if got == nil || !slices.Equal(got, tt.want) {
+				t.Errorf("placementHosts() = %#v, want %#v", got, tt.want)
+			}
+			want := coreapi.ResolveMirrorPlacementsParams{Provider: coreapi.ResolveMirrorPlacementsProviderGithub, Owner: "acme", Repo: "checkpoints"}
+			if client.params != want {
+				t.Errorf("asked core with %+v, want %+v", client.params, want)
+			}
+		})
 	}
 }
 
