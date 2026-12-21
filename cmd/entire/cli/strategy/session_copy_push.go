@@ -83,7 +83,7 @@ func prePushSessionCopies(ctx context.Context, repo *git.Repository, ps pushSett
 	if err != nil {
 		return
 	}
-	reconcileSessionCopies(ctx, repo, realPath(commonDir))
+	reconcileSessionCopies(ctx, repo, resolvedPath(commonDir))
 	queued := queuedSessionCopies(ctx, repo)
 	if queued == 0 {
 		return
@@ -129,9 +129,10 @@ const SessionCopyShareRemedy = "entire personal-repo share-copies --yes"
 const sessionCopyQuestion = `
 A session started outside this repository made commits here. Entire can push
 a copy of that session, from the turn it first committed here on, with this
-repository's checkpoints, so this repository's readers can see it. Each copy
-is redacted with your rules and this repository's. You are asked once, for
-every repository.
+repository's checkpoints, so this repository's readers can see it. The copy
+includes every later turn of the session, also work it does in other folders
+and repositories. Each copy is redacted with your rules and this
+repository's. Your answer applies to every repository, now and later.
 
   [s] Share session copies
   [m] Keep marker checkpoints only (the commits stay linked; no transcript)
@@ -206,7 +207,7 @@ func askSessionCopyShare(ctx context.Context, fromGitHook bool, queued int) bool
 		fmt.Fprintln(stderrWriter, "[entire] Session copies: off; commits keep their marker checkpoints.")
 		if repo, err := OpenRepository(ctx); err == nil {
 			if commonDir, err := cpkg.RepositoryCommonDir(repo); err == nil {
-				reconcileSessionCopies(ctx, repo, realPath(commonDir))
+				reconcileSessionCopies(ctx, repo, resolvedPath(commonDir))
 			}
 			_ = repo.Close()
 		}
@@ -232,7 +233,7 @@ func warnSkippedSessionCopies(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	commonDir = realPath(commonDir)
+	commonDir = resolvedPath(commonDir)
 	for _, f := range sessionCopyTargetsFor(commonDir) {
 		t := f.target(commonDir)
 		if t.Warned {
@@ -320,7 +321,7 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 	if err != nil {
 		return res, fmt.Errorf("session copies: %w", err)
 	}
-	commonDir = realPath(commonDir)
+	commonDir = resolvedPath(commonDir)
 	if !isConfiguredRemote(ctx, remoteName) {
 		return res, fmt.Errorf("session copies: %q is not a configured remote", remoteName)
 	}
@@ -382,6 +383,14 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 		}
 	}
 	return res, nil
+}
+
+// sameDest reports whether a target recorded with destination recorded still
+// pushes where this drain does. A busy targets lock counts as the same: the
+// copy stays queued for the next drain rather than stopping its target.
+func (d *sessionCopyDrain) sameDest(ctx context.Context, keySHA, recorded string) bool {
+	same, err := sessionCopyDestStill(ctx, keySHA, d.commonDir, recorded, d.dest)
+	return same || err != nil
 }
 
 // sessionCopyPushHeld says why copies may not go with a push to ps, or "".
@@ -474,7 +483,7 @@ func (d *sessionCopyDrain) admit(ctx context.Context, entries []cpkg.PushQueueEn
 	var admitted []queuedCopy
 	var drop []cpkg.PushQueueEntry
 	for _, e := range entries {
-		keySHA, ok := keySHAOfSessionRef(e.Ref.String())
+		keySHA, ok := cpkg.SessionRefKeyHash(e.Ref)
 		f, found, err := readSessionCopyTargets(keySHA)
 		var t *sessionCopyTarget
 		if ok && err == nil && found {
@@ -484,7 +493,7 @@ func (d *sessionCopyDrain) admit(ctx context.Context, entries []cpkg.PushQueueEn
 		switch {
 		case t == nil || t.State != copyActive || refErr != nil:
 			drop = append(drop, e)
-		case !sessionCopyDestStill(ctx, keySHA, d.commonDir, t.Dest, d.dest):
+		case !d.sameDest(ctx, keySHA, t.Dest):
 			_ = updateSessionCopyTargets(ctx, keySHA, func(cur *sessionCopyTargets) (bool, error) { //nolint:errcheck // reported again next run
 				if ct := cur.target(d.commonDir); ct != nil && ct.State == copyActive {
 					ct.State, ct.Reason = copyDestChanged, "the repository's checkpoint destination changed after the session committed here"
@@ -646,7 +655,7 @@ func SessionCopyStatus(ctx context.Context) SessionCopyReport {
 	if err != nil {
 		return rep
 	}
-	commonDir = realPath(commonDir)
+	commonDir = resolvedPath(commonDir)
 	for _, f := range sessionCopyTargetsFor(commonDir) {
 		t := f.target(commonDir)
 		switch t.State {

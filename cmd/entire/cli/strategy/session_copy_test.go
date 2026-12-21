@@ -116,11 +116,11 @@ func copyRequest(t *testing.T) SessionCopyRequest {
 	defer cd.Close()
 	commonDir, err := cpkg.RepositoryCommonDir(cd)
 	require.NoError(t, err)
-	return SessionCopyRequest{Agent: agent.AgentNameClaudeCode, SessionID: copySessionID, CommonDir: realPath(commonDir)}
+	return SessionCopyRequest{Agent: agent.AgentNameClaudeCode, SessionID: copySessionID, CommonDir: resolvedPath(commonDir)}
 }
 
 func copyKeySHA() string {
-	return sessionKeySHA(string(agent.AgentNameClaudeCode) + ":" + copySessionID)
+	return cpkg.SessionKeyHash(string(agent.AgentNameClaudeCode) + ":" + copySessionID)
 }
 
 func readTargets(t *testing.T) sessionCopyTargets {
@@ -449,17 +449,6 @@ func TestStripOutsidePaths(t *testing.T) {
 	assert.Equal(t, `{"n":3}`, lines[3])
 }
 
-func TestKeySHAOfSessionRef(t *testing.T) {
-	t.Parallel()
-	ref, err := cpkg.SessionRefName(agent.AgentNameClaudeCode, copySessionID, "01KCZ8Y4ZQ3N5V9X2B7H6M4T1R")
-	require.NoError(t, err)
-	got, ok := keySHAOfSessionRef(ref.String())
-	require.True(t, ok)
-	assert.Equal(t, copyKeySHA(), got)
-	_, ok = keySHAOfSessionRef("refs/entire/sessions/ab/short/x")
-	assert.False(t, ok)
-}
-
 func TestSessionCopyPushEnv_DropsOneOffConfig(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'http.extraheader=Authorization: x'")
 	t.Setenv("GIT_CONFIG_COUNT", "1")
@@ -504,8 +493,63 @@ func TestSessionCopyDestStill_RepositoryKeyMovesToForge(t *testing.T) {
 	commonDir := copyRequest(t).CommonDir
 	f := readTargets(t)
 	require.Equal(t, "dir:"+commonDir, f.Targets[0].Dest)
-	assert.True(t, sessionCopyDestStill(ctx, copyKeySHA(), commonDir, f.Targets[0].Dest, "repo:gh/acme/widgets"))
+	same, err := sessionCopyDestStill(ctx, copyKeySHA(), commonDir, f.Targets[0].Dest, "repo:gh/acme/widgets")
+	require.NoError(t, err)
+	assert.True(t, same)
 	assert.Equal(t, "repo:gh/acme/widgets", readTargets(t).Targets[0].Dest)
-	assert.False(t, sessionCopyDestStill(ctx, copyKeySHA(), commonDir, "repo:gh/acme/widgets", "repo:gh/acme/other"),
-		"a forge repository change is a different destination")
+	same, err = sessionCopyDestStill(ctx, copyKeySHA(), commonDir, "repo:gh/acme/widgets", "repo:gh/acme/other")
+	require.NoError(t, err)
+	assert.False(t, same, "a forge repository change is a different destination")
+}
+
+// A personal write starts a copy only in a worktree that still opens the
+// target's repository.
+func TestSessionCopySpawns_SkipsGoneWorktrees(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	ctx := context.Background()
+	linkAt(t, b, copyT0)
+	spawns := SessionCopySpawns(ctx, agent.AgentNameClaudeCode, copySessionID)
+	require.Len(t, spawns, 1)
+	assert.Equal(t, b, spawns[0].Worktree)
+
+	require.NoError(t, updateSessionCopyTargets(ctx, copyKeySHA(), func(f *sessionCopyTargets) (bool, error) {
+		f.Targets[0].Worktrees = []string{t.TempDir()} // another directory, no repository
+		return true, nil
+	}))
+	assert.Empty(t, SessionCopySpawns(ctx, agent.AgentNameClaudeCode, copySessionID))
+}
+
+// Settings that cannot be read leave the target active: the next write
+// retries instead of stopping the copy.
+func TestSessionCopy_SettingsReadErrorKeepsTarget(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	linkAt(t, b, copyT0)
+	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	require.NoError(t, os.WriteFile(filepath.Join(b, ".entire", "settings.json"), []byte(`{"enabled": tru`), 0o600))
+	_, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
+	require.Error(t, err)
+	assert.Equal(t, copyActive, readTargets(t).Targets[0].State)
+}
+
+// GC removes a session's targets file only after it has been idle for the
+// whole period; each copy write counts as activity.
+func TestGCSessionCopyTargets(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	ctx := context.Background()
+	linkAt(t, b, copyT0)
+	updated := readTargets(t).UpdatedAt
+	gcSessionCopyTargets(ctx, updated.Add(sessionCopyTargetsMaxAge-time.Hour))
+	_, found, err := readSessionCopyTargets(copyKeySHA())
+	require.NoError(t, err)
+	require.True(t, found)
+
+	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	_, err = WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	assert.True(t, readTargets(t).UpdatedAt.After(updated), "a copy write refreshes the file")
+
+	gcSessionCopyTargets(ctx, time.Now().Add(sessionCopyTargetsMaxAge+time.Hour))
+	_, found, err = readSessionCopyTargets(copyKeySHA())
+	require.NoError(t, err)
+	assert.False(t, found)
 }

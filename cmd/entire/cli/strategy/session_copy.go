@@ -82,14 +82,6 @@ func sessionCopyCacheKey(keySHA string) string {
 	return "session-ref-copy:" + keySHA
 }
 
-// realPath resolves symlinks in p, or returns p cleaned when it cannot.
-func realPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return filepath.Clean(p)
-}
-
 // linkSessionCopy makes the repository at worktreePath a target of src, a
 // session started outside any repository whose marker checkpoint cpID was
 // just written here, and starts the copy. Best effort: post-commit never
@@ -111,14 +103,14 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 	if err != nil {
 		return
 	}
-	commonDir, worktree := realPath(commonDir), realPath(worktreePath)
-	verdict := sessionCopyRepoVerdict(ctx, worktree, commonDir)
-	if verdict.state == "" {
+	commonDir, worktree := resolvedPath(commonDir), resolvedPath(worktreePath)
+	verdict, err := sessionCopyRepoVerdict(ctx, worktree, commonDir)
+	if err != nil || verdict.state == "" {
 		return
 	}
 	now := time.Now().UTC()
 	spawn := false
-	err = updateSessionCopyTargets(ctx, sessionKeySHA(key), func(f *sessionCopyTargets) (bool, error) {
+	err = updateSessionCopyTargets(ctx, cpkg.SessionKeyHash(key), func(f *sessionCopyTargets) (bool, error) {
 		f.Agent, f.SessionID = ag.Name(), src.SessionID
 		t := f.target(commonDir)
 		if t == nil {
@@ -182,28 +174,31 @@ type sessionCopyVerdict struct {
 // a git-branch backend or a dedicated checkpoint_remote is recorded as
 // skipped. Push-time gates (the sync remote, the push policy, OPF, the
 // acknowledgement) are checked by the push.
-func sessionCopyRepoVerdict(ctx context.Context, worktree, commonDir string) sessionCopyVerdict {
+func sessionCopyRepoVerdict(ctx context.Context, worktree, commonDir string) (sessionCopyVerdict, error) {
 	s, err := settings.Load(ctx)
-	if err != nil || !settings.IsSetUpAndEnabled(ctx) || s.RefusesSessionCopies() || s.IsPushSessionsDisabled() {
-		return sessionCopyVerdict{}
+	if err != nil {
+		return sessionCopyVerdict{}, fmt.Errorf("load settings: %w", err)
+	}
+	if !settings.IsSetUpAndEnabled(ctx) || s.RefusesSessionCopies() || s.IsPushSessionsDisabled() {
+		return sessionCopyVerdict{}, nil
 	}
 	isRefs, err := primaryBackendIsGitRefs(ctx)
 	if err != nil {
-		return sessionCopyVerdict{}
+		return sessionCopyVerdict{}, fmt.Errorf("read the checkpoint backend: %w", err)
 	}
 	if !isRefs {
 		return sessionCopyVerdict{state: copySkippedBranchBackend,
-			reason: "this repository stores checkpoints on the git-branch backend"}
+			reason: "this repository stores checkpoints on the git-branch backend"}, nil
 	}
 	if s.GetCheckpointRemote() != nil || s.MalformedCheckpointRemote() != "" {
 		return sessionCopyVerdict{state: copySkippedCheckpointRemote,
-			reason: "copies to a dedicated checkpoint_remote are not supported yet"}
+			reason: "copies to a dedicated checkpoint_remote are not supported yet"}, nil
 	}
 	sync, err := ResolveCheckpointSyncRemote(ctx)
 	if err != nil {
-		return sessionCopyVerdict{}
+		return sessionCopyVerdict{}, fmt.Errorf("resolve the checkpoint sync remote: %w", err)
 	}
-	return sessionCopyVerdict{state: copyActive, dest: sessionCopyDestKey(ctx, worktree, sync.Name, commonDir)}
+	return sessionCopyVerdict{state: copyActive, dest: sessionCopyDestKey(ctx, worktree, sync.Name, commonDir)}, nil
 }
 
 // sessionCopyDestKey names where a copy pushed through remoteName goes,
@@ -229,16 +224,17 @@ func sessionCopyDestKey(ctx context.Context, worktree, remoteName, commonDir str
 // recorded still pushes to the same place as current. A repository-local key
 // (the target was linked before a forge remote was known) moves to the forge
 // repository it now pushes to, unless another target already writes there;
-// any other change is a different destination.
-func sessionCopyDestStill(ctx context.Context, keySHA, commonDir, recorded, current string) bool {
+// any other change is a different destination. An error (the targets lock
+// busy) decides nothing: the caller retries later.
+func sessionCopyDestStill(ctx context.Context, keySHA, commonDir, recorded, current string) (bool, error) {
 	if recorded == current {
-		return true
+		return true, nil
 	}
 	if recorded != "dir:"+commonDir || !strings.HasPrefix(current, "repo:") {
-		return false
+		return false, nil
 	}
 	moved := false
-	_ = updateSessionCopyTargets(ctx, keySHA, func(f *sessionCopyTargets) (bool, error) { //nolint:errcheck // not moved: the caller stops the target
+	err := updateSessionCopyTargets(ctx, keySHA, func(f *sessionCopyTargets) (bool, error) {
 		t := f.target(commonDir)
 		if t == nil || t.State != copyActive || t.Dest != recorded {
 			return false, nil
@@ -251,7 +247,7 @@ func sessionCopyDestStill(ctx context.Context, keySHA, commonDir, recorded, curr
 		t.Dest, moved = current, true
 		return true, nil
 	})
-	return moved
+	return moved, err
 }
 
 // ErrSessionCopyNotTarget reports a copy child asked to write somewhere the
@@ -272,7 +268,7 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if !settings.SessionCopiesOn(ctx) {
 		return false, nil
 	}
-	keySHA := sessionKeySHA(key)
+	keySHA := cpkg.SessionKeyHash(key)
 	worktree, err := paths.WorktreeRoot(ctx)
 	if err != nil {
 		return false, fmt.Errorf("session copy outside a repository: %w", err)
@@ -281,7 +277,7 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if err != nil {
 		return false, fmt.Errorf("session copy: %w", err)
 	}
-	worktree, commonDir = realPath(worktree), realPath(commonDir)
+	worktree, commonDir = resolvedPath(worktree), resolvedPath(commonDir)
 	if commonDir != req.CommonDir {
 		return false, fmt.Errorf("%w: the working directory is another repository", ErrSessionCopyNotTarget)
 	}
@@ -299,8 +295,18 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	}
 	defer release()
 
-	verdict := sessionCopyRepoVerdict(ctx, worktree, commonDir)
-	if verdict.state != copyActive || !sessionCopyDestStill(ctx, keySHA, commonDir, t.Dest, verdict.dest) {
+	// A read failure leaves the target as it is: the next write retries.
+	verdict, err := sessionCopyRepoVerdict(ctx, worktree, commonDir)
+	if err != nil {
+		return false, fmt.Errorf("read the repository's settings: %w", err)
+	}
+	if verdict.state != copyActive {
+		stopSessionCopyTarget(ctx, keySHA, commonDir, verdict)
+		return false, nil
+	}
+	if same, err := sessionCopyDestStill(ctx, keySHA, commonDir, t.Dest, verdict.dest); err != nil {
+		return false, err
+	} else if !same {
 		stopSessionCopyTarget(ctx, keySHA, commonDir, verdict)
 		return false, nil
 	}
@@ -355,6 +361,8 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if err := queueSessionCopy(ctx, repo, ref, t.PushedTip); err != nil {
 		return wrote, err
 	}
+	// A write is activity: it keeps the targets file from being collected.
+	_ = updateSessionCopyTargets(ctx, keySHA, func(*sessionCopyTargets) (bool, error) { return wrote, nil }) //nolint:errcheck // best effort; the next write retries
 	gcSessionCopyTargets(ctx, time.Now())
 	return wrote, nil
 }
@@ -505,11 +513,7 @@ func stripLineOutsidePaths(line []byte, roots []string) []byte {
 }
 
 func insideAny(p string, roots []string) bool {
-	p = filepath.Clean(p)
-	return slices.ContainsFunc(roots, func(root string) bool {
-		rel, err := filepath.Rel(root, p)
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-	})
+	return slices.ContainsFunc(roots, func(root string) bool { return paths.IsSubpath(root, filepath.Clean(p)) })
 }
 
 // queueSessionCopy queues ref for push unless the remote already has its tip.
@@ -535,7 +539,7 @@ func queueSessionCopy(ctx context.Context, repo *git.Repository, ref plumbing.Re
 // keyed keySHA, and their queue entries, so no later push (a mirror push or
 // a re-enabled copy) sends them. Copies already pushed stay on the remote.
 func deleteSessionCopyRefs(ctx context.Context, repo *git.Repository, keySHA string) {
-	prefix := cpkg.SessionRefPrefix + keySHA[:2] + "/" + keySHA + "/"
+	prefix := cpkg.SessionRefDirForHash(keySHA)
 	refs, err := repo.References()
 	if err != nil {
 		return
@@ -601,7 +605,7 @@ func reconcileSessionCopies(ctx context.Context, repo *git.Repository, commonDir
 	}
 	stale := map[string]bool{}
 	for name := range refs {
-		keySHA, ok := keySHAOfSessionRef(name.String())
+		keySHA, ok := cpkg.SessionRefKeyHash(name)
 		if !ok {
 			continue
 		}
@@ -643,7 +647,7 @@ func SessionCopySpawns(ctx context.Context, agentName types.AgentName, sessionID
 	if err != nil || !settings.SessionCopiesOn(ctx) {
 		return nil
 	}
-	f, ok, err := readSessionCopyTargets(sessionKeySHA(key))
+	f, ok, err := readSessionCopyTargets(cpkg.SessionKeyHash(key))
 	if err != nil || !ok {
 		return nil
 	}
@@ -655,7 +659,7 @@ func SessionCopySpawns(ctx context.Context, agentName types.AgentName, sessionID
 		for _, wt := range t.Worktrees {
 			// A worktree that still opens the same repository: a removed
 			// linked worktree, or a path reused by another clone, is skipped.
-			if cd, err := gitdir.CommonDirForPath(ctx, wt); err == nil && realPath(cd) == t.CommonDir {
+			if cd, err := gitdir.CommonDirForPath(ctx, wt); err == nil && resolvedPath(cd) == t.CommonDir {
 				spawns = append(spawns, SessionCopySpawn{Worktree: wt, Request: SessionCopyRequest{Agent: agentName, SessionID: sessionID, CommonDir: t.CommonDir}})
 				break
 			}
