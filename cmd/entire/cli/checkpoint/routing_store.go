@@ -46,8 +46,9 @@ type kindRoutingStore struct {
 	// hexReadsRefsFirst makes hex reads under a git-branch primary try refs
 	// before the branch, as under a git-refs primary. It is set for a
 	// repository whose settings pin git-refs while a Claude Code cloud session
-	// writes to the branch (see markHexReadsRefsFirst), so hex checkpoints
-	// already migrated into refs stay readable. Writes keep the branch order.
+	// writes to the branch (set by Open), so hex checkpoints
+	// already migrated into refs stay readable. Writes keep the branch order:
+	// the branch is all that session can push.
 	hexReadsRefsFirst bool
 	// legacy copies a hex checkpoint from the v1 branch into its own ref. It is
 	// nil unless both read stores are the built-in git stores, which is always
@@ -68,29 +69,23 @@ type legacyCopier struct {
 // read stores provide it — the built-in git backends always do. legacyRefFetcher
 // is the remote probe a copy from v1 runs first (see legacyCopier.copyToRef).
 func newKindRoutingStore(writer, branch, refs PersistentStore, primaryType string, legacyRefFetcher RefFetchFunc) PersistentStore {
-	s := &kindRoutingStore{writer: writer, branch: branch, refs: refs, primaryType: primaryType}
-	if b, ok := branch.(*GitStore); ok {
-		if r, ok := refs.(*gitRefsStore); ok {
+	return wrapKindRoutingStore(&kindRoutingStore{writer: writer, branch: branch, refs: refs, primaryType: primaryType}, legacyRefFetcher)
+}
+
+// wrapKindRoutingStore finishes s (its writer, read stores, primary type and
+// read options set) as newKindRoutingStore describes.
+func wrapKindRoutingStore(s *kindRoutingStore, legacyRefFetcher RefFetchFunc) PersistentStore {
+	if b, ok := s.branch.(*GitStore); ok {
+		if r, ok := s.refs.(*gitRefsStore); ok {
 			s.legacy = &legacyCopier{branch: b, refs: r, refFetcher: legacyRefFetcher}
 		}
 	}
-	if _, ok := branch.(AuthorReader); ok {
-		if _, ok := refs.(AuthorReader); ok {
+	if _, ok := s.branch.(AuthorReader); ok {
+		if _, ok := s.refs.(AuthorReader); ok {
 			return &kindRoutingStoreWithAuthor{kindRoutingStore: s}
 		}
 	}
 	return s
-}
-
-// markHexReadsRefsFirst sets hexReadsRefsFirst on a store built by
-// newKindRoutingStore.
-func markHexReadsRefsFirst(st PersistentStore) {
-	switch s := st.(type) {
-	case *kindRoutingStore:
-		s.hexReadsRefsFirst = true
-	case *kindRoutingStoreWithAuthor:
-		s.hexReadsRefsFirst = true
-	}
 }
 
 // readOrder returns the stores to consult for checkpointID, in priority order,

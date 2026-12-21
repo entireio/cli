@@ -133,13 +133,13 @@ func Open(ctx context.Context, repo *git.Repository, opts OpenOptions) (*Stores,
 		return nil, err
 	}
 
-	persistent := newKindRoutingStore(writer, branchStore, refsStore, primaryType, opts.LegacyCopyRefFetcher)
-	if source == settings.CheckpointsSourceClaudeCloud {
+	persistent := wrapKindRoutingStore(&kindRoutingStore{
+		writer: writer, branch: branchStore, refs: refsStore, primaryType: primaryType,
 		// The repository's settings pin git-refs; only this process writes to
 		// the branch. Keep reading hex checkpoints from refs first, like every
 		// other process in this repository does.
-		markHexReadsRefsFirst(persistent)
-	}
+		hexReadsRefsFirst: source == settings.CheckpointsSourceClaudeCloud,
+	}, opts.LegacyCopyRefFetcher)
 
 	return &Stores{
 		Persistent:    persistent,

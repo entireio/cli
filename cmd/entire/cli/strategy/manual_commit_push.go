@@ -133,9 +133,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	if ps.primaryIsRefs {
 		return s.prePushCheckpointRefs(ctx, ps, pendingCapture, protectFirstUserBranch)
 	}
-	if ps.claudeCloudBranch {
-		warnQueuedRefsUndeliverableInClaudeCloud(ctx, os.Stderr)
-	}
+	warnQueuedRefsUndeliverableInClaudeCloud(ctx, ps, os.Stderr)
 
 	// git-branch primary: entire/checkpoints/v1 is a real refs/heads branch, so
 	// on an otherwise-empty remote a forge like GitHub would select it as the
@@ -1183,10 +1181,13 @@ func (res *refRetryResult) recordFailure(ctx, flushCtx context.Context, target s
 
 // warnQueuedRefsUndeliverableInClaudeCloud says when per-checkpoint refs wait
 // in the push queue of a Claude Code cloud session that writes to the v1
-// branch. The git-branch pre-push never drains that queue, and the cloud's
+// branch (ps.claudeCloudBranch); otherwise it does nothing. The git-branch pre-push never drains that queue, and the cloud's
 // GitHub proxy rejects refs/entire/*. A ref lands there when a checkpoint is
 // written by a process without the cloud env, or with an ID reserved by one.
-func warnQueuedRefsUndeliverableInClaudeCloud(ctx context.Context, w io.Writer) {
+func warnQueuedRefsUndeliverableInClaudeCloud(ctx context.Context, ps pushSettings, w io.Writer) {
+	if !ps.claudeCloudBranch {
+		return
+	}
 	repo, err := OpenRepository(ctx)
 	if err != nil {
 		return

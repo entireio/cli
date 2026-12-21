@@ -4,6 +4,7 @@ package integration
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -70,5 +71,8 @@ func TestClaudeCloud_GitRefsRepoPushesV1Branch(t *testing.T) {
 	if status := env.RunCLI("status"); !regexp.MustCompile(`git-refs \(`).MatchString(status) {
 		t.Fatalf("status outside the cloud should show git-refs, got:\n%s", status)
 	}
-	env.RunCLI("checkpoint", "explain", "--checkpoint", cpID)
+	explain := env.RunCLI("checkpoint", "explain", "--checkpoint", cpID)
+	if !strings.Contains(explain, cpID) || !strings.Contains(explain, prompt) {
+		t.Fatalf("explain outside the cloud should show checkpoint %s and its prompt, got:\n%s", cpID, explain)
+	}
 }
