@@ -511,34 +511,28 @@ func existingSessionState(ctx context.Context, repoRoot, sessionID string) *sess
 	return state
 }
 
-// capturedLive reports a session Entire captured itself into a checkpoint: its
-// state is not an imported one (hooks or `session attach` made it) and lists a
-// checkpoint or has moved its transcript offsets past one (a state saved by a
-// CLI older than the list). A session's first checkpoint stores its transcript
-// from the start, turns from before Entire saw it included, so import leaves
-// such a session out rather than store those turns a second time and chain
-// them after checkpoints of later turns. A live state with no checkpoint yet
-// (a session that has not changed a file) is imported, and its list takes the
-// imported turns, so its next checkpoint follows them. Once the state is gone
-// (an ended session's state expires after session.StaleSessionThreshold)
-// import cannot tell, and imports the session.
+// capturedLive reports a session Entire is capturing itself: its state is not
+// an imported one (hooks or `session attach` made it). Import leaves it to that
+// capture. A session's first checkpoint stores its transcript from the start,
+// so turns from before Entire saw it are kept there; imported turns added to
+// its list would be chained after checkpoints of later turns, or overlap the
+// turn still running. A session that never makes a checkpoint (it changes no
+// file) becomes importable once its state is gone: an ended session's state
+// expires after session.StaleSessionThreshold, inside import's lookback.
 func capturedLive(state *session.State) bool {
-	return state != nil && !state.Kind.IsImported() &&
-		(len(state.CheckpointIDs) > 0 || state.TokenStart() > 0 || state.CheckpointTranscriptStart > 0)
+	return state != nil && !state.Kind.IsImported()
 }
 
 // writeSessionState upserts a local session.State so an imported session shows
 // up in `entire session list`. It is Kind-gated (KindImported), never sets
 // BaseCommit (imports are commit-less and must not be pinned to HEAD), and uses
 // the transcript's own timestamps — the forward-compat contract that keeps a
-// later commit-SHA link purely additive. It never touches a state with a
-// checkpoint of its own (capturedLive): import leaves those sessions out
-// before it writes a turn, and this is the backstop. A live state with no
-// checkpoint yet takes only the list, so its next checkpoint follows the
-// imported turns. An incomplete pass (complete false: the import stopped
-// before its last turn) treats an existing imported state the same way, since
-// turns covers only a prefix of the session and would roll back the totals an
-// earlier, complete import recorded. The store
+// later commit-SHA link purely additive. It never touches a live state
+// (capturedLive): import leaves those sessions out before it writes a turn,
+// and this is the backstop. An incomplete pass (complete false: the import
+// stopped before its last turn) keeps an existing imported state and saves
+// only the list, since turns covers only a prefix of the session and would
+// roll back the totals an earlier, complete import recorded. The store
 // is scoped to repoRoot — the repo being imported into — never the process
 // CWD. The caller holds the session's state lock.
 func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, complete bool, checkpointIDs []id.CheckpointID, repoRoot string) error {
@@ -556,9 +550,9 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 	if capturedLive(existing) {
 		return nil
 	}
-	if existing != nil && (!existing.Kind.IsImported() || !complete) {
-		// A live session with no checkpoint yet, or an imported one this
-		// pass did not cover in full: keep everything but the list.
+	if existing != nil && !complete {
+		// An imported session this pass did not cover in full: keep
+		// everything but the list.
 		if slices.Equal(existing.CheckpointIDs, checkpointIDs) {
 			return nil
 		}

@@ -251,10 +251,11 @@ func TestRun_SkipsSessionsCapturedLive(t *testing.T) {
 	}
 }
 
-// A live session that has no checkpoint yet (it changed no file, say) holds
-// its turns nowhere else, so import still writes them, and the live state's
-// list takes them: its next checkpoint then follows the imported turns.
-func TestRun_ImportsALiveSessionWithoutACheckpoint(t *testing.T) {
+// A live session is left out even before its first checkpoint: imported turns
+// in its list would make its next checkpoint follow an imported copy of the
+// turn it is running, and a stopped import would leave IDs in the list that
+// look like live capture. Its hooks capture it, from the transcript's start.
+func TestRun_SkipsALiveSessionWithoutACheckpoint(t *testing.T) {
 	dir, transcript, repo := importFixture(t)
 	ctx := context.Background()
 	const sid = "claude-uncaptured-session"
@@ -262,7 +263,7 @@ func TestRun_ImportsALiveSessionWithoutACheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open state store: %v", err)
 	}
-	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseIdle, StartedAt: time.Now()}); err != nil {
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseActive, StartedAt: time.Now()}); err != nil {
 		t.Fatalf("seed live state: %v", err)
 	}
 	imp := runFakeImporter{
@@ -273,15 +274,12 @@ func TestRun_ImportsALiveSessionWithoutACheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if res.SessionsCaptured != 0 || res.TurnsImported != 2 {
-		t.Errorf("result %+v, want both turns imported", res)
+	if res.SessionsCaptured != 1 || res.TurnsImported != 0 {
+		t.Errorf("result %+v, want the session left out", res)
 	}
 	st := loadState(t, sid)
-	if st == nil || st.Kind.IsImported() || st.Phase != session.PhaseIdle {
-		t.Fatalf("state = %+v, want the live state kept", st)
-	}
-	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a"), DeriveCheckpointID(sid, "b")}; !slices.Equal(st.CheckpointIDs, want) {
-		t.Errorf("live state lists %v, want the imported turns %v", st.CheckpointIDs, want)
+	if st == nil || st.Kind.IsImported() || st.Phase != session.PhaseActive || len(st.CheckpointIDs) != 0 {
+		t.Errorf("state = %+v, want the live state untouched", st)
 	}
 }
 
