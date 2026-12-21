@@ -31,7 +31,7 @@ not enabled yet, or `enable` is about to create it). A stat error other than
 is not evidence it holds either, and the caller's next move is to write there.
 Not memoized, deliberately: the `Lstat` and the one-level listing are free next
 to the `git rev-parse` that precedes them, and a cached "it was fine" is stale in
-a long-lived `entire mcp`.
+a long-lived process.
 
 **Four failure conditions, each identified positively.** `ErrEntireDirNotDirectory`
 (the path exists and is the wrong type), `ErrEntireDirUnsupportedEntry` (an entry
@@ -244,9 +244,9 @@ does not auto-fix: what occupies the path may be someone's data.
 ### Recorded agent homes
 
 Agents with a relocatable home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `PI_CODING_AGENT_DIR`) implement
-`agent.HomeLayoutProvider`, as does Antigravity, whose fixed `~/.gemini` home
-holds one brain per surface (CLI, IDE, 2.0 app). Session initialization and every turn start set
+`COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `GEMINI_HOME`, `PI_CODING_AGENT_DIR`) implement
+`agent.HomeLayoutProvider`. Antigravity's home (`GEMINI_HOME`, else `~/.gemini`)
+holds one brain per surface (CLI, IDE, 2.0 app, ACP server). Session initialization and every turn start set
 `session.State.AgentHome` to the active home when one of its session stores
 holds the transcript, spelled as the environment sets it or in canonical form,
 whichever contains the transcript path. They keep a home set by an earlier turn

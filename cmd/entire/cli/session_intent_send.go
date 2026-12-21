@@ -83,6 +83,25 @@ func awayFromHomeAttrs(sessionID, root, home string) []any {
 // a sender for it. It makes no network call itself, and a failure never fails
 // the hook.
 func recordSessionIntent(ctx context.Context, sessionID, intent string) {
+	storeSessionIntent(ctx, sessionID, intent, nil)
+}
+
+// recordSessionIntentReadAtTurnEnd is recordSessionIntent for an intent read
+// from the turn's transcript at turn end, where statedAt is the time of the
+// line that states it. Such an intent never replaces one a tool hook
+// recorded: it is stored only over no intent, or over one also read at turn
+// end and stated before statedAt, so a stale read cannot put an older echo
+// back.
+func recordSessionIntentReadAtTurnEnd(ctx context.Context, sessionID, intent string, statedAt time.Time) {
+	if statedAt.IsZero() {
+		return
+	}
+	storeSessionIntent(ctx, sessionID, intent, &statedAt)
+}
+
+// storeSessionIntent stores an intent a tool hook caught (statedAt nil, the
+// intent is dated now) or one read at turn end and stated at statedAt.
+func storeSessionIntent(ctx context.Context, sessionID, intent string, statedAt *time.Time) {
 	logCtx := logging.WithComponent(ctx, "session-intent")
 	if !sessionIntentSendingOn(ctx) {
 		return
@@ -124,8 +143,16 @@ func recordSessionIntent(ctx context.Context, sessionID, intent string) {
 		if si.Text == text || si.EndedAt != nil {
 			return strategy.ErrMutationSkip
 		}
+		setAt := now
+		if statedAt != nil {
+			if si.Text != "" && (!si.ReadAtTurnEnd || !statedAt.After(si.SetAt)) {
+				return strategy.ErrMutationSkip
+			}
+			setAt = *statedAt
+		}
 		si.Text = text
-		si.SetAt = now
+		si.SetAt = setAt
+		si.ReadAtTurnEnd = statedAt != nil
 		if !si.Blocked(now) {
 			si.SpawnedAt = &now
 			spawn = true
@@ -566,26 +593,37 @@ var errSessionIntentNoRepo = errors.New("origin is not a repository on Entire")
 // gitremote.ResolveInfo: the best-effort resolver leaves an alias's forge
 // empty when discovery fails, which would read as unsupported.
 func openSessionIntentRepoClient(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
+	info, err := sessionIntentRepo(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return newTrailAPIClient(ctx, insecureHTTP, info.Forge, info.Owner, info.Repo)
+}
+
+// sessionIntentRepo resolves origin to the repository session intents are
+// sent and listed for. errSessionIntentNoRepo marks an origin that can never
+// name one; see openSessionIntentRepoClient.
+func sessionIntentRepo(ctx context.Context) (*gitremote.Info, error) {
 	// GetRemoteURL would report every git failure (an unreadable config,
 	// safe.directory, a deadline) as a missing remote.
 	urls, found, err := gitremote.GetRemoteURLsInDirIfSet(ctx, "", nil, "origin")
 	switch {
 	case err != nil:
-		return nil, "", fmt.Errorf("read origin: %w", err)
+		return nil, fmt.Errorf("read origin: %w", err)
 	case !found:
-		return nil, "", fmt.Errorf("%w: no origin remote", errSessionIntentNoRepo)
+		return nil, fmt.Errorf("%w: no origin remote", errSessionIntentNoRepo)
 	}
 	info, err := gitremote.ResolveInfo(ctx, "", nil, urls[0])
 	switch {
 	case info == nil && err != nil:
-		return nil, "", fmt.Errorf("%w: parse origin: %w", errSessionIntentNoRepo, err)
+		return nil, fmt.Errorf("%w: parse origin: %w", errSessionIntentNoRepo, err)
 	case err != nil:
-		return nil, "", fmt.Errorf("resolve origin identity: %w", err)
+		return nil, fmt.Errorf("resolve origin identity: %w", err)
 	}
 	if info.Forge != mirrorCloneForge && info.Forge != nativeCloneForge {
-		return nil, "", fmt.Errorf("%w: unsupported forge %q", errSessionIntentNoRepo, info.Forge)
+		return nil, fmt.Errorf("%w: unsupported forge %q", errSessionIntentNoRepo, info.Forge)
 	}
-	return newTrailAPIClient(ctx, insecureHTTP, info.Forge, info.Owner, info.Repo)
+	return info, nil
 }
 
 // sessionIntentRefused reports whether entire-api refused the body itself, so

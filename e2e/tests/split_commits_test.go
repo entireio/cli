@@ -19,7 +19,7 @@ import (
 func TestUserSplitsAgentChanges(t *testing.T) {
 	testutil.ForEachAgent(t, 3*time.Minute, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
 		_, err := s.RunPrompt(t, ctx,
-			"create four markdown files: docs/a.md about apples, docs/b.md about bananas, docs/c.md about cherries, docs/d.md about dates. Do not ask for confirmation, just make the changes.")
+			"create four markdown files: docs/a.md about apples, docs/b.md about bananas, docs/c.md about cherries, docs/d.md about dates. Do not commit. Do not ask for confirmation, just make the changes.")
 		if err != nil {
 			t.Fatalf("agent failed: %v", err)
 		}
@@ -64,7 +64,7 @@ func TestPartialStaging(t *testing.T) {
 
 		// First prompt: agent modifies the file.
 		_, err := s.RunPrompt(t, ctx,
-			"modify src/main.go to add a main function that prints \"hello world\". Do not ask for confirmation, just make the change.",
+			"modify src/main.go to add a main function that prints \"hello world\". Do not commit. Do not ask for confirmation, just make the change.",
 			agents.WithPromptTimeout(2*time.Minute))
 		if err != nil {
 			t.Fatalf("agent prompt 1 failed: %v", err)
@@ -77,7 +77,7 @@ func TestPartialStaging(t *testing.T) {
 		cpID1 := testutil.AssertHasCheckpointTrailer(t, s.Dir, "HEAD")
 		// Second prompt: agent modifies the same file again.
 		_, err = s.RunPrompt(t, ctx,
-			"modify src/main.go to also print \"goodbye world\" after the hello line. Do not ask for confirmation, just make the change.",
+			"modify src/main.go to also print \"goodbye world\" after the hello line. Do not commit. Do not ask for confirmation, just make the change.",
 			agents.WithPromptTimeout(2*time.Minute))
 		if err != nil {
 			t.Fatalf("agent prompt 2 failed: %v", err)
@@ -114,7 +114,7 @@ func TestSplitModificationsToExistingFiles(t *testing.T) {
 
 		// Agent modifies all 3 files.
 		_, err := s.RunPrompt(t, ctx,
-			"modify these three files: src/model.go should define a User struct with Name and Email fields, src/view.go should add a RenderUser function, src/controller.go should add a HandleUser function. Do not ask for confirmation, just make the changes.")
+			"modify these three files: src/model.go should define a User struct with Name and Email fields, src/view.go should add a RenderUser function, src/controller.go should add a HandleUser function. Do not commit. Do not ask for confirmation, just make the changes.")
 		if err != nil {
 			t.Fatalf("agent failed: %v", err)
 		}

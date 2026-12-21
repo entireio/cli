@@ -1517,6 +1517,84 @@ func TestRunStatusJSON_SessionIntent(t *testing.T) {
 	}
 }
 
+// statusLine returns the line of output that starts with prefix after its
+// indent, or "" when there is none.
+func statusLine(output, prefix string) string {
+	for line := range strings.SplitSeq(output, "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, prefix) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// Status says whether the overlap check is on, and what turned it off, in text
+// and JSON. Only the user settings file can turn it on.
+func TestRunStatus_OverlapCheck(t *testing.T) {
+	const rejectedBy = "Entire rejects preferences, which may turn it off"
+	tests := []struct {
+		name     string
+		project  string
+		user     string
+		wantText string // the whole line; with wantBy, its prefix
+		wantBy   string // a part of the off reason that names a temp path
+		wantJSON string // overlap_check; empty: key absent
+		offBy    string // overlap_check_off_by; with wantBy, a part of it
+	}{
+		{name: "on", project: testSettingsEnabled, user: overlapCheckOnPrefs,
+			wantText: "Overlap check · on", wantJSON: "true"},
+		{name: "off by default", project: testSettingsEnabled, user: `{}`,
+			wantText: "Overlap check · off", wantJSON: "false"},
+		{name: "project file cannot turn it on", project: `{"enabled": true, "overlap_check": true}`, user: `{}`,
+			wantText: "Overlap check · off", wantJSON: "false"},
+		{name: "off by the project file", project: `{"enabled": true, "overlap_check": false}`, user: overlapCheckOnPrefs,
+			wantText: "Overlap check · off (turned off by .entire/settings.json)", wantJSON: "false", offBy: `".entire/settings.json"`},
+		{name: "off by a rejected user block", project: testSettingsEnabled, user: `{"preferences":{"overlap_check":true,"no_such_key":1}}`,
+			wantText: "Overlap check · off (turned off by ", wantBy: rejectedBy, wantJSON: "false", offBy: rejectedBy},
+		{name: "chosen but session intent off", project: `{"enabled": true, "disable_session_intent": true}`, user: overlapCheckOnPrefs,
+			wantText: "Overlap check · on, but session intent is off", wantJSON: "false", offBy: `"session intent is off"`},
+		{name: "Entire disabled", project: `{"enabled": false}`, user: overlapCheckOnPrefs},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Cannot use t.Parallel(): t.Chdir and t.Setenv.
+			setupTestRepo(t)
+			writeSettings(t, tc.project)
+			writeOverlapUserSettings(t, tc.user)
+
+			var text bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &text, false, false))
+			line := statusLine(text.String(), "Overlap check ·")
+			switch {
+			case tc.wantText == "":
+				require.Empty(t, line, "output: %s", text.String())
+			case tc.wantBy != "":
+				require.True(t, strings.HasPrefix(line, tc.wantText), "line: %q", line)
+				require.Contains(t, line, tc.wantBy)
+			default:
+				require.Equal(t, tc.wantText, line, "output: %s", text.String())
+			}
+			if tc.wantText != "" {
+				lines := strings.Split(text.String(), "\n")
+				at := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "Overlap check ·") })
+				require.Positive(t, at)
+				require.Contains(t, lines[at-1], "Session intent ·", "the overlap line follows the session intent line")
+			}
+
+			var out bytes.Buffer
+			require.NoError(t, runStatus(context.Background(), &out, false, true))
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), "output: %s", out.String())
+			require.Equal(t, tc.wantJSON, string(got["overlap_check"]))
+			if tc.wantBy != "" {
+				require.Contains(t, string(got["overlap_check_off_by"]), tc.offBy)
+			} else {
+				require.Equal(t, tc.offBy, string(got["overlap_check_off_by"]))
+			}
+		})
+	}
+}
+
 // With intent on but the repo's Claude Code hooks lacking the one that
 // catches the intent echo, status must not just say "on": nothing is sent
 // from Claude Code. Text and JSON both name the agent.
@@ -2028,7 +2106,7 @@ func TestRunStatusJSON_Enabled(t *testing.T) {
 	if result.Error != "" {
 		t.Errorf("Expected no error, got %q", result.Error)
 	}
-	// No-channel agents (Cursor/Copilot/Droid/MCP) parse --json, not the text
+	// No-channel agents (Cursor/Copilot/Droid) parse --json, not the text
 	// footer, so the agent-help pointer must be present once entire is set up.
 	if result.AgentHelp != agentHelpCommand {
 		t.Errorf("Expected agent_help='entire agent-help', got %q", result.AgentHelp)

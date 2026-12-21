@@ -1075,23 +1075,47 @@ func TestHandleLifecycleTurnStart_EmptySessionID(t *testing.T) {
 
 // --- handleLifecycleTurnEnd tests ---
 
+// A hook-compat runtime (Devin's Claude-hook layer) sends Stop with an empty
+// transcript_path. There is nothing to condense, but the turn must still end:
+// a session left ACTIVE has every later commit treated as its work.
 func TestHandleLifecycleTurnEnd_EmptyTranscriptRef(t *testing.T) {
-	t.Parallel()
+	// NOT parallel: setupStopTestRepo changes the process working directory.
+	setupStopTestRepo(t)
+	ctx := context.Background()
+	const sessionID = "test-session"
 
 	ag := newMockAgent()
+	require.NoError(t, strategy.SaveSessionState(ctx, makeSessionState(sessionID, session.PhaseActive)))
+	require.NoError(t, CapturePrePromptState(ctx, ag, sessionID, ""))
+
 	event := &agent.Event{
 		Type:       agent.TurnEnd,
-		SessionID:  "test-session",
-		SessionRef: "", // Empty transcript path
+		SessionID:  sessionID,
+		SessionRef: "", // Empty transcript path: nothing to condense
 	}
+	require.NoError(t, handleLifecycleTurnEnd(ctx, ag, event))
 
-	err := handleLifecycleTurnEnd(context.Background(), ag, event)
-	if err == nil {
-		t.Error("expected error for empty transcript ref, got nil")
+	state, err := strategy.LoadSessionState(ctx, sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, session.PhaseIdle, state.Phase, "turn end must leave ACTIVE without a transcript")
+
+	pre, err := LoadPrePromptState(ctx, sessionID)
+	require.NoError(t, err)
+	assert.Nil(t, pre, "pre-prompt state must be cleaned up")
+}
+
+// Without session state (no TurnStart was seen) an empty transcript path is
+// still not an error.
+func TestHandleLifecycleTurnEnd_EmptyTranscriptRef_NoSessionState(t *testing.T) {
+	// NOT parallel: setupStopTestRepo changes the process working directory.
+	setupStopTestRepo(t)
+
+	event := &agent.Event{
+		Type:      agent.TurnEnd,
+		SessionID: "no-state-session",
 	}
-	if !strings.Contains(err.Error(), "transcript file not specified") {
-		t.Errorf("expected error about transcript file, got: %v", err)
-	}
+	require.NoError(t, handleLifecycleTurnEnd(context.Background(), newMockAgent(), event))
 }
 
 func TestHandleLifecycleTurnEnd_NonexistentTranscript(t *testing.T) {
@@ -1657,11 +1681,10 @@ func TestDispatchLifecycleEvent_RoutesToCorrectHandler(t *testing.T) {
 			errorSubstr: "no session_id",
 		},
 		{
-			name:        "TurnEnd with empty transcript",
+			name:        "TurnEnd with empty transcript is no-op",
 			eventType:   agent.TurnEnd,
 			sessionID:   "test",
-			expectError: true,
-			errorSubstr: "transcript file not specified",
+			expectError: false, // nothing to condense without a transcript path
 		},
 		{
 			name:        "Compaction with empty transcript is no-op",

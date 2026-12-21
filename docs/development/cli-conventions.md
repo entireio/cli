@@ -323,7 +323,7 @@ always runnable in every build.
   take `--repo` or `--project`. A bare repo name resolves inside the account's
   own project, because core refuses a grant outside it with 422. Like `repo
   grant`, a bare value is always a name, never a ULID; a slash path goes
-  through the shared resolver, which suggests `/et/` for a forgeless one.
+  through the shared resolver, which takes `/et/` and `/gh/` paths and suggests both for a forgeless one.
   Nothing here is provider-specific: `providers` and `bind --provider <name>`
   render core's provider descriptors from `GET /oidc-providers`. A provider is
   matched by `name`, then by the deprecated `displayName` an older core sends.
@@ -677,8 +677,8 @@ always runnable in every build.
   `resolveRepoPath`, which parses
   with `parseNativeCloneRef` and resolves both segments by name only (a project
   or repo can be *named* like a ULID, so path segments never touch the
-  `looksLikeULID` passthrough); `repo delete` and `service-account grant`
-  refuse a `/gh/` ref. An `entire://` URL is not parsed by the resolver.
+  `looksLikeULID` passthrough); `repo delete` refuses a
+  `/gh/` ref. An `entire://` URL is not parsed by the resolver.
   `repo view` serves it, and `/gh/` refs, by routing on the ref before the
   resolver is reached: a `/gh/` ref
   goes to the mirror directory, and an `entire://` URL to the core fronting the
@@ -1090,14 +1090,12 @@ Hidden commands opt into being advertised here by setting
 renders live and lists non-hidden commands, the experimental commands appear in
 `agent-help` in developer/nightly builds and are absent in stable releases — the
 advertised surface is build-dependent, matching what `entire help` shows.
-No-channel agents (Cursor, Copilot CLI, Factory Droid, MCP hosts — no
+No-channel agents (Cursor, Copilot CLI, Factory Droid — no
 context-injection channel and no agent-help skill template) reach it without an
 active push. All of them can discover it passively: it is visible in `entire
 help`, the `entire status` footer points at it, and `entire status --json`
 exposes it as the `agent_help` field. On top of that, Factory AI Droid (which is
-banner-only) gets the pointer appended to its SessionStart hook banner, and
-MCP-host agents can launch the hidden `entire mcp` stdio server, which exposes
-`agent_help` and `entire_status` as MCP tools using the same live rendering.
+banner-only) gets the pointer appended to its SessionStart hook banner.
 Enabling a no-channel agent with `--agent-help-skill` reports the skill
 unsupported and points the agent at this passive path instead.
 
@@ -1105,8 +1103,7 @@ Cobra-native aliases (no hint): `sessions` → `session`, `cp`/`checkpoints` →
 `checkpoint`.
 
 Hidden infrastructure commands: `hooks`,
-`curl-bash-post-install`, `__send_analytics`, `__sweep_sessions`, `mcp` (MCP
-stdio server for MCP-host agents).
+`curl-bash-post-install`, `__send_analytics`, `__sweep_sessions`.
 
 Diagnostic subcommands live alongside `doctor.go` as `doctor_logs.go` and
 `doctor_bundle.go`. Group roots and noun-group children live in files

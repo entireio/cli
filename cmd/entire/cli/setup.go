@@ -56,6 +56,7 @@ const (
 	flagSummarizeAgent       = "summarize-provider"
 	flagSummarizeTimeout     = "summarize-timeout-seconds"
 	flagSessionIntent        = "session-intent"
+	flagOverlapCheck         = "overlap-check"
 	flagTelemetry            = "telemetry"
 	flagAbsoluteGitHookPath  = "absolute-git-hook-path"
 	flagForce                = "force"
@@ -171,6 +172,10 @@ func hasSessionIntentFlag(cmd *cobra.Command) bool {
 	return cmd.Flags().Changed(flagSessionIntent)
 }
 
+func hasOverlapCheckFlag(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed(flagOverlapCheck)
+}
+
 // hasGlobalSettingsFlags reports whether any flag affects telemetry or
 // the entire-managed git hook (force / absolute path).
 func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
@@ -182,7 +187,7 @@ func hasGlobalSettingsFlags(cmd *cobra.Command) bool {
 // hasConfigureSettingsFlags reports whether configure was invoked with any
 // flag that mutates settings or hooks. Bare invocation prints help instead.
 func hasConfigureSettingsFlags(cmd *cobra.Command) bool {
-	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasSessionIntentFlag(cmd) || hasGlobalSettingsFlags(cmd)
+	return hasStrategyFlags(cmd) || hasCheckpointBackendFlag(cmd) || cmd.Flags().Changed(flagCheckpointPushPolicy) || hasSummaryProviderFlags(cmd) || hasSummaryTimeoutFlag(cmd) || hasSessionIntentFlag(cmd) || hasOverlapCheckFlag(cmd) || hasGlobalSettingsFlags(cmd)
 }
 
 // enableUsesSetupFlow reports whether `entire enable` should delegate to the
@@ -407,10 +412,27 @@ func onOff(on bool) string {
 // updateSessionIntentFile writes disable_session_intent: true to the file
 // --local or --project selects to turn session intent off. To turn it on,
 // --local stores false, so this worktree wins over an opt-out in the user
-// settings file, and --project removes the key. It touches only that key: a typed save would also write "enabled", which turns
-// Entire on in a disabled repository and claims a globally enabled one for
-// this person.
+// settings file, and --project removes the key.
 func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opts EnableOptions) error {
+	key := settings.UserPreferenceDisableSessionIntent
+	return writeSettingsFileKey(ctx, w, opts, "session intent", func(targetFile string, raw map[string]json.RawMessage) {
+		switch {
+		case !enabled:
+			raw[key] = json.RawMessage("true")
+		case targetFile == settings.EntireSettingsLocalFile:
+			// An explicit false is the most specific personal choice, so it wins
+			// over an opt-out in the user settings file. A project true still wins.
+			raw[key] = json.RawMessage("false")
+		}
+	}, key)
+}
+
+// writeSettingsFileKey rewrites key in the file --local or --project selects,
+// after removing every spelling of it (the settings decoder reads the key in
+// any case), and set stores the new value, if any. It touches only that key: a
+// typed save would also write "enabled", which turns Entire on in a disabled
+// repository and claims a globally enabled one for this person.
+func writeSettingsFileKey(ctx context.Context, w io.Writer, opts EnableOptions, setting string, set func(targetFile string, raw map[string]json.RawMessage), key string) error {
 	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
 	load, save := settings.LoadProjectRaw, settings.SaveProjectRaw
 	if targetFile == settings.EntireSettingsLocalFile {
@@ -418,7 +440,7 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 		// nothing. Unreadable settings already mean off; let the write go ahead.
 		if s, err := settings.Load(ctx); err == nil {
 			if reason := s.LocalLayerRejection(); reason != "" {
-				return fmt.Errorf("cannot save session intent: %s is ignored: %s", settings.EntireSettingsLocalFile, reason)
+				return fmt.Errorf("cannot save %s: %s is ignored: %s", setting, settings.EntireSettingsLocalFile, reason)
 			}
 		}
 		load, save = settings.LoadLocalRaw, settings.SaveLocalRaw
@@ -427,18 +449,12 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
-	// The settings decoder reads the key in any case, so every spelling goes.
-	settings.DeleteSessionIntentKeys(raw)
-	switch {
-	case !enabled:
-		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("true")
-	case targetFile == settings.EntireSettingsLocalFile:
-		// An explicit false is the most specific personal choice, so it wins
-		// over an opt-out in the user settings file. A project true still wins.
-		raw[settings.UserPreferenceDisableSessionIntent] = json.RawMessage("false")
-	default:
-		delete(raw, settings.UserPreferenceDisableSessionIntent)
+	if raw == nil {
+		// A file holding only JSON null decodes to a nil map.
+		raw = map[string]json.RawMessage{}
 	}
+	settings.DeleteKeyInAnyCase(raw, key)
+	set(targetFile, raw)
 	if err := save(ctx, path, raw); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
@@ -446,25 +462,104 @@ func updateSessionIntentFile(ctx context.Context, w io.Writer, enabled bool, opt
 	return nil
 }
 
-// checkSessionIntentScope refuses --global outside its one use, and
-// --session-intent with both --local and --project, before any flag has
-// changed anything.
-func checkSessionIntentScope(cmd *cobra.Command, opts EnableOptions, global bool) error {
-	if hasSessionIntentFlag(cmd) {
+// updateOverlapCheckSetting records this person's overlap check choice, in
+// the same scopes as updateSessionIntentSetting. --local and --project only
+// ever store false: turning the check on there removes the key, which lifts
+// that file's off without granting anything.
+func updateOverlapCheckSetting(ctx context.Context, w io.Writer, on bool, opts EnableOptions, global bool) error {
+	switch {
+	case global:
+		path, _, err := settings.SetUserPreference(ctx, settings.UserPreferenceOverlapCheck, on, true)
+		if err != nil {
+			return fmt.Errorf("failed to save overlap check: %w", err)
+		}
+		fmt.Fprintf(w, "✓ Overlap check %s for you in every repository (%s)\n", onOff(on), path)
+	case opts.UseLocalSettings || opts.UseProjectSettings:
+		key := settings.UserPreferenceOverlapCheck
+		if err := writeSettingsFileKey(ctx, w, opts, "overlap check", func(_ string, raw map[string]json.RawMessage) {
+			if !on {
+				raw[key] = json.RawMessage("false")
+			}
+		}, key); err != nil {
+			return err
+		}
+	default:
+		root, err := paths.WorktreeRoot(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to resolve repository: %w", err)
+		}
+		if on {
+			if err := requireOverlapCheckRepo(ctx); err != nil {
+				return err
+			}
+		}
+		keys, err := settings.SetRepoOverlapCheck(ctx, root, on)
+		if err != nil {
+			return fmt.Errorf("failed to save overlap check: %w", err)
+		}
+		fmt.Fprintf(w, "✓ Overlap check %s for you %s (%s)\n", onOff(on), repoScopeDisplay(keys), usersettings.Path())
+	}
+	s, err := settings.Load(ctx)
+	if err != nil {
+		return nil //nolint:nilerr // the write succeeded; the effective state is only reported
+	}
+	reportOverlapCheck(w, s, on)
+	return nil
+}
+
+// requireOverlapCheckRepo refuses to turn the check on for a repository whose
+// session intents Entire cannot list: an origin on a forge Entire does not
+// host would show the check as on in the banner and status while every fetch
+// fails.
+func requireOverlapCheckRepo(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
+	defer cancel()
+	_, err := sessionIntentRepo(ctx)
+	switch {
+	case errors.Is(err, errSessionIntentNoRepo):
+		return fmt.Errorf("--overlap-check needs an origin on GitHub or Entire (%w); use --global to turn it on in every repository", err)
+	case err != nil:
+		return fmt.Errorf("cannot tell which repository this is: %w", err)
+	}
+	return nil
+}
+
+// reportOverlapCheck says why the check is not in the state the person just
+// chose, when another layer or session intent decides it here.
+func reportOverlapCheck(w io.Writer, s *settings.EntireSettings, on bool) {
+	switch {
+	case on && !s.OverlapCheckChosen():
+		if by := s.OverlapCheckBy(); by != "" {
+			fmt.Fprintf(w, "Overlap check stays off here (turned off by %s).\n", by)
+		} else {
+			fmt.Fprintln(w, "Overlap check stays off here.")
+		}
+	case on && !s.IsSessionIntentEnabled():
+		fmt.Fprintf(w, "Overlap check needs session intent, which is off here (turned off by %s).\n", s.SessionIntentOffBy())
+	case !on && s.IsOverlapCheckEnabled():
+		fmt.Fprintf(w, "Overlap check stays on here (turned on by %s).\n", s.OverlapCheckBy())
+	}
+}
+
+// checkPersonalSettingsScope refuses, before any flag has changed anything:
+// --global outside --session-intent and --overlap-check, and either of them
+// with both --local and --project.
+func checkPersonalSettingsScope(cmd *cobra.Command, values configureValues, opts EnableOptions) error {
+	if hasSessionIntentFlag(cmd) || hasOverlapCheckFlag(cmd) {
 		if err := validateSetupFlags(opts.UseLocalSettings, opts.UseProjectSettings); err != nil {
 			return err
 		}
 	}
-	if !global {
+	if !values.global {
 		return nil
 	}
 	if opts.UseLocalSettings || opts.UseProjectSettings {
 		return errors.New("--global cannot be combined with --local or --project")
 	}
-	if !hasSessionIntentFlag(cmd) {
-		return errors.New("--global applies only to --session-intent; run other settings without it")
+	if !hasSessionIntentFlag(cmd) && !hasOverlapCheckFlag(cmd) {
+		return errors.New("--global applies only to --session-intent and --overlap-check; run other settings without it")
 	}
-	return rejectFlagsWithGlobal(cmd, flagSessionIntent)
+	return rejectFlagsWithGlobal(cmd, flagSessionIntent, flagOverlapCheck)
 }
 
 // updateGlobalSettings persists telemetry / hook-mode flags and reinstalls the
@@ -528,12 +623,47 @@ func settingsTargetFile(ctx context.Context, useLocal, useProject bool) (string,
 	return settings.EntireSettingsFile, configDisplayProject
 }
 
+// loadEnableTarget loads the settings file an enable writes, and only that
+// file, so the struct saved back holds nothing from the other layers (see
+// setEnabledFlag). A missing file loads as defaults, so a first-time enable
+// still works. A file that does not parse is refused rather than replaced,
+// since a save over it would drop every key it holds, including any written
+// by a newer CLI.
+func loadEnableTarget(ctx context.Context, targetFile, configDisplay string) (*EntireSettings, error) {
+	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
+	if err != nil {
+		targetFileAbs = targetFile
+	}
+	s, err := settings.LoadFromFile(targetFileAbs)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to enable: %s could not be parsed (invalid JSON, or written by a newer entire version); fix or remove it, or upgrade the CLI, then retry: %w", configDisplay, err)
+	}
+	return s, nil
+}
+
 func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
 		return SaveEntireSettingsLocal(ctx, s)
 	case settings.EntireSettingsFile:
 		return SaveEntireSettings(ctx, s)
+	default:
+		return fmt.Errorf("unknown settings target %q", targetFile)
+	}
+}
+
+// saveTelemetryToTarget sets the target file's "telemetry" key and keeps every
+// other key the file holds. A nil telemetry means the answer lives in another
+// layer, so this file is left as it is.
+func saveTelemetryToTarget(ctx context.Context, telemetry *bool, targetFile string) error {
+	if telemetry == nil {
+		return nil
+	}
+	switch targetFile {
+	case settings.EntireSettingsLocalFile:
+		return setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "telemetry", *telemetry)
+	case settings.EntireSettingsFile:
+		return setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "telemetry", *telemetry)
 	default:
 		return fmt.Errorf("unknown settings target %q", targetFile)
 	}
@@ -964,6 +1094,7 @@ type configureValues struct {
 	summarizeModel          string
 	summarizeTimeoutSeconds int
 	sessionIntent           bool
+	overlapCheck            bool
 	global                  bool
 }
 
@@ -991,8 +1122,21 @@ func updateConfigureFileSettings(ctx context.Context, cmd *cobra.Command, values
 			return err
 		}
 	}
+	return updatePersonalSettings(ctx, cmd, values, opts)
+}
+
+// updatePersonalSettings applies --session-intent and --overlap-check, the
+// choices a person makes for themselves, in the scope values.global and opts
+// select.
+func updatePersonalSettings(ctx context.Context, cmd *cobra.Command, values configureValues, opts EnableOptions) error {
+	w := cmd.OutOrStdout()
 	if hasSessionIntentFlag(cmd) {
-		return updateSessionIntentSetting(ctx, w, values.sessionIntent, opts, values.global)
+		if err := updateSessionIntentSetting(ctx, w, values.sessionIntent, opts, values.global); err != nil {
+			return err
+		}
+	}
+	if hasOverlapCheckFlag(cmd) {
+		return updateOverlapCheckSetting(ctx, w, values.overlapCheck, opts, values.global)
 	}
 	return nil
 }
@@ -1004,7 +1148,7 @@ func newSetupCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "configure",
-		Short: "Update Entire settings in the current repository",
+		Short: "Update Entire settings for this repository, or your session intent and overlap check defaults for every repository with --global",
 		// A stray argument usually means a boolean value written after a
 		// space, as in "--session-intent false", which sets the flag to true.
 		Args: func(_ *cobra.Command, args []string) error {
@@ -1013,10 +1157,17 @@ func newSetupCmd() *cobra.Command {
 			}
 			return nil
 		},
-		Long: `Update non-agent Entire settings in the current repository.
+		Long: `Update non-agent Entire settings for this repository. With --global,
+--session-intent and --overlap-check set your default for every repository,
+which a repository's own choice still overrides, and run outside a repository too.
 
 Manages telemetry, git-hook installation mode, strategy options, summary
-provider configuration, and session intent. Agent installation is handled by 'entire agent'.
+provider configuration, session intent, and the overlap check. Agent installation is handled by 'entire agent'.
+
+--overlap-check hands your agent the other sessions' intents in this repository
+before it plans. It is off by default and needs session intent; only your own
+user settings can turn it on. With --local or --project, --overlap-check=false
+turns it off in that file and --overlap-check removes that off again.
 
 Examples:
   entire configure                                # Show this help
@@ -1029,17 +1180,19 @@ Examples:
   entire configure --summarize-provider claude-code
   entire configure --summarize-timeout-seconds 300   # 5m deadline for explain --generate
   entire configure --session-intent=false            # Stop sharing session intent in this repository
-  entire configure --global --session-intent=false   # Stop sharing it in every repository`,
+  entire configure --global --session-intent=false   # Stop sharing it in every repository
+  entire configure --overlap-check                   # Check for overlapping work before planning in this repository
+  entire configure --global --overlap-check          # Check for it in every repository`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
-			if err := checkSessionIntentScope(cmd, opts, values.global); err != nil {
+			if err := checkPersonalSettingsScope(cmd, values, opts); err != nil {
 				return err
 			}
 			// --global writes only the user settings file, and the scope check
 			// left no other flag beside it, so no repository is needed.
 			if values.global {
-				return updateSessionIntentSetting(ctx, cmd.OutOrStdout(), values.sessionIntent, opts, true)
+				return updatePersonalSettings(ctx, cmd, values, opts)
 			}
 
 			if _, err := paths.WorktreeRoot(ctx); err != nil {
@@ -1099,7 +1252,8 @@ Examples:
 	cmd.Flags().BoolVar(&opts.Telemetry, flagTelemetry, true, "Enable anonymous usage analytics")
 	cmd.Flags().BoolVar(&opts.AbsoluteGitHookPath, flagAbsoluteGitHookPath, false, "Embed full binary path in git hooks (for GUI git clients that don't source shell profiles)")
 	cmd.Flags().BoolVar(&values.sessionIntent, flagSessionIntent, true, "Ask agent sessions to share a one-line session intent (on by default). --session-intent=false turns it off for you in every clone and worktree of this repository; add --global for every repository, --local for this worktree only, or --project for everyone")
-	cmd.Flags().BoolVar(&values.global, flagGlobal, false, "With --session-intent: apply to every repository, in your user settings")
+	cmd.Flags().BoolVar(&values.overlapCheck, flagOverlapCheck, false, "Before planning, hand your agent the other sessions' intents in this repository so it can stop on overlapping work (off by default; needs session intent)")
+	cmd.Flags().BoolVar(&values.global, flagGlobal, false, "With --session-intent or --overlap-check: apply to every repository, in your user settings")
 
 	return cmd
 }
@@ -1652,6 +1806,30 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	// uses this so the import offer only fires on the very first enable.
 	firstRun := !settings.IsSetUpAny(ctx)
 
+	// Determine which settings file to write to
+	// First run always creates settings.json (no prompt)
+	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+
+	if showNotification {
+		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
+		fmt.Fprintln(w, "  Use --project to update the project settings file.")
+	}
+
+	targetFile, configDisplay := EntireSettingsFile, configDisplayProject
+	if shouldUseLocal {
+		targetFile, configDisplay = EntireSettingsLocalFile, configDisplayLocal
+	}
+
+	// Loaded from the target file only, never the merged view, so the save
+	// below writes this file's own keys plus what enable decides here and
+	// nothing from clone preferences, the user settings file or the local
+	// file (see setEnabledFlag). Loaded before any hook is installed, so a
+	// refused target changes nothing.
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
+	if err != nil {
+		return err
+	}
+
 	// Uninstall hooks for agents that were previously active but are no longer selected
 	if err := uninstallDeselectedAgentHooks(ctx, w, agents); err != nil {
 		return fmt.Errorf("failed to clean up deselected agents: %w", err)
@@ -1679,16 +1857,9 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Load existing settings to preserve other options (like strategy_options.push)
-	settings, err := LoadEntireSettings(ctx)
-	if err != nil {
-		// If we can't load, start with defaults
-		settings = &EntireSettings{}
-	}
-	// Update the specific fields
-	settings.Enabled = true
+	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
-		settings.AbsoluteGitHookPath = true
+		targetSettings.AbsoluteGitHookPath = true
 	}
 
 	// Auto-enable external_agents if any selected agent is external. Deferred
@@ -1702,30 +1873,13 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		}
 	}
 
-	opts.applyStrategyOptions(settings)
+	opts.applyStrategyOptions(targetSettings)
 
-	if err := applyCheckpointBackendFlag(settings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+	if err := applyCheckpointBackendFlag(targetSettings, enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
 		return err
 	}
 
-	// Determine which settings file to write to
-	// First run always creates settings.json (no prompt)
-	shouldUseLocal, showNotification := determineSettingsTarget(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-
-	if showNotification {
-		fmt.Fprintln(w, "Info: Project settings exist. Saving to settings.local.json instead.")
-		fmt.Fprintln(w, "  Use --project to update the project settings file.")
-	}
-
-	// Save settings to the appropriate file.
-	targetFile := EntireSettingsFile
-	if shouldUseLocal {
-		targetFile = EntireSettingsLocalFile
-	}
-	saveSettings := func() error {
-		return saveSettingsToTarget(ctx, settings, targetFile)
-	}
-	if err := saveSettings(); err != nil {
+	if err := saveSettingsToTarget(ctx, targetSettings, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 
@@ -1739,18 +1893,24 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		warnIneffectiveExternalAgentsGrant(w, grant)
 	}
 
-	// Use settings values (merged from existing config + flags) for hook installation
-	// This ensures re-running `entire enable` without flags preserves existing settings
-	if _, err := strategy.InstallGitHook(ctx, true, settings.AbsoluteGitHookPath); err != nil {
+	// The git hook is decided from the flag and the merged view, not the
+	// target file: absolute_git_hook_path may sit only in the local file
+	// while this enable writes settings.json, and the target was read
+	// without the loader's tracked-file check, so a settings.local.json
+	// committed to the repository must not reach the hook through it.
+	// Only the write above stays scoped.
+	hookAbsoluteGitHookPath := opts.AbsoluteGitHookPath
+	if mergedSettings, err := LoadEntireSettings(ctx); err != nil {
+		logging.Warn(ctx, "could not load merged settings for hook installation; proceeding with the flag only, so a local override (absolute_git_hook_path) may not be applied to the generated git hook", "error", err)
+	} else {
+		hookAbsoluteGitHookPath = hookAbsoluteGitHookPath || mergedSettings.AbsoluteGitHookPath
+	}
+	if _, err := strategy.InstallGitHook(ctx, true, hookAbsoluteGitHookPath); err != nil {
 		return fmt.Errorf("failed to install git hooks: %w", err)
 	}
-	strategy.CheckAndWarnHookManagers(ctx, w, settings.AbsoluteGitHookPath)
+	strategy.CheckAndWarnHookManagers(ctx, w, hookAbsoluteGitHookPath)
 	fmt.Fprintln(w, "  ✓ Installed hooks")
 
-	configDisplay := configDisplayProject
-	if shouldUseLocal {
-		configDisplay = configDisplayLocal
-	}
 	fmt.Fprintln(w, "  ✓ Configured project")
 	fmt.Fprintf(w, "    %s\n", configDisplay)
 
@@ -1762,22 +1922,16 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 		return err
 	}
 
-	// Ask about telemetry consent (only if not already asked).
-	// --yes skips the interactive prompt but still respects --telemetry=false
-	// and ENTIRE_TELEMETRY_OPTOUT — it only auto-answers the interactive question.
-	if opts.Yes {
-		if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-			f := false
-			settings.Telemetry = &f
-		} else if settings.Telemetry == nil {
-			t := true
-			settings.Telemetry = &t
-		}
-	} else if err := promptTelemetryConsent(settings, opts.Telemetry); err != nil {
+	// An answer in this file or any other layer stays where it was given
+	// rather than being copied into the file written here.
+	willAsk := telemetryWillAsk(opts.Telemetry, opts.Yes)
+	if err := decideTelemetry(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, willAsk), opts.Yes); err != nil {
 		return fmt.Errorf("telemetry consent: %w", err)
 	}
-	// Save again to persist telemetry choice
-	if err := saveSettings(); err != nil {
+	// Only the telemetry key is written here, on a fresh read of the target:
+	// the Vercel prompt and the external-agents grant wrote their own keys to
+	// it since the save above, and a save of targetSettings would erase them.
+	if err := saveTelemetryToTarget(ctx, targetSettings.Telemetry, targetFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
@@ -1810,6 +1964,24 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 	printSetupCheckpointDestinationNote(ctx, w)
 
 	return nil
+}
+
+// telemetryAnswered reports whether a telemetry answer is already stored: in
+// target, or in the merged view, which folds in the user settings file and
+// the local file. When the merged view cannot be read, an answer may exist
+// that nobody could check, so the question counts as open only if the caller
+// will ask a person (willAsk); otherwise it counts as answered, so that
+// neither --yes nor ENTIRE_TELEMETRY_OPTOUT writes over it.
+func telemetryAnswered(ctx context.Context, target *EntireSettings, willAsk bool) bool {
+	if target.Telemetry != nil {
+		return true
+	}
+	merged, err := LoadEntireSettings(ctx)
+	if err != nil {
+		logging.Warn(ctx, "could not read the merged settings to check for a telemetry answer", "error", err, "asking", willAsk)
+		return !willAsk
+	}
+	return merged.Telemetry != nil
 }
 
 // printEnabledStatus prints agents, a hint about `entire agent`, and the
@@ -1995,46 +2167,47 @@ func disableInUserSettings(ctx context.Context, w io.Writer, globalOnly bool) er
 // (log_level, absolute_git_hook_path, personal strategy_options/checkpoint_remote, ...) on
 // top of settings.json. Writing that merged struct back into one file would
 // leak a developer's local-only overrides into the shared, committed project
-// file whenever a write resolves to settings.json. setEnabledRaw
+// file whenever a write resolves to settings.json. setRawBool
 // therefore edits only the "enabled" key in each file's own content; its
 // sibling saveEnabledState applies the same rule to a caller-provided,
 // already-target-scoped struct.
 func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error {
 	if useProjectSettings {
-		if err := setEnabledRaw(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, enabled); err != nil {
+		if err := setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save settings: %w", err)
 		}
 		// Also update local if it exists, so it doesn't override.
 		if localExists(ctx) {
-			if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, enabled); err != nil {
+			if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", enabled); err != nil {
 				return fmt.Errorf("failed to save local settings: %w", err)
 			}
 		}
 	} else {
-		if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, enabled); err != nil {
+		if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save local settings: %w", err)
 		}
 	}
 	return nil
 }
 
-// setEnabledRaw loads a settings file via load, sets its "enabled" key, and
-// writes it back via save, preserving every other key already in that file.
-func setEnabledRaw(
+// setRawBool loads a settings file via load, sets one boolean key, and writes
+// it back via save, preserving every other key already in that file.
+func setRawBool(
 	ctx context.Context,
 	load func(context.Context) (path string, raw map[string]json.RawMessage, exists bool, err error),
 	save func(ctx context.Context, path string, raw map[string]json.RawMessage) error,
-	enabled bool,
+	key string,
+	value bool,
 ) error {
 	path, raw, _, err := load(ctx)
 	if err != nil {
 		return err
 	}
-	value, err := json.Marshal(enabled)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("marshal enabled flag: %w", err)
+		return fmt.Errorf("marshal %s: %w", key, err)
 	}
-	raw["enabled"] = value
+	raw[key] = encoded
 	return save(ctx, path, raw)
 }
 
@@ -2053,7 +2226,7 @@ func saveEnabledState(ctx context.Context, s *EntireSettings, useProjectSettings
 		}
 		// Also sync just the enabled key to local if it exists, so it doesn't override.
 		if localExists(ctx) {
-			if err := setEnabledRaw(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, s.Enabled); err != nil {
+			if err := setRawBool(ctx, settings.LoadLocalRaw, settings.SaveLocalRaw, "enabled", s.Enabled); err != nil {
 				return fmt.Errorf("failed to save local settings: %w", err)
 			}
 		}
@@ -2509,6 +2682,14 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("agent %s does not support hooks", agentName)
 	}
 
+	// Checked before any hook is installed, so a refused target changes
+	// nothing. The result is discarded: the file is read again for the save,
+	// after the install.
+	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
+	if _, err := loadEnableTarget(ctx, targetFile, configDisplay); err != nil {
+		return err
+	}
+
 	fmt.Fprintf(w, "  Agent: %s\n", ag.Type())
 
 	// Install agent hooks (agent hooks don't depend on settings). The install
@@ -2531,31 +2712,15 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
 	}
 
-	// Resolve the target file up front so the load below is scoped to that
-	// file's own content rather than the merged view (see setEnabledFlag for
-	// why: writing the merged struct back into a single scope leaks the other
-	// scope's fields into it).
-	targetFile, configDisplay := settingsTargetFile(ctx, opts.UseLocalSettings, opts.UseProjectSettings)
-	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
+	// Loaded from the target file only, never the merged view (see
+	// setEnabledFlag for why: writing the merged struct back into a single
+	// scope leaks the other scope's fields into it), and only now, so an
+	// edit made to the file while the agent's hook installer ran is kept.
+	// The local var is named targetSettings so it does not shadow the
+	// settings package for the rest of the function.
+	targetSettings, err := loadEnableTarget(ctx, targetFile, configDisplay)
 	if err != nil {
-		targetFileAbs = targetFile
-	}
-
-	// Load existing settings from the target file only, to preserve other
-	// options already set there (like strategy_options.push) without pulling
-	// in the other scope's overrides. The local var is named targetSettings so
-	// it does not shadow the settings package for the rest of the function.
-	//
-	// On a parse/validation failure we refuse rather than start from defaults:
-	// the previous behavior silently replaced a settings.json holding real
-	// content (strategy_options, log_level, and — under DisallowUnknownFields —
-	// any key written by a newer CLI) with a bare {"enabled": true}, destroying
-	// the user's config. A missing file is NOT an error here (LoadFromFile
-	// returns defaults for it), so first-time enable still works. This mirrors
-	// updateStrategyOptions, which already refuses on an unparseable target file.
-	targetSettings, err := settings.LoadFromFile(targetFileAbs)
-	if err != nil {
-		return fmt.Errorf("refusing to enable: %s could not be parsed (invalid JSON, or written by a newer entire version); fix or remove it, or upgrade the CLI, then retry: %w", configDisplay, err)
+		return err
 	}
 	targetSettings.Enabled = true
 	if opts.AbsoluteGitHookPath {
@@ -2571,15 +2736,21 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return err
 	}
 
-	// Handle telemetry for non-interactive mode
-	// Note: if telemetry is nil (not configured), it defaults to disabled
-	if !opts.Telemetry || os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-		f := false
-		targetSettings.Telemetry = &f
-	}
+	// This path never asks, and --yes records no consent here, so assumeYes
+	// is always false. It often runs on a repository that is already
+	// enabled, where consent in the committed file would opt in teammates
+	// who have not answered, and in the local file it would outrank every
+	// later opt-out written anywhere else. The interactive enable differs:
+	// its --yes still records consent in the file a first enable creates. A
+	// question nothing settles stays open: the key is not written, which
+	// leaves telemetry off (see IsTelemetryEnabled).
+	telemetrySettled := settleTelemetryWithoutAsking(targetSettings, opts.Telemetry, telemetryAnswered(ctx, targetSettings, false), false)
 
 	if err := saveEnabledState(ctx, targetSettings, targetFile == EntireSettingsFile); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
+	}
+	if !telemetrySettled && opts.Yes {
+		printTelemetryNotAsked(w)
 	}
 	if err := opts.checkpointRemoteChoice.persist(ctx); err != nil {
 		return err
@@ -2894,26 +3065,19 @@ func appendShellCompletion(rcFile, completionLine string) (err error) {
 	return nil
 }
 
-// promptTelemetryConsent asks the user if they want to enable telemetry.
-// It modifies settings.Telemetry based on the user's choice or flags.
-// The caller is responsible for saving settings.
+// promptTelemetryConsent asks the user if they want to enable telemetry,
+// unless settings already holds an answer. It modifies settings.Telemetry
+// based on the user's choice or flags. The caller is responsible for saving
+// settings.
 func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error {
-	// Handle --telemetry=false flag first (always overrides existing setting)
-	if !telemetryFlag {
-		f := false
-		settings.Telemetry = &f
-		return nil
-	}
+	return decideTelemetry(settings, telemetryFlag, settings.Telemetry != nil, false)
+}
 
-	// Skip if already asked
-	if settings.Telemetry != nil {
-		return nil
-	}
-
-	// Skip if env var disables telemetry (record as disabled)
-	if os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "" {
-		f := false
-		settings.Telemetry = &f
+// decideTelemetry settles settings.Telemetry for the paths that ask: the
+// interactive enable and promptTelemetryConsent. It asks only when
+// settleTelemetryWithoutAsking leaves the question open.
+func decideTelemetry(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) error {
+	if settleTelemetryWithoutAsking(settings, telemetryFlag, answered, assumeYes) {
 		return nil
 	}
 
@@ -2935,6 +3099,41 @@ func promptTelemetryConsent(settings *EntireSettings, telemetryFlag bool) error 
 
 	settings.Telemetry = &consent
 	return nil
+}
+
+// settleTelemetryWithoutAsking applies, in one order, the telemetry rules
+// that need no prompt, and reports whether they settled the question.
+// --telemetry=false always writes an opt-out. An answer already given
+// (answered) is kept, wherever it lives. ENTIRE_TELEMETRY_OPTOUT answers
+// only an open question, so it never overrides an answer from another layer.
+// assumeYes records consent; it changes nothing else. Only the interactive
+// enable passes its --yes as assumeYes; the --agent path always passes false.
+// Otherwise the question is open and settings is left as it was:
+// decideTelemetry then asks, and the --agent path, which cannot ask, writes
+// nothing.
+func settleTelemetryWithoutAsking(settings *EntireSettings, telemetryFlag, answered, assumeYes bool) bool {
+	switch {
+	case !telemetryFlag:
+		f := false
+		settings.Telemetry = &f
+	case answered:
+	case os.Getenv("ENTIRE_TELEMETRY_OPTOUT") != "":
+		f := false
+		settings.Telemetry = &f
+	case assumeYes:
+		t := true
+		settings.Telemetry = &t
+	default:
+		return false
+	}
+	return true
+}
+
+// telemetryWillAsk reports whether an open question reaches a person in
+// decideTelemetry: none of settleTelemetryWithoutAsking's rules for an open
+// question settles it first. The two must change together.
+func telemetryWillAsk(telemetryFlag, assumeYes bool) bool {
+	return telemetryFlag && !assumeYes && os.Getenv("ENTIRE_TELEMETRY_OPTOUT") == ""
 }
 
 // worktreeFileName reports the name to read a working-tree file by, following a
@@ -2996,96 +3195,108 @@ func loadVercelConfigIfPresent(root *os.Root, name string) (map[string]any, bool
 
 func maybePromptVercelDeploymentDisable(ctx context.Context, w io.Writer, targetFile string, promptFn func() (bool, error)) (bool, error) {
 	repoRoot, rootErr := paths.WorktreeRoot(ctx)
-	if rootErr == nil {
-		// Through the worktree's root: these are working-tree files, so they
-		// arrive by clone, and a joined path handed to os.Stat/os.ReadFile
-		// resolves wherever a checked-in symlink points. In-repo links are
-		// still followed, which is what a monorepo's shared vercel.json needs —
-		// see worktreeFileName for why the root alone does not give that.
-		worktree, err := worktreedir.OpenAt(repoRoot)
-		if err != nil {
-			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not open the worktree: %v\n", err)
-			return false, nil
-		}
+	if rootErr != nil {
+		// Outside a repository there is no Vercel project to ask about.
+		return false, nil //nolint:nilerr // enable goes on without the prompt
+	}
 
-		// vercelJSONName is empty exactly when vercel.json is absent, so it is
-		// both the name to read by and the presence flag; a second bool would be
-		// the same fact twice.
-		vercelJSONName, err := worktreeFileName(repoRoot, worktree, vercelconfig.FileName)
-		if err != nil {
-			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", vercelconfig.FileName, err)
-			return false, nil
-		}
+	// Through the worktree's root: these are working-tree files, so they
+	// arrive by clone, and a joined path handed to os.Stat/os.ReadFile
+	// resolves wherever a checked-in symlink points. In-repo links are
+	// still followed, which is what a monorepo's shared vercel.json needs —
+	// see worktreeFileName for why the root alone does not give that.
+	worktree, err := worktreedir.OpenAt(repoRoot)
+	if err != nil {
+		fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not open the worktree: %v\n", err)
+		return false, nil
+	}
 
-		hasVercelProject := vercelJSONName != ""
-		if !hasVercelProject {
-			for _, name := range []string{".vercel", "vercel.ts"} {
-				found, statErr := worktreeFileName(repoRoot, worktree, name)
-				if statErr != nil {
-					fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", name, statErr)
-					return false, nil
-				}
-				if found != "" {
-					hasVercelProject = true
-					break
-				}
-			}
-		}
+	vercelJSONName, hasVercelProject := detectVercelProject(w, repoRoot, worktree)
+	if !hasVercelProject {
+		return false, nil
+	}
 
-		if !hasVercelProject {
-			return false, nil
-		}
+	configDisplay := configDisplayProject
+	if targetFile == settings.EntireSettingsLocalFile {
+		configDisplay = configDisplayLocal
+	}
 
-		configDisplay := configDisplayProject
-		if targetFile == settings.EntireSettingsLocalFile {
-			configDisplay = configDisplayLocal
-		}
+	targetSettingsPath := filepath.Join(repoRoot, targetFile)
+	targetSettings, err := settings.LoadFromFile(targetSettingsPath)
+	if err != nil {
+		return false, fmt.Errorf("load settings: %w", err)
+	}
+	if targetSettings.Vercel {
+		return false, nil
+	}
+	// An answer in effect from another layer, such as the local file, is
+	// not asked again; only the write stays scoped to the target.
+	merged, loadErr := settings.Load(ctx)
+	if loadErr != nil {
+		logging.Warn(ctx, "could not read the merged settings to check for a Vercel answer; asking", "error", loadErr)
+	} else if merged.Vercel {
+		return false, nil
+	}
 
-		targetSettingsPath := filepath.Join(repoRoot, targetFile)
-		targetSettings, err := settings.LoadFromFile(targetSettingsPath)
-		if err != nil {
-			return false, fmt.Errorf("load settings: %w", err)
-		}
-		if targetSettings.Vercel {
-			return false, nil
-		}
-
-		if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
-			config != nil && alreadyDisabled {
-			targetSettings.Vercel = true
-			if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
-				return false, fmt.Errorf("save settings: %w", err)
-			}
-			fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
-			return true, nil
-		}
-
-		if promptFn == nil {
-			if !interactive.CanPromptInteractively() {
-				fmt.Fprintf(w, "Note: Vercel detected. Run `entire configure` interactively to disable deployments for `%s` branches.\n", vercelconfig.BranchPattern)
-				return false, nil
-			}
-			promptFn = promptVercelDeploymentDisable
-		}
-
-		disableDeployments, err := promptFn()
-		if err != nil {
-			return false, fmt.Errorf("vercel prompt: %w", err)
-		}
-		if !disableDeployments {
-			return false, nil
-		}
-
+	if config, alreadyDisabled, loadErr := loadVercelConfigIfPresent(worktree, vercelJSONName); loadErr == nil &&
+		config != nil && alreadyDisabled {
 		targetSettings.Vercel = true
 		if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
 			return false, fmt.Errorf("save settings: %w", err)
 		}
-
-		fmt.Fprintf(w, "✓ Updated %s to block Vercel deploys of Entire metadata branch\n", configDisplay)
+		fmt.Fprintf(w, "✓ Updated %s to manage Vercel deployment blocking on `%s`\n", configDisplay, vercelconfig.BranchPattern)
 		return true, nil
 	}
 
-	return false, nil
+	if promptFn == nil {
+		if !interactive.CanPromptInteractively() {
+			fmt.Fprintf(w, "Note: Vercel detected. Run `entire configure` interactively to disable deployments for `%s` branches.\n", vercelconfig.BranchPattern)
+			return false, nil
+		}
+		promptFn = promptVercelDeploymentDisable
+	}
+
+	disableDeployments, err := promptFn()
+	if err != nil {
+		return false, fmt.Errorf("vercel prompt: %w", err)
+	}
+	if !disableDeployments {
+		return false, nil
+	}
+
+	targetSettings.Vercel = true
+	if err := settings.SaveOptionsToFile(ctx, targetSettings, targetFile); err != nil {
+		return false, fmt.Errorf("save settings: %w", err)
+	}
+
+	fmt.Fprintf(w, "✓ Updated %s to block Vercel deploys of Entire metadata branch\n", configDisplay)
+	return true, nil
+}
+
+// detectVercelProject reports the name vercel.json is checked in under, empty
+// when there is none, and whether the worktree holds a Vercel project at all:
+// a vercel.json, a .vercel directory or a vercel.ts. A check that fails is
+// noted on w and counts as no project, so enable goes on without the prompt.
+func detectVercelProject(w io.Writer, repoRoot string, worktree *os.Root) (vercelJSONName string, found bool) {
+	vercelJSONName, err := worktreeFileName(repoRoot, worktree, vercelconfig.FileName)
+	if err != nil {
+		fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", vercelconfig.FileName, err)
+		return "", false
+	}
+	if vercelJSONName != "" {
+		return vercelJSONName, true
+	}
+	for _, name := range []string{".vercel", "vercel.ts"} {
+		marker, statErr := worktreeFileName(repoRoot, worktree, name)
+		if statErr != nil {
+			fmt.Fprintf(w, "Note: Skipping Vercel deployment update: could not check %s: %v\n", name, statErr)
+			return "", false
+		}
+		if marker != "" {
+			return "", true
+		}
+	}
+	return "", false
 }
 
 func promptVercelDeploymentDisable() (bool, error) {

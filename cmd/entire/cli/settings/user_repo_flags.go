@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 )
 
@@ -35,6 +38,91 @@ func SetRepoEnabled(ctx context.Context, worktreeRoot string, enabled bool) ([]s
 //     since that rule also covers every repository below it.
 func SetRepoSessionIntentDisabled(ctx context.Context, worktreeRoot string, disabled bool) ([]string, error) {
 	return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceDisableSessionIntent, disabled, true)
+}
+
+// errOverlapCheckNeedsOrigin is SetRepoOverlapCheck's refusal when no `repos`
+// key could turn the check on here.
+var errOverlapCheckNeedsOrigin = errors.New("--overlap-check needs an origin remote Entire recognises; use --global to turn it on in every repository")
+
+// SetRepoOverlapCheck writes overlap_check into this repository's `repos`
+// entries, which is how `entire configure --overlap-check` turns the check on
+// or off for this developer in every clone and worktree of the repository. It
+// returns every key it wrote true or false under, sorted.
+//
+// Off is written with the same rules as SetRepoSessionIntentDisabled. On is
+// written only under the primary origin key, the one key that may turn the
+// check on (see grantsOverlapCheck). Every other entry that names this
+// repository, and that an earlier off wrote false into, has that false
+// removed: it could never be overwritten with true, so it would keep the check
+// off for good. Folder rules are left as they are, since they cover other
+// repositories too. With no primary origin key there is nothing to write,
+// which is an error.
+func SetRepoOverlapCheck(ctx context.Context, worktreeRoot string, on bool) ([]string, error) {
+	if !on {
+		return setRepoFlagWith(ctx, worktreeRoot, UserPreferenceOverlapCheck, on, true)
+	}
+	if worktreeRoot == "" {
+		return nil, errors.New("no repository to configure")
+	}
+	primary, err := usersettings.PrimaryOriginKey(ctx, worktreeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("cannot tell which repository this is: %w", err)
+	}
+	if primary == "" {
+		return nil, errOverlapCheckNeedsOrigin
+	}
+	// The keys whose offs are cleared; as for an off, an origin URL that does
+	// not normalize still leaves the path keys to match.
+	originKeys, _, err := usersettings.OriginKeys(ctx, worktreeRoot)
+	if err != nil && !errors.Is(err, usersettings.ErrOriginNotNormalizable) {
+		return nil, fmt.Errorf("cannot tell which repository this is: %w", err)
+	}
+	return writeRepoFlag(ctx, UserPreferenceOverlapCheck, on, func(repos map[string]json.RawMessage) ([]string, error) {
+		var keys []string
+		for name := range repos {
+			switch {
+			case strings.ToLower(strings.TrimSpace(name)) == primary:
+				keys = append(keys, name)
+			case !usersettings.IsFolderKey(name) && repoKeyMatches(ctx, name, originKeys, worktreeRoot):
+				if err := clearRepoOverlapCheckOff(repos, name); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(keys) == 0 {
+			keys = append(keys, primary)
+		}
+		return keys, nil
+	})
+}
+
+// clearRepoOverlapCheckOff removes overlap_check from repos[name] when any
+// spelling of it holds false there, and removes the entry when nothing else is
+// left in it.
+func clearRepoOverlapCheckOff(repos map[string]json.RawMessage, name string) error {
+	raw := repos[name]
+	if raw == nil || usersettings.IsJSONNull(raw) {
+		return nil
+	}
+	on, set, err := overlapCheckChoice(raw)
+	if err != nil || !set || on {
+		return nil //nolint:nilerr // an entry that cannot be read is left as written
+	}
+	entry := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return nil //nolint:nilerr // as above
+	}
+	DeleteKeyInAnyCase(entry, UserPreferenceOverlapCheck)
+	if len(entry) == 0 {
+		delete(repos, name)
+		return nil
+	}
+	out, err := json.Marshal(entry)
+	if err != nil {
+		return fmt.Errorf("encoding %s[%q]: %w", userReposBlock, name, err)
+	}
+	repos[name] = out
+	return nil
 }
 
 // setRepoFlag sets field on EVERY `repos` entry that names this repository —
@@ -66,17 +154,7 @@ func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, eve
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return nil, fmt.Errorf("encoding %s: %w", field, err)
-	}
-
-	var written []string
-	_, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
-		repos, err := decodeReposForWrite(blocks[userReposBlock])
-		if err != nil {
-			return err
-		}
+	return writeRepoFlag(ctx, field, value, func(repos map[string]json.RawMessage) ([]string, error) {
 		var matched []string
 		for name := range repos {
 			if everyClone && usersettings.IsFolderKey(name) {
@@ -88,6 +166,29 @@ func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, eve
 		}
 		if len(matched) == 0 || (everyClone && !slices.Contains(matched, fallbackKey)) {
 			matched = append(matched, fallbackKey)
+		}
+		return matched, nil
+	})
+}
+
+// writeRepoFlag sets field to value in the `repos` entries keysFor picks from
+// the current block, creating missing ones, and returns their keys, sorted.
+// keysFor may also change other entries of the block it is given.
+func writeRepoFlag(ctx context.Context, field string, value bool, keysFor func(repos map[string]json.RawMessage) ([]string, error)) ([]string, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encoding %s: %w", field, err)
+	}
+
+	var written []string
+	_, err = usersettings.Modify(ctx, func(blocks map[string]json.RawMessage) error {
+		repos, err := decodeReposForWrite(blocks[userReposBlock])
+		if err != nil {
+			return err
+		}
+		matched, err := keysFor(repos)
+		if err != nil {
+			return err
 		}
 		slices.Sort(matched)
 		for _, name := range matched {
@@ -111,7 +212,10 @@ func setRepoFlagWith(ctx context.Context, worktreeRoot, field string, value, eve
 }
 
 // decodeReposForWrite decodes the `repos` block, absent or null being empty.
-// Entries stay raw, so ones this write does not touch are kept as written.
+// Entries stay raw, so ones this write does not touch are kept as written. A
+// block naming one key more than once is refused: decoding keeps only the
+// last occurrence, so rewriting it would drop the others, and with them an
+// off the reader honors (see overlapCheckUnknown).
 func decodeReposForWrite(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	repos := map[string]json.RawMessage{}
 	if raw == nil || usersettings.IsJSONNull(raw) {
@@ -119,6 +223,11 @@ func decodeReposForWrite(raw json.RawMessage) (map[string]json.RawMessage, error
 	}
 	if err := json.Unmarshal(raw, &repos); err != nil || repos == nil {
 		return nil, fmt.Errorf("%s is not an object; not changing it", userReposBlock)
+	}
+	if members, err := jsonutil.ObjectMembers(raw); err == nil {
+		if repeated := slices.Sorted(maps.Keys(usersettings.RepeatedKeys(members))); len(repeated) > 0 {
+			return nil, fmt.Errorf("%s[%q] appears more than once; remove the duplicate before changing it", userReposBlock, repeated[0])
+		}
 	}
 	return repos, nil
 }
@@ -130,6 +239,9 @@ func setRepoEntryField(repos map[string]json.RawMessage, name, field string, val
 	if raw, ok := repos[name]; ok && !usersettings.IsJSONNull(raw) {
 		if err := json.Unmarshal(raw, &entry); err != nil || entry == nil {
 			return fmt.Errorf("%s[%q] is not an object; not changing it", userReposBlock, name)
+		}
+		if err := keepOverlapCheckOff(raw, entry); err != nil {
+			return fmt.Errorf("%s[%q]: %w", userReposBlock, name, err)
 		}
 	}
 	replaceKey(entry, field, value)

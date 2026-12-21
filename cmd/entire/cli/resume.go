@@ -613,7 +613,10 @@ func branchCommit(repo *git.Repository, branchName string) (*object.Commit, erro
 		}
 		return commit, nil
 	}
-	return nil, fmt.Errorf("branch '%s' not found locally or on origin", branchName)
+	// Neither ref existing means the branch was never fetched here, not that
+	// origin lacks it: this lookup does not ask the remote. trail resume offers
+	// to fetch it next.
+	return nil, fmt.Errorf("branch '%s' has not been fetched yet", branchName)
 }
 
 func findBranchCheckpointsFromCommit(repo *git.Repository, branchName string, startCommit *object.Commit) *branchCheckpointsResult {
