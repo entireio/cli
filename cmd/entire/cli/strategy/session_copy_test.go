@@ -14,6 +14,7 @@ import (
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -552,4 +553,33 @@ func TestGCSessionCopyTargets(t *testing.T) {
 	_, found, err = readSessionCopyTargets(copyKeySHA())
 	require.NoError(t, err)
 	assert.False(t, found)
+}
+
+// A destination move that cannot take the targets lock pushes nothing and
+// stops nothing: the copy stays queued for the next drain.
+func TestSessionCopyDrainAdmit_BusyTargetsLockKeepsCopyQueued(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	ctx := context.Background()
+	linkAt(t, b, copyT0)
+	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	repo := openB(t)
+	queue, err := cpkg.SessionRefPushQueueForRepo(ctx, repo)
+	require.NoError(t, err)
+	entries, err := queue.PeekEntries()
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	locks, err := openPersonalLocks()
+	require.NoError(t, err)
+	defer locks.Close()
+	release, err := flock.AcquireContextIn(ctx, locks, sessionCopyTargetsLock)
+	require.NoError(t, err)
+	d := sessionCopyDrain{repo: repo, queue: queue, commonDir: copyRequest(t).CommonDir, dest: "repo:gh/acme/widgets"}
+	assert.Empty(t, d.admit(ctx, entries), "a move it could not record is not pushed")
+	release()
+
+	assert.Equal(t, copyActive, readTargets(t).Targets[0].State)
+	assert.Equal(t, 1, queuedSessionCopies(ctx, repo))
 }

@@ -385,14 +385,6 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 	return res, nil
 }
 
-// sameDest reports whether a target recorded with destination recorded still
-// pushes where this drain does. A busy targets lock counts as the same: the
-// copy stays queued for the next drain rather than stopping its target.
-func (d *sessionCopyDrain) sameDest(ctx context.Context, keySHA, recorded string) bool {
-	same, err := sessionCopyDestStill(ctx, keySHA, d.commonDir, recorded, d.dest)
-	return same || err != nil
-}
-
 // sessionCopyPushHeld says why copies may not go with a push to ps, or "".
 // These are the gates the checkpoint push applies, checked again because the
 // worker runs later and on its own.
@@ -478,22 +470,35 @@ type queuedCopy struct {
 
 // admit returns the queued refs that may go to this destination, dropping
 // the entries of targets that are gone or stopped and marking a target whose
-// destination changed.
+// destination changed. A targets file that cannot be read or updated now
+// (the lock busy) keeps its entries queued, unpushed, for the next drain.
 func (d *sessionCopyDrain) admit(ctx context.Context, entries []cpkg.PushQueueEntry) []queuedCopy {
 	var admitted []queuedCopy
 	var drop []cpkg.PushQueueEntry
 	for _, e := range entries {
 		keySHA, ok := cpkg.SessionRefKeyHash(e.Ref)
-		f, found, err := readSessionCopyTargets(keySHA)
+		var f sessionCopyTargets
+		var found bool
+		if ok {
+			var err error
+			if f, found, err = readSessionCopyTargets(keySHA); err != nil {
+				continue
+			}
+		}
 		var t *sessionCopyTarget
-		if ok && err == nil && found {
+		if found {
 			t = f.target(d.commonDir)
 		}
 		ref, refErr := d.repo.Reference(e.Ref, true)
-		switch {
-		case t == nil || t.State != copyActive || refErr != nil:
+		if t == nil || t.State != copyActive || refErr != nil {
 			drop = append(drop, e)
-		case !d.sameDest(ctx, keySHA, t.Dest):
+			continue
+		}
+		same, err := sessionCopyDestStill(ctx, keySHA, d.commonDir, t.Dest, d.dest)
+		switch {
+		case err != nil:
+			continue
+		case !same:
 			_ = updateSessionCopyTargets(ctx, keySHA, func(cur *sessionCopyTargets) (bool, error) { //nolint:errcheck // reported again next run
 				if ct := cur.target(d.commonDir); ct != nil && ct.State == copyActive {
 					ct.State, ct.Reason = copyDestChanged, "the repository's checkpoint destination changed after the session committed here"
