@@ -292,3 +292,35 @@ func TestTrailCloseUndo_ReopensOnlyClosedWork(t *testing.T) {
 		}
 	}
 }
+
+func TestTrailCloseUndo_LeavesAnUnreportedStatusToTheServer(t *testing.T) {
+	// Serial: replaces global clients.
+	// The legacy fixture reports no status for the selected work.
+	patches, out, err := runTrailChangeUpdateOn(t, false, "", []string{"close", "--undo"}, echoStatus)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{{"status": "open"}}, patches)
+	assert.Contains(t, out, "Reopened trail #7")
+}
+
+func TestTrailCloseUndo_JSONReportsTheReopenedChange(t *testing.T) {
+	// Serial: replaces global clients.
+	_, out, err := runTrailChangeUpdateOn(t, true, "closed", []string{"close", "--undo", "--json"}, echoStatus)
+	require.NoError(t, err)
+	var got trailCloseResultJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &got), "stdout carries only JSON: %q", out)
+	assert.Equal(t, "widget/7", got.Change)
+	assert.Equal(t, 42, got.Trail)
+	assert.Equal(t, "open", got.Status)
+}
+
+func TestTrailClose_RefusesMergedOrClosedProjectWork(t *testing.T) {
+	// Serial: replaces global clients.
+	for _, status := range []string{"merged", "closed"} {
+		t.Run(status, func(t *testing.T) {
+			patches, out, err := runTrailChangeUpdateOn(t, true, status, []string{"close"}, echoStatus)
+			require.ErrorContains(t, err, "is "+status+"; only open trail work can be changed")
+			assert.Empty(t, patches, "must not close %s work", status)
+			assert.Empty(t, out)
+		})
+	}
+}
