@@ -263,8 +263,8 @@ func TestAgentList_PluginCaptureNotSeen(t *testing.T) {
 
 // A project whose Claude Code settings turn the plugin off, with no Entire
 // hooks of its own, is not recorded, so repo status does not list Claude
-// Code as recorded there; `status --global`, which judges every project,
-// still does.
+// Code as recorded there and doctor says so; `status --global`, which judges
+// every project, still does.
 func TestStatus_PluginCaptureOptedOutInProject(t *testing.T) {
 	_, claudeDir, repo, out, err := runGlobalCmd(t, true, "", "enable", "--global", "--yes", "--claude-capture=plugin")
 	require.NoError(t, err, out)
@@ -284,9 +284,159 @@ func TestStatus_PluginCaptureOptedOutInProject(t *testing.T) {
 	assert.Contains(t, b.String(), "which is turned off in this project")
 	assert.Equal(t, map[string]string{"Claude Code": "off_in_project"}, agents.pluginCaptureStates())
 
+	doctor := doctorCaptureCmd(t, false)
+	assert.Contains(t, doctor, "PLUGIN TURNED OFF IN THIS PROJECT")
+	assert.Contains(t, doctor, "it has no Entire hooks of its own, so its Claude Code sessions are not recorded")
+
 	var buf bytes.Buffer
 	require.NoError(t, runStatusGlobal(ctx, &buf, true))
 	assert.Contains(t, buf.String(), `"plugin_capture":["Claude Code"]`)
+}
+
+// optOutOfClaudePluginInProject sets up global enable recording Claude Code
+// through the plugin, seen lately and on for the user, in a repository whose
+// project settings (written by write, which receives their path) turn the
+// plugin off.
+func optOutOfClaudePluginInProject(t *testing.T, write func(t *testing.T, path string)) {
+	t.Helper()
+	_, claudeDir, repo, out, err := runGlobalCmd(t, true, "", "enable", "--global", "--yes", "--claude-capture=plugin")
+	require.NoError(t, err, out)
+	_, err = claudecode.RecordPluginSeen(context.Background(), "0.2.0", time.Now())
+	require.NoError(t, err)
+	enableClaudePluginForUser(t, claudeDir)
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".claude"), 0o750))
+	write(t, filepath.Join(repo, ".claude", "settings.json"))
+}
+
+// A project that turns the plugin off but has an Entire hook for only some
+// events is recorded in part, by those hooks: the plugin state stays
+// off_in_project rather than recording, status keeps its warning, and doctor
+// says the sessions are only partly recorded instead of a check mark.
+func TestStatus_PluginCaptureOptedOutInProjectWithPartialHooks(t *testing.T) {
+	optOutOfClaudePluginInProject(t, func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(`{"enabledPlugins": {"`+claudecode.PluginID+`": false}, "hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}]}}`), 0o600))
+	})
+	ctx := context.Background()
+
+	agents := resolveStatusAgents(ctx)
+	assert.Empty(t, agents.plugin)
+	var b strings.Builder
+	writeStatusAgentLines(ctx, &b, agents, statusStylesFor(false, 0))
+	assert.NotContains(t, b.String(), "Recorded by the Entire plugin")
+	assert.Contains(t, b.String(), "which is turned off in this project")
+	assert.Equal(t, map[string]string{"Claude Code": "off_in_project"}, agents.pluginCaptureStates())
+
+	doctor := doctorCaptureCmd(t, false)
+	assert.NotContains(t, doctor, "✓ Claude Code capture")
+	assert.Contains(t, doctor, "PLUGIN TURNED OFF IN THIS PROJECT")
+	assert.Contains(t, doctor, "its own Entire hooks miss some events, so its Claude Code sessions are only partly recorded")
+	assert.Contains(t, doctor, "Run `entire agent add claude-code` here to add the missing hooks")
+}
+
+// A project that turns the plugin off but whose own Entire hooks take over
+// every event is recorded in full by them: the plugin state is still
+// off_in_project (JSON stays truthful), but status drops its warning, doctor
+// gives a check mark naming the project's hooks, and agent list shows the
+// project install alone, shadowing nothing.
+func TestStatus_PluginCaptureOptedOutInProjectWithFullHooks(t *testing.T) {
+	optOutOfClaudePluginInProject(t, func(t *testing.T, path string) {
+		t.Helper()
+		_, err := (&claudecode.ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+		require.NoError(t, err)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		doc := map[string]any{}
+		require.NoError(t, json.Unmarshal(data, &doc))
+		doc["enabledPlugins"] = map[string]any{claudecode.PluginID: false}
+		data, err = json.Marshal(doc)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	})
+	ctx := context.Background()
+
+	agents := resolveStatusAgents(ctx)
+	assert.Empty(t, agents.plugin)
+	var b strings.Builder
+	writeStatusAgentLines(ctx, &b, agents, statusStylesFor(false, 0))
+	assert.NotContains(t, b.String(), "Recorded by the Entire plugin")
+	assert.NotContains(t, b.String(), "turned off in this project")
+	assert.Contains(t, b.String(), "Agents · Claude Code")
+	assert.Equal(t, map[string]string{"Claude Code": "off_in_project"}, agents.pluginCaptureStates())
+
+	doctor := doctorCaptureCmd(t, false)
+	assert.Contains(t, doctor, "✓ Claude Code capture: this project's own Entire hooks")
+	assert.NotContains(t, doctor, "PLUGIN TURNED OFF")
+
+	var buf bytes.Buffer
+	require.NoError(t, runAgentList(ctx, &buf))
+	assert.Contains(t, buf.String(), "✓ claude-code (project)")
+	assert.NotContains(t, buf.String(), "shadowing global")
+}
+
+// A project that turns the plugin off in its personal settings.local.json,
+// where its full Entire hook install also lives, with no settings.json: the
+// project install scan reads only settings.json, but those hooks take over
+// every event, so status, agent list and doctor all name the project's hooks,
+// and none of them warns.
+func TestStatus_PluginCaptureOptedOutInProjectWithFullLocalHooks(t *testing.T) {
+	optOutOfClaudePluginInProject(t, func(t *testing.T, path string) {
+		t.Helper()
+		_, err := (&claudecode.ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+		require.NoError(t, err)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		doc := map[string]any{}
+		require.NoError(t, json.Unmarshal(data, &doc))
+		doc["enabledPlugins"] = map[string]any{claudecode.PluginID: false}
+		data, err = json.Marshal(doc)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), "settings.local.json"), data, 0o600))
+		require.NoError(t, os.Remove(path))
+	})
+	ctx := context.Background()
+
+	agents := resolveStatusAgents(ctx)
+	assert.Equal(t, []string{"Claude Code"}, agents.project)
+	assert.Empty(t, agents.plugin)
+	var b strings.Builder
+	writeStatusAgentLines(ctx, &b, agents, statusStylesFor(false, 0))
+	assert.Contains(t, b.String(), "Agents · Claude Code")
+	assert.NotContains(t, b.String(), "turned off in this project")
+	assert.Equal(t, map[string]string{"Claude Code": "off_in_project"}, agents.pluginCaptureStates())
+
+	doctor := doctorCaptureCmd(t, false)
+	assert.Contains(t, doctor, "✓ Claude Code capture: this project's own Entire hooks")
+
+	var buf bytes.Buffer
+	require.NoError(t, runAgentList(ctx, &buf))
+	assert.Contains(t, buf.String(), "✓ claude-code (project)")
+	assert.NotContains(t, buf.String(), "! claude-code")
+}
+
+// Entire hooks for only some events in settings.local.json, which also turns
+// the plugin off: Claude Code is not listed under Agents, and status, agent
+// list and doctor all warn.
+func TestStatus_PluginCaptureOptedOutInProjectWithPartialLocalHooks(t *testing.T) {
+	optOutOfClaudePluginInProject(t, func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), "settings.local.json"), []byte(`{"enabledPlugins": {"`+claudecode.PluginID+`": false}, "hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "entire hooks claude-code stop"}]}]}}`), 0o600))
+	})
+	ctx := context.Background()
+
+	agents := resolveStatusAgents(ctx)
+	assert.Empty(t, agents.project)
+	var b strings.Builder
+	writeStatusAgentLines(ctx, &b, agents, statusStylesFor(false, 0))
+	assert.Contains(t, b.String(), "which is turned off in this project")
+
+	doctor := doctorCaptureCmd(t, false)
+	assert.NotContains(t, doctor, "✓ Claude Code capture")
+	assert.Contains(t, doctor, "its own Entire hooks miss some events, so its Claude Code sessions are only partly recorded")
+
+	var buf bytes.Buffer
+	require.NoError(t, runAgentList(ctx, &buf))
+	assert.Contains(t, buf.String(), "! claude-code")
 }
 
 // doctorCaptureCmd runs checkClaudePluginCapture and returns its output.
