@@ -9,6 +9,7 @@ import (
 
 	_ "unsafe"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/go-git/go-git/v6/x/plugin"
@@ -47,6 +48,16 @@ func TestMain(m *testing.M) {
 	// hook running the suite gets ":") would change where they place trailers.
 	if err := os.Unsetenv("GIT_EDITOR"); err != nil {
 		panic(fmt.Errorf("unset GIT_EDITOR: %w", err))
+	}
+
+	// `go test` is routinely run from inside an agent, which publishes its
+	// session ID into this process. An unplaced claim makes caller ranking
+	// ambiguous (rankCallers), so a leaked variable would change what tests
+	// that never set one see. Tests that need a claim set it with t.Setenv.
+	for _, name := range agent.CallerSessionEnvVars() {
+		if err := os.Unsetenv(name); err != nil {
+			panic(fmt.Errorf("unset %s: %w", name, err))
+		}
 	}
 
 	// Register a default ConfigSource so tests that call ConfigScoped

@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -40,11 +41,12 @@ const (
 	ResolutionAncestry SessionResolution = "ancestry"
 
 	// ResolutionCallerAmbiguous means we are demonstrably inside an agent
-	// session but cannot say which: several agents claim us and nothing
-	// ordered their claims — no owner recorded on any of them, or a platform
-	// that cannot introspect processes. The reported session is the most
-	// plausible of them and explicitly a guess, so this does NOT satisfy
-	// IsCaller.
+	// session but cannot say which: a claim could not be placed and might be
+	// nearer than the winner, several claims went unordered (no owner recorded,
+	// or a platform that cannot introspect processes), or one process hosts
+	// several sessions and nothing singles one out (see rankCallers). The
+	// reported session is the most plausible of them and explicitly a guess,
+	// so this does NOT satisfy IsCaller.
 	//
 	// Reported rather than resolved on purpose. Picking one and calling it
 	// "your own session" is the failure this whole type exists to prevent, and
@@ -159,16 +161,6 @@ func ResolveCallerSession(ctx context.Context) ResolvedSession {
 	return ResolvedSession{Resolution: ResolutionNone}
 }
 
-// callerCandidate is one session that might be running us, with the evidence
-// for it: whether the environment named it, and how near its owner process is
-// in our ancestry (-1 when it could not be placed there at all).
-type callerCandidate struct {
-	state     *SessionState
-	agentType types.AgentType
-	envNamed  bool
-	depth     int
-}
-
 // resolveCallerIdentity identifies the session running this process from the
 // environment and the process tree together, or reports that it cannot.
 //
@@ -179,13 +171,9 @@ type callerCandidate struct {
 // Ancestry says which owner is nearest, but only for sessions that recorded an
 // owner (turn start), and not at all on a platform that cannot introspect
 // processes. So candidates are gathered from either signal and ranked by
-// depth, with the environment breaking ties depth cannot.
+// rankCallers, which also decides when the answer is only a guess.
 func resolveCallerIdentity(ctx context.Context, states []*SessionState) (ResolvedSession, bool) {
 	claims := agent.CallerSessionCandidates()
-	claimedBy := make(map[string]types.AgentType, len(claims))
-	for _, claim := range claims {
-		claimedBy[claim.SessionID] = claim.AgentType
-	}
 
 	// Needed whenever anything might be ranked, which is any time we have
 	// either a claim or a state that could carry an owner. Snapshot once:
@@ -196,54 +184,49 @@ func resolveCallerIdentity(ctx context.Context, states []*SessionState) (Resolve
 		ancestry, haveAncestry = proclive.CurrentAncestry()
 	}
 
-	var candidates []callerCandidate
-	placedClaims := make(map[string]bool, len(claimedBy))
+	var candidates []*SessionState
+	var ranked []rankCandidate
 	for _, state := range states {
 		if state.Kind.IsImported() || state.AdoptedIntoWorktreePath != "" {
 			continue
 		}
-		agentType, envNamed := claimedBy[state.SessionID]
 		depth := -1
 		if haveAncestry && state.Owner != nil {
 			depth = ancestry.Depth(*state.Owner)
 		}
-		if !envNamed && depth < 0 {
+		idClaimed := slices.ContainsFunc(claims, func(c agent.CallerSessionCandidate) bool { return c.SessionID == state.SessionID })
+		if !idClaimed && depth < 0 {
 			continue
 		}
-		if envNamed && depth >= 0 {
-			placedClaims[state.SessionID] = true
-		}
-		if !envNamed {
-			agentType = state.AgentType
-		}
-		candidates = append(candidates, callerCandidate{
-			state: state, agentType: agentType, envNamed: envNamed, depth: depth,
+		candidates = append(candidates, state)
+		ranked = append(ranked, rankCandidate{
+			SessionID: state.SessionID, AgentType: state.AgentType, Depth: depth,
+			Active: state.Phase.IsActive(), LastInteraction: state.LastInteractionTime,
 		})
 	}
 
-	if len(candidates) == 0 {
+	result := rankCallers(claims, ranked)
+	if result.Winner < 0 {
 		return resolveUntrackedClaims(ctx, claims)
 	}
-
-	best := candidates[0]
-	for _, candidate := range candidates[1:] {
-		if isNearerOwner(candidate.depth, best.depth, candidate.state, best.state) {
-			best = candidate
-		}
-	}
+	best := candidates[result.Winner]
 
 	resolution := ResolutionCallerEnv
 	switch {
-	case !claimsRuledOut(claimedBy, placedClaims, best.state.SessionID, best.depth):
+	case result.Verdict == rankAmbiguous:
 		resolution = ResolutionCallerAmbiguous
-	case !best.envNamed:
+	case !result.Claimed:
 		resolution = ResolutionAncestry
+	}
+	agentType := best.AgentType
+	if i := slices.IndexFunc(claims, func(c agent.CallerSessionCandidate) bool { return c.SessionID == best.SessionID }); agentType == "" && i >= 0 {
+		agentType = claims[i].AgentType
 	}
 
 	resolved := ResolvedSession{
-		SessionID:  best.state.SessionID,
+		SessionID:  best.SessionID,
 		Resolution: resolution,
-		AgentType:  best.agentType,
+		AgentType:  agentType,
 		Tracked:    true,
 	}
 	logging.Debug(logging.WithComponent(ctx, "session"),
@@ -252,52 +235,9 @@ func resolveCallerIdentity(ctx context.Context, states []*SessionState) (Resolve
 		slog.String("resolution", string(resolution)),
 		slog.String("agent_type", string(resolved.AgentType)),
 		slog.Int("candidates", len(candidates)),
-		slog.Int("env_claims", len(claimedBy)),
-		slog.Int("placed_claims", len(placedClaims)),
-		slog.Int("ancestry_depth", best.depth))
+		slog.Int("env_claims", len(claims)),
+		slog.Int("ancestry_depth", ranked[result.Winner].Depth))
 	return resolved, true
-}
-
-// claimsRuledOut reports whether the winner can be believed: no session the
-// environment named could be nearer to us than it is.
-//
-// A claim reached our environment, so its agent IS somewhere in our ancestry —
-// that much is certain. What is unknown is where. A claim we could not place
-// (untracked, so no owner to compare; or tracked with no owner recorded yet,
-// since the first turn creates it) therefore sits at an unmeasured depth, and
-// unmeasured means "possibly nearer than the winner". Two exemptions, and only
-// two:
-//
-// A winner at depth 0 owns our immediate parent process. Nothing can be nearer
-// than that, so no unplaced claim can shadow it however many there are. Note
-// the exemption claims only that: nothing NEARER. An unplaced claim whose
-// owner happens to be that same parent process — one agent process hosting two
-// sessions after a resume — is equally near and invisible, which is the
-// residual this cannot close. Equal depth is the case recency breaks when both
-// sides are placed; here one side cannot be seen at all.
-//
-// A claim that IS the winner shadows nothing — it is the thing being believed.
-// This is the ordinary single-agent shape: one variable, one session, whose
-// owner may not be recorded yet.
-//
-// An earlier revision exempted "exactly one claim" instead, reasoning that a
-// lone claim has nothing to be nearer than. That is true of a lone claim that
-// WINS, and the revision quietly assumed the two were the same thing. They are
-// not: a claim with no state cannot enter the ranking at all, so a tracked
-// session found purely by ancestry won instead and was reported as the
-// identified caller while the claim that named itself in our own environment
-// went unexamined. Do not reintroduce a count-based exemption; the question is
-// about the winner, not about how many claims there are.
-func claimsRuledOut(claimedBy map[string]types.AgentType, placed map[string]bool, winnerID string, winnerDepth int) bool {
-	if winnerDepth == 0 {
-		return true
-	}
-	for id := range claimedBy {
-		if id != winnerID && !placed[id] {
-			return false
-		}
-	}
-	return true
 }
 
 // resolveUntrackedClaims handles the case where agents claim us but Entire

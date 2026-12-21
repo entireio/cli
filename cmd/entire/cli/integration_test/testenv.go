@@ -93,6 +93,13 @@ type TestEnv struct {
 	// operation; the InitRepo/InitEntire/GitCommit factory steps create no
 	// checkpoints, so setting it right after a factory call is safe.
 	CheckpointStore string
+
+	// HooksViaShell runs the commit hooks under `sh -c`, as git runs a hook
+	// script, so the test binary is the hook's grandparent rather than its
+	// parent. Ancestry tests need it: an owner at depth 0 (the hook's parent)
+	// cannot be shadowed by any claim, and a real agent is never the commit
+	// hook's immediate parent.
+	HooksViaShell bool
 }
 
 // NewTestEnv creates a new isolated test environment.
@@ -957,17 +964,27 @@ func (env *TestEnv) GitCommitWithHooksAsAgent(message string, files ...string) {
 // the child runs in a new session without a controlling terminal so its
 // /dev/tty probe fails and CanPromptInteractively() returns false.
 func (env *TestEnv) prepareCommitMsgCmd(simulateTTY bool, hookArgs ...string) *exec.Cmd {
-	args := append([]string{"hooks", "git", "prepare-commit-msg"}, hookArgs...)
+	name, args := env.hookArgv(append([]string{"hooks", "git", "prepare-commit-msg"}, hookArgs...)...)
 	var cmd *exec.Cmd
 	if simulateTTY {
-		cmd = exec.CommandContext(env.T.Context(), getTestBinary(), args...)
+		cmd = exec.CommandContext(env.T.Context(), name, args...)
 		cmd.Env = env.gitHookEnv("ENTIRE_TEST_TTY=1")
 	} else {
-		cmd = execx.NonInteractive(context.Background(), getTestBinary(), args...)
+		cmd = execx.NonInteractive(context.Background(), name, args...)
 		cmd.Env = env.gitHookEnv()
 	}
 	cmd.Dir = env.RepoDir
 	return cmd
+}
+
+// hookArgv returns the program and arguments that run the CLI with args as a
+// git hook: the binary itself, or under sh when HooksViaShell is set. The
+// trailing exit keeps sh from replacing itself with the binary.
+func (env *TestEnv) hookArgv(args ...string) (string, []string) {
+	if !env.HooksViaShell {
+		return getTestBinary(), args
+	}
+	return "sh", append([]string{"-c", `"$0" "$@"; exit $?`, getTestBinary()}, args...)
 }
 
 // gitCommitWithHooks is the shared implementation for committing with Entire's git hooks.
@@ -1025,7 +1042,8 @@ func (env *TestEnv) gitCommitWithHooks(message string, simulateTTY bool, files .
 
 	// Run post-commit hook using the shared binary
 	// This triggers condensation if the commit has an Entire-Checkpoint trailer
-	postCmd := exec.CommandContext(env.T.Context(), getTestBinary(), "hooks", "git", "post-commit")
+	postName, postArgs := env.hookArgv("hooks", "git", "post-commit")
+	postCmd := exec.CommandContext(env.T.Context(), postName, postArgs...)
 	postCmd.Dir = env.RepoDir
 	postCmd.Env = env.gitHookEnv()
 	if output, err := postCmd.CombinedOutput(); err != nil {
