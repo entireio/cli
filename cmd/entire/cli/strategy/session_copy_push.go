@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,9 +64,10 @@ var spawnSessionCopyPush = func(worktree, remoteName string) {
 // push must not travel elsewhere), and no prompts.
 func sessionCopyPushEnv() []string {
 	var env []string
+	stores := gitrepo.NativeReadSelectorEnvVars()
 	for _, kv := range gitrepo.EnvWithoutRepoOverrides() {
 		name, _, _ := strings.Cut(kv, "=")
-		if name == "GIT_CONFIG_PARAMETERS" || name == "GIT_CONFIG_COUNT" ||
+		if slices.Contains(stores, name) || name == "GIT_CONFIG_PARAMETERS" || name == "GIT_CONFIG_COUNT" ||
 			strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
 			continue
 		}
@@ -262,7 +264,7 @@ func skippedSessionCopyMessage(state sessionCopyState) string {
 	case copySkippedBranchBackend:
 		return "A session started outside this repository committed here, but its transcript was not copied: this repository stores checkpoints on the git-branch backend. Switch to the refs backend (the default): entire doctor migrate-checkpoints"
 	case copySkippedCheckpointRemote:
-		return "A session started outside this repository committed here; its commits are linked, but its transcript is not copied yet: copies to a dedicated checkpoint_remote are not supported in this version."
+		return "A session started outside this repository committed here; its commits are linked, but its transcript was not copied: this repository's checkpoint_remote cannot be used, so its checkpoints stay on this machine. Run: entire doctor"
 	case copyActive, copySharedDestination, copyDestChanged, copyRejected, copyDropped:
 	}
 	return ""
@@ -372,10 +374,10 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 	}
 	d := sessionCopyDrain{
 		repo: repo, queue: queue, worktree: worktree, commonDir: commonDir,
-		target: resolveRefsPushDestination(ctx, ps).target,
-		// Keyed as the link keyed it: from the sync remote, which the held
-		// gate proved this push reaches.
-		dest: sessionCopyDestKey(ctx, worktree, sync.Name, commonDir),
+		target: sessionCopyPushTarget(ctx, ps),
+		// Keyed as the link keyed it: the checkpoint_remote's repository, else
+		// the sync remote's, which the held gate proved this push reaches.
+		dest: sessionCopyDestKey(ctx, worktree, ps, sync.Name, commonDir),
 	}
 	pushing := d.admit(ctx, entries)
 	for start := 0; start < len(pushing); start += sessionCopyPushChunk {
@@ -387,6 +389,22 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 	return res, nil
 }
 
+// sessionCopyPushTarget resolves, once, where the copies go: the URL the
+// checkpoint refs use (resolveRefsPushDestination), a remote name turned into
+// its first push URL here, so the push, the takeover fetch and the lease all
+// use the URL the destination key was derived for, never one git resolves
+// again from the name.
+func sessionCopyPushTarget(ctx context.Context, ps pushSettings) string {
+	target := resolveRefsPushDestination(ctx, ps).target
+	if remote.IsURL(target) {
+		return target
+	}
+	if urls, err := remote.GetPushURLs(ctx, target); err == nil && len(urls) > 0 {
+		return urls[0]
+	}
+	return target
+}
+
 // sessionCopyPushHeld says why copies may not go with a push to ps, or "".
 // These are the gates the checkpoint push applies, checked again because the
 // worker runs later and on its own.
@@ -396,11 +414,12 @@ func sessionCopyPushHeld(ctx context.Context, repo *git.Repository, ps pushSetti
 		return "checkpoint pushes are off (push_sessions=false)"
 	case !ps.primaryIsRefs:
 		return "checkpoints use the git-branch backend"
-	case ps.withheld != nil, ps.hasCheckpointURL(), ps.checkpointRemoteConfigured:
-		return "copies to a dedicated checkpoint_remote are not supported yet"
+	case ps.withheld != nil:
+		return "the checkpoint_remote cannot be used, so checkpoints stay on this machine"
 	case redact.OPFEnabled():
 		return "OPF re-redaction does not cover session copies"
-	case !checkpointSyncAllowedForRemote(ctx, ps.remote, ""):
+	// With a checkpoint_remote, checkpoints go there from any push remote.
+	case !ps.hasCheckpointURL() && !checkpointSyncAllowedForRemote(ctx, ps.remote, ""):
 		return "checkpoints do not sync to this remote"
 	}
 	if auto, err := automaticCheckpointDelivery(repo); err != nil || !auto {

@@ -226,10 +226,6 @@ func TestLinkSessionCopy_RepositoryGates(t *testing.T) {
 	}{
 		"refused by the repository": {extra: `, "strategy_options": {"accept_session_copies": false}`},
 		"pushes off":                {extra: `, "strategy_options": {"push_sessions": false}`},
-		"dedicated checkpoint_remote": {
-			extra: `, "strategy_options": {"checkpoint_remote": {"provider": "github", "repo": "acme/checkpoints"}}`,
-			state: copySkippedCheckpointRemote,
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, _, spawned := copyEnv(t, tc.extra)
@@ -456,8 +452,9 @@ func TestSessionCopyPushEnv_DropsOneOffConfig(t *testing.T) {
 	t.Setenv("GIT_CONFIG_KEY_0", "http.extraheader")
 	t.Setenv("GIT_CONFIG_VALUE_0", "Authorization: x")
 	t.Setenv("GIT_DIR", "/somewhere")
+	t.Setenv("GIT_OBJECT_DIRECTORY", "/elsewhere")
 	env := strings.Join(sessionCopyPushEnv(), "\n")
-	for _, name := range []string{"GIT_CONFIG_PARAMETERS=", "GIT_CONFIG_COUNT=", "GIT_CONFIG_KEY_0=", "GIT_CONFIG_VALUE_0=", "GIT_DIR="} {
+	for _, name := range []string{"GIT_CONFIG_PARAMETERS=", "GIT_CONFIG_COUNT=", "GIT_CONFIG_KEY_0=", "GIT_CONFIG_VALUE_0=", "GIT_DIR=", "GIT_OBJECT_DIRECTORY="} {
 		assert.NotContains(t, env, name)
 	}
 	assert.Contains(t, env, "GIT_TERMINAL_PROMPT=0")

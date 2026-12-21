@@ -67,8 +67,8 @@ const (
 	// copySkippedBranchBackend: the repository stores checkpoints on the
 	// git-branch backend, which pushes no refs/entire/* refs.
 	copySkippedBranchBackend sessionCopyState = "skipped_branch_backend"
-	// copySkippedCheckpointRemote: the repository's checkpoints go to a
-	// dedicated checkpoint_remote, which copies do not support yet.
+	// copySkippedCheckpointRemote: the repository's checkpoint_remote is
+	// withheld (it cannot be used), so its checkpoints stay local.
 	copySkippedCheckpointRemote sessionCopyState = "skipped_checkpoint_remote"
 	// copySharedDestination: another target of the session pushes to the
 	// same destination and owns the copy there (DestOwner).
