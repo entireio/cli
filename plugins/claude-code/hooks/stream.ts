@@ -20,19 +20,31 @@
 //   - A start whose session ends while it looks up the session, the
 //     environment or the redaction rules starts nothing: no await sits
 //     between the last check and the spawn. Neither does one the person
-//     stops in that time: a start is pending from its first await, status
-//     says starting, and a stop cancels it.
+//     stops in that time. Every start and stop is numbered as it arrives,
+//     before its session id lookup, so a stop made after a start cancels it
+//     whichever lookup answers first, and leaves a start made after it
+//     alone. Once its id is known a start is pending, status says starting,
+//     and a later stop cancels it.
 //   - What the consent prompt and the answer say is redacted comes from
 //     `entire redaction-config --json` (redaction.ts), not a fixed text.
-//     The tool's run streams only under the rules its prompt described; a
-//     /entire stream, or a tool run whose prompt described no rules, that
-//     would leave out the person's user_redaction rules (or use only the
-//     built-in ones) asks first.
+//     The tool's run streams only the session its prompt named, under the
+//     rules it described, and nothing once that session has ended since. A
+//     tool run with no kept prompt (the generic fallback prompt named no
+//     rules, or more prompts came since) always asks first, naming the
+//     rules; a /entire stream that would leave out the person's
+//     user_redaction rules (or use only the built-in ones) asks first.
+//   - The stream plugin runs the first `entire` on its PATH for its token
+//     and redaction rules, so they are ctx.bin's only when that `entire` is
+//     ctx.bin. Each start works out the child's PATH from the session's as
+//     it is then (binary.ts streamChildPath); when no PATH can make ctx.bin
+//     the child's `entire`, the start is refused, naming the binary.
 
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult } from "claude-code";
+import type { StreamChildPath } from "./binary.ts";
+import { streamChildPath } from "./binary.ts";
 import type { RedactionScope } from "./redaction.ts";
 import { redactionScope, TOO_OLD } from "./redaction.ts";
-import type { Ctx } from "./shared.ts";
+import type { Ctx, ToolConsent } from "./shared.ts";
 import { appendBounded, childEnv, cloudOf, couldNotRun, errorMessage, lastLines } from "./shared.ts";
 
 const START_TIMEOUT_MS = 10_000;
@@ -50,6 +62,8 @@ const STATUS_STARTING = "● streaming (starting)";
 /** The answers to the question /entire stream asks before streaming with fewer rules. */
 const STREAM_ANYWAY = "Stream anyway";
 const DONT_STREAM = "Don't stream";
+/** The answer that starts a tool run whose prompt was not kept (the other is DONT_STREAM). */
+const STREAM = "Stream";
 /** The most tool prompts whose rules are kept for their runs (a denied prompt has none). */
 const MAX_TOOL_CONSENTS = 16;
 
@@ -62,6 +76,8 @@ export type Stream = {
   /** Entire has acked the session's content: the status says streaming, not starting. */
   streaming: boolean;
   stopped: boolean;
+  /** The number (ctx.reqSeq) of the start that spawned it: a stop numbered before it leaves it alone. */
+  req: number;
   /** What the child printed before it went live, for explaining a failure. */
   output: string;
   ready: Promise<Outcome>;
@@ -96,11 +112,12 @@ function formatStartError(output: string, outcome: Outcome, bin: string): string
   return `Could not start streaming:\n${detail}`;
 }
 
-function startStream($: EngineInterface, ctx: Ctx, id: string, cloud: boolean): Stream {
+function startStream($: EngineInterface, ctx: Ctx, id: string, cloud: boolean, req: number, path: string | undefined): Stream {
   // The same environment as the module's other `entire` children, so the
-  // stream reads the login from the store /entire login wrote it to, plus a
-  // PATH that finds ctx.bin first: the stream plugin runs `entire` from PATH.
-  const env = ctx.streamPath === undefined ? childEnv(cloud) : { ...childEnv(cloud), PATH: ctx.streamPath };
+  // stream reads the login from the store /entire login wrote it to, plus,
+  // when the session's does not, a PATH whose first `entire` is ctx.bin:
+  // the stream plugin runs `entire` from PATH.
+  const env = path === undefined ? childEnv(cloud) : { ...childEnv(cloud), PATH: path };
   const proc = $.process.spawn({ argv: [ctx.bin, "stream", "attach", `claude:${id}`], env });
   let settle!: (outcome: Outcome) => void;
   const entry: Stream = {
@@ -108,6 +125,7 @@ function startStream($: EngineInterface, ctx: Ctx, id: string, cloud: boolean): 
     live: false,
     streaming: false,
     stopped: false,
+    req,
     output: "",
     ready: new Promise<Outcome>((resolve) => {
       settle = resolve;
@@ -190,6 +208,20 @@ function endedText(viaTool: boolean): string {
 
 const CANCELLED_TEXT = "Streaming cancelled before it started: nothing was streamed.";
 
+/**
+ * A start a stop cancelled. A start made after that stop may be streaming or
+ * starting all the same (`self` is the cancelled start's own pending entry).
+ */
+function cancelledText(ctx: Ctx, id: string, self?: object): string {
+  const later = ctx.sessions.get(id);
+  if (later) {
+    return `This start was cancelled before it started, but a later one ${later.streaming ? "is streaming" : "is starting to stream"} this session (${id}) to Entire.`;
+  }
+  const other = ctx.pending.get(id);
+  if (other && other !== self) return `This start was cancelled before it started; a later start of this session (${id}) is still starting.`;
+  return CANCELLED_TEXT;
+}
+
 /** A start that found another still looking things up: that one may yet start nothing. */
 function pendingText(id: string, viaTool: boolean): string {
   return (
@@ -208,12 +240,33 @@ function changedText(scope: RedactionScope & { ok: true }): string {
   );
 }
 
+/** A tool run in another session than the one its permission prompt named. */
+function sessionChangedText(prompted: string, id: string): string {
+  return (
+    `The Claude session changed after the permission prompt named it (${prompted}, now ${id}), so nothing was streamed. ` +
+    'Call the stream tool with action "start" again to ask for this session.'
+  );
+}
+
 function notConfirmedText(scope: RedactionScope & { ok: true }, viaTool: boolean): string {
   return (
     `Streaming not started: it would upload the conversation so far ${scope.text}, and that was not confirmed. ` +
     (viaTool ? 'Call the stream tool with action "start" again' : "Run `/entire stream` again") +
     " to choose."
   );
+}
+
+/** The child's PATH for ctx.bin, from the session's PATH as it is now (binary.ts); an unreadable PATH is passed as undefined. */
+async function childPath($: EngineInterface, ctx: Ctx): Promise<StreamChildPath> {
+  const path = await $.env.get("PATH").then(
+    (value) => value ?? "",
+    () => undefined,
+  );
+  const dataDir = await $.process.hookEnv().then(
+    (env) => env.CLAUDE_PLUGIN_DATA,
+    () => undefined,
+  );
+  return streamChildPath($, ctx.bin, path, dataDir);
 }
 
 /**
@@ -234,29 +287,56 @@ async function confirmDegraded($: EngineInterface, scope: RedactionScope & { ok:
 }
 
 /**
+ * Asks before a stream tool run whose prompt was not kept (the generic
+ * fallback named no rules, or later prompts pushed it out), naming the rules
+ * as they are now; false when declined or nobody can answer.
+ */
+async function confirmToolStart($: EngineInterface, id: string, scope: RedactionScope & { ok: true }): Promise<boolean> {
+  try {
+    const answer = await $.ui.ask(
+      `Start streaming this session (${id}) to Entire? It would upload the conversation so far (${scope.text}) and follow it live.`,
+      { header: "Entire", options: [STREAM, DONT_STREAM] },
+    );
+    return answer === STREAM;
+  } catch {
+    // Dismissed, or `-p` with no one to ask.
+    return false;
+  }
+}
+
+/**
  * Starts streaming session `id`. `seq` is `ctx.endSeq` from before the
- * session id was looked up: when `id` has ended since, the start is the
- * ended session's and starts nothing. `consent` is the redaction policy the
+ * session id was looked up (for a tool run, by its permission prompt): when
+ * `id` has ended since, the start is the ended session's, or was approved
+ * for it, and starts nothing. `req` is the start's number from
+ * before that lookup: a stop of `id` numbered after it, even one whose
+ * lookup answered first, cancels it. `consent` is the redaction policy the
  * stream tool's prompt described: a run whose rules differ starts nothing. A
- * tool run without one (its prompt was the generic fallback) asks like
- * /entire stream does.
+ * tool run without one (its prompt was the generic fallback, or was not
+ * kept) always asks, naming the rules, and starts nothing unless confirmed;
+ * /entire stream asks only when the rules leave out the person's own. A
+ * start whose child would run another `entire` than ctx.bin starts nothing.
  */
 export async function startStreaming(
   $: EngineInterface,
   ctx: Ctx,
   id: string,
   seq: number,
+  req: number,
   viaTool = false,
   consent?: string,
 ): Promise<{ text: string; isError?: boolean }> {
+  // A stop made after this start, whose session id answered first, has run.
+  const stopped = () => (ctx.stoppedAt.get(id) ?? 0) > req;
+  if (stopped()) return { text: cancelledText(ctx, id) };
   // Another start still looking things up may yet start nothing: say so, not "already starting".
   if (!ctx.sessions.has(id) && ctx.pending.has(id)) {
     return viaTool ? { text: pendingText(id, true), isError: true } : { text: pendingText(id, false) };
   }
   const already = alreadyText(ctx, id);
   if (already) return { text: already };
-  // Pending before anything awaits: a stop from here to the spawn cancels it.
-  const pending = { cancelled: false };
+  // Pending before anything awaits: a later stop from here to the spawn cancels it.
+  const pending = { cancelled: false, req };
   ctx.pending.set(id, pending);
   const ended = () => (ctx.endedAt.get(id) ?? 0) > seq;
   let entry: Stream;
@@ -264,11 +344,14 @@ export async function startStreaming(
   try {
     const cloud = await cloudOf($, ctx);
     const scope = await redactionScope($, ctx, cloud);
-    // A tool prompt that described the rules was the consent; /entire stream,
-    // or a tool run whose prompt did not describe them, asks.
-    const described = viaTool && consent !== undefined;
-    if (!described && scope.ok && scope.degraded && !ended() && !pending.cancelled) {
-      const confirmed = await confirmDegraded($, scope);
+    // Looked up at each start: session-start.sh's pinned-bin link, or a
+    // PATH changed since session start, counts.
+    const child = await childPath($, ctx);
+    // A tool prompt that described the rules was the consent; a tool run
+    // without one asks whatever the rules, /entire stream with fewer rules.
+    const ask = viaTool ? consent === undefined : scope.ok && scope.degraded;
+    if (ask && scope.ok && !("unavailable" in child) && !ended() && !pending.cancelled) {
+      const confirmed = await (viaTool ? confirmToolStart($, id, scope) : confirmDegraded($, scope));
       if (!confirmed && !ended() && !pending.cancelled) {
         return viaTool ? { text: notConfirmedText(scope, true), isError: true } : { text: notConfirmedText(scope, false) };
       }
@@ -276,14 +359,15 @@ export async function startStreaming(
     // From here to the spawn nothing awaits: a session end or a stop lands
     // before the checks or after the stream is registered, where it stops it.
     if (ended()) return { text: endedText(viaTool) };
-    if (pending.cancelled) return { text: CANCELLED_TEXT };
+    if (pending.cancelled || stopped()) return { text: cancelledText(ctx, id, pending) };
     const again = alreadyText(ctx, id);
     if (again) return { text: again };
     if (!scope.ok) return { text: scope.text, isError: true };
+    if ("unavailable" in child) return { text: child.unavailable, isError: true };
     if (consent !== undefined && consent !== scope.policy) return { text: changedText(scope), isError: true };
     rules = scope;
     ctx.pending.delete(id);
-    entry = startStream($, ctx, id, cloud);
+    entry = startStream($, ctx, id, cloud, req, child.path);
   } finally {
     if (ctx.pending.get(id) === pending) ctx.pending.delete(id);
   }
@@ -334,14 +418,22 @@ function statusText(ctx: Ctx, id: string, viaTool: boolean): string {
   return entry.streaming ? `Streaming this session (${id}) to Entire.` : `Starting to stream this session (${id}).`;
 }
 
-async function stopText($: EngineInterface, ctx: Ctx, id: string): Promise<string> {
+/**
+ * Stops streaming session `id`. `req` is the stop's number from before the
+ * session id was looked up: it cancels only starts numbered before it, the
+ * ones still to look up their id included, and leaves a later one alone.
+ */
+async function stopText($: EngineInterface, ctx: Ctx, id: string, req: number): Promise<string> {
+  ctx.stoppedAt.set(id, Math.max(ctx.stoppedAt.get(id) ?? 0, req));
   // A start still looking things up has no child yet: it starts nothing now.
   const pending = ctx.pending.get(id);
-  if (pending) {
+  if (pending && pending.req < req) {
     pending.cancelled = true;
     ctx.pending.delete(id);
     return "Cancelled the pending start: nothing from this session was streamed.";
   }
+  // A start made after this stop stands.
+  if ((ctx.sessions.get(id)?.req ?? 0) > req) return "This session is not streaming.";
   if (!(await stopStream(ctx, id))) return "This session is not streaming.";
   $.ui.status(undefined);
   return "Stopped streaming this session to Entire (the session remains resumable).";
@@ -350,23 +442,25 @@ async function stopText($: EngineInterface, ctx: Ctx, id: string): Promise<strin
 /** `/entire stream [off|status]`; `sub` is what follows `stream`, lowercased. */
 export async function streamCommand($: EngineInterface, ctx: Ctx, sub: string): Promise<string> {
   const seq = ctx.endSeq;
+  // Numbered before anything awaits: lookups may answer out of order.
+  const req = ++ctx.reqSeq;
   const id = await $.session.id();
   if (!isValidSessionId(id)) return "Could not determine a valid Claude session ID.";
-  if (sub === "off" || sub === "stop") return stopText($, ctx, id);
+  if (sub === "off" || sub === "stop") return stopText($, ctx, id, req);
   if (sub === "status") return statusText(ctx, id, false);
   if (sub === "" || sub === "start") {
     // A session that ended while its id was looked up: the id may be the
     // ended one's or the next one's, and neither asked to stream.
     if (ctx.endSeq !== seq) return endedText(false);
-    return (await startStreaming($, ctx, id, seq)).text;
+    return (await startStreaming($, ctx, id, seq, req)).text;
   }
   return "Usage: `/entire stream`, `/entire stream off`, or `/entire stream status`";
 }
 
-/** Keeps the policy a start prompt described for the run of the same call. */
-function rememberConsent(ctx: Ctx, toolUseId: string, policy: string): void {
+/** Keeps what a start prompt described for the run of the same call. */
+function rememberConsent(ctx: Ctx, toolUseId: string, consent: ToolConsent): void {
   ctx.toolConsent.delete(toolUseId);
-  ctx.toolConsent.set(toolUseId, policy);
+  ctx.toolConsent.set(toolUseId, consent);
   for (const old of ctx.toolConsent.keys()) {
     if (ctx.toolConsent.size <= MAX_TOOL_CONSENTS) break;
     ctx.toolConsent.delete(old);
@@ -379,19 +473,23 @@ export async function streamToolCheck($: EngineInterface, ctx: Ctx, input: unkno
     return { decision: "allow" as const };
   }
   if (action === "start") {
-    let target = "this session";
+    // Before the lookup: the run starts nothing once the session the prompt
+    // names has ended since, even one that ended while it was looked up.
+    const seq = ctx.endSeq;
+    let sessionId: string | undefined;
     try {
       const id = await $.session.id();
-      if (isValidSessionId(id)) target = `Claude session ${id}`;
+      if (isValidSessionId(id)) sessionId = id;
     } catch {
       // Fall back to generic label if session lookup fails during check.
     }
+    const target = sessionId === undefined ? "this session" : `Claude session ${sessionId}`;
     // The prompt says what the stream would redact; a start that would fail
     // (no rules could be resolved) is refused with why.
     const scope = await redactionScope($, ctx, await cloudOf($, ctx));
     if (!scope.ok) return { decision: "deny" as const, reason: scope.text };
-    // The run streams only under these rules (streamToolRun).
-    if (toolUseId) rememberConsent(ctx, toolUseId, scope.policy);
+    // The run streams only this session, under these rules (streamToolRun).
+    if (toolUseId) rememberConsent(ctx, toolUseId, { policy: scope.policy, sessionId, seq });
     return {
       decision: "ask" as const,
       reason:
@@ -411,19 +509,30 @@ export async function streamToolRun($: EngineInterface, ctx: Ctx, e: unknown): P
   // Claude Code passes tool arguments directly on `e` (no nested `e.input`).
   const action = parseAction(e);
   const seq = ctx.endSeq;
-  // The rules this call's prompt described, taken whatever the action.
+  // What this call's prompt described, taken whatever the action.
   const toolUseId = (e as { tool_use_id?: unknown } | undefined)?.tool_use_id;
   const consent = typeof toolUseId === "string" ? ctx.toolConsent.get(toolUseId) : undefined;
   if (typeof toolUseId === "string") ctx.toolConsent.delete(toolUseId);
+  // Numbered before anything awaits: lookups may answer out of order.
+  const req = ++ctx.reqSeq;
   const id = await $.session.id();
   if (!isValidSessionId(id)) {
     return { result: "Could not determine a valid Claude session ID.", isError: true as const };
   }
-  if (action === "stop") return { result: await stopText($, ctx, id) };
+  if (action === "stop") return { result: await stopText($, ctx, id, req) };
   if (action === "status") return { result: statusText(ctx, id, true) };
   if (action === "start") {
     if (ctx.endSeq !== seq) return { result: endedText(true) };
-    const res = await startStreaming($, ctx, id, seq, true, consent);
+    if (consent?.sessionId !== undefined && consent.sessionId !== id) {
+      return { result: sessionChangedText(consent.sessionId, id), isError: true };
+    }
+    // A prompt that said "this session" named none: any session that ended
+    // since may have been it.
+    if (consent !== undefined && consent.sessionId === undefined && consent.seq !== seq) return { result: endedText(true) };
+    // From the prompt on, not only the run: the session it named may have
+    // ended (and been resumed) before the run.
+    const since = consent === undefined ? seq : Math.min(seq, consent.seq);
+    const res = await startStreaming($, ctx, id, since, req, true, consent?.policy);
     return res.isError ? { result: res.text, isError: true } : { result: res.text };
   }
   return { result: 'Expected action to be "start", "stop", or "status".', isError: true as const };

@@ -15,7 +15,7 @@
 // neither Claude Code nor Entire dedupes the two.
 
 import type { Register } from "claude-code";
-import { configuredBinary, findBinary, streamChildPath } from "./binary.ts";
+import { configuredBinary, findBinary } from "./binary.ts";
 import { handoffCommand, helpCommand, logoutCommand, statusCommand } from "./commands.ts";
 import { cancelLogin, loginCommand } from "./login.ts";
 import { errorMessage, isCloud, newCtx } from "./shared.ts";
@@ -48,11 +48,6 @@ export const register: Register = (on, options) => {
       } catch {
         // Keep `entire` from PATH.
       }
-    }
-    try {
-      ctx.streamPath = streamChildPath(ctx.bin, (await $.env.get("PATH")) ?? "");
-    } catch {
-      // The stream child keeps the session's PATH.
     }
 
     // Once per session: a stream start then has nothing to await between

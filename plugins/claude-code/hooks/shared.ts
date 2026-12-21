@@ -16,11 +16,19 @@ export const USAGE =
   "Usage: `/entire` or `/entire status`, `/entire login`, `/entire logout`, " +
   "`/entire stream` (`stream off`, `stream status`), `/entire help`, or `/entire <request>` to ask Claude to do it with the Entire CLI.";
 
+/** What a stream tool start prompt asked the person about: its run streams only that. */
+export type ToolConsent = {
+  /** The redaction policy the prompt described (redaction.ts). */
+  policy: string;
+  /** The session the prompt named; undefined when its lookup failed and it said "this session". */
+  sessionId: string | undefined;
+  /** `endSeq` from before the prompt looked up the session: the run starts nothing once that session has ended since. */
+  seq: number;
+};
+
 export type Ctx = {
   /** The `entire` executable, as binary.ts finds it: the option, the pinned binary, `entire` from PATH, or the plugin's own copy. */
   bin: string;
-  /** The PATH the `entire stream attach` child gets (binary.ts streamChildPath); undefined to keep the session's. */
-  streamPath: string | undefined;
   /** Whether this is Claude Code on the web, as session start found it; undefined before then. */
   cloud: boolean | undefined;
   /** Live streams, by Claude session id. */
@@ -29,10 +37,14 @@ export type Ctx = {
   endSeq: number;
   /** The `endSeq` at which each session id last ended. */
   endedAt: Map<string, number>;
-  /** Stream starts still looking things up, by session id: a stop marks one cancelled and it starts nothing. */
-  pending: Map<string, { cancelled: boolean }>;
-  /** The redaction policy each stream tool start prompt described, by tool_use_id, until its run takes it. */
-  toolConsent: Map<string, string>;
+  /** Stream starts still looking things up, by session id: a later stop marks one cancelled and it starts nothing. */
+  pending: Map<string, { cancelled: boolean; req: number }>;
+  /** Numbers each stream start and stop in the order they arrived, before any of them awaits. */
+  reqSeq: number;
+  /** The number of the latest stream stop, per session id: a start numbered before it starts nothing. */
+  stoppedAt: Map<string, number>;
+  /** What each stream tool start prompt described, by tool_use_id, until its run takes it. */
+  toolConsent: Map<string, ToolConsent>;
   /** The one `entire login` child, while it waits for approval. */
   login: Login | undefined;
   /** Moves on every logout and cancelled login: a login still being set up when it moves starts nothing. */
@@ -42,12 +54,13 @@ export type Ctx = {
 export function newCtx(bin: string): Ctx {
   return {
     bin,
-    streamPath: undefined,
     cloud: undefined,
     sessions: new Map(),
     endSeq: 0,
     endedAt: new Map(),
     pending: new Map(),
+    reqSeq: 0,
+    stoppedAt: new Map(),
     toolConsent: new Map(),
     login: undefined,
     loginEpoch: 0,

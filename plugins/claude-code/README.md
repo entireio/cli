@@ -26,7 +26,7 @@ Or inside Claude Code:
 
 For Claude Code cloud sessions, add the plugin at [claude.ai/customize/plugins](https://claude.ai/customize/plugins); cloud sessions only load plugins enabled on your account, not ones a repository lists.
 
-If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), set the plugin's **Entire binary** option in `/config` to the full path of `entire`. Without it the plugin uses, in order, the binary `entire enable --global` pinned, `entire` on `PATH`, then the copy it installed. A relative path in the option is ignored. When a binary the plugin did not install (the option, the pinned binary) is not the `entire` on `PATH`, Claude's shell commands get it as `entire` through a link in the plugin's data folder, never by putting that binary's own directory on `PATH`.
+If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), set the plugin's **Entire binary** option in `/config` to the full path of `entire`. Without it the plugin uses, in order, the binary `entire enable --global` pinned, `entire` on `PATH`, then the copy it installed. A relative path in the option is ignored. When a binary the plugin did not install (the option, the pinned binary) is not the `entire` on `PATH`, Claude's shell commands get it as `entire` through a link in the plugin's data folder, never by putting that binary's own directory on `PATH`. Live streaming needs the `entire` the stream plugin finds to be that same binary, so a binary under another name (for example `entire-beta`) streams only when that link, or the first `entire` on `PATH`, leads to it; otherwise `/entire stream` starts nothing and says why.
 
 ## Commands
 
@@ -45,7 +45,7 @@ If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), s
 
 `login` is a Claude Code built-in, so `/login` is Claude's own login; use `/entire login`.
 
-The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first. The `start` prompt says which redaction rules apply; if they change before the stream starts, nothing is streamed and Claude has to ask again. If that prompt could not say which rules apply and your `user_redaction` rules would not be applied, the tool asks the same question `/entire stream` does.
+The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first. The `start` prompt names the session and says which redaction rules apply; if the rules change, or Claude runs it in another session or after that session ended, nothing is streamed and Claude has to ask again. If that prompt could not say which rules apply, the tool asks you again, naming the current rules, and streams nothing if you decline or cannot be asked.
 
 `/entire stream` asks before it streams when your `user_redaction` rules would not be applied (for example a symlinked user settings file) or only the built-in rules would; it streams nothing if you decline or cannot be asked (`claude -p`). `/entire stream off` also cancels a start that has not begun streaming yet.
 

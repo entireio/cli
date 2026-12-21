@@ -80,16 +80,102 @@ async function onPath($: EngineInterface, path: string): Promise<boolean> {
   return false;
 }
 
+/** The PATH for the `entire stream attach` child: `path` when it needs one, none to keep the session's, or why no PATH works. */
+export type StreamChildPath = { path?: string } | { unavailable: string };
+
 /**
- * The PATH for the `entire stream attach` child when bin is an absolute path
- * whose directory PATH lacks: that directory first. The stream plugin runs
- * `entire` from PATH for its token and redaction rules, which must be bin's,
- * the binary the consent text described. Only that child gets it, so Claude's
- * own shell commands are not handed a whole shared bin directory.
+ * The PATH for the `entire stream attach` child, from the session's `path`
+ * as it is when the stream starts (undefined when it could not be read). The
+ * stream plugin runs the first `entire` on its PATH for its token and
+ * redaction rules, which must be bin's, the binary whose
+ * `entire redaction-config` the consent text described. So:
+ *   - bin is `entire` from PATH, or the first `entire` on PATH lands on the
+ *     same file as bin (a link to it counts): the session's PATH;
+ *   - the link session-start.sh made, `<dataDir>/pinned-bin/entire`, lands
+ *     on bin: that directory first, which holds only Entire's binaries;
+ *   - bin is named `entire`: its own directory first;
+ *   - anything else (a binary under another name, with no such link): no
+ *     PATH would do, and the stream starts nothing.
+ * A command name other than `entire` is found on PATH first. A PATH entry
+ * whose `entire` cannot be looked at is never taken for bin, and the lookup
+ * does not move past it, since the child's own lookup would not either. Only
+ * the child gets the PATH, so Claude's own shell commands are not handed a
+ * whole shared bin directory. A Windows path, or a command name on a Windows
+ * PATH, keeps the session's PATH: this lookup knows neither `;`-separated
+ * PATHs nor `.exe` names.
  */
-export function streamChildPath(bin: string, path: string): string | undefined {
-  if (!bin.startsWith("/")) return undefined;
-  const dir = bin.slice(0, bin.lastIndexOf("/")) || "/";
-  if (path.split(":").includes(dir)) return undefined;
+export async function streamChildPath(
+  $: EngineInterface,
+  bin: string,
+  path: string | undefined,
+  dataDir: string | undefined,
+): Promise<StreamChildPath> {
+  if (bin === "entire") return {};
+  if (isAbsolutePath(bin) ? !bin.startsWith("/") : path !== undefined && isWindowsPath(path)) return {};
+  if (path === undefined) {
+    return { unavailable: `Streaming not started: could not read the session's PATH to check that the stream plugin's \`entire\` is ${bin}.` };
+  }
+  let target = bin;
+  if (!isAbsolutePath(bin)) {
+    const found = await firstOnPath($, path, bin);
+    if (found === undefined) {
+      return { unavailable: `Streaming not started: could not find \`${bin}\` on PATH to check that the stream plugin's \`entire\` is that binary.` };
+    }
+    if (!found.checked) {
+      return { unavailable: `Streaming not started: could not look at ${found.at} on PATH to find which \`${bin}\` runs.` };
+    }
+    target = found.at;
+  }
+  const real = await realPathOf($, target);
+  const same = async (candidate: string) => candidate === target || (real !== undefined && (await realPathOf($, candidate)) === real);
+  const first = await firstOnPath($, path, "entire");
+  if (first?.checked && (await same(first.at))) return {};
+  const linkDir = dataDir ? `${dataDir}/pinned-bin` : "";
+  if (linkDir && real !== undefined && (await realPathOf($, `${linkDir}/entire`)) === real) return { path: prependDir(linkDir, path) };
+  const cut = target.lastIndexOf("/");
+  if (target.slice(cut + 1) === "entire") return { path: prependDir(target.slice(0, cut) || "/", path) };
+  const named = target === bin ? bin : `${bin} (${target})`;
+  return {
+    unavailable:
+      `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which would not be ${named}, ` +
+      "the binary whose redaction rules apply. Set the Entire binary option in /config to a binary named `entire`, " +
+      `or put ${named} on PATH as \`entire\`.`,
+  };
+}
+
+/** A `;`-separated PATH or one with drive letters or backslashes: native Windows. */
+function isWindowsPath(path: string): boolean {
+  return /[;\\]|^[A-Za-z]:\//.test(path);
+}
+
+/**
+ * The first `<dir>/<name>` on PATH that exists (checked), or the first that
+ * could not be looked at (refused, or a network location): the shell's
+ * lookup may run that one, so the search stops there. An empty entry is the
+ * working directory, as for the shell.
+ */
+async function firstOnPath($: EngineInterface, path: string, name: string): Promise<{ at: string; checked: boolean } | undefined> {
+  if (!path) return undefined;
+  for (const dir of path.split(":")) {
+    const at = `${dir || "."}/${name}`;
+    try {
+      if (await $.fs.exists(at)) return { at, checked: true };
+    } catch {
+      return { at, checked: false };
+    }
+  }
+  return undefined;
+}
+
+/** Where a path lands, every link followed; undefined when it leads nowhere or cannot be looked at. */
+async function realPathOf($: EngineInterface, path: string): Promise<string | undefined> {
+  try {
+    return (await $.fs.stat(path, { resolve: true })).realPath;
+  } catch {
+    return undefined;
+  }
+}
+
+function prependDir(dir: string, path: string): string {
   return path ? `${dir}:${path}` : dir;
 }
