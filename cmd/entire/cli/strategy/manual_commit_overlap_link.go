@@ -27,24 +27,24 @@ type stampedWorkKey struct{}
 
 // withStampedWork marks states as the sessions prepare-commit-msg found work
 // in for the trailer it stamps (filterSessionsWithNewContent), each with the
-// checkpoint it last condensed into (LastCheckpointID, empty when none).
-// Prepare records them with the trailer (recordStampedTrailer), so the
-// commit's post-commit can tell a session another commit's post-commit
-// condensed since (overlapLinks).
+// number of condensations it had then (SessionState.Condensations). Prepare
+// records them with the trailer (recordStampedTrailer), so the commit's
+// post-commit can tell a session another commit's post-commit condensed
+// since (overlapLinks).
 func withStampedWork(ctx context.Context, states []*SessionState) context.Context {
 	if len(states) == 0 {
 		return ctx
 	}
-	work := make(map[string]id.CheckpointID, len(states))
+	work := make(map[string]int, len(states))
 	for _, state := range states {
-		work[state.SessionID] = state.LastCheckpointID
+		work[state.SessionID] = state.Condensations
 	}
 	return context.WithValue(ctx, stampedWorkKey{}, work)
 }
 
 // stampedWork returns what withStampedWork marked on ctx.
-func stampedWork(ctx context.Context) map[string]id.CheckpointID {
-	if work, ok := ctx.Value(stampedWorkKey{}).(map[string]id.CheckpointID); ok {
+func stampedWork(ctx context.Context) map[string]int {
+	if work, ok := ctx.Value(stampedWorkKey{}).(map[string]int); ok {
 		return work
 	}
 	return nil
@@ -52,18 +52,21 @@ func stampedWork(ctx context.Context) map[string]id.CheckpointID {
 
 // overlapLinks collects, in one post-commit, the checkpoints another commit's
 // post-commit condensed this commit's stamped work into: a session prepare
-// found work in for this commit's trailer whose last condensation, once this
-// post-commit has processed it under its lock, is neither this commit's
-// checkpoint nor the one prepare saw. The work prepare stamped on is then in
-// that checkpoint, so this commit is linked to it (write).
+// found work in for this commit's trailer that, once this post-commit has
+// processed it under its lock, has been condensed exactly once since prepare,
+// into a checkpoint other than this commit's. That one condensation took the
+// work prepare stamped on, so this commit is linked to its checkpoint
+// (write).
 //
-// A session condensed into this commit's checkpoint links nothing, nor does
-// one a turn start or a carry-forward has since cleared (an empty last
-// checkpoint): it keeps pending work for a later commit. A trailer stamped by
-// a binary that recorded no stamped work links nothing either, as before.
+// A session condensed more than once since prepare links nothing: its last
+// checkpoint may hold only later work, and nothing records which one took the
+// stamped work. Nor does a session condensed into this commit's checkpoint, or
+// one whose last checkpoint a turn start or a carry-forward has since cleared.
+// A trailer stamped by a binary that recorded no stamped work links nothing
+// either, as before.
 type overlapLinks struct {
 	checkpointID id.CheckpointID
-	stampedWork  map[string]id.CheckpointID
+	stampedWork  map[string]int
 	takenBy      []id.CheckpointID
 }
 
@@ -76,7 +79,7 @@ func newOverlapLinks(checkpointID id.CheckpointID, stamp stampedSessions) *overl
 func (l *overlapLinks) note(state *SessionState) {
 	before, stamped := l.stampedWork[state.SessionID]
 	last := state.LastCheckpointID
-	if !stamped || last.IsEmpty() || last == before || last == l.checkpointID || slices.Contains(l.takenBy, last) {
+	if !stamped || state.Condensations != before+1 || last.IsEmpty() || last == l.checkpointID || slices.Contains(l.takenBy, last) {
 		return
 	}
 	l.takenBy = append(l.takenBy, last)

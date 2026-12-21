@@ -402,14 +402,16 @@ commit.
   (`trustedByPrepare`) even once the subagent has finished or the turn has
   ended, so a session with no tracked files still writes the checkpoint the
   trailer names. A claimed commit is the claimant's, as before. The entry also
-  names, for each session prepare found work in, the checkpoint it last
-  condensed into then (`stamped_work`). Two overlapping commits can each stamp
-  a trailer for the same pending work, and whichever post-commit reaches the
-  session first condenses it; the other finds nothing left, and its trailer
-  would name a checkpoint that is never written. When that post-commit finds,
-  under the session's lock, that such a session last condensed into another
-  checkpoint since prepare, it records its commit there as a recorded link
-  (`overlapLinks`, below) rather than store the session's range a second time.
+  names, for each session prepare found work in, how many condensations it
+  had then (`stamped_work`, against the session's `condensations` count). Two
+  overlapping commits can each stamp a trailer for the same pending work, and
+  whichever post-commit reaches the session first condenses it; the other
+  finds nothing left, and its trailer would name a checkpoint that is never
+  written. When that post-commit finds, under the session's lock, that such a
+  session was condensed exactly once since prepare, into another checkpoint,
+  it records its commit there as a recorded link (`overlapLinks`, below)
+  rather than store the session's range a second time. After more than one
+  condensation nothing says which took the stamped work, so it links nothing.
   The trailer an amend restores names an
   existing checkpoint and is not recorded: post-commit condenses into it for
   its owner without a stamp, keeping that owner however idle it looks

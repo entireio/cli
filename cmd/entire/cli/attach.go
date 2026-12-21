@@ -1586,6 +1586,7 @@ func applyAttachSessionState(ctx context.Context, state *session.State, now time
 	state.AgentType = agentType
 	state.TranscriptPath = transcriptPath
 	state.LastCheckpointID = checkpointID
+	state.Condensations++
 	// Only transition to Ended if the session is not already active — avoid
 	// breaking an ongoing session whose BaseCommit has just been restored above.
 	// An ended session's next attach starts after these turns. A running

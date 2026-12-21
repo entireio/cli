@@ -45,6 +45,9 @@ func TestPostCommit_OverlappingCommitIsLinkedToTheCheckpointThatTookItsWork(t *t
 	second := prepareMessage(t, "second\n") // stamps Y, before A's post-commit
 
 	require.NoError(t, NewManualCommitStrategy().PostCommit(ctx)) // A: condenses into X
+	condensed, err := s.loadSessionState(ctx, "idle-session")
+	require.NoError(t, err)
+	require.Equal(t, state.Condensations+1, condensed.Condensations, "A's condensation is counted")
 	testutil.GitCommit(t, dir, second)
 	require.NoError(t, NewManualCommitStrategy().PostCommit(ctx)) // B: links itself to X
 
@@ -67,6 +70,9 @@ func TestPostCommit_OverlappingCommitIsLinkedToTheCheckpointThatTookItsWork(t *t
 	require.Equal(t, []checkpoint.LinkedCommit{{SHA: head.Hash().String()}}, summary.LinkedCommits)
 }
 
+// A session links its commit only when it was condensed exactly once since
+// prepare, into a checkpoint other than the commit's: that condensation took
+// the stamped work. After two, the last checkpoint may hold only later work.
 func TestOverlapLinks_NotesOnlyWorkAnotherCheckpointTookSincePrepare(t *testing.T) {
 	t.Parallel()
 	const (
@@ -74,29 +80,35 @@ func TestOverlapLinks_NotesOnlyWorkAnotherCheckpointTookSincePrepare(t *testing.
 		earlier  = id.CheckpointID("bbbbbbbbbbbb")
 		taken    = id.CheckpointID("cccccccccccc")
 		takenToo = id.CheckpointID("dddddddddddd")
+		later    = id.CheckpointID("eeeeeeeeeeee")
 	)
-	links := newOverlapLinks(own, stampedSessions{StampedWork: map[string]id.CheckpointID{
-		"condensed-here":    "",
-		"never-condensed":   "",
-		"unchanged":         earlier,
-		"cleared":           earlier,
-		"taken":             "",
-		"taken-from-before": earlier,
-		"taken-twice":       "",
-		"taken-elsewhere":   "",
+	links := newOverlapLinks(own, stampedSessions{StampedWork: map[string]int{
+		"condensed-here":    0,
+		"never-condensed":   0,
+		"unchanged":         1,
+		"cleared":           1,
+		"taken":             0,
+		"taken-from-before": 1,
+		"taken-twice":       0,
+		"taken-elsewhere":   0,
+		"taken-then-later":  0,
 	}})
-	for sessionID, last := range map[string]id.CheckpointID{
-		"condensed-here":    own,
-		"never-condensed":   "",
-		"unchanged":         earlier,
-		"cleared":           "",
-		"taken":             taken,
-		"taken-from-before": taken,
-		"taken-twice":       taken,
-		"taken-elsewhere":   takenToo,
-		"not-stamped":       takenToo,
+	for sessionID, after := range map[string]struct {
+		condensations int
+		last          id.CheckpointID
+	}{
+		"condensed-here":    {1, own},
+		"never-condensed":   {0, ""},
+		"unchanged":         {1, earlier},
+		"cleared":           {2, ""},
+		"taken":             {1, taken},
+		"taken-from-before": {2, taken},
+		"taken-twice":       {1, taken},
+		"taken-elsewhere":   {1, takenToo},
+		"taken-then-later":  {2, later},
+		"not-stamped":       {1, later},
 	} {
-		links.note(&SessionState{SessionID: sessionID, LastCheckpointID: last})
+		links.note(&SessionState{SessionID: sessionID, Condensations: after.condensations, LastCheckpointID: after.last})
 	}
 	require.ElementsMatch(t, []id.CheckpointID{taken, takenToo}, links.takenBy)
 }

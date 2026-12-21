@@ -542,8 +542,10 @@ func accumulateTokenUsage(existing, incoming *agent.TokenUsage) *agent.TokenUsag
 // lifecycle (#2058): every one of the three callers only reaches here after a
 // successful (non-skipped) CondenseSession write, so this is exactly the
 // point at which materializeTaskRecords' payloads have just been durably
-// stored — see removeCompletedTaskRecords.
+// stored — see removeCompletedTaskRecords. For the same reason it counts
+// the condensation (SessionState.Condensations).
 func resetCheckpointWindow(state *SessionState) {
+	state.Condensations++
 	state.StepCount = 0
 	state.CheckpointTokenUsage = nil
 	if state.TokenLedger.IsActive() {
