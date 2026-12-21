@@ -55,6 +55,7 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 	// The hooks' detached children write under the data directory: wait for
 	// them before it is removed.
 	trackDetachedChildren(t, h.a)
+	h.extra = h.a.ExtraEnv
 	return h
 }
 
@@ -63,7 +64,7 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 func (h *homelessEnv) hook(t *testing.T, name, sessionID, transcript string) {
 	t.Helper()
 	r := NewHookRunner(h.startDir, h.claudeDir, t)
-	r.ExtraEnv = h.a.ExtraEnv
+	r.ExtraEnv = h.extra
 	input, err := json.Marshal(map[string]string{"session_id": sessionID, "transcript_path": transcript, "prompt": "commit in b"})
 	if err != nil {
 		t.Fatal(err)
@@ -324,4 +325,10 @@ func TestHomeless_LocalSessionWithoutContentLeavesTheMarkerAlone(t *testing.T) {
 	if err != nil || state == nil || len(state.CheckpointIDs) != 0 {
 		t.Fatalf("B's idle session after the commit: %+v, %v; want it in no checkpoint", state, err)
 	}
+}
+
+// commitAsSession commits file in env as the Claude Code agent of sessionID.
+func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, cpID string) {
+	t.Helper()
+	return commitAs(t, env, file, "CLAUDE_CODE_SESSION_ID="+sessionID)
 }

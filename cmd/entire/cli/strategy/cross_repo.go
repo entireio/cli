@@ -754,6 +754,7 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 		if src.homeless() {
 			linkedHomelessCommit(ctx, *src, worktreePath, cpID, commit.Hash.String())
 		}
+		linkSessionCopy(ctx, worktreePath, src, cpID)
 	}
 	return stamp.only
 }

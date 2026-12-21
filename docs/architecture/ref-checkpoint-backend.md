@@ -105,6 +105,7 @@ Because reads can *fetch* refs on demand and there is no single branch tip to pu
 
 - `entire-checkpoint-push-queue.jsonl`: one `{"ref": …, "hash": …}` record per queued generation of a ref. `hash` is the ref's tip when it was queued. Records written by older versions have no `hash`.
 - `entire-checkpoint-push-queue.lock`: the flock.
+- `entire-session-ref-push-queue.jsonl` / `.lock` (`SessionRefPushQueueForRepo`): the same format for session copies (`refs/entire/sessions/…`, see [Sessions started outside a repository](sessions-and-checkpoints.md#sessions-started-outside-a-repository-global-enable)). It is separate so the checkpoint flush never pushes a copy: copies wait for the user's acknowledgement and go through their own detached worker (`entire __session_ref_push`), and `CheckOuterPushHeldCheckpoints` refuses a user push that carries them before it.
 
 Semantics:
 
@@ -347,7 +348,7 @@ Before copying, the write asks the remote whether the checkpoint already has a r
 | `checkpoint/refs_naming.go` | `RefName` / `LocalRefName` / `ParseRef`, `CheckpointRefPrefix` |
 | `checkpoint/refs_shard_normalize.go` | `NormalizeShardSpelling` — renames refs to their lowercase shard on a case-insensitive filesystem |
 | `checkpoint/refs_store.go` | `gitRefsStore` — per-checkpoint write/read, on-demand fetch |
-| `checkpoint/pushqueue.go` | Flock JSONL push-discovery queue |
+| `checkpoint/pushqueue.go` | Flock JSONL push-discovery queues (checkpoints, session copies) |
 | `checkpoint/routing_store.go` | `kindRoutingStore` — id-kind read, backfill and reserved-write routing across both backends; copies a `v1`-only hex checkpoint into its ref on write |
 | `checkpoint/migrate.go` | Branch→refs migration (`MigrateBranchToRefs`) and the per-checkpoint import it shares with the copy on write (`importBranchCheckpoint`) |
 | `checkpoint/id/id.go` | `ShardFor`, `Kind`/`KindOf`, ID generation |

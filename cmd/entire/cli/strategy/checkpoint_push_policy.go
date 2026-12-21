@@ -107,6 +107,9 @@ func CheckOuterPushHeldCheckpoints(ctx context.Context) error {
 	if len(lines) == 0 {
 		return nil
 	}
+	if err := checkOuterPushSessionCopies(ctx, lines); err != nil {
+		return err
+	}
 	why, held := checkpointsHeldBecause(ctx)
 	if !held {
 		return nil
