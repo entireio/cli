@@ -362,6 +362,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	}
 
 	checkOtherSessionsOnStart(ctx, event.SessionID)
+	maybeSweepSessionTemps(ctx, time.Now())
 
 	return nil
 }
@@ -1363,6 +1364,9 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		copySpan.End()
 		return fmt.Errorf("failed to create session directory: %w", err)
 	}
+	// Before this turn's write adds its own temp: a previous turn's hook that
+	// was killed mid-write left a full-size copy here that nothing else reaps.
+	strategy.RemoveStaleSessionTemps(ctx, entireRoot, sessionID)
 
 	// Copy transcript to session directory
 	transcriptData, err := ag.ReadTranscript(transcriptRef)

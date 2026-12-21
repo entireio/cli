@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/redact"
@@ -517,5 +519,96 @@ func TestRedactionFingerprint_ChangesWithUserRules(t *testing.T) {
 	})
 	if redactionFingerprint() == before {
 		t.Fatal("a user redaction rule did not change redactionFingerprint")
+	}
+}
+
+// TestRedactCache_PruneBoundsTheCache covers what a store removes beyond its
+// own key's older payloads. Without it the cache grew without bound: a killed
+// store's full-size temp matched no name rule, and every session that ever
+// stopped storing kept its last payload until `entire clean --all`.
+func TestRedactCache_PruneBoundsTheCache(t *testing.T) {
+	t.Parallel()
+	_, dir := newTestRepoForCache(t)
+	cache := newRedactCache(filepath.Join(dir, ".git"))
+	require.NotNil(t, cache)
+
+	now := time.Now()
+	stale := now.Add(-2 * jsonutil.StaleTempAge)
+	idle := now.Add(-redactCacheIdleExpiry - time.Hour)
+	hashOf := func(treePath string) string {
+		return strings.TrimSuffix(path.Base(cache.entryName(treePath)), entrySuffix)
+	}
+	put := func(name string, mtime time.Time) {
+		t.Helper()
+		require.NoError(t, osroot.WriteFile(cache.root, cache.name+"/"+name, []byte("x\n"), 0o600))
+		p := filepath.Join(cache.dir, name)
+		require.NoError(t, os.Chtimes(p, mtime, mtime))
+	}
+	// tempOf leaves the temp a store killed mid-write would: CreateTempIn's own
+	// name for target, never renamed.
+	tempOf := func(target string, mtime time.Time) string {
+		t.Helper()
+		f, name, err := jsonutil.CreateTempIn(cache.root, cache.name+"/"+target)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		leaf := path.Base(name)
+		require.NoError(t, os.Chtimes(filepath.Join(cache.dir, leaf), mtime, mtime))
+		return leaf
+	}
+
+	mine, active, ended := hashOf("committed/mine/full.jsonl"), hashOf("committed/active/full.jsonl"), hashOf("committed/ended/full.jsonl")
+	keep := mine + "-new.prefix"
+
+	put(mine+".json", now)
+	put(keep, now)
+	put(active+".json", now.Add(-time.Hour))
+	put(active+"-a.prefix", now.Add(-time.Hour))
+	put(ended+".json", idle)
+	put(ended+"-e.prefix", idle)
+	put(hashOf("gone")+"-orphan.prefix", stale)        // no entry, old: removed
+	put(hashOf("inflight")+"-young.prefix", now)       // no entry yet, young: kept
+	staleTemp := tempOf(mine+"-killed.prefix", stale)  // killed store: removed
+	staleOtherTemp := tempOf(active+".json", stale)    // another key's killed write: removed
+	freshTemp := tempOf(active+"-writing.prefix", now) // store in flight: kept
+	put("README", stale)                               // not ours: kept
+
+	cache.prune("committed/mine/full.jsonl", keep, now)
+
+	files, err := osroot.ReadDir(cache.root, cache.name)
+	require.NoError(t, err)
+	var left []string
+	for _, f := range files {
+		left = append(left, f.Name())
+	}
+	require.ElementsMatch(t, []string{
+		mine + ".json",
+		keep,
+		active + ".json",
+		active + "-a.prefix",
+		hashOf("inflight") + "-young.prefix",
+		freshTemp,
+		"README",
+	}, left)
+	require.NotContains(t, left, staleTemp)
+	require.NotContains(t, left, staleOtherTemp)
+}
+
+func TestPayloadKey(t *testing.T) {
+	t.Parallel()
+	k := strings.Repeat("ab", 32)
+	for name, want := range map[string]bool{
+		k + ".prefix":                        true,
+		k + "-RANDOM.prefix":                 true,
+		k + ".json":                          false,
+		k + "x.prefix":                       false,
+		strings.Repeat("zz", 32) + ".prefix": false,
+		"short-x.prefix":                     false,
+		k + "-r.prefix.0123456789abcdef.tmp": false,
+	} {
+		got, ok := payloadKey(name)
+		require.Equalf(t, want, ok, "payloadKey(%q)", name)
+		if ok {
+			require.Equal(t, k, got)
+		}
 	}
 }

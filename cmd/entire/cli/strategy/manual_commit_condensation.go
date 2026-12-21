@@ -2312,6 +2312,9 @@ func clearStagedFilesIn(ctx context.Context, root *os.Root, sessionID, worktreeP
 	for _, name := range stagedSessionFiles {
 		_ = osroot.Remove(dir, name) //nolint:errcheck // best-effort; absence is the normal case for the legacy name
 	}
+	// A condensed session may never see another Stop, so its interrupted
+	// writes' temps are reaped here too, not only by the next turn end.
+	removeStaleTempsIn(ctx, dir, sessionID)
 }
 
 // storedCopyRelease is what a successful commit-less condensation needs to
