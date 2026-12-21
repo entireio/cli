@@ -16,8 +16,20 @@ import (
 // PATCH records each request body and answers with respond.
 func runTrailChangeUpdate(t *testing.T, project bool, args []string, respond func(request map[string]any) api.TrailResource) (patches []map[string]any, stdout string, err error) {
 	t.Helper()
+	return runTrailChangeUpdateOn(t, project, "", args, respond)
+}
+
+// runTrailChangeUpdateOn is runTrailChangeUpdate with the selected work read
+// back in workStatus; empty keeps each fixture's default (open in project
+// mode, unreported in legacy mode).
+func runTrailChangeUpdateOn(t *testing.T, project bool, workStatus string, args []string, respond func(request map[string]any) api.TrailResource) (patches []map[string]any, stdout string, err error) {
+	t.Helper()
 	if project {
 		setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+			if workStatus != "" && r.Method == http.MethodGet && r.URL.Path == projectTrailTestPath+"/changes/"+projectTrailTestChange {
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": projectTrailTestChange, "number": 7, "trailId": projectTrailTestID, "repositoryId": "repo-id", "branch": "feature/work", "base": "main", "status": workStatus}))
+				return
+			}
 			if !serveWorkingProjectRead(t, w, r) {
 				t.Errorf("unexpected project request: %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
@@ -28,7 +40,7 @@ func runTrailChangeUpdate(t *testing.T, project bool, args []string, respond fun
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/repos/repo-id/changes/7":
 			assert.False(t, project, "project mode must resolve through its owned route")
-			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailResource{ID: projectTrailTestChange, Number: 7, Branch: "feature/work"}))
+			assert.NoError(t, json.NewEncoder(w).Encode(api.TrailResource{ID: projectTrailTestChange, Number: 7, Branch: "feature/work", Status: workStatus}))
 		case "PATCH /api/v1/repos/repo-id/changes/7":
 			var request map[string]any
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
@@ -233,4 +245,50 @@ func TestTrailClose_DoesNotClaimAStatusTheServerDidNotApply(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "did not report its status; check it at https://entire.example/gh/acme/-/trails/42/changes/widget/7")
 	assert.NotContains(t, out, "Closed")
+}
+
+func TestTrailCloseUndo_SendsOnlyTheOpenStatus(t *testing.T) {
+	// Serial: replaces global clients.
+	for _, project := range []bool{false, true} {
+		t.Run(fmt.Sprintf("project=%t", project), func(t *testing.T) {
+			patches, out, err := runTrailChangeUpdateOn(t, project, "closed", []string{"close", "--undo"}, echoStatus)
+			require.NoError(t, err)
+			require.Equal(t, []map[string]any{{"status": "open"}}, patches, "only the status is sent")
+			assert.Contains(t, out, "Reopened trail #")
+			assert.NotContains(t, out, "Closed")
+		})
+	}
+}
+
+func TestTrailCloseUndo_DoesNotClaimAStatusTheServerDidNotApply(t *testing.T) {
+	// Serial: replaces global clients.
+	_, out, err := runTrailChangeUpdateOn(t, true, "closed", []string{"close", "--undo"}, func(map[string]any) api.TrailResource {
+		return api.TrailResource{Number: 7, Branch: "feature/work", Status: "closed"}
+	})
+	require.ErrorContains(t, err, "is still closed")
+	assert.NotContains(t, out, "Reopened")
+
+	_, out, err = runTrailChangeUpdateOn(t, true, "closed", []string{"close", "--undo"}, func(map[string]any) api.TrailResource {
+		return api.TrailResource{Number: 7, Branch: "feature/work"}
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Requested reopening")
+	assert.NotContains(t, out, "Reopened")
+}
+
+func TestTrailCloseUndo_ReopensOnlyClosedWork(t *testing.T) {
+	// Serial: replaces global clients.
+	for _, project := range []bool{false, true} {
+		for status, want := range map[string]string{
+			"open":   "is open; only closed trail work can be reopened",
+			"merged": "is merged; merged trail work cannot be reopened",
+		} {
+			t.Run(fmt.Sprintf("project=%t/%s", project, status), func(t *testing.T) {
+				patches, out, err := runTrailChangeUpdateOn(t, project, status, []string{"close", "--undo"}, echoStatus)
+				require.ErrorContains(t, err, want)
+				assert.Empty(t, patches, "must not reopen %s work", status)
+				assert.Empty(t, out)
+			})
+		}
+	}
 }
