@@ -40,7 +40,7 @@ func main() {
 	// Check checkpoint URLs derived from an entire:// remote against the
 	// clusters that actually mirror the checkpoint repository, falling back
 	// to another cluster's mirror when the remote's cluster has none. Opt-in
-	// here so tests never dial core.
+	// here so in-process unit tests never dial core.
 	ctx = remote.WithMirrorPlacementLookup(ctx)
 
 	// Handle interrupt signals

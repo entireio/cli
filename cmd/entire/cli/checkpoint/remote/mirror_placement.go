@@ -35,9 +35,9 @@ import (
 // remote it cannot derive a URL from.
 //
 // The check is opt-in on the context (WithMirrorPlacementLookup, installed by
-// main) so tests stay off the network, and its answer is cached beside the other
-// discovery caches (discovery.MirrorPlacementsCache) so that only the first
-// resolution in a cache window dials.
+// main) so in-process unit tests stay off the network, and its answer is
+// cached beside the other discovery caches (discovery.MirrorPlacementsCache)
+// so that only the first resolution in a cache window dials.
 // When core cannot be asked, the derived address is used unchanged: that was
 // the behaviour before this check, and a failed lookup proves nothing about the
 // cluster.
