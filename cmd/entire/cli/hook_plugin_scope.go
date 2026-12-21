@@ -151,13 +151,13 @@ func isPluginScopeHook(ctx context.Context) bool {
 }
 
 // writeSessionStartResponse writes the session-start banner. A plugin-scope
-// Claude Code SessionStart also carries the plugin script's own context, so
-// the hook still emits one JSON object (the script prints its own only when
-// the CLI printed nothing).
+// SessionStart also carries the plugin's own context when the agent supplies
+// one, so the hook still emits one JSON object (the plugin script prints its
+// own only when the CLI printed nothing).
 func writeSessionStartResponse(ctx context.Context, ag agent.Agent, writer agent.HookResponseWriter, message string) error {
 	if isPluginScopeHook(ctx) {
 		if w, ok := agent.AsSessionStartContextWriter(ag); ok {
-			if text := claudecode.ReadPluginSessionContext(); text != "" {
+			if text := w.PluginSessionContext(); text != "" {
 				return w.WriteSessionStartResponse(message, text) //nolint:wrapcheck // the writer names what failed
 			}
 		}

@@ -239,6 +239,9 @@ func AsPluginCaptureReporter(ag Agent) (PluginCaptureReporter, bool) {
 // plugin-scope SessionStart hook still emits the one response the agent
 // reads, carrying the plugin's own context beside the CLI's banner.
 type SessionStartContextWriter interface {
+	// PluginSessionContext returns the model context the agent's plugin
+	// handed to its plugin-scope SessionStart hook; "" when there is none.
+	PluginSessionContext() string
 	// WriteSessionStartResponse writes a SessionStart response that shows
 	// message to the user and adds additionalContext to the model context.
 	WriteSessionStartResponse(message, additionalContext string) error
