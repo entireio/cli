@@ -502,10 +502,10 @@ func projectSupersedesUserCopy(want pluginHookTarget, project pluginProjectView)
 // pluginSessionContextMaxBytes bounds the plugin's SessionStart context.
 const pluginSessionContextMaxBytes = 64 << 10
 
-// ReadPluginSessionContext returns the plugin SessionStart script's own
+// readPluginSessionContext returns the plugin SessionStart script's own
 // model context from the file $ENTIRE_PLUGIN_SESSION_CONTEXT_FILE names, at
 // most pluginSessionContextMaxBytes of it; "" when unset or unreadable.
-func ReadPluginSessionContext() string {
+func readPluginSessionContext() string {
 	name := os.Getenv(PluginSessionContextFileEnvVar)
 	if name == "" || !filepath.IsAbs(name) {
 		return ""
@@ -523,6 +523,12 @@ func ReadPluginSessionContext() string {
 }
 
 var _ agent.SessionStartContextWriter = (*ClaudeCodeAgent)(nil)
+
+// PluginSessionContext implements agent.SessionStartContextWriter: the
+// context the plugin's SessionStart script wrote for its plugin-scope hook.
+func (c *ClaudeCodeAgent) PluginSessionContext() string {
+	return readPluginSessionContext()
+}
 
 // WriteSessionStartResponse implements agent.SessionStartContextWriter: it
 // writes a SessionStart hook response that shows message to the user and

@@ -255,8 +255,11 @@ func TestClaudePluginCapabilities_RunsAnywhere(t *testing.T) {
 type sessionStartWriterAgent struct {
 	agent.Agent
 
+	pluginContext      string
 	plain, withContext []string
 }
+
+func (a *sessionStartWriterAgent) PluginSessionContext() string { return a.pluginContext }
 
 func (a *sessionStartWriterAgent) WriteHookResponse(message string) error {
 	a.plain = append(a.plain, message)
@@ -268,17 +271,15 @@ func (a *sessionStartWriterAgent) WriteSessionStartResponse(message, additionalC
 	return nil
 }
 
-// Only a plugin-scope session-start with a context file carries the plugin's
-// context in its response.
+// Only a plugin-scope session-start whose agent supplies plugin context
+// carries that context in its response.
 func TestWriteSessionStartResponse_PluginContext(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "ctx.txt")
-	require.NoError(t, os.WriteFile(file, []byte("plugin says hi\n"), 0o600))
-	t.Setenv(claudecode.PluginSessionContextFileEnvVar, file)
+	t.Parallel()
 
-	ag := &sessionStartWriterAgent{}
+	ag := &sessionStartWriterAgent{pluginContext: "plugin says hi"}
 	require.NoError(t, writeSessionStartResponse(withPluginScopeHook(context.Background(), true), ag, ag, "banner"))
 	require.NoError(t, writeSessionStartResponse(withPluginScopeHook(context.Background(), false), ag, ag, "banner"))
-	t.Setenv(claudecode.PluginSessionContextFileEnvVar, "")
+	ag.pluginContext = ""
 	require.NoError(t, writeSessionStartResponse(withPluginScopeHook(context.Background(), true), ag, ag, "banner"))
 
 	assert.Equal(t, []string{"banner|plugin says hi"}, ag.withContext)

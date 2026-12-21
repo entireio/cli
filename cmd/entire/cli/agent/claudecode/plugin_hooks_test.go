@@ -496,23 +496,23 @@ func TestPluginCopySuperseded(t *testing.T) {
 	}
 }
 
-func TestReadPluginSessionContext(t *testing.T) {
+func TestPluginSessionContext(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ctx.txt")
 	writeRaw(t, file, []byte("  plugin context\n"))
 	t.Setenv(PluginSessionContextFileEnvVar, file)
-	if got := ReadPluginSessionContext(); got != "plugin context" {
-		t.Errorf("ReadPluginSessionContext() = %q", got)
+	if got := (&ClaudeCodeAgent{}).PluginSessionContext(); got != "plugin context" {
+		t.Errorf("PluginSessionContext() = %q", got)
 	}
 	writeRaw(t, file, bytes.Repeat([]byte("x"), pluginSessionContextMaxBytes+10))
-	if got := ReadPluginSessionContext(); len(got) != pluginSessionContextMaxBytes {
+	if got := (&ClaudeCodeAgent{}).PluginSessionContext(); len(got) != pluginSessionContextMaxBytes {
 		t.Errorf("read %d bytes, want the bound %d", len(got), pluginSessionContextMaxBytes)
 	}
 	t.Setenv(PluginSessionContextFileEnvVar, "relative.txt")
-	if got := ReadPluginSessionContext(); got != "" {
+	if got := (&ClaudeCodeAgent{}).PluginSessionContext(); got != "" {
 		t.Errorf("relative path read %q", got)
 	}
 	t.Setenv(PluginSessionContextFileEnvVar, "")
-	if got := ReadPluginSessionContext(); got != "" {
+	if got := (&ClaudeCodeAgent{}).PluginSessionContext(); got != "" {
 		t.Errorf("unset read %q", got)
 	}
 }
