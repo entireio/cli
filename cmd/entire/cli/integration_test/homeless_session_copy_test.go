@@ -77,7 +77,10 @@ func TestHomeless_CommitCopiesTheSessionIntoTheRepository(t *testing.T) {
 	if cpID == "" {
 		t.Fatalf("commit in B not linked:\n%s", h.b.GetCommitMessage(sha))
 	}
-	secret := `{"type":"assistant","uuid":"a1","message":{"content":"token ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2"}}` + "\n"
+	// A later turn in repository A, whose own rules redact its codename.
+	h.a.WriteFile(".entire/settings.json", `{"enabled": true, "redaction": {"custom_redactions": {"codename": "PROJECTX[0-9]+"}}}`)
+	secret := `{"type":"assistant","uuid":"a1","message":{"content":"token ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2"}}` + "\n" +
+		`{"type":"assistant","uuid":"a2","cwd":"` + h.a.RepoDir + `","message":{"content":"working on PROJECTX42 in a"}}` + "\n"
 	f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +103,9 @@ func TestHomeless_CommitCopiesTheSessionIntoTheRepository(t *testing.T) {
 	}
 	if strings.Contains(string(body), "ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2") || !strings.Contains(string(body), "REDACTED") {
 		t.Fatalf("copy not redacted: %s", body)
+	}
+	if strings.Contains(string(body), "PROJECTX42") || !strings.Contains(string(body), "in a") {
+		t.Fatalf("the turn in A is not in B's copy redacted with A's rules: %s", body)
 	}
 
 	// Not shared yet: the push holds the copy and says how to share it.

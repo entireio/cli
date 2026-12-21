@@ -40,6 +40,7 @@ var configCheckLedger = map[string]configCheckEntry{
 	"entire __session_ref":              {configCheckSkip, false, "detached from turn end outside a repository; nobody sees its failure"},
 	"entire __session_ref_copy":         {configCheckSkip, false, "detached session copy writer; nobody sees its failure"},
 	"entire __session_ref_push":         {configCheckSkip, false, "detached session copy push worker; nobody sees its failure"},
+	"entire __session_ref_redact":       {configCheckSkip, false, "child of the session copy writer, run in another repository; it may not be set up"},
 	"entire __send_session_intent":      {configCheckSkip, false, "detached from tool and turn hooks; nobody sees its failure"},
 	"entire redaction-config":           {configCheckSkip, false, "plumbing command for plugins; reads settings.json, never touches the token store"},
 	"entire __refresh_trail_enablement": {configCheckSkip, false, "detached; fails before the logger starts"},

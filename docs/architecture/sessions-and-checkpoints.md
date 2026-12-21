@@ -702,9 +702,15 @@ marker-only checkpoints.
     common dir and an active target, re-checks the repository's settings,
     reads the personal tip, keeps the lines from `first_line` on (the line
     count of the last personal write before the link, found by walking the
-    personal ref's history), drops top-level `cwd`/`gitBranch` fields that
-    point outside the target's worktrees, redacts with the repository's own
-    rules (fail closed, like condensation) and writes through
+    personal ref's history), redacts the lines of turns run in another
+    repository with that repository's rules too (`redactForeignTurns`: a
+    line's turn is its top-level `cwd`, else the previous line's; one
+    `entire __session_ref_redact` child per other repository, at most 8, runs
+    there and fails closed; lines whose repository's rules cannot be applied,
+    or whose `cwd` no longer exists, are left out), drops top-level
+    `cwd`/`gitBranch` fields that point outside the target's worktrees,
+    redacts with the repository's own rules (fail closed, like condensation)
+    and writes through
     `WriteSessionRef` with `first_line`, the rule set and an `Entire-Writer`
     trailer. A rewrite (new rules, a regenerated transcript) is a parentless
     commit. No token usage: the copy is a suffix of the session. It then
