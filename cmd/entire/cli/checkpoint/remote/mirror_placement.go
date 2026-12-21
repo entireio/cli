@@ -1,0 +1,266 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/internal/coreapi"
+	"github.com/entireio/cli/internal/entireclient/discovery"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
+)
+
+// An entire:// origin gets its checkpoint URL by swapping the checkpoint repo
+// into origin's own cluster address (deriveCheckpointURLFromInfo). That is a
+// guess: a cluster mirrors the repositories someone onboarded to it, and the
+// code repository being mirrored on a cluster says nothing about its checkpoint
+// repository. A cluster without the checkpoint mirror answers every checkpoint
+// push and fetch with a 404.
+//
+// So the derived address is checked against the clusters that do mirror the
+// checkpoint repository, as core lists them. Origin's cluster is kept when it is
+// one of them. Otherwise any cluster that mirrors it serves: a mirror pushes
+// through to the forge and holds the same data wherever it is placed, so which
+// cluster carries the traffic changes nothing about where the data goes. With no
+// mirror anywhere the caller routes to the provider's own host, as for any
+// remote it cannot derive a URL from.
+//
+// The check is opt-in on the context (WithMirrorPlacementLookup, installed by
+// main) so tests stay off the network, and its answer is cached beside the other
+// discovery caches (discovery.MirrorPlacementsCache) so that only the first
+// resolution in a cache window dials.
+// When core cannot be asked, the derived address is used unchanged: that was
+// the behaviour before this check, and a failed lookup proves nothing about the
+// cluster.
+
+// mirrorPlacementTimeout bounds one lookup. It runs inside git hooks.
+const mirrorPlacementTimeout = 3 * time.Second
+
+// mirrorPlacementLookup lists the hosts of the clusters serving a pullable
+// mirror of the GitHub repository owner/repo, asking the core that fronts
+// clusterHost. An empty list means it is mirrored nowhere the caller can pull.
+type mirrorPlacementLookup func(ctx context.Context, clusterHost, owner, repo string) ([]string, error)
+
+// mirrorPlacementResolver answers which cluster serves a checkpoint mirror. It
+// lives on the context for the life of one process.
+type mirrorPlacementResolver struct {
+	lookup mirrorPlacementLookup
+	// cacheDir names the directory holding the shared cache file
+	// (discovery.LoadMirrorPlacements). Nil disables the on-disk cache; the
+	// in-process one still applies.
+	cacheDir func() (string, error)
+	now      func() time.Time
+
+	mu sync.Mutex
+	// mem holds this process's answers, so a cache directory that cannot be
+	// written does not turn every resolution into a lookup.
+	mem map[string]discovery.MirrorPlacementsEntry
+}
+
+type mirrorPlacementResolverKey struct{}
+
+// WithMirrorPlacementLookup returns a context on which checkpoint URLs derived
+// from an entire:// remote are checked against the clusters that actually
+// mirror the checkpoint repository, asking core and caching its answer in the
+// per-user cache directory. Without it the derived URL always stays on the
+// remote's own cluster. main installs it on the root context.
+func WithMirrorPlacementLookup(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(mirrorPlacementResolverKey{}).(*mirrorPlacementResolver); ok {
+		return ctx
+	}
+	return withMirrorPlacementResolver(ctx, &mirrorPlacementResolver{
+		lookup:   coreMirrorPlacements,
+		cacheDir: userdirs.CacheDirChecked,
+		now:      time.Now,
+	})
+}
+
+func withMirrorPlacementResolver(ctx context.Context, r *mirrorPlacementResolver) context.Context {
+	return context.WithValue(ctx, mirrorPlacementResolverKey{}, r)
+}
+
+// coreMirrorPlacements is the production mirrorPlacementLookup. It asks the
+// core fronting clusterHost — the same core the remote helper authenticates
+// against for that cluster — through the pull-gated placements endpoint that
+// `entire repo clone` uses, so the list holds exactly the mirrors the caller
+// could fetch from.
+func coreMirrorPlacements(ctx context.Context, clusterHost, owner, repo string) ([]string, error) {
+	client, err := coreapi.NewForCluster(ctx, clusterHost)
+	if err != nil {
+		return nil, fmt.Errorf("core client: %w", err)
+	}
+	out, err := client.ResolveMirrorPlacements(ctx, coreapi.ResolveMirrorPlacementsParams{
+		Provider: coreapi.ResolveMirrorPlacementsProviderGithub,
+		Owner:    owner,
+		Repo:     repo,
+	})
+	if err != nil {
+		// Core answers 404 for a repository it mirrors nowhere the caller can
+		// pull, which is an answer rather than a failure.
+		if coreapi.APIErrorStatus(err) == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("resolve mirror placements: %w", err)
+	}
+	hosts := make([]string, 0, len(out.Placements))
+	for _, p := range out.Placements {
+		if host := strings.TrimSpace(p.ClusterHost); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts, nil
+}
+
+// errNoCheckpointMirror reports that no cluster mirrors the checkpoint
+// repository. Callers treat it like any other derivation failure and route to
+// the provider's own host.
+var errNoCheckpointMirror = errors.New("checkpoint repository is not mirrored on any Entire cluster")
+
+// deriveCheckpointURL is deriveCheckpointURLFromInfo plus, for an entire://
+// remote, the check that the cluster it names mirrors the checkpoint
+// repository; see the comment at the top of this file.
+func deriveCheckpointURL(ctx context.Context, info *Info, config *settings.CheckpointRemoteConfig) (string, error) {
+	derived, err := deriveCheckpointURLFromInfo(info, config)
+	if err != nil || info.Protocol != ProtocolEntire {
+		return derived, err
+	}
+	r, ok := ctx.Value(mirrorPlacementResolverKey{}).(*mirrorPlacementResolver)
+	if !ok {
+		return derived, nil
+	}
+	owner, repo, ok := strings.Cut(config.Repo, "/")
+	if !ok {
+		return derived, nil
+	}
+	// The remote's own repository is mirrored where the remote says it is.
+	if strings.EqualFold(owner, info.Owner) && strings.EqualFold(repo, info.Repo) {
+		return derived, nil
+	}
+
+	hosts, answered := r.placements(ctx, info.Host, owner, repo)
+	if !answered {
+		return derived, nil
+	}
+	host, mirrored := pickMirrorHost(info.Host, hosts)
+	if !mirrored {
+		return "", fmt.Errorf("%w (asked the core for %s)", errNoCheckpointMirror, info.Host)
+	}
+	if strings.EqualFold(host, info.Host) {
+		return derived, nil
+	}
+	logging.Info(ctx, "checkpoint-remote: checkpoint repository is not mirrored on the remote's cluster; using another cluster that mirrors it",
+		slog.String("checkpoint_repo", config.Repo),
+		slog.String("remote_cluster", info.Host),
+		slog.String("checkpoint_cluster", host),
+	)
+	// Another cluster's address: the remote's port belongs to its own cluster.
+	return fmt.Sprintf("entire://%s/%s/%s", host, info.Forge, config.Repo), nil
+}
+
+// pickMirrorHost chooses the cluster to reach the checkpoint mirror through:
+// the remote's own cluster when it mirrors the repository, otherwise the first
+// mirroring cluster in sorted order, so every process picks the same one.
+// mirrored is false when there is none.
+func pickMirrorHost(remoteHost string, hosts []string) (host string, mirrored bool) {
+	if len(hosts) == 0 {
+		return "", false
+	}
+	for _, h := range hosts {
+		if strings.EqualFold(h, remoteHost) {
+			return remoteHost, true
+		}
+	}
+	sorted := slices.Clone(hosts)
+	slices.SortFunc(sorted, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return sorted[0], true
+}
+
+// placements returns the cluster hosts mirroring owner/repo as seen from
+// clusterHost's core, from the cache when it holds a fresh answer. answered is
+// false when no answer is available, fresh or from a lookup.
+func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, owner, repo string) (hosts []string, answered bool) {
+	fullName := owner + "/" + repo
+	memKey := strings.ToLower(clusterHost) + " " + strings.ToLower(fullName)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := r.now()
+	if e, ok := r.mem[memKey]; ok && e.Fresh(now) {
+		return e.Hosts, !e.Failed
+	}
+	if e, ok := r.readCached(ctx, clusterHost, fullName); ok && e.Fresh(now) {
+		r.remember(memKey, e)
+		return e.Hosts, !e.Failed
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, mirrorPlacementTimeout)
+	found, err := r.lookup(lookupCtx, clusterHost, owner, repo)
+	cancel()
+	entry := discovery.MirrorPlacementsEntry{Hosts: found, CheckedAt: r.now()}
+	if err != nil {
+		logging.Debug(ctx, "checkpoint-remote: mirror placement lookup failed; keeping the remote's cluster",
+			slog.String("cluster", clusterHost),
+			slog.String("checkpoint_repo", fullName),
+			slog.String("error", err.Error()),
+		)
+		entry = discovery.MirrorPlacementsEntry{Failed: true, CheckedAt: entry.CheckedAt}
+	}
+	if entry.Hosts == nil {
+		entry.Hosts = []string{}
+	}
+	r.remember(memKey, entry)
+	r.writeCached(ctx, clusterHost, fullName, entry)
+	return entry.Hosts, !entry.Failed
+}
+
+func (r *mirrorPlacementResolver) remember(key string, e discovery.MirrorPlacementsEntry) {
+	if r.mem == nil {
+		r.mem = make(map[string]discovery.MirrorPlacementsEntry)
+	}
+	r.mem[key] = e
+}
+
+// readCached returns the shared cache's entry. An unreadable cache is an empty
+// one: it only ever saves a lookup.
+func (r *mirrorPlacementResolver) readCached(ctx context.Context, clusterHost, fullName string) (discovery.MirrorPlacementsEntry, bool) {
+	if r.cacheDir == nil {
+		return discovery.MirrorPlacementsEntry{}, false
+	}
+	dir, err := r.cacheDir()
+	if err != nil {
+		logging.Debug(ctx, "checkpoint-remote: mirror placement cache unavailable", slog.String("error", err.Error()))
+		return discovery.MirrorPlacementsEntry{}, false
+	}
+	cache, err := discovery.LoadMirrorPlacements(dir)
+	if err != nil {
+		logging.Debug(ctx, "checkpoint-remote: could not read mirror placement cache", slog.String("error", err.Error()))
+		return discovery.MirrorPlacementsEntry{}, false
+	}
+	return cache.Get(clusterHost, fullName)
+}
+
+// writeCached stores one entry in the shared cache, under its lock.
+func (r *mirrorPlacementResolver) writeCached(ctx context.Context, clusterHost, fullName string, e discovery.MirrorPlacementsEntry) {
+	if r.cacheDir == nil {
+		return
+	}
+	dir, err := r.cacheDir()
+	if err != nil {
+		return
+	}
+	if err := discovery.ModifyMirrorPlacements(dir, func(c discovery.MirrorPlacementsCache) error {
+		c.Set(clusterHost, fullName, e)
+		return nil
+	}); err != nil {
+		logging.Debug(ctx, "checkpoint-remote: could not write mirror placement cache", slog.String("error", err.Error()))
+	}
+}

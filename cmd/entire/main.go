@@ -13,6 +13,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli"
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
@@ -35,6 +36,12 @@ func main() {
 	// stays correct. `entire repo remote add` invalidates after re-pointing a
 	// remote.
 	ctx = strategy.WithGitRemoteCache(ctx)
+
+	// Check checkpoint URLs derived from an entire:// remote against the
+	// clusters that actually mirror the checkpoint repository, falling back
+	// to another cluster's mirror when the remote's cluster has none. Opt-in
+	// here so tests never dial core.
+	ctx = remote.WithMirrorPlacementLookup(ctx)
 
 	// Handle interrupt signals
 	sigChan := make(chan os.Signal, 1)

@@ -1,0 +1,110 @@
+package discovery
+
+import (
+	"maps"
+	"strings"
+	"time"
+)
+
+const (
+	mirrorPlacementsFileName = "mirror_placements.json"
+
+	// MirrorPlacementsTTL is how long core's answer to "which clusters mirror
+	// this repository" is reused. A mirror added to or removed from a cluster
+	// is noticed within this window.
+	MirrorPlacementsTTL = time.Hour
+
+	// MirrorPlacementsFailureTTL is how long a lookup that got no answer is
+	// remembered, so a run of hooks while core is unreachable does not wait on
+	// the lookup every time.
+	MirrorPlacementsFailureTTL = 5 * time.Minute
+)
+
+// MirrorPlacementsCache maps a cluster host and a GitHub repository to the
+// clusters core says serve a mirror of that repository, as seen from the core
+// fronting that cluster. It stores the list core returned, never a choice made
+// from it, so a change in how a cluster is picked needs no cache migration.
+//
+// Cache file: mirror_placements.json in the cache dir (alongside nodes.json).
+// Safe to delete by hand to force a fresh lookup.
+type MirrorPlacementsCache map[string]*MirrorPlacementsEntry
+
+// MirrorPlacementsEntry is one cached answer. Freshness is computed at read
+// time from CheckedAt, so a TTL change re-interprets existing entries.
+type MirrorPlacementsEntry struct {
+	// Hosts are the cluster hosts mirroring the repository, as core listed
+	// them. Empty with Failed false means mirrored nowhere the caller can pull.
+	Hosts []string `json:"hosts"`
+	// Failed records a lookup that got no answer. Hosts is empty then.
+	Failed    bool      `json:"failed,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// Fresh reports whether the entry may still be used at now. An entry dated
+// after now (a clock moved backwards) is not fresh.
+func (e *MirrorPlacementsEntry) Fresh(now time.Time) bool {
+	age := now.Sub(e.CheckedAt)
+	return age >= 0 && age < e.ttl()
+}
+
+func (e *MirrorPlacementsEntry) expired(now time.Time) bool {
+	return now.Sub(e.CheckedAt) >= e.ttl()
+}
+
+func (e *MirrorPlacementsEntry) ttl() time.Duration {
+	if e.Failed {
+		return MirrorPlacementsFailureTTL
+	}
+	return MirrorPlacementsTTL
+}
+
+// LoadMirrorPlacements reads the mirror placements cache. A missing or corrupt
+// file yields an empty cache. Unlocked read; use ModifyMirrorPlacements for a
+// read-modify-write sequence.
+func LoadMirrorPlacements(cacheDir string) (MirrorPlacementsCache, error) {
+	return readMirrorPlacementsNoLock(cacheFile{dir: cacheDir, name: mirrorPlacementsFileName})
+}
+
+// ModifyMirrorPlacements atomically applies fn to the mirror placements cache
+// under a single exclusive flock.
+func ModifyMirrorPlacements(cacheDir string, fn func(MirrorPlacementsCache) error) error {
+	return modifyCacheFile(cacheDir, mirrorPlacementsFileName, readMirrorPlacementsNoLock, writeMirrorPlacementsNoLock, fn)
+}
+
+func readMirrorPlacementsNoLock(f cacheFile) (MirrorPlacementsCache, error) {
+	cache := make(MirrorPlacementsCache)
+	err := loadCacheFile(f, &cache, func() MirrorPlacementsCache { return make(MirrorPlacementsCache) })
+	return cache, err
+}
+
+// writeMirrorPlacementsNoLock drops expired entries before writing, for the
+// reason writeCacheNoLock gives.
+func writeMirrorPlacementsNoLock(f cacheFile, cache MirrorPlacementsCache) error {
+	now := time.Now()
+	maps.DeleteFunc(cache, func(_ string, e *MirrorPlacementsEntry) bool {
+		return e == nil || e.expired(now)
+	})
+	return writeCacheFile(f, cache)
+}
+
+// Get returns the entry for repo ("owner/name") as seen from clusterHost, and
+// whether there is one. Hosts and repositories are matched case-insensitively.
+// The caller checks Fresh.
+func (c MirrorPlacementsCache) Get(clusterHost, repo string) (MirrorPlacementsEntry, bool) {
+	e := c[mirrorPlacementsKey(clusterHost, repo)]
+	if e == nil {
+		return MirrorPlacementsEntry{}, false
+	}
+	return *e, true
+}
+
+// Set records the entry for repo as seen from clusterHost. The host list is
+// copied so later mutation by the caller can't corrupt the cache.
+func (c MirrorPlacementsCache) Set(clusterHost, repo string, entry MirrorPlacementsEntry) {
+	entry.Hosts = append([]string{}, entry.Hosts...)
+	c[mirrorPlacementsKey(clusterHost, repo)] = &entry
+}
+
+func mirrorPlacementsKey(clusterHost, repo string) string {
+	return strings.ToLower(clusterHost) + " " + strings.ToLower(repo)
+}
