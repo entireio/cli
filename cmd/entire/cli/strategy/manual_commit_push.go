@@ -1188,20 +1188,35 @@ func warnQueuedRefsUndeliverableInClaudeCloud(ctx context.Context, ps pushSettin
 	if !ps.claudeCloudBranch {
 		return
 	}
-	repo, err := OpenRepository(ctx)
+	refs, err := peekCheckpointPushQueue(ctx)
 	if err != nil {
+		logging.Warn(ctx, "Claude Code cloud session: could not check the checkpoint push queue",
+			slog.String("error", err.Error()))
 		return
 	}
-	defer repo.Close()
-	queue, err := checkpoint.PushQueueForRepo(ctx, repo)
-	if err != nil {
-		return
-	}
-	refs, err := queue.Peek()
-	if err != nil || len(refs) == 0 {
+	if len(refs) == 0 {
 		return
 	}
 	logging.Warn(ctx, "checkpoint refs queued in a Claude Code cloud session cannot be pushed from it",
 		slog.Int("queued", len(refs)))
 	fmt.Fprintf(w, "[entire] %d checkpoint ref(s) stay queued: Claude Code cloud's GitHub proxy rejects refs/entire/*, so this session cannot push them.\n", len(refs))
+}
+
+// peekCheckpointPushQueue returns the refs queued for push in the current
+// repository without draining them.
+func peekCheckpointPushQueue(ctx context.Context) ([]plumbing.ReferenceName, error) {
+	repo, err := OpenRepository(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open repository: %w", err)
+	}
+	defer repo.Close()
+	queue, err := checkpoint.PushQueueForRepo(ctx, repo)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the failure
+	}
+	refs, err := queue.Peek()
+	if err != nil {
+		return nil, fmt.Errorf("read push queue: %w", err)
+	}
+	return refs, nil
 }
