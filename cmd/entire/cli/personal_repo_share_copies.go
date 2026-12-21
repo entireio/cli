@@ -23,8 +23,9 @@ func newPersonalRepoShareCopiesCmd() *cobra.Command {
 		Long: "A session started outside any repository that commits in a repository keeps a copy of its log " +
 			"in that repository, from the turn it first committed there on, redacted with your rules and the " +
 			"repository's. The copy includes every later turn of the session, also work in other folders and " +
-			"repositories; turns in another repository are also redacted with that repository's rules, or left " +
-			"out when they cannot be applied. It is pushed with the repository's checkpoints, so its readers can see it, but " +
+			"repositories; turns whose working folder is in another repository are also redacted with that " +
+			"repository's rules, or left out when they cannot be applied (work reached from another folder, by " +
+			"path, gets only your rules and the copy's repository's). It is pushed with the repository's checkpoints, so its readers can see it, but " +
 			"only after you agree once, for every repository: here, or when a push asks. --off keeps marker " +
 			"checkpoints only and deletes the local copies on the next push.",
 		Args: cobra.NoArgs,

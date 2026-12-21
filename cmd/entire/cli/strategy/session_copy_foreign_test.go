@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,6 +96,40 @@ func TestRedactForeignTurns_GoneDirectoryIsLeftOut(t *testing.T) {
 	got := e.run(t, cwdLine(e.b, "in b")+cwdLine(gone, "somewhere"))
 	assert.Equal(t, cwdLine(e.b, "in b"), got)
 	assert.Empty(t, e.calls)
+}
+
+// A folder that has a .git but that git cannot resolve is not treated as a
+// folder in no repository: its turns are left out.
+func TestRedactForeignTurns_UnresolvableRepositoryIsLeftOut(t *testing.T) {
+	e := newForeignEnv(t)
+	broken := filepath.Join(e.folder, "broken")
+	require.NoError(t, os.MkdirAll(broken, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(e.folder, "missing")+"\n"), 0o600))
+	got := e.run(t, cwdLine(e.b, "in b")+cwdLine(broken, "SECRET")+cwdLine(e.folder, "plain"))
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(e.folder, "plain"), got)
+	assert.Empty(t, e.calls)
+}
+
+// Turns in more than maxForeignRepositories other repositories: the first
+// ones get their rules, turns in the rest are left out.
+func TestRedactForeignTurns_CapsOtherRepositories(t *testing.T) {
+	e := newForeignEnv(t)
+	var in, want strings.Builder
+	in.WriteString(cwdLine(e.b, "in b"))
+	want.WriteString(cwdLine(e.b, "in b"))
+	for i := range maxForeignRepositories + 2 {
+		dir := filepath.Join(e.folder, fmt.Sprintf("repo%d", i))
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		testutil.InitRepo(t, dir)
+		in.WriteString(cwdLine(dir, "SECRET"))
+		if i < maxForeignRepositories {
+			want.WriteString(cwdLine(dir, "C-REDACTED"))
+		}
+	}
+	in.WriteString(cwdLine(e.b, "b again"))
+	want.WriteString(cwdLine(e.b, "b again"))
+	assert.Equal(t, want.String(), e.run(t, in.String()))
+	assert.Len(t, e.calls, maxForeignRepositories)
 }
 
 // A session copy with no turn outside B runs no child.

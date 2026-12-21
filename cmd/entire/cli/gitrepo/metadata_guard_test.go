@@ -28,10 +28,11 @@ func TestGitMetadataTraversalHasCanonicalOwner(t *testing.T) {
 		"status.go:resolveWorktreeBranch":            "status migrates with the remaining consumers",
 	}
 	policyDotGitInspections := map[string]string{
-		"agent/codex/hook_root.go:hasDotGitEntry":   "Codex policy checks whether a candidate checkout owns a .git entry",
-		"dispatch_wizard.go:discoverLocalRepoRoots": "dispatch discovery filters sibling repository candidates",
-		"gitrepo/status.go:insideNestedCheckout":    "status walking stops at nested checkout boundaries",
-		"plugin_index.go:SyncPluginIndex":           "plugin index sync checks whether Entire's cache directory contains its clone",
+		"agent/codex/hook_root.go:hasDotGitEntry":            "Codex policy checks whether a candidate checkout owns a .git entry",
+		"dispatch_wizard.go:discoverLocalRepoRoots":          "dispatch discovery filters sibling repository candidates",
+		"gitrepo/status.go:insideNestedCheckout":             "status walking stops at nested checkout boundaries",
+		"plugin_index.go:SyncPluginIndex":                    "plugin index sync checks whether Entire's cache directory contains its clone",
+		"strategy/session_copy_foreign.go:mayBeInRepository": "a session copy leaves out a turn whose folder has a .git that git cannot resolve, instead of treating it as a folder in no repository (git's error text is localized)",
 	}
 	allowedMetadataQueries := map[guardMetadataQuery]string{
 		{source: "dispatch/mode_local.go:resolveRepoRoots", flag: "--show-toplevel"}:                    "local dispatch resolves explicit repository candidates",
