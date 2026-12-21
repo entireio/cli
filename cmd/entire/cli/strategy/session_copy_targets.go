@@ -3,7 +3,6 @@ package strategy
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -148,22 +147,8 @@ func (f *sessionCopyTargets) ownsWriter(writer string) bool {
 	return slices.ContainsFunc(f.Targets, func(t sessionCopyTarget) bool { return t.Writer == writer })
 }
 
-// sessionKeySHA is the hex sha256 of a session key: the hash in its ref name
-// and the name of its targets file.
-func sessionKeySHA(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
-}
-
-// keySHAOfSessionRef returns the key hash in a session ref's name.
-func keySHAOfSessionRef(ref string) (string, bool) {
-	parts := strings.Split(strings.TrimPrefix(ref, "refs/entire/sessions/"), "/")
-	if len(parts) != 3 || len(parts[1]) != sha256.Size*2 {
-		return "", false
-	}
-	return parts[1], true
-}
-
+// targetsFileName names the targets file of the session whose key hashes to
+// keySHA (checkpoint.SessionKeyHash).
 func targetsFileName(keySHA string) string {
 	return keySHA + ".json"
 }

@@ -151,8 +151,28 @@ func sessionRefDir(agentName types.AgentName, sessionID string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	hash := hashBytes([]byte(key))
-	return SessionRefPrefix + hash[:2] + "/" + hash + "/", nil
+	return SessionRefDirForHash(SessionKeyHash(key)), nil
+}
+
+// SessionKeyHash is the hex sha256 of a session key (SessionRefKey): the
+// directory its refs live under.
+func SessionKeyHash(key string) string {
+	return hashBytes([]byte(key))
+}
+
+// SessionRefDirForHash is the ref directory of the session whose key hashes
+// to hash, ending in "/".
+func SessionRefDirForHash(hash string) string {
+	return SessionRefPrefix + hash[:2] + "/" + hash + "/"
+}
+
+// SessionRefKeyHash returns the key hash in a session ref's name, if name is
+// one.
+func SessionRefKeyHash(name plumbing.ReferenceName) (string, bool) {
+	if !IsSessionRefName(name) {
+		return "", false
+	}
+	return strings.Split(strings.TrimPrefix(name.String(), SessionRefPrefix), "/")[1], true
 }
 
 // SessionRefName is the ref of the session's writer logID, a canonical

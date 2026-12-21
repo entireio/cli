@@ -22,9 +22,10 @@ func newPersonalRepoShareCopiesCmd() *cobra.Command {
 		Short: "Share sessions started outside a repository with the repositories they commit in",
 		Long: "A session started outside any repository that commits in a repository keeps a copy of its log " +
 			"in that repository, from the turn it first committed there on, redacted with your rules and the " +
-			"repository's. The copy is pushed with the repository's checkpoints, so its readers can see it, but " +
-			"only after you agree once: here, or when a push asks. --off keeps marker checkpoints only and " +
-			"deletes the local copies on the next push.",
+			"repository's. The copy includes every later turn of the session, also work in other folders and " +
+			"repositories. It is pushed with the repository's checkpoints, so its readers can see it, but " +
+			"only after you agree once, for every repository: here, or when a push asks. --off keeps marker " +
+			"checkpoints only and deletes the local copies on the next push.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
@@ -46,7 +47,7 @@ func runPersonalRepoShareCopies(ctx context.Context, w io.Writer, yes, off bool)
 		fmt.Fprintln(w, "  Copies already pushed stay on their remotes.")
 		return nil
 	}
-	ok, err := confirmPluginAction(ctx, w, "Share sessions started outside a repository with the readers of the repositories they commit in?", yes)
+	ok, err := confirmPluginAction(ctx, w, "Share sessions started outside a repository, including their later work in other folders, with the readers of every repository they commit in?", yes)
 	if errors.Is(err, errConfirmNeedsTerminal) {
 		return errors.New("confirmation needs a terminal; re-run with --yes")
 	}

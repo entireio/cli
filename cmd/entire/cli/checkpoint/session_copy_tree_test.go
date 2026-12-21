@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +126,18 @@ func TestSessionRefPushQueue_IsSeparateFromCheckpoints(t *testing.T) {
 	got, err = sessions.Peek()
 	require.NoError(t, err)
 	assert.Len(t, got, 1)
+}
+
+func TestSessionRefKeyHash(t *testing.T) {
+	t.Parallel()
+	key, err := SessionRefKey("claude-code", "sess-1")
+	require.NoError(t, err)
+	ref, err := SessionRefName("claude-code", "sess-1", "01KCZ8Y4ZQ3N5V9X2B7H6M4T1R")
+	require.NoError(t, err)
+	got, ok := SessionRefKeyHash(ref)
+	require.True(t, ok)
+	assert.Equal(t, SessionKeyHash(key), got)
+	assert.True(t, strings.HasPrefix(ref.String(), SessionRefDirForHash(got)))
+	_, ok = SessionRefKeyHash("refs/entire/sessions/ab/short/x")
+	assert.False(t, ok)
 }

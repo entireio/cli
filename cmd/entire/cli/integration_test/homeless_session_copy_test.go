@@ -141,7 +141,11 @@ func TestHomeless_CopiesOffWritesMarkerOnly(t *testing.T) {
 	}
 	h.hook(t, "stop", sess, transcript)
 	pollSessionRefs(t, filepath.Join(data, "personal", "sessions.git"))
-	time.Sleep(time.Second) // a copy child, if any were started, has had time to write
+	// With copies off the commit records no target, so no copy child can
+	// ever write one: the targets directory never exists.
+	if _, err := os.Stat(filepath.Join(data, "personal", "targets")); !os.IsNotExist(err) {
+		t.Fatalf("copies are off but a session copy target was recorded (%v)", err)
+	}
 	if got := sessionRefsIn(t, h.b.RepoDir); got != "" {
 		t.Fatalf("copies are off but B holds %s", got)
 	}
