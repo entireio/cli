@@ -362,7 +362,6 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 	}
 
 	checkOtherSessionsOnStart(ctx, event.SessionID)
-	maybeSweepSessionTemps(ctx, time.Now())
 
 	return nil
 }
@@ -378,7 +377,7 @@ func checkOtherSessionsOnStart(ctx context.Context, startingSessionID string) {
 	}
 	// Opportunistic self-heal: if any session in this repo is a zombie
 	// (agent died without a stop hook, or ended >24h ago without condensing),
-	// spawn one detached sweep to fix it. Detached, so the hook's timeout
+	// or this worktree's daily temp sweep is due, spawn one detached sweep. Detached, so the hook's timeout
 	// budget is untouched; see runSessionSweep for the safety contract.
 	maybeSpawnSessionSweep(ctx, states)
 	resendOverdueSessionIntentEnds(ctx, states, startingSessionID)

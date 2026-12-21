@@ -308,6 +308,11 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	ctx := context.Background()
+	// This test is about the zombie trigger, so take the day's temp sweep
+	// (the other reason to spawn) off the table first.
+	commonDir, err := session.GetGitCommonDir(ctx)
+	require.NoError(t, err)
+	require.True(t, sessionTempSweepDue(dir, commonDir, time.Now()))
 
 	var spawns atomic.Int32
 	var gotRoot atomic.Value

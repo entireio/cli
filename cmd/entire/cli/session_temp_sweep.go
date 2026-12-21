@@ -12,42 +12,40 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
 
-// sessionTempSweepInterval bounds how often a session start sweeps the whole
-// worktree's .entire/metadata for interrupted-write temps. The sweep reads one
-// directory per session ever recorded there (hundreds in a busy repository,
-// tens of milliseconds), and what it reaps only accumulates over days, so once
-// a day per worktree is plenty.
+// sessionTempSweepInterval bounds how often a session start hands the detached
+// sweep the job of sweeping the whole worktree's .entire/metadata for
+// interrupted-write temps (runSessionTempSweep). What it reaps only
+// accumulates over days, so once a day per worktree is plenty.
 const sessionTempSweepInterval = 24 * time.Hour
 
-// maybeSweepSessionTemps runs strategy.SweepAllSessionTemps at most once per
-// sessionTempSweepInterval for the current worktree. Called from the
-// session-start hook. Best-effort: a failure is logged and never fails the hook.
-//
-// The throttle marker lives in the shared git common dir (recentlySpawnedMarker)
-// but is named per worktree, because each worktree has its own .entire.
-func maybeSweepSessionTemps(ctx context.Context, now time.Time) {
-	logCtx := logging.WithComponent(ctx, "lifecycle")
-	commonDir, err := sweepGitCommonDir(ctx)
+// sessionTempSweepDue reports whether this worktree's daily temp sweep is due
+// and, when it is, records now as its latest run. Same flock-serialized marker
+// as the zombie-sweep throttle (recentlySpawnedMarker), in the shared git
+// common dir but named per worktree, because each worktree has its own
+// .entire. Any failure to identify the worktree reads as not due.
+func sessionTempSweepDue(worktreeRoot, commonDir string, now time.Time) bool {
+	id, err := paths.GetWorktreeID(worktreeRoot)
 	if err != nil {
-		return
-	}
-	worktreeRoot, err := paths.WorktreeRoot(ctx)
-	if err != nil {
-		return
+		return false
 	}
 	marker := "session-temp-sweep"
-	if id, idErr := paths.GetWorktreeID(worktreeRoot); idErr != nil {
-		return
-	} else if id != "" {
+	if id != "" {
 		sum := sha256.Sum256([]byte(id))
 		marker += "-" + hex.EncodeToString(sum[:8])
 	}
-	if recentlySpawnedMarker(commonDir, marker, sessionTempSweepInterval, now) {
-		return
-	}
+	return !recentlySpawnedMarker(commonDir, marker, sessionTempSweepInterval, now)
+}
+
+// runSessionTempSweep is the detached sweep's pass over every session
+// directory in the current worktree (strategy.SweepAllSessionTemps). It reads
+// one directory per session ever recorded here and may delete GiBs of
+// orphans, which is why it runs in the detached child, not the hook.
+// Best-effort: a failure is logged and never stops the rest of the sweep.
+func runSessionTempSweep(ctx context.Context) {
+	logCtx := logging.WithComponent(ctx, "session-sweep")
 	files, bytes, err := strategy.SweepAllSessionTemps(ctx)
 	if err != nil {
-		logging.Debug(logCtx, "session metadata temp sweep failed", slog.String("error", err.Error()))
+		logging.Warn(logCtx, "session metadata temp sweep failed", slog.String("error", err.Error()))
 		return
 	}
 	if files > 0 {

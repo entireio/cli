@@ -85,8 +85,14 @@ func isSweepableZombie(st *session.State, now time.Time) bool {
 // resume's first TurnStart re-establishes state — owner capture happens at
 // TurnStart, not SessionStart. Everything is best-effort: a failed session is
 // logged and retried by the next sweep.
+//
+// It first reaps interrupted-write temps from every session directory in this
+// worktree (runSessionTempSweep), which touches no session state and so needs
+// none of the contract above.
 func runSessionSweep(ctx context.Context) error {
 	logCtx := logging.WithComponent(ctx, "session-sweep")
+
+	runSessionTempSweep(ctx)
 
 	// Both passes below write checkpoints. finalizeExitedSessions configures
 	// redaction only when it has a candidate, and an ENDED zombie never is one.
@@ -215,7 +221,8 @@ func sweepRecentlySpawned(commonDir string, now time.Time) bool {
 }
 
 // maybeSpawnSessionSweep fires one detached __sweep_sessions child when the
-// session states nominate a zombie. Called from the session-start hook with
+// session states nominate a zombie, or when this worktree's daily temp sweep
+// is due (sessionTempSweepDue, its own once-a-day marker). Called from the session-start hook with
 // the states it listed (a small shared-directory read); the sweep itself runs
 // detached, so the hook's latency budget is untouched. Best-effort
 // throughout — a failure here must never fail the hook.
@@ -245,14 +252,17 @@ func maybeSpawnSessionSweep(ctx context.Context, states []*strategy.SessionState
 	// the whole throttle window on the overwhelmingly common no-zombie case. A
 	// read-only marker check would permit reordering if this scan becomes a
 	// measurable hook-latency cost.
-	n := countSweepableZombies(states, time.Now())
-	if n == 0 {
-		return
-	}
-	if sweepRecentlySpawned(commonDir, time.Now()) {
+	now := time.Now()
+	n := countSweepableZombies(states, now)
+	zombiesDue := n > 0 && !sweepRecentlySpawned(commonDir, now)
+	// The daily temp sweep is a reason of its own to spawn: it must reach a
+	// worktree that has no zombies, which is the common case.
+	tempsDue := sessionTempSweepDue(root, commonDir, now)
+	if !zombiesDue && !tempsDue {
 		return
 	}
 	sweepSpawn(root)
-	logging.Info(logCtx, "zombie sessions detected, spawned detached sweep",
-		slog.Int("count", n))
+	logging.Info(logCtx, "spawned detached sweep",
+		slog.Int("zombies", n),
+		slog.Bool("temp_sweep_due", tempsDue))
 }
