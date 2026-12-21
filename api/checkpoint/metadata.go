@@ -172,6 +172,9 @@ type WriteOptions struct {
 	// link: the Entire-Checkpoint trailer and LinkedCommits remain the only
 	// links. A commit listed here can have been amended or rebased away, and
 	// an entry proves nothing about which commit carries the checkpoint now.
+	// Nor does a missing entry prove no commit carries it: when post-commit
+	// dies before its write (a hook timeout), doctor or session-end
+	// condensation later writes the same reserved checkpoint without one.
 	//
 	// Set only by post-commit, to the commit being made: by condensation, and
 	// by a cross-repository marker, which records the same commit as its own

@@ -3,11 +3,15 @@
 package integration
 
 import (
+	"encoding/json"
 	"os/exec"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -65,6 +69,28 @@ func (env *TestEnv) LatestCheckpointID() string {
 // checkpointRefName returns refs/entire/checkpoints/<shard>/<id> for a checkpoint.
 func checkpointRefName(checkpointID string) string {
 	return checkpointRefPrefix + id.CheckpointID(checkpointID).ShardFor() + "/" + checkpointID
+}
+
+// readSummaryAnyBackend reads a checkpoint's root metadata.json from the v1
+// branch (git-branch) or the checkpoint's own ref (git-refs).
+func readSummaryAnyBackend(t *testing.T, env *TestEnv, checkpointID string) checkpoint.CheckpointSummary {
+	t.Helper()
+	var content string
+	if env.usingGitRefs() {
+		cmd := exec.CommandContext(t.Context(), "git", "show", checkpointRefName(checkpointID)+":"+paths.MetadataFileName)
+		cmd.Dir = env.RepoDir
+		cmd.Env = testutil.GitIsolatedEnv()
+		out, err := cmd.Output()
+		require.NoError(t, err, "read %s from its checkpoint ref", checkpointID)
+		content = string(out)
+	} else {
+		var found bool
+		content, found = env.ReadFileFromBranch(paths.MetadataBranchName, CheckpointSummaryPath(checkpointID))
+		require.True(t, found, "checkpoint summary not found for %s", checkpointID)
+	}
+	var summary checkpoint.CheckpointSummary
+	require.NoError(t, json.Unmarshal([]byte(content), &summary), content)
+	return summary
 }
 
 // CheckpointsPresentLocally reports whether any committed checkpoint exists in the

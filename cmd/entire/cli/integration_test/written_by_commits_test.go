@@ -3,16 +3,10 @@
 package integration
 
 import (
-	"encoding/json"
-	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
-	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 // The checkpoint records every commit whose post-commit wrote it, so the
@@ -57,26 +51,4 @@ func TestWrittenByCommits_CommitThenAmend(t *testing.T) {
 		assert.Equal(t, []string{first, amended}, readSummaryAnyBackend(t, env, cpID).WrittenByCommits,
 			"an amend without new session work does not write the checkpoint")
 	})
-}
-
-// readSummaryAnyBackend reads a checkpoint's root metadata.json from the v1
-// branch (git-branch) or the checkpoint's own ref (git-refs).
-func readSummaryAnyBackend(t *testing.T, env *TestEnv, checkpointID string) checkpoint.CheckpointSummary {
-	t.Helper()
-	var content string
-	if env.usingGitRefs() {
-		cmd := exec.CommandContext(t.Context(), "git", "show", checkpointRefName(checkpointID)+":"+paths.MetadataFileName)
-		cmd.Dir = env.RepoDir
-		cmd.Env = testutil.GitIsolatedEnv()
-		out, err := cmd.Output()
-		require.NoError(t, err, "read %s from its checkpoint ref", checkpointID)
-		content = string(out)
-	} else {
-		var found bool
-		content, found = env.ReadFileFromBranch(paths.MetadataBranchName, CheckpointSummaryPath(checkpointID))
-		require.True(t, found, "checkpoint summary not found for %s", checkpointID)
-	}
-	var summary checkpoint.CheckpointSummary
-	require.NoError(t, json.Unmarshal([]byte(content), &summary), content)
-	return summary
 }
