@@ -2051,7 +2051,8 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 }
 
 // homelessMarkerNote explains a cross-repository marker with no home: its
-// session started outside any repository, so no log is stored anywhere yet.
+// session started outside any repository, so no repository stores its log
+// (only its owner's personal store does).
 const homelessMarkerNote = "session started outside a repository; no log is stored yet"
 
 // formatCrossRepoLine describes a cross-repository marker (global enable):

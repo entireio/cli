@@ -428,3 +428,61 @@ func TestClearCrossRepoPointers_RemovesBothDirs(t *testing.T) {
 		}
 	}
 }
+
+// The session's start time is saved on its first event and kept by every
+// later one, a resume included, so its session ref's month never changes.
+func TestHomelessPointer_KeepsStartedAt(t *testing.T) {
+	globalOn(t)
+	ctx := context.Background()
+	rec := func(kind HomelessEventKind, at time.Time) time.Time {
+		started, _ := RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: kind, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: at})
+		return started
+	}
+	start := time.Date(2026, 11, 30, 23, 50, 0, 0, time.UTC)
+	if got := rec(HomelessSessionStart, start); !got.Equal(start) {
+		t.Fatalf("session start returned %v, want %v", got, start)
+	}
+	if got := rec(HomelessTurnEnd, start.Add(time.Hour)); !got.Equal(start) {
+		t.Fatalf("a turn end past the month boundary returned %v, want %v", got, start)
+	}
+	if got := rec(HomelessSessionStart, start.Add(2*time.Hour)); !got.Equal(start) {
+		t.Fatalf("a resume returned %v, want %v", got, start)
+	}
+	pointers := readHomeless(t)
+	if len(pointers) != 1 || !pointers[0].StartedAt.Equal(start) {
+		t.Fatalf("pointers = %+v, want one started at %v", pointers, start)
+	}
+}
+
+// Without global enable nothing is recorded, and no start time is returned,
+// so the hook starts no session ref write.
+func TestHomelessPointer_GlobalOffReturnsNoStart(t *testing.T) {
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	got, _ := RecordHomelessOwner(context.Background(), "s1", HomelessEvent{Kind: HomelessTurnEnd, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: t0})
+	if !got.IsZero() {
+		t.Fatalf("returned %v with global enable off, want zero", got)
+	}
+}
+
+// The ended flag returned is the pointer's sticky one: a turn end landing
+// after the session end still reports ended, and only a resume reopens it.
+func TestHomelessPointer_ReturnsStickyEnded(t *testing.T) {
+	globalOn(t)
+	ctx := context.Background()
+	rec := func(kind HomelessEventKind, at time.Time) bool {
+		_, ended := RecordHomelessOwner(ctx, "s1", HomelessEvent{Kind: kind, AgentType: agent.AgentTypeClaudeCode, Owner: ownerA, Now: at})
+		return ended
+	}
+	if rec(HomelessSessionStart, t0) || rec(HomelessTurnEnd, t0.Add(time.Minute)) {
+		t.Fatal("an open session reported ended")
+	}
+	if !rec(HomelessSessionEnd, t0.Add(2*time.Minute)) {
+		t.Fatal("session end did not report ended")
+	}
+	if !rec(HomelessTurnEnd, t0.Add(3*time.Minute)) {
+		t.Fatal("a turn end after the session end reported the session open")
+	}
+	if rec(HomelessSessionStart, t0.Add(4*time.Minute)) {
+		t.Fatal("a resume reported ended")
+	}
+}

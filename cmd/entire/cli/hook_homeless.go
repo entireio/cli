@@ -22,12 +22,15 @@ type homelessHookEnv struct {
 	goos         string
 	getwd        func() (string, error)
 	resolveOwner func() (proclive.Identity, bool)
+	// spawnSessionRef starts the detached session ref write.
+	spawnSessionRef func(strategy.SessionRefRequest)
 }
 
 var defaultHomelessHookEnv = homelessHookEnv{
-	goos:         runtime.GOOS,
-	getwd:        os.Getwd, //nolint:forbidigo // the start directory is not in a repository
-	resolveOwner: proclive.ResolveOwner,
+	goos:            runtime.GOOS,
+	getwd:           os.Getwd, //nolint:forbidigo // the start directory is not in a repository
+	resolveOwner:    proclive.ResolveOwner,
+	spawnSessionRef: spawnSessionRef,
 }
 
 // recordHomelessHook handles an agent hook fired outside any repository.
@@ -43,7 +46,9 @@ var defaultHomelessHookEnv = homelessHookEnv{
 // that turns the start directory off, an org rule (record_orgs) with no
 // folder rule turning it on, or an agent process that cannot be identified,
 // then records nothing. Otherwise the event updates the session's homeless
-// pointer. Best effort: it never fails the hook.
+// pointer, and a turn end or session end starts the detached child that
+// writes the session's ref to the personal store (no git call in the hook).
+// Best effort: it never fails the hook.
 func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName string, env homelessHookEnv) {
 	if env.goos == windowsGOOS {
 		return
@@ -89,12 +94,19 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 		return
 	}
 	ctx := hookCtx()
-	strategy.RecordHomelessOwner(ctx, event.SessionID, strategy.HomelessEvent{
+	started, ended := strategy.RecordHomelessOwner(ctx, event.SessionID, strategy.HomelessEvent{
 		Kind: kind, AgentType: ag.Type(), Owner: owner,
 		TurnID: event.TurnID,
 	})
 	logging.Debug(ctx, "recorded a session event outside any repository",
 		slog.String("session_id", event.SessionID), slog.String("hook", hookName))
+	if started.IsZero() || event.SessionRef == "" || (kind != strategy.HomelessTurnEnd && kind != strategy.HomelessSessionEnd) {
+		return
+	}
+	env.spawnSessionRef(strategy.SessionRefRequest{
+		SessionID: event.SessionID, Agent: agentName, TranscriptPath: event.SessionRef,
+		StartDir: cwd, StartedAt: started, Ended: ended,
+	})
 }
 
 // homelessFolderRecorded applies the user's recording rules to a start

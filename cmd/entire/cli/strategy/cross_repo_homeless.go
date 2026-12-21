@@ -21,7 +21,8 @@ import (
 // hooks on session start, turn start, turn end and session end. A commit in a
 // recorded repository links to such a session only while one of its turns is
 // in progress (homelessLinkable), with a marker checkpoint carrying its
-// session ID. Its transcript is stored nowhere yet.
+// session ID. Its transcript is kept only in the personal store
+// (WriteSessionRefFor), never in the repository.
 
 // crossRepoHomelessDir holds the homeless pointers, apart from
 // crossRepoPointersDir: binaries that predate them (v0.13.7 and older) read
@@ -86,17 +87,19 @@ type HomelessEvent struct {
 // RecordHomelessOwner updates the homeless pointer of sessionID, a session
 // started outside any repository, with ev. Only with global enable on.
 // Session start and end also collect old pointers. Best effort: failures are
-// logged.
-func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) {
+// logged. It returns the session's start time, saved on its first event, or
+// zero when nothing is recorded, and whether the session has ended: the
+// pointer's sticky flag, not this event's kind.
+func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) (started time.Time, ended bool) {
 	if !crossRepoRecording(ctx, sessionID) {
-		return
+		return time.Time{}, false
 	}
 	logCtx := logging.WithComponent(ctx, "cross-repo")
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
 	if err != nil {
 		logging.Debug(logCtx, "could not open the homeless session pointers",
 			slog.String("error", err.Error()))
-		return
+		return time.Time{}, false
 	}
 	defer root.Close()
 	now := ev.Now
@@ -117,14 +120,20 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p = prev
 	}
 	applyHomelessEvent(&p, ev, now)
+	if p.StartedAt.IsZero() {
+		p.StartedAt = now
+	}
+	started = p.StartedAt
 	if err := writeCrossRepoPointerIn(root, p); err != nil {
 		logging.Debug(logCtx, "could not record a session started outside a repository",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		started = time.Time{}
 	}
 	release()
 	if ev.Kind == HomelessSessionStart || ev.Kind == HomelessSessionEnd {
 		gcHomelessPointers(ctx, root, p, now, proclive.NewChecker())
 	}
+	return started, p.Ended
 }
 
 // applyHomelessEvent records ev, at now, in p. ended is sticky: hooks run in
@@ -258,10 +267,11 @@ func removeUnchangedHomeless(ctx context.Context, root *os.Root, candidates []na
 
 // samePointer reports whether a and b hold the same pointer state.
 func samePointer(a, b crossRepoPointer) bool {
-	if !a.UpdatedAt.Equal(b.UpdatedAt) || !a.TurnStartedAt.Equal(b.TurnStartedAt) {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) || !a.StartedAt.Equal(b.StartedAt) || !a.TurnStartedAt.Equal(b.TurnStartedAt) {
 		return false
 	}
 	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
+	a.StartedAt, b.StartedAt = time.Time{}, time.Time{}
 	a.TurnStartedAt, b.TurnStartedAt = time.Time{}, time.Time{}
 	return a == b
 }

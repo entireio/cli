@@ -61,6 +61,9 @@ type crossRepoPointer struct {
 	// The fields below are set on homeless pointers only. They are
 	// provisional: they may change shape before a session store reads them.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	// StartedAt is the session's first recorded event, kept by every later
+	// one: its session ref's started_at.
+	StartedAt time.Time `json:"started_at,omitzero"`
 	Ended     bool      `json:"ended,omitempty"`
 	// TurnID, TurnState and TurnStartedAt describe the latest turn: a commit
 	// links only while it is in progress (homelessLinkable).
@@ -680,7 +683,7 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 // writeCrossRepoMarker stores, on this repository's checkpoint ref, a marker
 // checkpoint saying src's session made commit here: no transcript, prompts
 // or tokens, which stay with the session's home (or, for a session started
-// outside any repository, are not pushed at all).
+// outside any repository, in its owner's personal store).
 func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *git.Repository, cpID id.CheckpointID, src *crossRepoSource, commit *object.Commit, worktreePath string) error {
 	repoKey := publicRepoKey(ctx, worktreePath)
 	// Empty for a homeless session: publicRepoKey("") is "".
