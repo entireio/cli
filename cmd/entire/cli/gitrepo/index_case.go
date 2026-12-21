@@ -4,8 +4,23 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+)
+
+// LookupIndex selects the index a case-ignoring path lookup reads.
+type LookupIndex int
+
+const (
+	// OwnIndex reads repoRoot's own index, whatever index an enclosing hook
+	// names.
+	OwnIndex LookupIndex = iota
+	// HookIndex reads the index an enclosing git hook names in
+	// GIT_INDEX_FILE, the one holding the commit git prepares, or repoRoot's
+	// own when none is named. Use it only where repoRoot is that hook's
+	// worktree.
+	HookIndex
 )
 
 // TrackedPathsIgnoringCase returns the paths git's index or HEAD tracks that
@@ -17,19 +32,19 @@ import (
 // adds nothing. Bounded by PathClassificationBudget on top of the caller's
 // context.
 //
-// It reads repoRoot's own index, whatever index an enclosing hook names.
-func TrackedPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
-	return pathsIgnoringCase(ctx, repoRoot, paths, true)
+// index says which index it reads (LookupIndex).
+func TrackedPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string, index LookupIndex) (map[string][]string, error) {
+	return pathsIgnoringCase(ctx, repoRoot, paths, index, true)
 }
 
 // IndexPathsIgnoringCase is TrackedPathsIgnoringCase for the index alone: a
 // path whose deletion is staged is not returned, nor HEAD's spelling of a
 // staged case-only rename.
-func IndexPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string) (map[string][]string, error) {
-	return pathsIgnoringCase(ctx, repoRoot, paths, false)
+func IndexPathsIgnoringCase(ctx context.Context, repoRoot string, paths []string, index LookupIndex) (map[string][]string, error) {
+	return pathsIgnoringCase(ctx, repoRoot, paths, index, false)
 }
 
-func pathsIgnoringCase(ctx context.Context, repoRoot string, paths []string, withHead bool) (map[string][]string, error) {
+func pathsIgnoringCase(ctx context.Context, repoRoot string, paths []string, index LookupIndex, withHead bool) (map[string][]string, error) {
 	found := make(map[string][]string)
 	if len(paths) == 0 {
 		return found, nil
@@ -39,11 +54,11 @@ func pathsIgnoringCase(ctx context.Context, repoRoot string, paths []string, wit
 
 	for start := 0; start < len(paths); start += pathClassificationChunk {
 		chunk := paths[start:min(start+pathClassificationChunk, len(paths))]
-		out, err := lsFilesIgnoringCase(ctx, repoRoot, chunk, withHead)
+		out, err := lsFilesIgnoringCase(ctx, repoRoot, chunk, index, withHead)
 		if err != nil && withHead {
 			if unborn, checkErr := headIsUnborn(ctx, repoRoot); checkErr == nil && unborn {
 				withHead = false
-				out, err = lsFilesIgnoringCase(ctx, repoRoot, chunk, withHead)
+				out, err = lsFilesIgnoringCase(ctx, repoRoot, chunk, index, withHead)
 			}
 		}
 		if err != nil {
@@ -68,9 +83,9 @@ func groupIgnoringCase(found map[string][]string, out []byte) {
 	}
 }
 
-// lsFilesIgnoringCase lists the index's paths matching paths ignoring case,
-// with HEAD's added when withHead is set.
-func lsFilesIgnoringCase(ctx context.Context, repoRoot string, paths []string, withHead bool) ([]byte, error) {
+// lsFilesIgnoringCase lists the paths of the index that index selects
+// matching paths ignoring case, with HEAD's added when withHead is set.
+func lsFilesIgnoringCase(ctx context.Context, repoRoot string, paths []string, index LookupIndex, withHead bool) ([]byte, error) {
 	args := make([]string, 0, len(paths)+5)
 	args = append(args, "ls-files", "-z", "--cached")
 	if withHead {
@@ -81,6 +96,9 @@ func lsFilesIgnoringCase(ctx context.Context, repoRoot string, paths []string, w
 		args = append(args, ":(literal,icase)"+path)
 	}
 	cmd := worktreeGitCommand(ctx, repoRoot, args...)
+	if hookIndex := os.Getenv("GIT_INDEX_FILE"); index == HookIndex && hookIndex != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+hookIndex)
+	}
 	// Per-pathspec magic: an inherited GIT_LITERAL_PATHSPECS would make git
 	// read ":(literal,icase)" as part of the name.
 	cmd.Env = slices.DeleteFunc(withoutPathspecMagicEnv(cmd.Env), func(entry string) bool {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 )
 
@@ -39,13 +40,45 @@ import (
 // Where no directory on a reported path ignores case, nothing changes and git
 // is not asked, since readme.md and README.md are two files there. If git
 // cannot answer, the files are returned as they are.
+//
+// It reads repoRoot's own index; see trackedSpellingsInCommit for a commit
+// hook's.
 func TrackedSpellings(ctx context.Context, repoRoot string, files []string) []string {
-	return trackedSpellingsOf(ctx, repoRoot, files)[0]
+	return trackedSpellingsOf(ctx, repoRoot, gitrepo.OwnIndex, files)[0]
+}
+
+// trackedSpellingsInCommit is TrackedSpellings for paths matched against the
+// commit an enclosing commit hook prepares: it reads the index holding that
+// commit (the hook's GIT_INDEX_FILE) where repoRoot is the hook's worktree. A
+// path-limited commit or a user's own GIT_INDEX_FILE can stage spellings that
+// repoRoot's own index does not hold.
+func trackedSpellingsInCommit(ctx context.Context, repoRoot string, files []string) []string {
+	return trackedSpellingsOf(ctx, repoRoot, commitIndexFor(ctx, repoRoot), files)[0]
+}
+
+// commitIndexFor returns gitrepo.HookIndex when a git hook names an index and
+// repoRoot is that hook's worktree, else gitrepo.OwnIndex: the hook's index
+// belongs to its own worktree, and a commit hook also condenses sessions whose
+// home is a sibling worktree.
+func commitIndexFor(ctx context.Context, repoRoot string) gitrepo.LookupIndex {
+	if os.Getenv("GIT_INDEX_FILE") == "" {
+		return gitrepo.OwnIndex
+	}
+	hookRoot, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return gitrepo.OwnIndex
+	}
+	hook, hookErr := os.Stat(hookRoot)
+	root, rootErr := os.Stat(repoRoot)
+	if hookErr != nil || rootErr != nil || !os.SameFile(hook, root) {
+		return gitrepo.OwnIndex
+	}
+	return gitrepo.HookIndex
 }
 
 // trackedSpellingsOf is TrackedSpellings for several lists, with one git
-// query for all of them.
-func trackedSpellingsOf(ctx context.Context, repoRoot string, lists ...[]string) [][]string {
+// query for all of them, reading the index that index selects.
+func trackedSpellingsOf(ctx context.Context, repoRoot string, index gitrepo.LookupIndex, lists ...[]string) [][]string {
 	var all []string
 	for _, list := range lists {
 		all = append(all, list...)
@@ -61,7 +94,7 @@ func trackedSpellingsOf(ctx context.Context, repoRoot string, lists ...[]string)
 	if !anyDirectoryIgnoresCase(cases, all) {
 		return lists
 	}
-	tracked, err := gitrepo.TrackedPathsIgnoringCase(ctx, repoRoot, all)
+	tracked, err := gitrepo.TrackedPathsIgnoringCase(ctx, repoRoot, all, index)
 	if err != nil {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "could not read git's spelling of reported paths; keeping them as reported",
 			slog.String("error", err.Error()))
@@ -80,7 +113,7 @@ func trackedSpellingsOf(ctx context.Context, repoRoot string, lists ...[]string)
 		}
 	}
 	if len(present) > 0 {
-		keepIndexedSpellings(ctx, repoRoot, spellings, present)
+		keepIndexedSpellings(ctx, repoRoot, index, spellings, present)
 	}
 	spelled := make([][]string, len(lists))
 	for i, list := range lists {
@@ -105,12 +138,12 @@ func trackedSpellingsOf(ctx context.Context, repoRoot string, lists ...[]string)
 // untracked file that git keeps apart from the deletion, and naming it
 // README.md would let committing the deletion take it out of the session. If
 // git cannot answer, files keep their spelling.
-func keepIndexedSpellings(ctx context.Context, repoRoot string, spellings map[string]string, files []string) {
+func keepIndexedSpellings(ctx context.Context, repoRoot string, index gitrepo.LookupIndex, spellings map[string]string, files []string) {
 	targets := make([]string, 0, len(files))
 	for _, file := range files {
 		targets = append(targets, spellings[file])
 	}
-	indexed, err := gitrepo.IndexPathsIgnoringCase(ctx, repoRoot, targets)
+	indexed, err := gitrepo.IndexPathsIgnoringCase(ctx, repoRoot, targets, index)
 	if err != nil {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "could not read the index's spelling of reported paths; keeping them as reported",
 			slog.String("error", err.Error()))

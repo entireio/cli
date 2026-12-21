@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -165,6 +166,82 @@ func TestFilterTrackableFiles_KeepsTheSpellingDuringAStagedCaseRenameWindows(t *
 	t.Setenv("GIT_INDEX_FILE", commitIndex)
 
 	require.Equal(t, []string{"README.md"}, filterTrackableFiles(ctx, root, []string{"README.md"}))
+}
+
+// copyIndex returns a copy of dir's index as it is now, to stand in for the
+// index a commit hook names in GIT_INDEX_FILE.
+func copyIndex(t *testing.T, dir string) string {
+	t.Helper()
+	index, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	require.NoError(t, err)
+	copied := filepath.Join(t.TempDir(), "index")
+	require.NoError(t, os.WriteFile(copied, index, 0o644))
+	return copied
+}
+
+// TestFilterTrackableFiles_ReadsTheCommitsIndexWindows: a commit prepared in
+// the user's own GIT_INDEX_FILE, which stages readme.md in place of
+// README.md, while the worktree's index still tracks README.md. The commit
+// spells it readme.md, as the transcript does, so the commit hook keeps that
+// spelling. CI's Windows job runs it by its name.
+func TestFilterTrackableFiles_ReadsTheCommitsIndexWindows(t *testing.T) {
+	// Not parallel: t.Chdir and t.Setenv.
+	dir, _ := trackedCaseRepo(t)
+	t.Cleanup(osroot.ResetShared)
+	blob := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD:README.md"))
+	testutil.RunGit(t, dir, "rm", "-q", "--cached", "README.md")
+	testutil.RunGit(t, dir, "update-index", "--add", "--cacheinfo", "100644,"+blob+",readme.md")
+	commitIndex := copyIndex(t, dir)
+	testutil.RunGit(t, dir, "reset", "-q")
+	t.Chdir(dir)
+	ctx := context.Background()
+	root, err := paths.WorktreeRoot(ctx)
+	require.NoError(t, err)
+	t.Setenv("GIT_INDEX_FILE", commitIndex)
+
+	require.Equal(t, []string{"readme.md"}, filterTrackableFiles(ctx, root, []string{"readme.md"}))
+}
+
+// TestFilterTrackableFiles_RespellsAPathLimitedCommitsFileWindows: after git
+// rm --cached README.md, the file stays on disk and the worktree's index no
+// longer tracks it, but git commit -- README.md stages it again in the index
+// the hook sees. The commit spells it README.md, so the commit hook spells the
+// transcript's readme.md so. CI's Windows job runs it by its name.
+func TestFilterTrackableFiles_RespellsAPathLimitedCommitsFileWindows(t *testing.T) {
+	// Not parallel: t.Chdir and t.Setenv.
+	dir, _ := trackedCaseRepo(t)
+	t.Cleanup(osroot.ResetShared)
+	commitIndex := copyIndex(t, dir)
+	testutil.RunGit(t, dir, "rm", "-q", "--cached", "README.md")
+	ignoresCase := worktreedir.NewCaseProbe(dir).IgnoresCase(".")
+	t.Chdir(dir)
+	ctx := context.Background()
+	root, err := paths.WorktreeRoot(ctx)
+	require.NoError(t, err)
+	t.Setenv("GIT_INDEX_FILE", commitIndex)
+
+	got := filterTrackableFiles(ctx, root, []string{"readme.md"})
+	if ignoresCase {
+		require.Equal(t, []string{"README.md"}, got, "spelled as the commit's index spells it")
+	} else {
+		require.Equal(t, []string{"readme.md"}, got, "readme.md is another file here")
+	}
+}
+
+// TestCommitIndexFor: a hook's GIT_INDEX_FILE is read only for the hook's
+// own worktree, not for a session whose home is another one.
+func TestCommitIndexFor(t *testing.T) {
+	// Not parallel: t.Chdir and t.Setenv.
+	dir, _ := trackedCaseRepo(t)
+	other, _ := trackedCaseRepo(t)
+	t.Cleanup(osroot.ResetShared)
+	t.Chdir(dir)
+	ctx := context.Background()
+	t.Setenv("GIT_INDEX_FILE", "")
+	require.Equal(t, gitrepo.OwnIndex, commitIndexFor(ctx, dir), "no hook names an index")
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(dir, ".git", "index.lock"))
+	require.Equal(t, gitrepo.HookIndex, commitIndexFor(ctx, dir), "the hook's worktree")
+	require.Equal(t, gitrepo.OwnIndex, commitIndexFor(ctx, other), "another worktree")
 }
 
 // TestFilterTrackableChanges_KeepsACaseRenamesDeletionWindows covers a
