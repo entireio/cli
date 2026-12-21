@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -67,6 +68,26 @@ func requireSubcommand(cmd *cobra.Command) *cobra.Command {
 		return c.Help()
 	}
 	return cmd
+}
+
+// requireWorktreeBelow returns a PersistentPreRunE for a group whose verbs all
+// need a git repository. The bare group is let through: requireSubcommand gives
+// it a RunE that only prints help, and a RunE makes cobra run the persistent
+// hooks first, so without the exemption `entire checkpoint` outside a
+// repository would answer "not a git repository" instead of its help.
+//
+// An unknown subcommand never gets here: cobra validates arguments before any
+// persistent hook, so it is rejected inside or outside a repository.
+func requireWorktreeBelow(group *cobra.Command) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		if cmd == group {
+			return nil
+		}
+		if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
+			return errors.New("not a git repository")
+		}
+		return nil
+	}
 }
 
 // Run every ancestor's persistent hook, root first, not only the closest one

@@ -57,7 +57,7 @@ see 'entire plugin search' and 'entire plugin index update'.`,
 	cmd.AddCommand(newPluginBrowseCmd())
 	cmd.AddCommand(newPluginDoctorCmd())
 	cmd.AddCommand(newPluginIndexCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 // installArgKind classifies the install argument.
@@ -886,5 +886,5 @@ func newPluginIndexCmd() *cobra.Command {
 	}
 	addIndexFlag(update, &indexFlag)
 	cmd.AddCommand(update)
-	return cmd
+	return requireSubcommand(cmd)
 }

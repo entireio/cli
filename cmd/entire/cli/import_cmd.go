@@ -19,14 +19,13 @@ func newImportCmd() *cobra.Command {
 		Use:    "import",
 		Short:  "Import pre-existing agent history into Entire (experimental)",
 		Hidden: true,
-		RunE:   func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
 	// One subcommand per registered importer, so adding an agent is just a new
 	// agentimport.Importer registration — no command wiring needed here.
 	for _, imp := range agentimport.All() {
 		cmd.AddCommand(newImportAgentCmd(imp))
 	}
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 func newImportAgentCmd(imp agentimport.Importer) *cobra.Command {
