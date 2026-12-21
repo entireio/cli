@@ -1210,6 +1210,7 @@ func (h *postCommitActionHandler) HandleCondense(state *session.State) error {
 		h.storedRoot = storedSessionRootOrNil(h.ctx, state)
 		h.condensed, h.newSkillEvents, h.condensedSignal = h.s.condenseAndUpdateState(h.ctx, h.repo, h.checkpointID, state, h.head, h.committedFileSet, condenseOpts{
 			repoDir:            h.repoDir,
+			writtenByCommit:    h.newHead,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
 			agentCommitFiles:   h.agentCommitFiles,
@@ -1237,6 +1238,7 @@ func (h *postCommitActionHandler) HandleCondenseIfFilesTouched(state *session.St
 		h.storedRoot = storedSessionRootOrNil(h.ctx, state)
 		h.condensed, h.newSkillEvents, h.condensedSignal = h.s.condenseAndUpdateState(h.ctx, h.repo, h.checkpointID, state, h.head, h.committedFileSet, condenseOpts{
 			repoDir:            h.repoDir,
+			writtenByCommit:    h.newHead,
 			searchProbeAllowed: h.searchProbeGate(),
 			storedRoot:         h.storedRoot,
 			agentCommitFiles:   h.agentCommitFiles,

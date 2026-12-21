@@ -813,6 +813,7 @@ func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, 
 	imported := opts.Kind == "imported"
 	commitSHA := opts.CommitSHA
 	linkedCommits := opts.LinkedCommits
+	writtenByCommits := unionCommitSHAs(nil, opts.WrittenByCommits)
 	var legacyCombinedAttribution json.RawMessage
 	rootMetadataPath := checkpointSubtreePath(basePath, paths.MetadataFileName)
 	if entry, exists := entries[rootMetadataPath]; exists {
@@ -836,6 +837,9 @@ func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, 
 				commitSHA = existingSummary.CommitSHA
 			}
 			linkedCommits = unionLinkedCommits(existingSummary.LinkedCommits, linkedCommits)
+			// A later commit writing the same checkpoint (an amend that keeps
+			// the trailer) adds itself; the earlier commits stay recorded.
+			writtenByCommits = unionCommitSHAs(existingSummary.WrittenByCommits, opts.WrittenByCommits)
 		}
 	}
 
@@ -846,6 +850,7 @@ func (s *treeWriter) writeCheckpointSummary(opts WriteOptions, basePath string, 
 		Branch:           opts.Branch,
 		CommitSHA:        commitSHA,
 		LinkedCommits:    linkedCommits,
+		WrittenByCommits: writtenByCommits,
 		CheckpointsCount: checkpointsCount,
 		FilesTouched:     filesTouched,
 		Sessions:         sessions,
@@ -3302,11 +3307,26 @@ func unionLinkedCommits(existing, added []LinkedCommit) []LinkedCommit {
 	return out
 }
 
+// unionCommitSHAs returns existing followed by the SHAs of added it does not
+// already hold, lowercased and without empty entries, so rewriting a
+// checkpoint never drops a recorded commit (WriteOptions.WrittenByCommits).
+func unionCommitSHAs(existing, added []string) []string {
+	out := slices.Clone(existing)
+	for _, sha := range added {
+		sha = strings.ToLower(strings.TrimSpace(sha))
+		if sha != "" && !slices.Contains(out, sha) {
+			out = append(out, sha)
+		}
+	}
+	return out
+}
+
 // CheckpointsLinkedTo returns the IDs of the listed checkpoints whose
 // trailer-less links (LinkedCommits) name commitSHA, in listing order (most
 // recent first for List results). It is the reverse of an Entire-Checkpoint
 // trailer for commits linked by `entire session attach --commit`; callers
-// consult trailers first.
+// consult trailers first. WrittenByCommits is never consulted: it records
+// where a checkpoint was written and links nothing.
 func CheckpointsLinkedTo(infos []CheckpointInfo, commitSHA string) []id.CheckpointID {
 	var ids []id.CheckpointID
 	for _, info := range infos {
