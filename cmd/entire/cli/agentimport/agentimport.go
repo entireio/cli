@@ -151,6 +151,10 @@ type Result struct {
 	SessionsScanned int
 	TurnsImported   int
 	TurnsSkipped    int
+	// SessionsCaptured counts sessions left out because Entire captured them
+	// live: their state in the repository is not an imported one (see
+	// capturedLive). Their turns count as neither imported nor skipped.
+	SessionsCaptured int
 }
 
 // Progress reports observable events as Run walks sessions and writes turns.
@@ -330,6 +334,12 @@ type sessionImporter struct {
 // importSession imports the turns of the session in sf, the sessionIndex-th of
 // the run.
 func (si *sessionImporter) importSession(ctx context.Context, sessionIndex int, sf SessionFile) error {
+	// Checked again under the session's lock (importLocked); this one saves
+	// reading and redacting the transcript, and covers dry runs.
+	if capturedLive(existingSessionState(ctx, si.opts.RepoRoot, sf.SessionID)) {
+		si.res.SessionsCaptured++
+		return nil
+	}
 	full, readErr := os.ReadFile(sf.Path)
 	if readErr != nil {
 		return fmt.Errorf("read %s: %w", sf.Path, readErr)
@@ -342,7 +352,7 @@ func (si *sessionImporter) importSession(ctx context.Context, sessionIndex int, 
 
 	if si.opts.DryRun {
 		// Writes nothing, so it neither redacts, nor reads the session's
-		// state, nor takes its lock.
+		// checkpoint list, nor takes its lock.
 		_, err := si.importTurns(ctx, sessionIndex, sf, turns, redact.RedactedBytes{}, &session.State{})
 		return err
 	}
@@ -374,10 +384,23 @@ func (si *sessionImporter) importSession(ctx context.Context, sessionIndex int, 
 // Under the session's state lock, so a checkpoint another process records
 // meanwhile (attach, a commit's condensation) cannot fall between a turn's
 // predecessor and its place in the list, or be dropped when the merged list
-// is saved. A lock that cannot be taken costs that guarantee, not the import.
+// is saved, and a session a hook starts capturing meanwhile is left out. A
+// lock that cannot be taken fails the import; running it again skips the
+// turns already written.
 func (si *sessionImporter) importLocked(ctx context.Context, sessionIndex int, sf SessionFile, turns []Turn, red redact.RedactedBytes) error {
 	importAndRecord := func() error {
-		history := session.State{CheckpointIDs: existingCheckpointHistory(ctx, si.opts.RepoRoot, sf.SessionID)}
+		existing := existingSessionState(ctx, si.opts.RepoRoot, sf.SessionID)
+		if capturedLive(existing) {
+			si.res.SessionsCaptured++
+			for turnIndex := range turns {
+				si.opts.Progress.turnSkipped(sessionIndex, turnIndex, len(turns))
+			}
+			return nil
+		}
+		var history session.State
+		if existing != nil {
+			history.CheckpointIDs = existing.CheckpointIDs
+		}
 		processed, importErr := si.importTurns(ctx, sessionIndex, sf, turns, red, &history)
 		// Track A: surface this session in `entire session list`, also when
 		// a turn failed: the turns written before it are the session's
@@ -401,9 +424,7 @@ func (si *sessionImporter) importLocked(ctx context.Context, sessionIndex int, s
 		return importAndRecord()
 	})
 	if err != nil && !locked {
-		logging.Warn(ctx, "import: could not take the session state lock; importing without it",
-			"sessionID", sf.SessionID, "error", err.Error())
-		err = importAndRecord()
+		return fmt.Errorf("lock session %s for import: %w", sf.SessionID, err)
 	}
 	return err
 }
@@ -476,33 +497,42 @@ func withSessionStateLock(ctx context.Context, repoRoot, sessionID string, fn fu
 	return strategy.WithSessionStateLocks(ctx, sessionID, []string{commonDir}, fn) //nolint:wrapcheck // fn's errors pass through unchanged
 }
 
-// existingCheckpointHistory is the checkpoint list of the session's state in
-// this repository, or nil when it has none or it cannot be read.
-func existingCheckpointHistory(ctx context.Context, repoRoot, sessionID string) []id.CheckpointID {
+// existingSessionState is the session's state in this repository, or nil
+// when it has none or it cannot be read.
+func existingSessionState(ctx context.Context, repoRoot, sessionID string) *session.State {
 	store, err := session.NewStateStoreForWorktree(ctx, repoRoot)
 	if err != nil {
 		return nil
 	}
 	state, err := store.Load(ctx, sessionID)
-	if err != nil || state == nil {
+	if err != nil {
 		return nil
 	}
-	return state.CheckpointIDs
+	return state
+}
+
+// capturedLive reports a session Entire captured itself: one whose state is
+// not an imported one (hooks or `session attach` made it). Its turns are
+// already in its own checkpoints, so import leaves it out rather than store
+// them a second time, and chain them after checkpoints of later turns. Once
+// that state is gone (an ended session's state expires after
+// session.StaleSessionThreshold) import cannot tell, and imports it.
+func capturedLive(state *session.State) bool {
+	return state != nil && !state.Kind.IsImported()
 }
 
 // writeSessionState upserts a local session.State so an imported session shows
 // up in `entire session list`. It is Kind-gated (KindImported), never sets
 // BaseCommit (imports are commit-less and must not be pinned to HEAD), and uses
 // the transcript's own timestamps — the forward-compat contract that keeps a
-// later commit-SHA link purely additive. It never clobbers a live or
-// manually-attached session that happens to share the ID: such a state only
-// takes the merged checkpoint list, so its next checkpoint follows the
-// imported ones. An incomplete pass (complete false: the import stopped before
-// its last turn) treats an existing imported state the same way, since turns
-// covers only a prefix of the session and would roll back the totals an
-// earlier, complete import recorded. The store is scoped to repoRoot — the
-// repo being imported into — never the process CWD. The caller holds the
-// session's state lock.
+// later commit-SHA link purely additive. It never touches a state Entire
+// captured live (capturedLive): import leaves those sessions out before it
+// writes a turn, and this is the backstop. An incomplete pass (complete false:
+// the import stopped before its last turn) keeps an existing imported state
+// and saves only the list, since turns covers only a prefix of the session and
+// would roll back the totals an earlier, complete import recorded. The store
+// is scoped to repoRoot — the repo being imported into — never the process
+// CWD. The caller holds the session's state lock.
 func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns []Turn, complete bool, checkpointIDs []id.CheckpointID, repoRoot string) error {
 	if len(turns) == 0 || len(checkpointIDs) == 0 {
 		return nil
@@ -515,9 +545,12 @@ func writeSessionState(ctx context.Context, imp Importer, sf SessionFile, turns 
 	if err != nil {
 		return fmt.Errorf("load session state %s: %w", sf.SessionID, err)
 	}
-	if existing != nil && (!existing.Kind.IsImported() || !complete) {
-		// A real (live/attached) session, or an imported one this pass did
-		// not cover in full: keep everything but the list.
+	if capturedLive(existing) {
+		return nil
+	}
+	if existing != nil && !complete {
+		// An imported session this pass did not cover in full: keep
+		// everything but the list.
 		if slices.Equal(existing.CheckpointIDs, checkpointIDs) {
 			return nil
 		}

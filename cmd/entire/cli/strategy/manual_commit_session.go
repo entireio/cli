@@ -170,8 +170,13 @@ func (s *ManualCommitStrategy) listAllSessionStates(ctx context.Context) ([]*Ses
 // no files clears LastCheckpointID without adding pending work. Deleting that
 // state would lose the turn's tokens and restart the offsets at 0, so the next
 // checkpoint would store the earlier turns a second time.
+//
+// A state with a checkpoint history (CheckpointIDs) was condensed, whatever
+// LastCheckpointID says (a new prompt or `checkpoint delete` clears that), and
+// is kept too: deleting it would make the session's next checkpoint record
+// itself as the first.
 func isOrphanedSessionState(state *SessionState) bool {
-	return isEndedWithoutContent(state) &&
+	return isEndedWithoutContent(state) && len(state.CheckpointIDs) == 0 &&
 		!HasTokenUsageData(state.CheckpointTokenUsage) && !HasTokenUsageData(state.SubagentTokensBaseline) && !state.TokenLedger.HasPending() &&
 		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0 &&
 		!sessionIntentEndUnsent(state)

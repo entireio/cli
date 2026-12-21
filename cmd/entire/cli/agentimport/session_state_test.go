@@ -203,9 +203,51 @@ func TestWriteSessionState_DoesNotClobberLiveSession(t *testing.T) {
 	if got == nil || got.Kind == session.KindImported || got.Phase != session.PhaseActive || got.LastCheckpointID != live {
 		t.Fatalf("import clobbered a live session: %+v", got)
 	}
-	// The live session's next checkpoint must follow the imported ones.
-	if !slices.Equal(got.CheckpointIDs, merged) {
-		t.Errorf("live session lists %v, want the merged list %v", got.CheckpointIDs, merged)
+	// Not even the list: imported turns would follow checkpoints of later
+	// turns.
+	if !slices.Equal(got.CheckpointIDs, []id.CheckpointID{live}) {
+		t.Errorf("live session lists %v, want only its own %v", got.CheckpointIDs, live)
+	}
+}
+
+// A session Entire captured live (its state is not an imported one) is left
+// out of the import: its turns are in its own checkpoints, and imported ones
+// chained after them would point back from turn 1 to a checkpoint of a later
+// turn.
+func TestRun_SkipsSessionsCapturedLive(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx := context.Background()
+	const sid = "claude-captured-session"
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	attached := id.MustCheckpointID("a77ac4ed0001")
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseEnded, StartedAt: time.Now(), AttachedManually: true, CheckpointIDs: []id.CheckpointID{attached}}); err != nil {
+		t.Fatalf("seed attached state: %v", err)
+	}
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "one", CreatedAt: time.Now().Add(-2 * time.Hour)}, {UUID: "b", Prompt: "two", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	for _, dryRun := range []bool{true, false} {
+		res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now(), DryRun: dryRun})
+		if err != nil {
+			t.Fatalf("Run (dry run %v): %v", dryRun, err)
+		}
+		if res.SessionsCaptured != 1 || res.TurnsImported != 0 || res.TurnsSkipped != 0 {
+			t.Errorf("dry run %v: result %+v, want the session counted as captured and no turns", dryRun, res)
+		}
+	}
+	stores, err := cp.Open(ctx, repo, cp.OpenOptions{})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if infos, err := stores.Persistent.List(ctx); err != nil || len(infos) != 0 {
+		t.Errorf("checkpoints = %v (err %v), want none written", infos, err)
+	}
+	if st := loadState(t, sid); st == nil || st.Kind.IsImported() || !slices.Equal(st.CheckpointIDs, []id.CheckpointID{attached}) {
+		t.Errorf("state = %+v, want the attached state untouched", st)
 	}
 }
 
@@ -477,7 +519,9 @@ func TestRun_StoppedReimportKeepsTheSessionTotals(t *testing.T) {
 
 // A session state lock that cannot be taken costs import its guarantee
 // against concurrent writers, not the import itself.
-func TestRun_ImportsWithoutTheLockWhenItCannotBeTaken(t *testing.T) {
+// Without the session's lock, import could save a list over one a hook saves
+// at the same time, so it fails instead; a re-run skips what was written.
+func TestRun_FailsWhenTheSessionLockCannotBeTaken(t *testing.T) {
 	dir, transcript, repo := importFixture(t)
 	ctx := context.Background()
 	// A file where the lock directory belongs: no lock can be created.
@@ -488,13 +532,10 @@ func TestRun_ImportsWithoutTheLockWhenItCannotBeTaken(t *testing.T) {
 		turns: []Turn{{UUID: "a", Prompt: "hello", CreatedAt: time.Now().Add(-time.Hour)}},
 	}
 	res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "lock session "+sid) {
+		t.Fatalf("Run error = %v, want the session's lock failure", err)
 	}
-	if res.TurnsImported != 1 {
-		t.Errorf("imported %d turns, want 1", res.TurnsImported)
-	}
-	if st := loadState(t, sid); st == nil || len(st.CheckpointIDs) != 1 {
-		t.Errorf("state = %+v, want the imported session listing its turn", st)
+	if res.TurnsImported != 0 {
+		t.Errorf("imported %d turns without the lock, want 0", res.TurnsImported)
 	}
 }

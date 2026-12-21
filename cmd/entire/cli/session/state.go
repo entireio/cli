@@ -228,6 +228,11 @@ type State struct {
 	//   - An ID already listed keeps its position: an amend restoring the
 	//     trailer, a rewrite of the same checkpoint, or a retry after a crash
 	//     (CondensationAttempt) does not move or repeat it
+	//   - Removed by `checkpoint delete`, so the next checkpoint does not
+	//     name a deleted one as its previous
+	//   - A non-empty list keeps an ended state from orphan cleanup and from
+	//     condense-by-ID's clear when nothing is pending; stale expiry
+	//     (StaleSessionThreshold) still deletes it
 	//   - Kept by turn start, turn end, carry-forward, amend, adopt within one
 	//     repository (the same agent session moving to another worktree) and
 	//     re-homing

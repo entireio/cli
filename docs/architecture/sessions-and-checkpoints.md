@@ -190,7 +190,7 @@ Where the anchor lands: each agent stores the injected context right after the t
 
 `State.CheckpointIDs` lists every checkpoint the session contributed to, oldest first. Session metadata stored with the session log will carry it, and each checkpoint's session metadata records the entry before it as `previous_checkpoint_id` (see the session-level `metadata.json` below). A reader takes a checkpoint's part of the session log as everything after the previous checkpoint's last turn, up to its own last turn, both found through the turn anchors above. `TurnCheckpointIDs` and `LastCheckpointID` cannot serve: the first is cleared at turn end and at every prompt, the second at every prompt and on carry-forward, and amend and attach rely on that meaning.
 
-What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import merges an imported session's turns, in order, into the list its state already has, including the state of a live or attached session that shares the ID, so that session's next checkpoint follows the imported ones. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it. A cross-repository marker (see [commits in other repositories](#commits-in-other-repositories-global-enable)) appends to no list: it belongs to a session homed in another repository, so it joins none of this repository's sessions, the home's state is never written, and it records no `previous_checkpoint_id`.
+What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import adds an imported session's turns, in order, to the list its imported state already has. Import leaves out a session whose state shows Entire captured it live (hooks or `session attach`): its turns are already in its own checkpoints, and imported ones added after those would name a checkpoint of a later turn as an earlier turn's previous one. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it. A cross-repository marker (see [commits in other repositories](#commits-in-other-repositories-global-enable)) appends to no list: it belongs to a session homed in another repository, so it joins none of this repository's sessions, the home's state is never written, and the markers written so far record no `previous_checkpoint_id` (a marker may record the session's previous checkpoint).
 
 What never clears it: turn start, turn end (including finalize), carry-forward and amend. Paths that copy or move state keep it as the agent session's own history:
 
@@ -198,9 +198,11 @@ What never clears it: turn start, turn end (including finalize), carry-forward a
 - Re-homing (a removed home worktree re-added at the same path) keeps it: the checkpoints made from the removed worktree are in the same repository's store.
 - A fork gets a new agent session ID, so it is a new state with its own list; its first checkpoint records `""`. The fork's parent goes into session metadata, not here.
 
-An empty list means the session has no checkpoint yet, so its next checkpoint records `""`. That is wrong in two cases, and readers must allow for it: a session that was already running when the CLI was upgraded (or whose state was last saved by an older CLI, which drops the list) starts its list at the next checkpoint, and a state created for a session that already ran elsewhere (resumed on another machine, or after its state file was lost) cannot see that history. In both cases the first checkpoint records `""` although the log holds earlier checkpointed turns.
+An empty list means the session has no checkpoint yet, so its next checkpoint records `""`. That is wrong in two cases, and readers must allow for it: a session that was already running when the CLI was upgraded (or whose state was last saved by an older CLI, which drops the list) starts its list at the next checkpoint, and a state created for a session that already ran elsewhere (resumed on another machine, or after its state file was lost or expired) cannot see that history. In both cases the first checkpoint records `""` although the log holds earlier checkpointed turns.
 
-`entire checkpoint delete` does not remove the ID from this list (it changes only the fields listed under [Deleting a Checkpoint](#deleting-a-checkpoint)), so the next checkpoint can record a deleted checkpoint as its previous one.
+A state whose list is not empty is kept by cleanup that would otherwise delete it: orphan cleanup, and condense-by-ID finding nothing pending. An ended session's state still expires after a week (`StaleSessionThreshold`), and a session resumed after that starts a new list.
+
+`entire checkpoint delete` removes the ID from this list (see [Deleting a Checkpoint](#deleting-a-checkpoint)), so the next checkpoint records the one before it as its previous one rather than a checkpoint no reader will receive.
 
 The list is not capped. In the indented state file an ID takes 20 bytes (12-hex) or 34 bytes (ULID), so a session with 2,000 checkpoints adds 40-68 KB to its state and about 0.4 ms to each load.
 
@@ -1027,7 +1029,7 @@ the compact transcript is regenerable from it.
 
 `redaction` records what redaction replaced in the session's `full.jsonl`: placeholders written and matches per detection layer, never the values or custom rule names (see [Redaction counts in checkpoint metadata](../security-and-privacy.md#redaction-counts-in-checkpoint-metadata)). `full.jsonl` holds the whole session up to this checkpoint, so the counts grow across a session's checkpoints; take each session's latest checkpoint instead of adding them up. The example is abbreviated: every layer that ran is listed, with 0 when it found nothing. It is absent on checkpoints from older CLIs. The root `CheckpointSummary` carries the sum over its sessions under the same key, omitted when any session stored a transcript without counts.
 
-`previous_checkpoint_id` is this session's checkpoint before this one, from its [checkpoint history](#checkpoint-history). It has three states: absent when written by a CLI older than this field, `""` for the session's first checkpoint as far as its [checkpoint history](#checkpoint-history) knows, and a checkpoint ID otherwise. A previous checkpoint a reader has not received yet, for example from an unpushed branch, means the reader cannot yet tell where this checkpoint's part of the session log starts. A rewrite of the same session slot (turn-end finalize, a second condensation into the checkpoint, an amend) keeps the stored value and fills it in only where it is absent; readers that decode and re-encode `Metadata` keep it.
+`previous_checkpoint_id` is this session's checkpoint before this one, from its [checkpoint history](#checkpoint-history). It has three states: absent when written by a CLI older than this field, or on a cross-repository marker (the markers written so far; a marker may record the session's previous checkpoint), `""` for the session's first checkpoint as far as its [checkpoint history](#checkpoint-history) knows, and a checkpoint ID otherwise. A previous checkpoint a reader has not received yet, for example from an unpushed branch, means the reader cannot yet tell where this checkpoint's part of the session log starts. A rewrite of the same session slot (turn-end finalize, a second condensation into the checkpoint, an amend) keeps the stored value and fills it in only where it is absent; readers that decode and re-encode `Metadata` keep it.
 
 In session metadata, `checkpoints_count` is the displayed prompt-window count for that session. `save_step_count` records the session's turn-end steps (`StepCount`) and is the conservative "real checkpoint work happened" signal; it is omitted when zero (for example, commit-only/fallback sessions). `save_step_count` is not aggregated into the root `CheckpointSummary`.
 
@@ -1256,11 +1258,13 @@ What it means for the domain model:
 - **Session state.** States holding the ID lose `LastCheckpointID` (and its
   commit hash), a matching `CondensationAttempt`, and the ID in
   `TurnCheckpointIDs`, so an amend cannot restore the trailer and a pending
-  condensation cannot re-create the checkpoint. Clearing `LastCheckpointID`
-  makes an ended state eligible for cleanup. A session that has not ended
-  blocks the delete unless `--force` is passed. The session's checkpoint
-  history (`CheckpointIDs`) keeps the ID; see
-  [Checkpoint history](#checkpoint-history).
+  condensation cannot re-create the checkpoint. A session that has not ended
+  and holds the ID in one of those fields blocks the delete unless `--force`
+  is passed. The ID also leaves the session's checkpoint history
+  (`CheckpointIDs`), so its next checkpoint does not name the deleted one as
+  its previous; a running session holding it only there does not block. An
+  ended state is eligible for cleanup once neither `LastCheckpointID` nor
+  that history holds anything; see [Checkpoint history](#checkpoint-history).
 - **Commits keep their trailers.** `explain` on such a commit reports
   "checkpoint not found (deleted with `entire checkpoint delete`)" when the ID
   is on this clone's deleted-checkpoints list, and a plain not-found otherwise.

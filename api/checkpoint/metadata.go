@@ -481,13 +481,14 @@ type Metadata struct {
 	// unpushed branch, means that part is not complete yet.
 	//
 	// Three states, which is why it is a pointer:
-	//   - absent: not recorded (written by an older CLI), or a cross-repository
-	//     marker (CrossRepo set), which is no part of this repository's
-	//     session logs.
+	//   - absent: not recorded: written by an older CLI, or a
+	//     cross-repository marker (CrossRepo set), on the markers written so
+	//     far. A marker may record the session's previous checkpoint.
 	//   - "": this is the session's first checkpoint, as far as its list
 	//     knows. A session already running when the CLI was upgraded, or
 	//     whose state was recreated mid-session (resumed on another machine,
-	//     state file lost), also records "" for its first checkpoint after
+	//     or after its state file was lost or expired a week after the
+	//     session ended), also records "" for its first checkpoint after
 	//     that, so readers should check for earlier turns of the session.
 	//   - an ID: the previous checkpoint.
 	//

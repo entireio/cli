@@ -2458,6 +2458,19 @@ func (s *ManualCommitStrategy) CondenseSessionByID(ctx context.Context, sessionI
 		// records) has nothing to condense; record-bearing sessions must
 		// materialize their records, not be cleared.
 		if !state.HasPendingWork() {
+			// A state with a checkpoint history is kept, so the session's
+			// next checkpoint still follows its last one rather than
+			// recording itself as the first; only the reservation goes.
+			if len(state.CheckpointIDs) > 0 {
+				logging.Info(logCtx, "no pending work for session, keeping its checkpoint history",
+					slog.String("session_id", sessionID),
+				)
+				state.ClearCondensationAttempt()
+				if state.Phase == session.PhaseEnded {
+					state.FullyCondensed = true
+				}
+				return nil
+			}
 			logging.Info(logCtx, "no pending work for session, clearing state only",
 				slog.String("session_id", sessionID),
 			)
