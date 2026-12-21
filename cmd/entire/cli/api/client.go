@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/entireio/auth-go/tokens"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
@@ -116,23 +117,24 @@ func newClient(bearer *bearerTransport, baseURL string, transport http.RoundTrip
 }
 
 // errNoBearerSubject is BearerSubject's error for a client that sends no
-// bearer, or one whose claims carry no subject.
+// bearer, has not sent one yet, or sends one whose claims carry no subject.
 var errNoBearerSubject = errors.New("bearer has no subject")
 
 // BearerSubject returns the sub claim of the bearer this client sends: the
 // principal the API takes the caller to be. It decodes the token without
-// verifying it and sends nothing; with a token source it asks the source for
-// the bearer, as a request would. An empty bearer, one that is not a JWT, or
-// one without a sub claim is an error.
-func (c *Client) BearerSubject(ctx context.Context) (string, error) {
+// verifying it and never resolves a bearer itself, so it makes no request:
+// with a token source it reads the bearer of the last request the server did
+// not reject, and before any such request it has none. An empty bearer, one
+// that is not a JWT, or one without a sub claim is an error.
+func (c *Client) BearerSubject() (string, error) {
 	if c.bearer == nil {
 		return "", errNoBearerSubject
 	}
 	token := c.bearer.token
 	if c.bearer.source != nil {
-		var err error
-		if token, err = c.bearer.source.Token(ctx); err != nil {
-			return "", fmt.Errorf("resolve bearer: %w", err)
+		token = ""
+		if sent := c.bearer.lastAccepted.Load(); sent != nil {
+			token = *sent
 		}
 	}
 	if token == "" {
@@ -194,11 +196,14 @@ func requireSameOrigin(baseURL, endpoint string) error {
 // rely on the transport.
 //
 // With a source, the token comes from source.Token for every request instead
-// of the fixed token field, and a 401 is reported back to the source.
+// of the fixed token field, and a 401 is reported back to the source. Any
+// other reply records the token in lastAccepted for BearerSubject, so it
+// never asks the source again (which can mean another exchange).
 type bearerTransport struct {
-	token  string
-	source TokenSource
-	base   http.RoundTripper
+	token        string
+	source       TokenSource
+	base         http.RoundTripper
+	lastAccepted atomic.Pointer[string]
 }
 
 func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -237,8 +242,12 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	if t.source != nil && token != "" && resp.StatusCode == http.StatusUnauthorized {
-		t.source.Unauthorized(token)
+	if t.source != nil && token != "" {
+		if resp.StatusCode == http.StatusUnauthorized {
+			t.source.Unauthorized(token)
+		} else {
+			t.lastAccepted.Store(&token)
+		}
 	}
 	return resp, nil
 }

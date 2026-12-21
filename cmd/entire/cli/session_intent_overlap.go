@@ -261,9 +261,9 @@ func listOverlapSessionIntents(ctx context.Context, insecureHTTP bool) (rows []s
 	if err != nil {
 		return nil, "", err
 	}
-	// Read after the list, so a token source has already renewed the bearer
-	// the list was sent with. Not err itself: it can quote the token.
-	if self, err = client.BearerSubject(ctx); err != nil {
+	// Read after the list: with a token source, the subject comes from the
+	// bearer the list was sent with. Not err itself: it can quote the token.
+	if self, err = client.BearerSubject(); err != nil {
 		logging.Debug(ctx, "overlap check caller unknown, own sessions kept")
 		self = ""
 	}
