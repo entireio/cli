@@ -270,6 +270,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newSessionRefCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSessionRefCopyCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSessionRefPushCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newSessionRefRedactCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newFetchSessionIntentOverlapCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRedactionConfigCmd()))

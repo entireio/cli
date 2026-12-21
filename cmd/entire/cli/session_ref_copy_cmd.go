@@ -2,6 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"time"
 
@@ -77,4 +80,37 @@ func capLogMessage(msg string) string {
 		return msg[:sessionRefLogCap] + "…(truncated)"
 	}
 	return msg
+}
+
+// maxSessionRedactInput bounds what the redaction child reads.
+const maxSessionRedactInput = 512 << 20
+
+// newSessionRefRedactCmd redacts a session copy's lines from another
+// repository's turns with the rules of the repository it runs in
+// (strategy.RedactWithThisRepository), for the copy child of a different
+// repository. It reads JSONL on stdin and writes it redacted on stdout, or
+// fails and writes nothing.
+func newSessionRefRedactCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    strategy.SessionCopyRedactCmdName,
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-copy"), sessionCopyTimeout)
+			defer cancel()
+			data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxSessionRedactInput+1))
+			if err != nil {
+				return fmt.Errorf("read the lines to redact: %w", err)
+			}
+			if len(data) > maxSessionRedactInput {
+				return errors.New("too much input to redact")
+			}
+			out, err := strategy.RedactWithThisRepository(ctx, data)
+			if err != nil {
+				return err //nolint:wrapcheck // strategy names the step
+			}
+			_, err = cmd.OutOrStdout().Write(out)
+			return err //nolint:wrapcheck // stdout of a child
+		},
+	}
 }
