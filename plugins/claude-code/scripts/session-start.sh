@@ -286,8 +286,9 @@ has_capability() {
 }
 
 # configured_entire prints the plugin's entireBinary option when it names a
-# usable binary: an absolute path, or a command name found on PATH. A
-# relative path is ignored, since it would depend on the session directory.
+# usable binary: an absolute path, or a command name found on PATH at an
+# absolute path. A relative path is ignored, since it would depend on the
+# session directory.
 configured_entire() {
 	local v=${CLAUDE_PLUGIN_OPTION_ENTIREBINARY:-} found
 	v=${v#"${v%%[![:space:]]*}"}
@@ -296,7 +297,7 @@ configured_entire() {
 	"") return 1 ;;
 	/*) found=$v ;;
 	*/*) return 1 ;;
-	*) found=$(command -v "$v" 2>/dev/null) || return 1 ;;
+	*) found=$(command_path "$v") || return 1 ;;
 	esac
 	usable_file "$found" || return 1
 	printf '%s\n' "$found"
@@ -308,7 +309,7 @@ configured_entire() {
 entire_candidates() {
 	configured_entire
 	pinned_entire
-	command -v entire 2>/dev/null
+	command_path entire
 	install_dir_entire
 	if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
 		printf '%s\n' "$CLAUDE_PLUGIN_DATA/bin/entire"

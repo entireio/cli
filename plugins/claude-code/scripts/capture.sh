@@ -208,7 +208,7 @@ try() {
 }
 
 try_command() {
-	found=$(command -v "$1" 2>/dev/null) || return 1
+	found=$(command_path "$1") || return 1
 	try "$found"
 }
 

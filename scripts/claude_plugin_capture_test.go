@@ -5,6 +5,7 @@ package scripts_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1064,6 +1065,78 @@ func TestClaudePluginCapture_RelativeOptionIgnored(t *testing.T) {
 	}
 	if calls := relative.calls(t); len(calls) != 0 {
 		t.Errorf("relative option was run: %v", calls)
+	}
+}
+
+// A `.` or empty PATH entry makes `command -v` answer with a path relative
+// to the session's directory: a repository's own entire, which capture.sh
+// must never run, not even for the capability probe.
+func TestClaudePluginCapture_RelativePathEntryIgnored(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name, path, option string
+	}{
+		{name: "dot_entry", path: ".:%s"},
+		{name: "empty_entry", path: ":%s"},
+		{name: "option_command_name", path: ".:%s", option: "entire"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newCaptureHook(t)
+			h.dir = t.TempDir()
+			repo, onPath := newPluginFixtureCLI(t), newPluginFixtureCLI(t)
+			repo.write(t, filepath.Join(h.dir, "entire"), pluginProbeCapable, `echo from-repo`)
+			onPath.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, `echo from-path`)
+			h.env["PATH"] = fmt.Sprintf(tt.path, h.binDir)
+			if tt.option != "" {
+				h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = tt.option
+			}
+
+			if out := h.run("stop", "{}"); out != "from-path\n" {
+				t.Fatalf("stdout = %q, want the PATH binary", out)
+			}
+			if calls := repo.calls(t); len(calls) != 0 {
+				t.Errorf("the session directory's entire was run: %v", calls)
+			}
+		})
+	}
+}
+
+// session-start.sh probes every candidate's capabilities, so a relative
+// `command -v` answer must not be a candidate: it would run the
+// repository's own entire at SessionStart.
+func TestClaudePluginSessionStart_RelativePathEntryIgnored(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name, path, option string
+	}{
+		{name: "dot_entry", path: ".:%s"},
+		{name: "empty_entry", path: ":%s"},
+		{name: "option_command_name", path: ".:%s", option: "entire"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newPluginHook(t)
+			h.dir = t.TempDir()
+			repo, onPath := newPluginFixtureCLI(t), newPluginFixtureCLI(t)
+			repo.write(t, filepath.Join(h.dir, "entire"), pluginProbeCapable, `:`)
+			onPath.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, `:`)
+			h.env["PATH"] = fmt.Sprintf(tt.path, h.binDir)
+			if tt.option != "" {
+				h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = tt.option
+			}
+
+			h.runResult()
+
+			if calls := repo.calls(t); len(calls) != 0 {
+				t.Errorf("the session directory's entire was run: %v", calls)
+			}
+			if n := onPath.count(t, "hooks claude-code "+pluginCaptureScope+" session-start"); n != 1 {
+				t.Errorf("PATH binary session-start calls = %d, want 1: %v", n, onPath.calls(t))
+			}
+		})
 	}
 }
 

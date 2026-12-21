@@ -17,6 +17,28 @@ usable_file() {
 	[ -n "$1" ] && [ -f "$1" ] && [ -x "$1" ]
 }
 
+# command_path prints the first usable NAME in an absolute PATH directory,
+# skipping relative entries (`.`, empty, `bin`) the way the CLI's PATH scan
+# does (execx.PathScanDirs). `command -v` would answer for those too, with a
+# file in the session's directory: a repository's own `entire`, which the
+# scripts must never run.
+command_path() {
+	lib_rest=${PATH:-}:
+	while [ -n "$lib_rest" ]; do
+		lib_dir=${lib_rest%%:*}
+		lib_rest=${lib_rest#*:}
+		case $lib_dir in
+		/*)
+			if usable_file "$lib_dir/$1"; then
+				printf '%s\n' "$lib_dir/$1"
+				return 0
+			fi
+			;;
+		esac
+	done
+	return 1
+}
+
 # user_home prints the home the CLI uses, as its userdirs.Home resolves it:
 # passwd's entry for root or for a process without HOME, HOME otherwise.
 # Containers often run as root with HOME pointing elsewhere, and a config
