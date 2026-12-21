@@ -124,6 +124,7 @@ entire trail approve
 entire trail rerun-review               # review the current head again (--agent <id> for one agent)
 entire trail update-branch              # merge the base into the branch on the server (Entire-native repos)
 entire trail merge                      # merge this branch's change into its base
+entire trail close                      # close this branch's change without merging it (the branch is kept)
 entire trail resume 42                  # continue Trail #42: restore its branch's sessions in your agent
 ```
 
