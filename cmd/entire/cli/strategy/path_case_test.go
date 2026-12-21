@@ -244,6 +244,37 @@ func TestCommitIndexFor(t *testing.T) {
 	require.Equal(t, gitrepo.OwnIndex, commitIndexFor(ctx, other), "another worktree")
 }
 
+// TestTrackedSpelling_RefusesSymlinkedDirectories: os.Root follows a symlink
+// among a path's directories, so through a symlinked src/ the agent's
+// SRC/App.go and git's src/App.go would open one file. git does not commit
+// through a symlinked directory, so neither is rewritten, a deletion included.
+func TestTrackedSpelling_RefusesSymlinkedDirectories(t *testing.T) {
+	t.Parallel()
+	dir, worktree := trackedCaseRepo(t)
+	if worktreedir.NewCaseProbe(dir).IgnoresCase(".") {
+		t.Skip("needs a case-sensitive filesystem for SRC and src to be two links")
+	}
+	require.NoError(t, os.Rename(filepath.Join(dir, "src"), filepath.Join(dir, "real")))
+	for _, link := range []string{"src", "SRC"} {
+		if err := os.Symlink("real", filepath.Join(dir, link)); err != nil {
+			t.Skipf("cannot create symlinks here: %v", err)
+		}
+	}
+	var folding foldsCase
+	require.Equal(t, "SRC/App.go", trackedSpelling(worktree, folding, dir, "SRC/App.go", []string{"src/App.go"}),
+		"both spellings pass through a symlinked directory")
+	require.Equal(t, "SRC/Gone.go", trackedSpelling(worktree, folding, dir, "SRC/Gone.go", []string{"src/Gone.go"}),
+		"a deletion beneath a symlinked directory")
+}
+
+// foldsCase stands in for a worktree where every directory finds its entries
+// ignoring case.
+type foldsCase struct{}
+
+func (foldsCase) IgnoresCase(string) bool { return true }
+
+func (foldsCase) SameEntry(file, spelling string) bool { return strings.EqualFold(file, spelling) }
+
 // TestFilterTrackableChanges_KeepsACaseRenamesDeletionWindows covers a
 // staged case-only rename of README.md to readme.md. git status reports
 // README.md deleted, and on a case-insensitive filesystem README.md still

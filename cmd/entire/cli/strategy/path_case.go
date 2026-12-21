@@ -12,6 +12,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 )
@@ -33,7 +34,8 @@ import (
 // keeps the agent's. The spelling git tracks must also open the same file:
 // each directory where the two differ finds its entries ignoring case
 // (worktreedir.CaseProbe), and in a directory that respects case two
-// hard-linked names are two entries git tracks apart. A file that exists is
+// hard-linked names are two entries git tracks apart. Neither spelling may
+// pass through a symlinked directory, which git does not commit through. A file that exists is
 // rewritten only to a spelling the index tracks, since after a staged
 // deletion the file on disk is a new one. A deleted file has nothing left to
 // open: it is rewritten when git's spelling is gone too, HEAD's included.
@@ -108,7 +110,7 @@ func trackedSpellingsOf(ctx context.Context, repoRoot string, index gitrepo.Look
 		}
 		spelling := trackedSpelling(worktree, cases, repoRoot, file, tracked[strings.ToLower(file)])
 		spellings[file] = spelling
-		if _, err := lstatIn(worktree, repoRoot, file); spelling != file && err == nil {
+		if spelling != file && existsIn(worktree, repoRoot, file) {
 			present = append(present, file)
 		}
 	}
@@ -185,12 +187,20 @@ func trackedSpelling(worktree *os.Root, cases entryCases, repoRoot, file string,
 	return file
 }
 
+// lstatIn lstats file beneath worktree, refusing a symlink among its parent
+// directories (osroot.ErrSymlinkedPath), which os.Root would follow.
 func lstatIn(worktree *os.Root, repoRoot, file string) (fs.FileInfo, error) {
 	name, err := worktreedir.Name(repoRoot, file)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // callers only test for success and fs.ErrNotExist
 	}
-	return worktree.Lstat(name) //nolint:wrapcheck // callers only test for success and fs.ErrNotExist
+	return osroot.LstatNoSymlinks(worktree, name) //nolint:wrapcheck // callers only test for success and fs.ErrNotExist
+}
+
+// existsIn reports whether lstatIn finds file.
+func existsIn(worktree *os.Root, repoRoot, file string) bool {
+	_, err := lstatIn(worktree, repoRoot, file)
+	return err == nil
 }
 
 // anyDirectoryIgnoresCase reports whether a directory on the path to one of
