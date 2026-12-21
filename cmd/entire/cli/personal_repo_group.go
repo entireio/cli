@@ -34,5 +34,6 @@ func newPersonalRepoGroupCmd() *cobra.Command {
 	cmd.AddCommand(newPersonalRepoDisableCmd())
 	cmd.AddCommand(newPersonalRepoPushCmd())
 	cmd.AddCommand(newPersonalRepoResetCmd())
+	cmd.AddCommand(newPersonalRepoShareCopiesCmd())
 	return cmd
 }

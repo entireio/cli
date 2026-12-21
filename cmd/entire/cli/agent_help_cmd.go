@@ -213,6 +213,9 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"personal-repo status":  {agentHelpAudienceUserOwned, false},
 	"personal-repo disable": {agentHelpAudienceUserOwned, false},
 	"personal-repo push":    {agentHelpAudienceUserOwned, false},
+	// Product choice for review: user-owned and unlisted, like the rest of
+	// personal-repo; it shares the user's sessions, so agents must not run it.
+	"personal-repo share-copies": {agentHelpAudienceUserOwned, false},
 }
 
 // agentHelpGuidance is agent-only advice about WHEN to reach for a command,

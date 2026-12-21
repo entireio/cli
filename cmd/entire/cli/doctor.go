@@ -259,6 +259,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The personal store (sessions started outside a repository): how many
 	// sessions, the disk they use and where it is.
 	reportPersonalStore(cmd)
+	reportSessionCopies(cmd)
 
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,

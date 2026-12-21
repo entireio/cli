@@ -1934,6 +1934,23 @@ func (env *TestEnv) GitPushWithHooks(remote, refSpec string) {
 	}
 }
 
+// GitPushWithHooksOutput is GitPushWithHooks returning git's combined
+// output, which carries the pre-push hook's messages.
+func (env *TestEnv) GitPushWithHooksOutput(remote, refSpec string) string {
+	env.T.Helper()
+
+	env.InstallRealPrePushHook()
+
+	cmd := execx.NonInteractive(env.T.Context(), "git", "push", remote, refSpec)
+	cmd.Dir = env.RepoDir
+	cmd.Env = env.cliEnv()
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		env.T.Fatalf("git push (with hooks) %s %s failed: %v\n%s", remote, refSpec, err, output)
+	}
+	return string(output)
+}
+
 // RunPrePush runs the pre-push hook via the CLI binary, feeding realistic stdin
 // refspec lines for the current branch (see defaultPrePushStdin). This is the
 // direct-invocation stand-in for GitPushWithHooks used by tests that don't push

@@ -301,12 +301,13 @@ func TestParsePorcelainPush(t *testing.T) {
 		"*\tabc:refs/entire/sessions/202612/a\t[new reference]\n" +
 		" \tabc:refs/entire/sessions/202612/b\t111..222\n" +
 		"=\tabc:refs/entire/sessions/202612/c\t[up to date]\n" +
+		"+\tabc:refs/entire/sessions/202612/g\t111...222 (forced update)\n" +
 		"!\tabc:refs/entire/sessions/202612/d\t[rejected] (non-fast-forward)\n" +
 		"!\tabc:refs/entire/sessions/202612/e\t[rejected] (fetch first)\n" +
 		"!\tabc:refs/entire/sessions/202612/f\t[remote rejected] (pre-receive hook declined)\n" +
 		"Done\n"
 	got := parsePorcelainPush(out)
-	for _, leaf := range []string{"a", "b", "c"} {
+	for _, leaf := range []string{"a", "b", "c", "g"} {
 		if !got[plumbing.ReferenceName(cpkg.SessionRefPrefix+"202612/"+leaf)].landed {
 			t.Errorf("%s not landed", leaf)
 		}
@@ -317,7 +318,7 @@ func TestParsePorcelainPush(t *testing.T) {
 			t.Errorf("%s = %+v", leaf, st)
 		}
 	}
-	if len(got) != 6 {
-		t.Errorf("parsed %d refs, want 6", len(got))
+	if len(got) != 7 {
+		t.Errorf("parsed %d refs, want 7", len(got))
 	}
 }

@@ -49,14 +49,15 @@ func newSessionRefCmd() *cobra.Command {
 				if wrote, err = strategy.WriteSessionRefFor(ctx, req); wrote && err == nil {
 					startPersonalRepoDrainIfSet(ctx, spawnPersonalRepoDrain)
 				}
+				if err == nil {
+					// Every write, or a run a waiting one superseded: each
+					// copy child reads the newest personal tip itself.
+					strategy.StartSessionCopies(ctx, req.Agent, req.SessionID)
+				}
 			}
 			if err != nil {
-				msg := err.Error()
-				if len(msg) > sessionRefLogCap {
-					msg = msg[:sessionRefLogCap] + "…(truncated)"
-				}
 				logging.Warn(ctx, "session ref not written",
-					slog.String("session_id", req.SessionID), slog.String("error", msg))
+					slog.String("session_id", req.SessionID), slog.String("error", capLogMessage(err.Error())))
 			}
 			return err //nolint:wrapcheck // strategy names the step; logged above
 		},

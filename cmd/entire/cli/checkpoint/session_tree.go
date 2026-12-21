@@ -89,6 +89,10 @@ type SessionRefMetadata struct {
 	// PrefixSHA256 and Lines describe the redacted transcript stored so far.
 	PrefixSHA256 string `json:"prefix_sha256"`
 	Lines        int    `json:"lines"`
+	// FirstLine is set on a copy in a linked repository: the stored
+	// transcript starts at this line of the session's transcript (0-based),
+	// the turn the session first committed there.
+	FirstLine int `json:"first_line,omitempty"`
 }
 
 // SessionRefContent is one write of a session ref. Prompt and Transcript are
@@ -109,7 +113,20 @@ type SessionRefContent struct {
 	Ruleset string
 	// Now is the write time; zero means time.Now.
 	Now time.Time
+	// FirstLine is the metadata's first_line (a copy's).
+	FirstLine int
+	// Writer, when set, is recorded in each commit's Entire-Writer trailer:
+	// who wrote the ref, so a writer can tell its own history from another's.
+	Writer string
+	// ParentlessRewrite makes a rewrite (changed prefix, rule set or chunk
+	// cap) a commit with no parent, so the content it replaces stops being
+	// reachable from the ref. Appends keep their parent either way. Copies
+	// in linked repositories set it; the personal store does not.
+	ParentlessRewrite bool
 }
+
+// SessionWriterTrailer is the commit trailer naming a session ref's writer.
+const SessionWriterTrailer = "Entire-Writer"
 
 // SessionRefKey is the session's key, "<agent name>:<session ID>", after
 // validating both: the agent name is path-safe (no ":"), the session ID a
@@ -206,6 +223,173 @@ func ResolveSessionRef(ctx context.Context, repoPath string, agentName types.Age
 	return ref, logID, err
 }
 
+// FindSessionRef returns the store's existing ref for the session and its
+// logID, or found false. Unlike ResolveSessionRef it never mints a logID: a
+// reader of a store must not invent a writer.
+func FindSessionRef(ctx context.Context, repoPath string, agentName types.AgentName, sessionID string) (ref plumbing.ReferenceName, logID string, found bool, err error) {
+	dir, err := sessionRefDir(agentName, sessionID)
+	if err != nil {
+		return "", "", false, err
+	}
+	refs, err := gitrepo.ListRefs(ctx, repoPath, dir)
+	if err != nil {
+		return "", "", false, fmt.Errorf("look up the session ref: %w", err)
+	}
+	for name := range refs {
+		if IsSessionRefName(name) && (ref == "" || name < ref) {
+			ref = name
+		}
+	}
+	if ref == "" {
+		return "", "", false, nil
+	}
+	return ref, strings.TrimPrefix(ref.String(), dir), true, nil
+}
+
+// SessionRefSnapshot is a session ref's content at one commit.
+type SessionRefSnapshot struct {
+	Commit     plumbing.Hash
+	Meta       SessionRefMetadata
+	Prompt     string
+	Transcript []byte
+	// Writer is the commit's Entire-Writer trailer, or "".
+	Writer string
+}
+
+// ReadSessionRefTip reads ref's tip: its metadata, prompts and the stored
+// transcript, its chunks concatenated in order. ok is false when the ref
+// does not exist.
+func ReadSessionRefTip(repo *git.Repository, ref plumbing.ReferenceName) (snap SessionRefSnapshot, ok bool, err error) {
+	r, err := repo.Reference(ref, true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return SessionRefSnapshot{}, false, nil
+	}
+	if err != nil {
+		return SessionRefSnapshot{}, false, fmt.Errorf("read %s: %w", ref, err)
+	}
+	snap, err = ReadSessionRefCommit(repo, r.Hash())
+	return snap, err == nil, err
+}
+
+// ReadSessionRefCommit reads a session ref's content at commit hash.
+func ReadSessionRefCommit(repo *git.Repository, hash plumbing.Hash) (SessionRefSnapshot, error) {
+	commit, err := repo.CommitObject(hash)
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session commit %s: %w", hash, err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session commit %s's tree: %w", hash, err)
+	}
+	snap := SessionRefSnapshot{Commit: hash, Writer: SessionRefWriter(commit.Message)}
+	f, err := tree.File(sessionMetadataFile)
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session metadata: %w", err)
+	}
+	raw, err := f.Contents()
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session metadata: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &snap.Meta); err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("decode session metadata: %w", err)
+	}
+	if f, err := tree.File(sessionPromptFile); err == nil {
+		if snap.Prompt, err = f.Contents(); err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read session prompts: %w", err)
+		}
+	}
+	sub, err := tree.Tree(sessionTranscriptDir)
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session transcript: %w", err)
+	}
+	// Tree entries are sorted by name, and chunk names are zero-padded, so
+	// this is transcript order.
+	var buf bytes.Buffer
+	for _, e := range sub.Entries {
+		f, err := sub.TreeEntryFile(&e)
+		if err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read transcript chunk %s: %w", e.Name, err)
+		}
+		r, err := f.Reader()
+		if err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read transcript chunk %s: %w", e.Name, err)
+		}
+		_, err = buf.ReadFrom(r)
+		_ = r.Close() // read-only blob reader
+		if err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read transcript chunk %s: %w", e.Name, err)
+		}
+	}
+	snap.Transcript = buf.Bytes()
+	return snap, nil
+}
+
+// SessionRefLinesBefore returns how many transcript lines ref held at its
+// newest commit written before t, walking back from the tip; 0 when none
+// was. It is where a copy starts: the session as it stood before a commit
+// linked it, so earlier turns stay out of the copy. A commit whose metadata
+// cannot be read is skipped.
+func SessionRefLinesBefore(repo *git.Repository, ref plumbing.ReferenceName, t time.Time) (int, error) {
+	r, err := repo.Reference(ref, true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", ref, err)
+	}
+	hash := r.Hash()
+	for range maxSessionHistoryWalk {
+		commit, err := repo.CommitObject(hash)
+		if err != nil {
+			return 0, fmt.Errorf("read session commit %s: %w", hash, err)
+		}
+		if meta, ok := commitSessionMetadata(commit); ok && meta.UpdatedAt.Before(t) {
+			return meta.Lines, nil
+		}
+		if commit.NumParents() == 0 {
+			return 0, nil
+		}
+		hash = commit.ParentHashes[0]
+	}
+	// Starting at 0 would copy turns from before the link: refuse instead.
+	return 0, fmt.Errorf("%s: no write before %s in its last %d commits", ref, t.Format(time.RFC3339), maxSessionHistoryWalk)
+}
+
+// maxSessionHistoryWalk bounds SessionRefLinesBefore's walk: one commit per
+// turn end, so this is far past any real session.
+const maxSessionHistoryWalk = 10000
+
+func commitSessionMetadata(commit *object.Commit) (SessionRefMetadata, bool) {
+	tree, err := commit.Tree()
+	if err != nil {
+		return SessionRefMetadata{}, false
+	}
+	f, err := tree.File(sessionMetadataFile)
+	if err != nil {
+		return SessionRefMetadata{}, false
+	}
+	raw, err := f.Contents()
+	if err != nil {
+		return SessionRefMetadata{}, false
+	}
+	var meta SessionRefMetadata
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return SessionRefMetadata{}, false
+	}
+	return meta, true
+}
+
+// SessionRefWriter returns a session commit message's Entire-Writer trailer,
+// or "".
+func SessionRefWriter(message string) string {
+	for _, line := range strings.Split(message, "\n") {
+		if v, ok := strings.CutPrefix(line, SessionWriterTrailer+": "); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 // WriteSessionRef writes c to ref in repo and reports whether it committed:
 // an unchanged tree commits nothing. It updates the ref as checkpoint refs
 // are updated (updatePersistentRef): under the ref's writer lock, rebuilding
@@ -264,6 +448,7 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 		LogID: c.LogID, Revision: revision, StartedAt: started.UTC(), UpdatedAt: tip.meta.UpdatedAt,
 		Turns: c.Turns, TokenUsage: c.TokenUsage, Ended: c.Ended, CLIVersion: versioninfo.Version,
 		RedactionRuleset: ruleset, PrefixSHA256: hashBytes(data), Lines: countLines(data),
+		FirstLine: c.FirstLine,
 	}
 	tree, err := buildSessionTree(ctx, repo, meta, c.Prompt, chunks)
 	if err != nil {
@@ -281,7 +466,15 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
 	name, email := GetGitAuthorFromRepo(repo)
-	commit, err = CreateCommit(ctx, repo, tree, tip.commit, "Session "+c.SessionID+"\n", name, email)
+	parentHash := tip.commit
+	if rewrote && c.ParentlessRewrite {
+		parentHash = plumbing.ZeroHash
+	}
+	message := "Session " + c.SessionID + "\n"
+	if c.Writer != "" {
+		message += "\n" + SessionWriterTrailer + ": " + c.Writer + "\n"
+	}
+	commit, err = CreateCommit(ctx, repo, tree, parentHash, message, name, email)
 	return commit, tip.commit, err
 }
 

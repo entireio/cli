@@ -394,6 +394,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 	if s.Enabled {
 		writeCheckpointBackendLine(ctx, &b, sty)
 		writeCheckpointSyncLines(ctx, &b, s, sty)
+		writeSessionCopyLines(ctx, &b, sty)
 	}
 
 	if s.Enabled {
