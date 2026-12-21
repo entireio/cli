@@ -482,8 +482,9 @@ type Metadata struct {
 	//
 	// Three states, which is why it is a pointer:
 	//   - absent: not recorded: written by an older CLI, or a
-	//     cross-repository marker (CrossRepo set), on the markers written so
-	//     far. A marker may record the session's previous checkpoint.
+	//     cross-repository marker (CrossRepo set). This CLI never writes it on
+	//     a marker; a later one may record the session's previous checkpoint
+	//     there, so readers should not treat it as invalid on a marker.
 	//   - "": this is the session's first checkpoint, as far as its list
 	//     knows. A session already running when the CLI was upgraded, or
 	//     whose state was recreated mid-session (resumed on another machine,

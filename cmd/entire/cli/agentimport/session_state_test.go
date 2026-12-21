@@ -210,10 +210,10 @@ func TestWriteSessionState_DoesNotClobberLiveSession(t *testing.T) {
 	}
 }
 
-// A session Entire captured live (its state is not an imported one) is left
-// out of the import: its turns are in its own checkpoints, and imported ones
-// chained after them would point back from turn 1 to a checkpoint of a later
-// turn.
+// A session Entire captured into a checkpoint of its own (its state is not an
+// imported one, and lists one) is left out of the import: its first checkpoint
+// holds its transcript from the start, and imported turns chained after its
+// checkpoints would point back from turn 1 to a checkpoint of a later turn.
 func TestRun_SkipsSessionsCapturedLive(t *testing.T) {
 	dir, transcript, repo := importFixture(t)
 	ctx := context.Background()
@@ -248,6 +248,40 @@ func TestRun_SkipsSessionsCapturedLive(t *testing.T) {
 	}
 	if st := loadState(t, sid); st == nil || st.Kind.IsImported() || !slices.Equal(st.CheckpointIDs, []id.CheckpointID{attached}) {
 		t.Errorf("state = %+v, want the attached state untouched", st)
+	}
+}
+
+// A live session that has no checkpoint yet (it changed no file, say) holds
+// its turns nowhere else, so import still writes them, and the live state's
+// list takes them: its next checkpoint then follows the imported turns.
+func TestRun_ImportsALiveSessionWithoutACheckpoint(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx := context.Background()
+	const sid = "claude-uncaptured-session"
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseIdle, StartedAt: time.Now()}); err != nil {
+		t.Fatalf("seed live state: %v", err)
+	}
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "one", CreatedAt: time.Now().Add(-2 * time.Hour)}, {UUID: "b", Prompt: "two", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.SessionsCaptured != 0 || res.TurnsImported != 2 {
+		t.Errorf("result %+v, want both turns imported", res)
+	}
+	st := loadState(t, sid)
+	if st == nil || st.Kind.IsImported() || st.Phase != session.PhaseIdle {
+		t.Fatalf("state = %+v, want the live state kept", st)
+	}
+	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a"), DeriveCheckpointID(sid, "b")}; !slices.Equal(st.CheckpointIDs, want) {
+		t.Errorf("live state lists %v, want the imported turns %v", st.CheckpointIDs, want)
 	}
 }
 
@@ -517,8 +551,6 @@ func TestRun_StoppedReimportKeepsTheSessionTotals(t *testing.T) {
 	}
 }
 
-// A session state lock that cannot be taken costs import its guarantee
-// against concurrent writers, not the import itself.
 // Without the session's lock, import could save a list over one a hook saves
 // at the same time, so it fails instead; a re-run skips what was written.
 func TestRun_FailsWhenTheSessionLockCannotBeTaken(t *testing.T) {
