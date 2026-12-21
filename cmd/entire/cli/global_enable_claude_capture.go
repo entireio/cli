@@ -307,7 +307,8 @@ var confirmClaudePluginSwitch = confirmDoctorFix
 // Windows without Git Bash, where the plugin's hooks cannot run). With
 // capture moved to the plugin, it warns when no plugin hook has run lately,
 // when the user settings do not turn the plugin on, when this project turns
-// it off, and when the user-level hooks are still installed beside it.
+// it off (with a check mark instead when the project's own hooks record every
+// event), and when the user-level hooks are still installed beside it.
 func checkClaudePluginCapture(cmd *cobra.Command, force bool) {
 	ctx := cmd.Context()
 	if !settings.UserTierEnablesEverywhere(ctx) {
@@ -326,7 +327,7 @@ func checkClaudePluginCapture(cmd *cobra.Command, force bool) {
 	hooksInstalled := report.State == agent.UserHooksCurrent || report.State == agent.UserHooksOutdated
 	now := time.Now()
 	if profile.CapturesThroughPlugin() {
-		writeClaudePluginCaptureHealth(ctx, w, profile, hooksInstalled, now)
+		writeClaudePluginCaptureHealth(ctx, w, installer, profile, hooksInstalled, now)
 		return
 	}
 	// A plugin some project turns on also writes the record, but only one
@@ -342,7 +343,7 @@ func checkClaudePluginCapture(cmd *cobra.Command, force bool) {
 
 // writeClaudePluginCaptureHealth is doctor's report on a profile whose
 // capture moved to the plugin.
-func writeClaudePluginCaptureHealth(ctx context.Context, w io.Writer, profile claudecode.PluginProfile, hooksInstalled bool, now time.Time) {
+func writeClaudePluginCaptureHealth(ctx context.Context, w io.Writer, installer agent.UserHookInstaller, profile claudecode.PluginProfile, hooksInstalled bool, now time.Time) {
 	if hooksInstalled {
 		fmt.Fprintln(w, "Claude Code capture: USER-LEVEL HOOKS STILL INSTALLED BESIDE THE PLUGIN")
 		fmt.Fprintln(w, "  Capture moved to the Entire plugin, but Entire's user-level hooks are still in Claude Code's settings (a removal failed, or another entire added them back); they record the sessions, the plugin steps aside, and nothing updates them.")
@@ -364,11 +365,28 @@ func writeClaudePluginCaptureHealth(ctx context.Context, w io.Writer, profile cl
 		fmt.Fprintln(w, "  Claude Code sessions are set to be recorded by the Entire plugin, but Claude Code's user settings do not turn it on (enabledPlugins), so only projects that turn it on themselves are recorded.")
 		fmt.Fprintf(w, "  Install it for your user (%s), or run %s to record with user-level hooks again.\n", claudePluginInstallHint, switchBack)
 	case agent.PluginCaptureOffInProject:
+		writeClaudePluginOffInProject(ctx, w, installer, switchBack)
+	case agent.PluginCaptureRecording:
+		fmt.Fprintln(w, "✓ Claude Code capture: through the Entire plugin")
+	}
+}
+
+// writeClaudePluginOffInProject is doctor's report on a project whose Claude
+// Code settings turn the Entire plugin off: what records its sessions then is
+// the project's own Entire hooks, in full when they take over every event
+// (ProjectHooksSupersede), in part when they miss some, or nothing.
+func writeClaudePluginOffInProject(ctx context.Context, w io.Writer, installer agent.UserHookInstaller, switchBack string) {
+	switch {
+	case installer.ProjectHooksSupersede(ctx):
+		fmt.Fprintln(w, "✓ Claude Code capture: this project's own Entire hooks (the Entire plugin is turned off here)")
+	case claudecode.ProjectHasEntireHooks(ctx):
+		fmt.Fprintln(w, "Claude Code capture: PLUGIN TURNED OFF IN THIS PROJECT")
+		fmt.Fprintln(w, "  This project's Claude Code settings turn the Entire plugin off (enabledPlugins), and its own Entire hooks miss some events, so its Claude Code sessions are only partly recorded.")
+		fmt.Fprintln(w, "  Run `entire agent add claude-code` here to add the missing hooks, or remove that enabledPlugins entry.")
+	default:
 		fmt.Fprintln(w, "Claude Code capture: PLUGIN TURNED OFF IN THIS PROJECT")
 		fmt.Fprintln(w, "  This project's Claude Code settings turn the Entire plugin off (enabledPlugins), and it has no Entire hooks of its own, so its Claude Code sessions are not recorded.")
 		fmt.Fprintf(w, "  Remove that enabledPlugins entry, run `entire enable --agent claude-code` here, or run %s.\n", switchBack)
-	case agent.PluginCaptureRecording:
-		fmt.Fprintln(w, "✓ Claude Code capture: through the Entire plugin")
 	}
 }
 

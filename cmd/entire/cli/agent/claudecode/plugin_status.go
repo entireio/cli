@@ -40,20 +40,21 @@ func (c *ClaudeCodeAgent) RecordPluginRun(ctx context.Context) error {
 // repository, it judges for every project, by the user settings alone. It
 // mirrors the plugin's own opt-in (PluginCopySuperseded), but reads the
 // working directory's .claude/settings.json as a status command must, since
-// no $CLAUDE_PROJECT_DIR is set outside a session.
+// no $CLAUDE_PROJECT_DIR is set outside a session. It judges the plugin
+// alone: a project that turns the plugin off is PluginCaptureOffInProject
+// whatever Entire hooks of its own it has, which callers report separately
+// (agent.UserHookInstaller.ProjectHooksSupersede).
 func PluginCaptureStatus(ctx context.Context, now time.Time, inRepo bool) agent.PluginCaptureState {
 	profile, err := ReadPluginProfile()
 	if err != nil || !profile.SeenWithin(now, PluginSeenWindow) {
 		return agent.PluginCaptureNotSeen
 	}
 	if inRepo {
-		if entry, ownHooks, ok := projectPluginReport(ctx); ok && entry != nil {
-			switch {
-			case *entry:
+		if entry, ok := projectPluginEntry(ctx); ok && entry != nil {
+			if *entry {
 				return agent.PluginCaptureRecording
-			case !ownHooks:
-				return agent.PluginCaptureOffInProject
 			}
+			return agent.PluginCaptureOffInProject
 		}
 	}
 	if !PluginEnabledForUser() {
@@ -62,25 +63,32 @@ func PluginCaptureStatus(ctx context.Context, now time.Time, inRepo bool) agent.
 	return agent.PluginCaptureRecording
 }
 
-// projectPluginReport reads the project settings a session launched in the
-// working directory loads: the enabledPlugins entry for the Entire plugin
-// that wins (a personal settings.local.json outranks the shared file; nil
-// when none sets one), and whether any of them carries an Entire hook, which
-// records whatever the plugin does. ok is false when the repository root
-// cannot be resolved.
-func projectPluginReport(ctx context.Context) (entry *bool, ownHooks, ok bool) {
+// projectPluginEntry reads the enabledPlugins entry for the Entire plugin
+// that wins among the project settings a session launched in the working
+// directory loads: a personal settings.local.json outranks the shared file;
+// nil when none sets one. ok is false when the repository root cannot be
+// resolved.
+func projectPluginEntry(ctx context.Context) (entry *bool, ok bool) {
 	files, ok := loadedProjectSettingsFiles(ctx, true)
 	if !ok {
-		return nil, false, false
+		return nil, false
 	}
-	hooks := settingsHooks{}
 	entryLocal := false
 	for _, f := range files {
-		hooks.add(f.data)
 		e := enabledPluginEntry(f.data)
 		if e != nil && (entry == nil || f.local || !entryLocal) {
 			entry, entryLocal = e, f.local
 		}
 	}
-	return entry, hooks.anyEntire(), true
+	return entry, true
+}
+
+// ProjectHasEntireHooks reports whether the project settings a session
+// launched in the working directory loads carry any Entire hook, for any
+// event. Doctor asks it beside ProjectHooksSupersede to tell a project whose
+// own hooks record only some events from one with none. False when the
+// repository root cannot be resolved.
+func ProjectHasEntireHooks(ctx context.Context) bool {
+	hooks, ok := projectEntireHookEvents(ctx, true)
+	return ok && len(hooks.events) > 0
 }

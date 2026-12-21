@@ -194,8 +194,9 @@ const (
 	// plugin on, so it records only in projects that turn it on themselves.
 	PluginCaptureOffForUser PluginCaptureState = "off_for_user"
 	// PluginCaptureOffInProject: the project's agent settings turn the plugin
-	// off, and the project has no Entire hooks of its own, so nothing records
-	// the agent's sessions there.
+	// off, so it records nothing there; whatever records the agent's sessions
+	// there is the project's own Entire hooks, if it has any (reported
+	// separately, by ProjectHooksSupersede and the project hook report).
 	PluginCaptureOffInProject PluginCaptureState = "off_in_project"
 )
 

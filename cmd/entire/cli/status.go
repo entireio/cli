@@ -430,8 +430,10 @@ func nonDefaultSecretScanners(s *EntireSettings) []string {
 }
 
 // writeStatusAgentLines is status's agent lines: this repository's own,
-// those with user-level hooks, those the Entire plugin records, and those
-// whose project hooks take over from user-level ones.
+// those with user-level hooks, those the Entire plugin records, a warning for
+// each set to record through the plugin that it does not (none for a plugin
+// this project turns off whose own hooks cover every event), and those whose
+// project hooks take over from user-level ones.
 func writeStatusAgentLines(ctx context.Context, b *strings.Builder, agents statusAgents, sty statusStyles) {
 	writeAgentLine := func(label string, names []string) {
 		if len(names) == 0 {
@@ -447,6 +449,11 @@ func writeStatusAgentLines(ctx context.Context, b *strings.Builder, agents statu
 	}
 	writeAgentLine("Recorded by the Entire plugin", agents.plugin)
 	for _, idle := range agents.pluginIdle {
+		if idle.coveredByProject {
+			// The project's own hooks record every event; they are listed
+			// under Agents, so the plugin being off here costs nothing.
+			continue
+		}
 		b.WriteString("\n")
 		b.WriteString(sty.render(sty.yellow, "  ! "+idle.name+": set to record through the Entire plugin, "+pluginCaptureProblem(idle.state)))
 		b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
