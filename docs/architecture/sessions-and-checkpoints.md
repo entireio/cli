@@ -594,8 +594,9 @@ other repository's own git hooks; nothing scans for it later.
   confirm it, and no command maps the ID back, so it obscures rather than
   hides. `entire checkpoint explain`
   shows the marker: the session ID and the home's `HomeRepoID`, not its name,
-  or, with no home, that the session's log is only in its owner's personal
-  store (`cross_repo_note` in `--json`).
+  or, with no home, that the checkpoint stores no log: it is in the owner's
+  personal store and in this repository's copy of the session if one was
+  made (`cross_repo_note` in `--json`; see session copies under [sessions started outside a repository](#sessions-started-outside-a-repository-global-enable)).
 - **Gap**: a repository that never had Entire's git hooks (no session there and
   no `entire enable`) has nothing to run at commit time, so its commits are not
   linked until it has hooks.

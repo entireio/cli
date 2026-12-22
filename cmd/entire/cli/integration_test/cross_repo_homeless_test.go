@@ -29,7 +29,7 @@ import (
 // transcript. No turn needs to be in progress, and no process ancestry is
 // checked.
 
-const homelessNote = "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)"
+const homelessNote = "session started outside a repository; this checkpoint stores no log (it is in its owner's personal store, and in this repository's copy of the session if one was made)"
 
 type homelessEnv struct {
 	claudeDir, dataDir, startDir string
