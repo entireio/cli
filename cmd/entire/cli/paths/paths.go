@@ -130,7 +130,7 @@ func resolveWorktreeRoot(ctx context.Context) (string, error) {
 	// appending, because a duplicate key in the environment resolves to the
 	// first match on Unix, not the last. Everything else is inherited, so the
 	// GIT_DIR/GIT_WORK_TREE a hook exports still selects the worktree.
-	cmd.Env = envWithCMessages(os.Environ())
+	cmd.Env = EnvWithCMessages(os.Environ())
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -187,11 +187,11 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 		return fmt.Errorf("failed to get git worktree root: %w", ctxErr)
 	}
 
+	if notRepo := NotARepository(ctx, err); notRepo != nil {
+		return notRepo
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		if bytes.Contains(bytes.ToLower(exitErr.Stderr), []byte("not a git repository")) {
-			return fmt.Errorf("%w: %s", ErrNotARepository, firstLine(exitErr.Stderr))
-		}
 		// Inside a non-bare repository's .git git prints the same fatal, so
 		// the text alone does not identify a bare repository; git's own
 		// answer to --is-bare-repository does.
@@ -210,6 +210,18 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 	return fmt.Errorf("failed to get git worktree root: %w", err)
 }
 
+// NotARepository returns ErrNotARepository, with git's fatal, when err is
+// git's positive "not a git repository" verdict from a command run with
+// EnvWithCMessages, and nil for any other failure (a cancelled context
+// included, since the killed child's status carries no verdict).
+func NotARepository(ctx context.Context, err error) error {
+	var exitErr *exec.ExitError
+	if ctx.Err() == nil && errors.As(err, &exitErr) && bytes.Contains(bytes.ToLower(exitErr.Stderr), []byte("not a git repository")) {
+		return fmt.Errorf("%w: %s", ErrNotARepository, firstLine(exitErr.Stderr))
+	}
+	return nil
+}
+
 // IsBareRepository reports whether git, run with env, positively says the
 // working directory is in a bare repository. Under safe.bareRepository=explicit
 // git refuses discovery inside one, and its refusal ("cannot use bare
@@ -225,7 +237,7 @@ func IsBareRepository(ctx context.Context, env []string) bool {
 // as a bare repository under safe.bareRepository=explicit.
 func BareRepositoryAnswer(ctx context.Context, env []string) (bare, refused bool) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-bare-repository")
-	cmd.Env = envWithCMessages(env)
+	cmd.Env = EnvWithCMessages(env)
 	out, err := cmd.Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)) == "true", false
@@ -244,7 +256,7 @@ func firstLine(b []byte) string {
 
 // envWithCMessages returns env with the locale variables git consults for
 // message translation replaced by C, leaving everything else untouched.
-func envWithCMessages(env []string) []string {
+func EnvWithCMessages(env []string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		switch {

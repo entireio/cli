@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -169,7 +167,7 @@ const dropLine = "\x00drop"
 // classifyCwd says where a turn in cwd ran: "" for the copy's own
 // repository or a directory in no repository, another repository's common
 // dir, or dropLine when cwd cannot be checked (it no longer exists, or git
-// cannot resolve a repository it is in).
+// fails on it other than with its "not a git repository" verdict).
 func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir string, cache map[string]string) string {
 	if v, ok := cache[cwd]; ok {
 		return v
@@ -184,9 +182,9 @@ func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir str
 		}
 		cd, err := gitdir.CommonDirForPath(ctx, cwd)
 		if err != nil {
-			// git's message is localized, so tell a folder in no
-			// repository apart by the absence of any .git above it.
-			if mayBeInRepository(cwd) {
+			// Only git's own verdict means a folder in no repository; any
+			// other failure cannot say where the turn ran.
+			if !errors.Is(err, paths.ErrNotARepository) {
 				v = dropLine
 			}
 			break
@@ -197,19 +195,6 @@ func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir str
 	}
 	cache[cwd] = v
 	return v
-}
-
-// mayBeInRepository reports whether dir or a parent has a .git entry, or
-// one cannot be checked.
-func mayBeInRepository(dir string) bool {
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
-		if _, err := os.Lstat(filepath.Join(d, ".git")); !errors.Is(err, fs.ErrNotExist) {
-			return true
-		}
-		if filepath.Dir(d) == d {
-			return false
-		}
-	}
 }
 
 // lineCwd returns a JSONL line's top-level cwd.
