@@ -80,8 +80,8 @@ func RedactWithThisRepository(ctx context.Context, data []byte) ([]byte, error) 
 
 // redactForeignTurns returns data with the lines of turns run in a
 // repository other than the copy's (own worktrees, ownCommonDir) redacted
-// with that repository's rules too. A line's turn runs where its top-level
-// cwd says, or where the line before it ran. Lines whose directory cannot
+// with that repository's rules too. A line's turn runs where its cwd says
+// (lineCwd), or where the line before it ran. Lines whose directory cannot
 // be checked, or whose repository's rules cannot be applied, are dropped.
 func redactForeignTurns(ctx context.Context, data []byte, own []string, ownCommonDir string) []byte {
 	lines := splitLinesKeepEnds(data)
@@ -198,19 +198,39 @@ func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir str
 	return v
 }
 
-// lineCwd returns a JSONL line's top-level cwd.
+// lineCwd returns the directory a JSONL line records its turn running in:
+// its top-level cwd, or for the Codex rollout lines that carry it
+// (session_meta, turn_context) the payload's cwd.
 func lineCwd(line []byte) (string, bool) {
 	if !bytes.Contains(line, []byte(`"cwd"`)) {
 		return "", false
 	}
 	var obj struct {
-		Cwd *string `json:"cwd"`
+		Cwd     *string `json:"cwd"`
+		Type    string  `json:"type"`
+		Payload struct {
+			Cwd *string `json:"cwd"`
+		} `json:"payload"`
 	}
-	if json.Unmarshal(bytes.TrimRight(line, "\r\n"), &obj) != nil || obj.Cwd == nil || *obj.Cwd == "" {
+	if json.Unmarshal(bytes.TrimRight(line, "\r\n"), &obj) != nil {
 		return "", false
 	}
-	return *obj.Cwd, true
+	cwd := obj.Cwd
+	if cwd == nil && (obj.Type == codexSessionMetaLine || obj.Type == codexTurnContextLine) {
+		cwd = obj.Payload.Cwd
+	}
+	if cwd == nil || *cwd == "" {
+		return "", false
+	}
+	return *cwd, true
 }
+
+// The Codex rollout line types that record the turn's directory under
+// payload.cwd.
+const (
+	codexSessionMetaLine = "session_meta"
+	codexTurnContextLine = "turn_context"
+)
 
 // splitLinesKeepEnds splits data into lines, each keeping its newline.
 func splitLinesKeepEnds(data []byte) [][]byte {
