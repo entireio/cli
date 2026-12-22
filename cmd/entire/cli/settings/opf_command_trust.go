@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 )
 
 // localLayerTrackedReason explains why a tracked .entire/settings.local.json
@@ -122,7 +122,7 @@ func rawHasKey(parent map[string]json.RawMessage, first string, rest ...string) 
 // rawHasValue is rawHasKey with null treated as unset.
 func rawHasValue(parent map[string]json.RawMessage, first string, rest ...string) bool {
 	v, ok := rawLookup(parent, first, rest...)
-	return ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null"))
+	return ok && !usersettings.IsJSONNull(v)
 }
 
 // rawLookup returns the raw value of a nested key and whether it is present.

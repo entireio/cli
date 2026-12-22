@@ -3020,7 +3020,7 @@ func storedEnabled(path, file string, existing map[string]json.RawMessage) (map[
 	found := map[string]json.RawMessage{}
 	if file == EntireSettingsLocalFile {
 		for k, v := range existing {
-			if strings.EqualFold(k, key) && rawHasValue(existing, k) {
+			if strings.EqualFold(k, key) && !usersettings.IsJSONNull(v) {
 				found[k] = v
 			}
 		}
