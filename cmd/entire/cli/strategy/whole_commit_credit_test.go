@@ -159,7 +159,7 @@ func TestInheritedMarker_IgnoresAStaleSquashMessage(t *testing.T) {
 	testutil.WriteFile(t, dir, "unrelated.txt", "x\n")
 	testutil.RunGit(t, dir, "add", "unrelated.txt")
 	recordInheritedTrailers(ctx, nil)
-	_, _, squash := takeInheritedMarker(ctx, parent)
+	_, squash := takeInheritedMarker(ctx, parent)
 	require.False(t, squash, "a stale SQUASH_MSG does not make an unrelated commit a squash")
 }
 
@@ -177,7 +177,7 @@ func TestInheritedMarker_UncheckableSquashCountsAsSquash(t *testing.T) {
 	testutil.WriteFile(t, dir, "staged.txt", "x\n")
 	testutil.RunGit(t, dir, "add", "staged.txt")
 	recordInheritedTrailers(ctx, nil)
-	_, _, squash := takeInheritedMarker(ctx, parent)
+	_, squash := takeInheritedMarker(ctx, parent)
 	require.True(t, squash, "a squash that cannot be checked withholds credit")
 }
 
@@ -191,7 +191,7 @@ func TestInheritedMarker_RecordsASquash(t *testing.T) {
 	ctx := withGitDir(t.Context())
 
 	recordInheritedTrailers(ctx, nil)
-	_, _, squash := takeInheritedMarker(ctx, parent)
+	_, squash := takeInheritedMarker(ctx, parent)
 	require.False(t, squash)
 
 	testutil.RunGit(t, dir, "checkout", "-q", "-b", "side")
@@ -199,7 +199,7 @@ func TestInheritedMarker_RecordsASquash(t *testing.T) {
 	testutil.RunGit(t, dir, "checkout", "-q", "-")
 	testutil.RunGit(t, dir, "merge", "-q", "--squash", "side")
 	recordInheritedTrailers(ctx, nil)
-	inherited, _, squash := takeInheritedMarker(ctx, parent)
+	inherited, squash := takeInheritedMarker(ctx, parent)
 	require.True(t, squash, "a squash with no inherited trailers is still recorded")
 	require.Empty(t, inherited)
 }
