@@ -73,6 +73,26 @@ func TestRedactForeignTurns_AppliesOtherRepositorysRules(t *testing.T) {
 	assert.Len(t, e.calls, 1, "one child per other repository")
 }
 
+// A separate repository nested in B's worktree (a gitignored clone, or a
+// submodule) is another repository: its turns get its rules too. A folder of
+// B's own, or one of B's that no longer exists, stays B's.
+func TestRedactForeignTurns_NestedRepositoryInTheWorktree(t *testing.T) {
+	e := newForeignEnv(t)
+	nested := filepath.Join(e.b, "third_party", "x")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
+	testutil.InitRepo(t, nested)
+	require.NoError(t, os.MkdirAll(filepath.Join(e.b, "src"), 0o755))
+	in := cwdLine(filepath.Join(e.b, "src"), "SECRET in b/src") +
+		cwdLine(nested, "SECRET in nested") +
+		cwdLine(filepath.Join(e.b, "gone"), "SECRET in a removed folder of b")
+	got := strings.Split(strings.TrimSuffix(e.run(t, in), "\n"), "\n")
+	require.Len(t, got, 3)
+	assert.Contains(t, got[0], "SECRET in b/src")
+	assert.Contains(t, got[1], "C-REDACTED in nested", "the nested repository's rules apply")
+	assert.Contains(t, got[2], "SECRET in a removed folder of b")
+	assert.Equal(t, []string{nested}, e.calls)
+}
+
 // Codex records the directory under payload (session_meta, turn_context), not
 // at the top level: a Codex turn in C gets C's rules too.
 func TestRedactForeignTurns_CodexPayloadCwd(t *testing.T) {

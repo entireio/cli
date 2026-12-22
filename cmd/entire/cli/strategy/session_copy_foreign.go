@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -168,19 +169,22 @@ const dropLine = "\x00drop"
 // classifyCwd says where a turn in cwd ran: "" for the copy's own
 // repository or a directory in no repository, another repository's common
 // dir, or dropLine when cwd cannot be checked (it no longer exists, or git
-// fails on it other than with its discovery verdict of no repository).
+// fails on it other than with its discovery verdict of no repository). A
+// folder in one of the copy's own worktrees is still checked, since a
+// separate repository can be nested there (a submodule, a gitignored clone);
+// only a worktree's root, or a folder in one that no longer exists, is taken
+// as the copy's own without asking git.
 func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir string, cache map[string]string) string {
 	if v, ok := cache[cwd]; ok {
 		return v
 	}
 	v := ""
-	switch {
-	case insideAny(cwd, own):
+	switch info, statErr := os.Stat(cwd); {
+	case slices.ContainsFunc(own, func(root string) bool { return filepath.Clean(root) == filepath.Clean(cwd) }):
+	case statErr != nil && insideAny(cwd, own):
+	case statErr != nil || !info.IsDir():
+		v = dropLine
 	default:
-		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-			v = dropLine
-			break
-		}
 		cd, err := gitdir.CommonDirForPath(ctx, cwd)
 		if err != nil {
 			// Only git's discovery verdict means a folder in no repository;
