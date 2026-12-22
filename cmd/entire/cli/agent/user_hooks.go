@@ -227,6 +227,15 @@ type PluginCaptureReporter interface {
 	// from one that is not. Called by every plugin-scope hook, enabled or
 	// not, so it must be cheap and must never fail the hook.
 	RecordPluginRun(ctx context.Context) error
+
+	// ProjectHooksComplete reports whether the project settings a session
+	// launched in the working directory loads carry every hook the agent's
+	// project install writes, each running its verb for everything its
+	// matcher covers: then a project that turns the plugin off still records
+	// what the plugin would. For reporting only. Which copy of a hook runs
+	// is UserHookInstaller.ProjectHooksSupersede's question, which asks only
+	// whether each event has some Entire hook.
+	ProjectHooksComplete(ctx context.Context) bool
 }
 
 // AsPluginCaptureReporter returns the agent as PluginCaptureReporter if it

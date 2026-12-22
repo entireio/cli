@@ -43,7 +43,7 @@ func (c *ClaudeCodeAgent) RecordPluginRun(ctx context.Context) error {
 // no $CLAUDE_PROJECT_DIR is set outside a session. It judges the plugin
 // alone: a project that turns the plugin off is PluginCaptureOffInProject
 // whatever Entire hooks of its own it has, which callers report separately
-// (agent.UserHookInstaller.ProjectHooksSupersede).
+// (agent.PluginCaptureReporter.ProjectHooksComplete).
 func PluginCaptureStatus(ctx context.Context, now time.Time, inRepo bool) agent.PluginCaptureState {
 	profile, err := ReadPluginProfile()
 	if err != nil || !profile.SeenWithin(now, PluginSeenWindow) {
@@ -83,10 +83,67 @@ func projectPluginEntry(ctx context.Context) (entry *bool, ok bool) {
 	return entry, true
 }
 
+// ProjectHooksComplete implements agent.PluginCaptureReporter: every hook
+// `entire enable` installs (CommittedHookSpecs) has a counterpart in the
+// project settings a session launched in the working directory loads, one
+// that runs its verb under its event on everything its matcher matches.
+// ProjectHooksSupersede passes a project with a match-all session-intent
+// hook but no Agent or Skill post-task hook, since PostToolUse has an Entire
+// hook; this does not. False when the repository root cannot be resolved.
+func (c *ClaudeCodeAgent) ProjectHooksComplete(ctx context.Context) bool {
+	files, ok := loadedProjectSettingsFiles(ctx, true)
+	if !ok {
+		return false
+	}
+	hooks := settingsHooks{}
+	for _, f := range files {
+		hooks.add(f.data)
+	}
+	for _, spec := range CommittedHookSpecs() {
+		if !hooks.coversSpec(spec) {
+			return false
+		}
+	}
+	return true
+}
+
+// matcherFilteredEvents are the events whose matcher Claude Code applies
+// (payloadMatchTarget); it ignores the matcher of every other event.
+var matcherFilteredEvents = map[string]bool{
+	preToolUseEvent:   true,
+	postToolUseEvent:  true,
+	sessionStartEvent: true,
+	"SubagentStart":   true,
+	"SubagentStop":    true,
+}
+
+// coversSpec reports whether h has a hook running spec's verb under spec's
+// event wherever spec's own hook runs. A named matcher is covered as the
+// plugin's dedupe covers it (settingsHooks.cover); a match-all one, on an
+// event whose matcher filters, only by a match-all entry ("" or "*"), since
+// cover would also take a narrower entry (session-intent under "Bash", say)
+// for it.
+func (h settingsHooks) coversSpec(spec HookSpec) bool {
+	if spec.Matcher != "" || !matcherFilteredEvents[spec.Event] {
+		return len(h.cover(pluginHookTarget{verb: spec.Verb, event: spec.Event, matchOn: spec.Matcher})) > 0
+	}
+	for _, matcher := range h[spec.Event] {
+		if matcher.Matcher != "" && matcher.Matcher != "*" {
+			continue
+		}
+		for _, hook := range matcher.Hooks {
+			if hookRunsVerb(hook, spec.Verb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ProjectHasEntireHooks reports whether the project settings a session
 // launched in the working directory loads carry any Entire hook, for any
-// event. Doctor asks it beside ProjectHooksSupersede to tell a project whose
-// own hooks record only some events from one with none. False when the
+// event. Doctor asks it beside ProjectHooksComplete to tell a project whose
+// own hooks record only part of what the plugin would from one with none. False when the
 // repository root cannot be resolved.
 func ProjectHasEntireHooks(ctx context.Context) bool {
 	hooks, ok := projectEntireHookEvents(ctx, true)

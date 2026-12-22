@@ -58,6 +58,8 @@ func (f *fakePluginCaptureInstaller) PluginCaptureStatus(context.Context, bool) 
 
 func (f *fakePluginCaptureInstaller) RecordPluginRun(context.Context) error { return nil }
 
+func (f *fakePluginCaptureInstaller) ProjectHooksComplete(context.Context) bool { return false }
+
 // Only an agent with agent.PluginCaptureReporter has plugin capture: one
 // without it is never reported as recorded through a plugin, whatever its
 // user-level report says, and never labeled or flagged as such.
