@@ -115,6 +115,9 @@ be condensed will be discarded.
 
 Without a terminal to prompt on (agents, CI), doctor reports each issue and
 points at --force instead of prompting.`,
+		// Doctor runs its own checks, so without NoArgs a mistyped subcommand
+		// (`entire doctor lgos`) would run a full doctor pass instead of failing.
+		Args: cobra.NoArgs,
 		// On the group, not on doctor's own PreRunE, so it also covers
 		// `doctor logs` and `doctor bundle`, which read .entire/logs. Runs
 		// before the PreRunE below, which loads redaction settings from
