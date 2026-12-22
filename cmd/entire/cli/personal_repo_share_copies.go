@@ -49,7 +49,7 @@ func runPersonalRepoShareCopies(ctx context.Context, w io.Writer, yes, off bool)
 		fmt.Fprintln(w, "  Copies already pushed stay on their remotes.")
 		return nil
 	}
-	ok, err := confirmPluginAction(ctx, w, "Share sessions started outside a repository, including their later work in other folders, with the readers of every repository they commit in?", yes)
+	ok, err := confirmPluginAction(ctx, w, "Share whole sessions started outside a repository, every turn including work in other folders and repositories, with the readers of every repository they commit in?", yes)
 	if errors.Is(err, errConfirmNeedsTerminal) {
 		return errors.New("confirmation needs a terminal; re-run with --yes")
 	}
