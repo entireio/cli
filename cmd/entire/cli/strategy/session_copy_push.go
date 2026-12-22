@@ -128,10 +128,9 @@ const SessionCopyShareRemedy = "entire personal-repo share-copies --yes"
 // sessionCopyQuestion is the acknowledgement question; it takes the timeout.
 const sessionCopyQuestion = `
 A session started outside this repository made commits here. Entire can push
-a copy of that session, from the turn it first committed here on, with this
-repository's checkpoints, so this repository's readers can see it. The copy
-includes every later turn of the session, also work it does in other folders
-and repositories. Each copy is redacted with your rules and this
+a copy of the whole session with this repository's checkpoints, so this
+repository's readers can see it. The copy includes every turn of the session,
+also work it does in other folders and repositories. Each copy is redacted with your rules and this
 repository's; turns whose working folder is in another repository also
 with that repository's rules, or left out if they cannot be applied (work
 reached from another folder, by path, gets only your rules and this

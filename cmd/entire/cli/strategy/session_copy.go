@@ -37,9 +37,9 @@ import (
 // From then on the session's ref is also written into B, under the same name
 // and logID as the personal store's, and pushed where B's checkpoints go:
 //
-//   - The copy starts at the turn the session first committed in B
-//     (first_line): earlier turns, which may hold work in other repositories,
-//     stay out of it. Later turns go to B wherever they happen.
+//   - The copy holds the whole session, every turn before and after the
+//     commit in B: it carries the session's context. Turns run in other
+//     repositories get those repositories' rules too (redactForeignTurns).
 //   - Its source is the personal store's ref, already sanitized, image-free
 //     and redacted with the built-in rules and user_redaction. The detached
 //     copy child (WriteSessionRefCopy) runs in B and redacts it again with
@@ -125,7 +125,7 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 				return false, err
 			}
 			f.Targets = append(f.Targets, sessionCopyTarget{
-				CommonDir: commonDir, LinkedAt: now, FirstCheckpoint: cpID.String(), Writer: writer,
+				CommonDir: commonDir, FirstCheckpoint: cpID.String(), Writer: writer,
 			})
 			t = &f.Targets[len(f.Targets)-1]
 		}
@@ -315,12 +315,8 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if err != nil || !found {
 		return false, err
 	}
-	first, err := sessionCopyFirstLine(ctx, keySHA, commonDir, t, req)
-	if err != nil {
-		return false, err
-	}
-	body, ok := linesFrom(snap.Transcript, first)
-	if !ok {
+	body := snap.Transcript
+	if len(body) == 0 {
 		return false, nil
 	}
 	// Turns run in other repositories get their rules first; then the
@@ -356,8 +352,8 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
 		// Without the CLI version, unlike the personal store's default: an
 		// upgrade must not rewrite and re-push every copy.
-		Ruleset:   redact.ConfigFingerprint(),
-		FirstLine: first, Writer: t.Writer, ParentlessRewrite: true,
+		Ruleset: redact.ConfigFingerprint(),
+		Writer:  t.Writer, ParentlessRewrite: true,
 	})
 	if err != nil {
 		return false, fmt.Errorf("write the session copy: %w", err)
@@ -395,42 +391,6 @@ func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sess
 	return snap, logID, true, nil
 }
 
-// sessionCopyFirstLine is the target's first_line, resolved on the first
-// copy from the personal store's history (its last write before the link)
-// and kept, so later rewrites of the personal ref do not move it.
-func sessionCopyFirstLine(ctx context.Context, keySHA, commonDir string, t *sessionCopyTarget, req SessionCopyRequest) (int, error) {
-	if t.FirstLine != nil {
-		return *t.FirstLine, nil
-	}
-	root, err := openPersonalStoreDir(false)
-	if err != nil {
-		return 0, fmt.Errorf("open the personal store: %w", err)
-	}
-	defer root.Close()
-	store, err := openExistingPersonalStore(root)
-	if err != nil || store == nil {
-		return 0, fmt.Errorf("open the personal store: %w", err)
-	}
-	defer store.Close()
-	ref, _, _, err := cpkg.FindSessionRef(ctx, filepath.Join(root.Name(), personalStoreRepo), req.Agent, req.SessionID)
-	if err != nil {
-		return 0, err //nolint:wrapcheck // checkpoint names the step
-	}
-	first, err := cpkg.SessionRefLinesBefore(store, ref, t.LinkedAt)
-	if err != nil {
-		return 0, err //nolint:wrapcheck // checkpoint names the ref
-	}
-	err = updateSessionCopyTargets(ctx, keySHA, func(f *sessionCopyTargets) (bool, error) {
-		cur := f.target(commonDir)
-		if cur == nil || cur.FirstLine != nil {
-			return false, nil
-		}
-		cur.FirstLine = &first
-		return true, nil
-	})
-	return first, err
-}
-
 // stopSessionCopyTarget records that the repository no longer takes the
 // copy (verdict says why) and deletes its local copy ref.
 func stopSessionCopyTarget(ctx context.Context, keySHA, commonDir string, verdict sessionCopyVerdict) {
@@ -457,23 +417,6 @@ func stopSessionCopyTarget(ctx context.Context, keySHA, commonDir string, verdic
 		deleteSessionCopyRefs(ctx, repo, keySHA)
 		_ = repo.Close()
 	}
-}
-
-// linesFrom returns data from line first (0-based) on; ok is false when data
-// has no line there.
-func linesFrom(data []byte, first int) ([]byte, bool) {
-	start := 0
-	for range first {
-		i := bytes.IndexByte(data[start:], '\n')
-		if i < 0 {
-			return nil, false
-		}
-		start += i + 1
-	}
-	if start >= len(data) {
-		return nil, false
-	}
-	return data[start:], true
 }
 
 // stripOutsidePaths drops the fields that say where a transcript line's turn

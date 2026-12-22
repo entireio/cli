@@ -722,9 +722,9 @@ marker-only checkpoints.
     `entire __session_ref_copy` child in the target's worktree (argv: agent,
     session ID, common dir). The child refuses unless its repository is that
     common dir and an active target, re-checks the repository's settings,
-    reads the personal tip, keeps the lines from `first_line` on (the line
-    count of the last personal write before the link, found by walking the
-    personal ref's history), redacts the lines of turns run in another
+    reads the personal tip, keeps the whole transcript (every turn, before
+    and after the link: the copy carries the session's context), redacts the
+    lines of turns run in another
     repository with that repository's rules too (`redactForeignTurns`: a
     line's turn is its top-level `cwd`, or for Codex the `payload.cwd` of
     its `session_meta` and `turn_context` lines, else the previous line's; one
@@ -745,9 +745,9 @@ marker-only checkpoints.
     via `codex.StripRolloutLineLocation`),
     redacts with the repository's own rules (fail closed, like condensation)
     and writes through
-    `WriteSessionRef` with `first_line`, the rule set and an `Entire-Writer`
+    `WriteSessionRef` with the rule set and an `Entire-Writer`
     trailer. A rewrite (new rules, a regenerated transcript) is a parentless
-    commit. No token usage: the copy is a suffix of the session. It then
+    commit. No token usage: the personal store keeps it. It then
     queues the ref in the repository's own session-ref push queue
     (`entire-session-ref-push-queue.jsonl` in the common dir).
   - *Push*: the git-refs pre-push, after its checkpoint flush, reconciles
