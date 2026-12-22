@@ -303,6 +303,7 @@ So when `CLAUDE_CODE_REMOTE=true` and the `checkpoints` block of `settings.json`
 - **Never persisted.** Nothing is recorded or written; the switch lasts as long as the process env. `entire status` names the source.
 - **Topology.** The git-refs primary's config block and a `git-branch` mirror are dropped; other mirrors stay.
 - **Reads.** Hex reads keep the git-refs order (refs, then branch), so a hex checkpoint already migrated into refs stays readable. Backfills keep the branch, which is what this process pushes.
+- **Migration.** `entire doctor migrate-checkpoints` and doctor's legacy-checkpoint check still treat the repository as switched to git-refs (`repoCheckpointsOnRefs`): its refs stay authoritative, so `v1` is never re-imported over them.
 - **Queued refs.** A per-checkpoint ref queued by a process without the env (for example a ULID reserved outside the cloud and condensed inside it) is not pushed: pre-push prints how many stay queued.
 - **Visible branch.** The repository gains an `entire/checkpoints/v1` branch on GitHub the first time a cloud session pushes.
 - **Spoofing.** The variable is self-reported. Setting it only moves that process to a backend anyone could already pick through settings or the env override; it grants no access. If only some processes in a local clone carry it, checkpoints written by those processes wait on local `v1` until a pre-push that also carries it.

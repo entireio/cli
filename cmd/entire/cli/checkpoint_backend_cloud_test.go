@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -78,4 +79,20 @@ func TestEnableCheckpointBackend_GlobalEnableClaudeCloud(t *testing.T) {
 	t.Cleanup(settings.ClearCheckpointBackendCache)
 
 	assert.Equal(t, "git-refs", enableCheckpointBackend(context.Background(), "", false))
+}
+
+// The cloud session's git-branch reading is for its own writes only: the
+// repository has switched to git-refs, so migrate-checkpoints takes the
+// post-switch path and never re-imports v1 over the authoritative refs.
+func TestDoctorMigrateCheckpoints_ClaudeCloudTreatsRepoAsSwitched(t *testing.T) {
+	ctx := newClaudeCloudRefsRepo(t)
+	assert.True(t, repoCheckpointsOnRefs(ctx))
+
+	cmd := newDoctorMigrateCheckpointsCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), "already the primary")
 }
