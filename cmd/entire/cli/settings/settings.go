@@ -1567,7 +1567,7 @@ func clonePreferencesRoot(filePath string) (*os.Root, string, error) {
 // applyClonePreferenceAgentConfigs overlays clone-local reviewer configs on
 // the effective profiles. It runs after the local file is merged, since that
 // file replaces a profile it defines; a config the local file sets itself
-// wins.
+// wins, including a null, which clears the clone-local one.
 func applyClonePreferenceAgentConfigs(settings *EntireSettings, prefs *ClonePreferences, localData []byte) {
 	if prefs == nil {
 		return

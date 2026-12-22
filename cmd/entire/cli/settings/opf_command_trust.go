@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,9 +94,10 @@ func enforceOPFCommandTrust(ctx context.Context, s *EntireSettings, localSetting
 // localSetsOPFCommand reports whether the local override file explicitly sets
 // redaction.openai_privacy_filter.command.
 //
-// Presence of the key is what matters, not the merged value: the project file
-// and the local file may set the same string, and comparing effective values
-// after the merge would misattribute that to the project layer. A malformed
+// A non-null value under the key is what matters, not the merged value: the
+// project file and the local file may set the same string, and comparing
+// effective values after the merge would misattribute that to the project
+// layer. A null leaves the project value in place, so it is unset. A malformed
 // local file yields false, which is the safe direction — the merge itself
 // fails separately with a parse error.
 func localSetsOPFCommand(data []byte) bool {
@@ -103,28 +105,41 @@ func localSetsOPFCommand(data []byte) bool {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return false
 	}
-	return rawHasKey(raw, "redaction", "openai_privacy_filter", "command")
+	return rawHasValue(raw, "redaction", "openai_privacy_filter", "command")
 }
 
 // rawHasKey reports whether a nested key is present in a decoded JSON object,
 // walking objects along the way. A missing or non-object link yields false.
 //
-// Presence is the question, not value: two layers may set the same string, so
-// comparing effective values after a merge would misattribute provenance.
+// A null counts as present. That is right where the merge replaces the value,
+// so a null clears it; use rawHasValue where the merge keeps the lower layer's
+// value on null.
+func rawHasKey(parent map[string]json.RawMessage, first string, rest ...string) bool {
+	_, ok := rawLookup(parent, first, rest...)
+	return ok
+}
+
+// rawHasValue is rawHasKey with null treated as unset.
+func rawHasValue(parent map[string]json.RawMessage, first string, rest ...string) bool {
+	v, ok := rawLookup(parent, first, rest...)
+	return ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null"))
+}
+
+// rawLookup returns the raw value of a nested key and whether it is present.
 //
 // The first key is a separate parameter rather than part of the variadic so
 // that "no key at all" cannot be expressed. A plain `path ...string` accepted
 // an empty call that indexed out of range at run time — a latent panic in a
 // predicate that gates a security boundary. This shape makes the compiler
 // reject it instead of relying on every caller to pass enough arguments.
-func rawHasKey(parent map[string]json.RawMessage, first string, rest ...string) bool {
+func rawLookup(parent map[string]json.RawMessage, first string, rest ...string) (json.RawMessage, bool) {
 	key := first
 	for _, next := range rest {
 		parent = rawObject(parent, key)
 		key = next
 	}
-	_, ok := parent[key]
-	return ok
+	v, ok := parent[key]
+	return v, ok
 }
 
 // rawObject returns parent[key] decoded as a JSON object, or nil when the key
