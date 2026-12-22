@@ -15,5 +15,5 @@ func newClusterCmd() *cobra.Command {
 	}
 	addControlPlaneFlags(cmd)
 	cmd.AddCommand(newClusterListCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }

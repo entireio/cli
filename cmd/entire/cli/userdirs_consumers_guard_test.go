@@ -31,6 +31,7 @@ var userDirConsumers = map[string]string{
 	"cmd/entire/cli/auth/contexts.go":            "passes the config dir to contexts.Modify",
 	"cmd/entire/cli/auth/control_plane.go":       "passes both to clusterdiscovery and contexts.Load",
 	"cmd/entire/cli/auth/data_api.go":            "passes both to clusterdiscovery",
+	"cmd/entire/cli/auth/legacy_logins.go":       "passes the config dir to contexts.Load/MigrateLegacyHandles, which check before creating",
 	"cmd/git-remote-entire/main.go":              "passes both to clusterdiscovery, which reaches contexts and discovery",
 	"internal/remotehelper/replicas/replicas.go": "passes the cache dir to discovery.LoadCache/ModifyCache, which check before MkdirAll",
 }
@@ -63,11 +64,6 @@ func TestUserDirConsumersAreAudited(t *testing.T) {
 			}
 			// The resolver defines them; it is not a consumer of itself.
 			if strings.HasSuffix(line, "internal/entireclient/userdirs/userdirs.go") {
-				continue
-			}
-			// A mention inside a doc comment is not a call. contexts names
-			// userdirs.Config() when explaining what its base is.
-			if strings.HasSuffix(line, "internal/entireclient/contexts/contexts.go") {
 				continue
 			}
 			found[line] = struct{}{}
