@@ -222,6 +222,15 @@ func NotARepository(ctx context.Context, err error) error {
 	return nil
 }
 
+// NoRepositoryFound reports whether err is NotARepository's verdict from
+// git's discovery: no repository at or above the directory ("or any of the
+// parent directories"). A .git file pointing at a missing git directory is
+// "not a git repository" too, but names that directory instead, and is not
+// this.
+func NoRepositoryFound(err error) bool {
+	return errors.Is(err, ErrNotARepository) && strings.Contains(err.Error(), "(or any of the parent directories)")
+}
+
 // IsBareRepository reports whether git, run with env, positively says the
 // working directory is in a bare repository. Under safe.bareRepository=explicit
 // git refuses discovery inside one, and its refusal ("cannot use bare
@@ -254,8 +263,9 @@ func firstLine(b []byte) string {
 	return strings.TrimSpace(string(b))
 }
 
-// envWithCMessages returns env with the locale variables git consults for
-// message translation replaced by C, leaving everything else untouched.
+// EnvWithCMessages returns env with the locale variables git consults for
+// message translation replaced by C, leaving everything else untouched, so
+// NotARepository can read git's verdict on a localized machine.
 func EnvWithCMessages(env []string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {

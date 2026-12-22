@@ -167,7 +167,7 @@ const dropLine = "\x00drop"
 // classifyCwd says where a turn in cwd ran: "" for the copy's own
 // repository or a directory in no repository, another repository's common
 // dir, or dropLine when cwd cannot be checked (it no longer exists, or git
-// fails on it other than with its "not a git repository" verdict).
+// fails on it other than with its discovery verdict of no repository).
 func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir string, cache map[string]string) string {
 	if v, ok := cache[cwd]; ok {
 		return v
@@ -182,9 +182,10 @@ func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir str
 		}
 		cd, err := gitdir.CommonDirForPath(ctx, cwd)
 		if err != nil {
-			// Only git's own verdict means a folder in no repository; any
-			// other failure cannot say where the turn ran.
-			if !errors.Is(err, paths.ErrNotARepository) {
+			// Only git's discovery verdict means a folder in no repository;
+			// any other failure (a .git file pointing nowhere included)
+			// cannot say where the turn ran.
+			if !paths.NoRepositoryFound(err) {
 				v = dropLine
 			}
 			break

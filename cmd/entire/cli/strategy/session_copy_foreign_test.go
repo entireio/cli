@@ -98,6 +98,19 @@ func TestRedactForeignTurns_GoneDirectoryIsLeftOut(t *testing.T) {
 	assert.Empty(t, e.calls)
 }
 
+// A folder whose .git file points at a missing git directory (a moved
+// worktree's) is not git's discovery verdict of no repository: its turns are
+// left out.
+func TestRedactForeignTurns_BrokenGitFileIsLeftOut(t *testing.T) {
+	e := newForeignEnv(t)
+	broken := filepath.Join(e.folder, "broken")
+	require.NoError(t, os.MkdirAll(broken, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(e.folder, "missing")+"\n"), 0o600))
+	got := e.run(t, cwdLine(e.b, "in b")+cwdLine(broken, "SECRET")+cwdLine(e.folder, "plain"))
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(e.folder, "plain"), got)
+	assert.Empty(t, e.calls)
+}
+
 // When git fails on a folder for any reason other than its "not a git
 // repository" verdict (here git is not on PATH), the folder's turns are left
 // out rather than kept as a folder in no repository.

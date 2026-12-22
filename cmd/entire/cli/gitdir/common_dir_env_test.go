@@ -89,6 +89,7 @@ func TestCommonDirForPath_NotARepositoryVerdict(t *testing.T) {
 	bin := t.TempDir()
 	stub := `#!/bin/sh
 case "$PWD" in
+*/brokenfile) echo "fatal: not a git repository: $PWD/missing" >&2; exit 128;;
 */dubious) echo "fatal: detected dubious ownership in repository at '$PWD'" >&2; exit 128;;
 esac
 if [ "$LC_ALL" = "C" ] && [ -z "$LANGUAGE" ]; then
@@ -106,6 +107,15 @@ exit 128
 
 	_, err := gitdir.CommonDirForPath(t.Context(), plain)
 	require.ErrorIs(t, err, paths.ErrNotARepository)
+	assert.True(t, paths.NoRepositoryFound(err), "git's discovery verdict")
+
+	// A .git file pointing nowhere is "not a git repository" too, but not
+	// the discovery verdict that nothing above is a repository.
+	brokenfile := filepath.Join(plain, "brokenfile")
+	require.NoError(t, os.Mkdir(brokenfile, 0o755))
+	_, err = gitdir.CommonDirForPath(t.Context(), brokenfile)
+	require.ErrorIs(t, err, paths.ErrNotARepository)
+	assert.False(t, paths.NoRepositoryFound(err))
 
 	dubious := filepath.Join(plain, "dubious")
 	require.NoError(t, os.Mkdir(dubious, 0o755))
