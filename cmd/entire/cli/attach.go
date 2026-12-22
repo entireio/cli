@@ -1277,9 +1277,10 @@ func getHeadCommit(repo *git.Repository) (*object.Commit, error) {
 // which would clobber the remote on push.
 //
 // Fast path: check local storage directly — no network. If missing, fetch from
-// the remote (the whole v1 branch for a branch-stored checkpoint, or just this
-// checkpoint's ref for a ref-stored one; see checkpointStorageRefs) and
-// re-check. Returns a possibly-freshly-opened repo handle so
+// the remote and re-check: the whole v1 branch for any hex checkpoint, or just
+// this checkpoint's ref for a ULID (see checkpointStorageRefs). Under git-refs a
+// hex checkpoint's ref was already fetched by fetchLegacyCheckpointRef, so v1
+// is what is left: a Claude Code cloud session writes hex checkpoints only there. Returns a possibly-freshly-opened repo handle so
 // go-git sees any newly fetched refs/packfiles.
 func ensureCheckpointAvailable(ctx, logCtx context.Context, repo *git.Repository, refs cpkg.PersistentRefs, checkpointID id.CheckpointID, isExistingCheckpoint bool) (*git.Repository, error) {
 	if !isExistingCheckpoint {
@@ -1316,7 +1317,7 @@ func ensureCheckpointAvailable(ctx, logCtx context.Context, repo *git.Repository
 	}
 
 	// Missing locally — fetch from the remote, then re-check.
-	freshRepo, fetchErr := refreshCheckpoint(ctx, checkpointID, storedInRef)
+	freshRepo, fetchErr := refreshCheckpoint(ctx, checkpointID, !checkpointMayBeOnBranch(checkpointID))
 	if fetchErr != nil {
 		logging.Warn(logCtx, "failed to refresh checkpoint metadata before attach; proceeding with local state",
 			slog.String("error", fetchErr.Error()))
@@ -1367,11 +1368,10 @@ func fetchLegacyCheckpointRef(ctx context.Context, repo *git.Repository, checkpo
 
 // refreshCheckpoint fetches the checkpoint referenced by the target commit from the remote and
 // returns a freshly-opened repo so go-git sees the newly-fetched refs/packfiles.
-// The fetch follows where the checkpoint is stored: a ref-stored checkpoint
-// fetches just its ref, while a branch-stored one fetches the whole v1 metadata
-// branch (the resume-equivalent chain).
-func refreshCheckpoint(ctx context.Context, checkpointID id.CheckpointID, storedInRef bool) (*git.Repository, error) {
-	if !storedInRef {
+// With fetchRef it fetches just the checkpoint's own ref; otherwise it fetches
+// the whole v1 metadata branch (the resume-equivalent chain).
+func refreshCheckpoint(ctx context.Context, checkpointID id.CheckpointID, fetchRef bool) (*git.Repository, error) {
+	if !fetchRef {
 		_, repo, err := getMetadataTree(ctx)
 		return repo, err
 	}
@@ -1457,6 +1457,15 @@ func checkpointStorageRefsFor(cfg *settings.CheckpointsConfig, checkpointID id.C
 	default:
 		return []string{paths.MetadataBranchName}
 	}
+}
+
+// checkpointMayBeOnBranch reports whether checkpointID can live on the v1
+// branch, as checkpointStorageRefsFor orders it: any hex ID, including one under
+// a git-refs primary (a pre-switch checkpoint, or one a Claude Code cloud
+// session wrote, since it writes only v1), but never a ULID. A local miss on
+// such an ID is worth a v1 fetch.
+func checkpointMayBeOnBranch(checkpointID id.CheckpointID) bool {
+	return checkpointID.Kind() != id.KindULID
 }
 
 func isCheckpointRef(ref string) bool { return strings.HasPrefix(ref, cpkg.CheckpointRefPrefix) }
