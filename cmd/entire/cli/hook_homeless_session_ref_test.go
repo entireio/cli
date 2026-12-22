@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/copilotcli"
+	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 
@@ -43,7 +47,7 @@ func TestHomelessGate_TurnEndStartsSessionRefWrite(t *testing.T) {
 	}
 	turn, end := (*spawned)[0], (*spawned)[1]
 	if turn.SessionID != "s1" || turn.Agent != agent.AgentNameClaudeCode || turn.TranscriptPath != "/nowhere/s1.jsonl" ||
-		turn.StartDir != start || turn.StartedAt.IsZero() || turn.Ended {
+		turn.StartDir != start || turn.StartedAt.IsZero() || turn.Ended || turn.Owner != testOwner {
 		t.Errorf("turn end request = %+v", turn)
 	}
 	if !end.Ended || !end.StartedAt.Equal(turn.StartedAt) {
@@ -64,6 +68,29 @@ func TestHomelessGate_TurnEndAfterSessionEndStaysEnded(t *testing.T) {
 	}
 	if late := (*spawned)[1]; !late.Ended {
 		t.Errorf("late turn end request = %+v, want ended", late)
+	}
+}
+
+// A lifecycle event that names no transcript still starts the write, which
+// finds the session's file itself: Pi's turn end outside a repository and
+// Copilot's session end.
+func TestHomelessGate_EventWithoutTranscriptStartsSessionRefWrite(t *testing.T) {
+	_, _, start := homelessDirs(t, `{"global_enable": true}`)
+	t.Chdir(start)
+	env, spawned := spyEnv(t, start)
+	recordHomelessHook(hookCmd(&readSpy{r: strings.NewReader(`{"session_id":"p1","session_file":"/nowhere/p1.jsonl"}`)}),
+		agent.AgentNamePi, pi.HookNameAgentEnd, env)
+	recordHomelessHook(hookCmd(&readSpy{r: strings.NewReader(`{"sessionId":"c1","timestamp":1767225600000}`)}),
+		agent.AgentNameCopilotCLI, copilotcli.HookNameSessionEnd, env)
+	if len(*spawned) != 2 {
+		t.Fatalf("writes = %+v, want Pi's turn end and Copilot's session end", *spawned)
+	}
+	turn, end := (*spawned)[0], (*spawned)[1]
+	if turn.SessionID != "p1" || turn.Agent != agent.AgentNamePi || turn.TranscriptPath != "" || turn.Ended {
+		t.Errorf("Pi turn end request = %+v", turn)
+	}
+	if end.SessionID != "c1" || end.Agent != agent.AgentNameCopilotCLI || end.TranscriptPath != "" || !end.Ended {
+		t.Errorf("Copilot session end request = %+v", end)
 	}
 }
 
@@ -124,11 +151,12 @@ func TestSessionRefArgs(t *testing.T) {
 	t.Parallel()
 	req := strategy.SessionRefRequest{
 		SessionID: "s1", Agent: agent.AgentNameClaudeCode, TranscriptPath: "/t/s1.jsonl", StartDir: "/start",
-		StartedAt: t0Ref, Ended: true,
+		StartedAt: t0Ref, Ended: true, Owner: testOwner,
 	}
 	got := sessionRefArgs(req)
-	want := []string{sessionRefCmdName, "--session", "s1", "--agent", "claude-code", "--transcript", "/t/s1.jsonl",
-		"--start-dir", "/start", "--started", "2026-11-30T23:00:00Z", "--ended"}
+	want := []string{sessionRefCmdName, "--session", "s1", "--agent", "claude-code",
+		"--start-dir", "/start", "--started", "2026-11-30T23:00:00Z", "--transcript", "/t/s1.jsonl", "--ended",
+		"--owner", `{"pid":4242,"start":"s","host":"h"}`}
 	if len(got) != len(want) {
 		t.Fatalf("args = %q, want %q", got, want)
 	}
@@ -136,6 +164,29 @@ func TestSessionRefArgs(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("args = %q, want %q", got, want)
 		}
+	}
+	var flags sessionRefFlags
+	cmd := &cobra.Command{}
+	flags.bind(cmd)
+	if err := cmd.ParseFlags(got[1:]); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := flags.request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed != req {
+		t.Fatalf("round trip = %+v, want %+v", parsed, req)
+	}
+}
+
+// A request without a transcript omits the flag and still round-trips.
+func TestSessionRefArgs_NoTranscript(t *testing.T) {
+	t.Parallel()
+	req := strategy.SessionRefRequest{SessionID: "p1", Agent: agent.AgentNamePi, StartDir: "/start", StartedAt: t0Ref}
+	got := sessionRefArgs(req)
+	if slices.Contains(got, "--"+sessionRefFlagTranscript) {
+		t.Fatalf("args = %q, want no transcript flag", got)
 	}
 	var flags sessionRefFlags
 	cmd := &cobra.Command{}
