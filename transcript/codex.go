@@ -17,6 +17,7 @@ const (
 	codexTypeCustomToolCall       = "custom_tool_call"
 	codexTypeCustomToolCallOutput = "custom_tool_call_output"
 	codexTypeReasoning            = "reasoning"
+	codexTypeSessionMeta          = "session_meta"
 	codexTypeTurnContext          = "turn_context"
 	codexTypeInputText            = "input_text"
 	codexTypeOutputText           = "output_text"
@@ -39,7 +40,7 @@ func isCodexFormat(content []byte) bool {
 			continue
 		}
 		switch probe.Type {
-		case "session_meta", codexTypeResponseItem, codexTypeEventMsg, codexTypeTurnContext:
+		case codexTypeSessionMeta, codexTypeResponseItem, codexTypeEventMsg, codexTypeTurnContext:
 			return true
 		default:
 			return false
