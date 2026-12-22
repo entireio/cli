@@ -486,3 +486,55 @@ func TestHomelessPointer_ReturnsStickyEnded(t *testing.T) {
 		t.Fatal("a resume reported ended")
 	}
 }
+
+// A session started outside any repository that moved into one fires its
+// later hooks there; they still update its homeless pointer (never create
+// one), for the same owner only, and resolve the owner only when the session
+// has a pointer.
+func TestSyncHomelessPointerFromRepo(t *testing.T) {
+	globalOn(t)
+	ctx := context.Background()
+	record(ctx, HomelessSessionStart, ownerA, t0)
+	record(ctx, HomelessTurnStart, ownerA, t0.Add(time.Minute))
+	record(ctx, HomelessSessionStart, ownerB, t0)
+	record(ctx, HomelessTurnStart, ownerB, t0.Add(time.Minute))
+	resolveA := func() (proclive.Identity, bool) { return ownerA, true }
+
+	pointerOf := func(owner proclive.Identity) crossRepoPointer {
+		t.Helper()
+		for _, p := range readHomeless(t) {
+			if p.SessionID == "s1" && p.Owner == owner {
+				return p
+			}
+		}
+		t.Fatalf("no pointer for owner %+v", owner)
+		return crossRepoPointer{}
+	}
+
+	SyncHomelessPointerFromRepo(ctx, "s1", HomelessEvent{Kind: HomelessTurnEnd, AgentType: agent.AgentTypeClaudeCode, Now: t0.Add(2 * time.Minute)}, resolveA)
+	if got := pointerOf(ownerA); got.TurnState != homelessTurnIdle {
+		t.Fatalf("turn end in a repository: turn state %q, want idle", got.TurnState)
+	}
+	if got := pointerOf(ownerB); got.TurnState != homelessTurnInProgress {
+		t.Fatalf("another owner's pointer changed: %q", got.TurnState)
+	}
+
+	SyncHomelessPointerFromRepo(ctx, "s1", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode, TurnID: "turn-2", Now: t0.Add(3 * time.Minute)}, resolveA)
+	if got := pointerOf(ownerA); got.TurnState != homelessTurnInProgress || got.TurnID != "turn-2" || !got.TurnStartedAt.Equal(t0.Add(3*time.Minute)) {
+		t.Fatalf("turn start in a repository not recorded: %+v", got)
+	}
+
+	SyncHomelessPointerFromRepo(ctx, "s1", HomelessEvent{Kind: HomelessSessionEnd, AgentType: agent.AgentTypeClaudeCode, Now: t0.Add(4 * time.Minute)}, resolveA)
+	if got := pointerOf(ownerA); !got.Ended || got.TurnState != homelessTurnIdle {
+		t.Fatalf("session end in a repository not recorded: %+v", got)
+	}
+
+	before := len(readHomeless(t))
+	SyncHomelessPointerFromRepo(ctx, "other", HomelessEvent{Kind: HomelessTurnStart, AgentType: agent.AgentTypeClaudeCode}, func() (proclive.Identity, bool) {
+		t.Fatal("owner resolved for a session with no homeless pointer")
+		return proclive.Identity{}, false
+	})
+	if got := len(readHomeless(t)); got != before {
+		t.Fatalf("a pointer was created: %d -> %d", before, got)
+	}
+}

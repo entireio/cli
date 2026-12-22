@@ -174,6 +174,27 @@ func TestHomeless_CommitAfterTurnEndIsUnlinked(t *testing.T) {
 	}
 }
 
+// The agent moved into repository A, so its turn end fires there: the
+// homeless pointer still records it, and a later commit is not linked.
+func TestHomeless_TurnEndInsideARepoEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	const sess = "homeless-sess-cd"
+	transcript := h.startTurn(t, sess)
+	r := NewHookRunner(h.a.RepoDir, h.claudeDir, t)
+	r.ExtraEnv = h.extra
+	input, err := json.Marshal(map[string]string{"session_id": sess, "transcript_path": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runHookInRepoDir("stop", input); err != nil {
+		t.Fatalf("stop in repository A: %v", err)
+	}
+	if sha, cpID := commitAsSession(t, h.b, sess, "late.txt"); cpID != "" {
+		t.Fatalf("commit after a turn end fired in a repository linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
+	}
+}
+
 // A repository whose settings turn Entire off gets nothing: no trailer, no
 // marker.
 func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {
