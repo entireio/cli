@@ -93,3 +93,124 @@ func TestReadCodexItemPartialOutput(t *testing.T) {
 		t.Errorf("cumulative item output: %+v", got.Events)
 	}
 }
+
+func TestReadCodexInterleavedPolls(t *testing.T) {
+	t.Parallel()
+	raw := cxJoin(
+		cxCall("a", "first"), cxCall("b", "second"),
+		cxOutput("c", "first", "Process running with session ID 10"),
+		cxOutput("d", "second", "Process running with session ID 20"),
+		cxCall("e", "missing"),
+		`{"timestamp":"f","type":"response_item","payload":{"type":"function_call","name":"functions.write_stdin","arguments":"{\"session_id\":20}","call_id":"p2"}}`,
+		`{"timestamp":"g","type":"response_item","payload":{"type":"function_call","name":"write_stdin","arguments":"{\"session_id\":10}","call_id":"p1"}}`,
+		cxOutput("h", "p2", "Process exited with code 0\nOutput:\ntwo"),
+		cxOutput("i", "p1", "Process exited with code 0\nOutput:\none"),
+	)
+	got, ok := ReadCodexRollout(raw)
+	if !ok || len(got.Events) != 9 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	for i, id := range []string{"first", "second", "first", "second", "missing", "p2", "p1", "p2", "p1"} {
+		e := got.Events[i]
+		execID := []string{"", "", "10", "20", "", "20", "10", "20", "10"}[i]
+		partial := i == 2 || i == 3
+		if e.CallID != id || e.ExecutionID != execID || e.Partial != partial || (e.Result != nil) != (partial || i >= 7) {
+			t.Fatalf("event %d: %+v", i, e)
+		}
+	}
+	if got.Events[7].Result.Output != "two" || got.Events[8].Result.Output != "one" {
+		t.Fatal("poll deliveries out of order")
+	}
+}
+
+func TestReadCodexOrphanResults(t *testing.T) {
+	t.Parallel()
+	first := cxOutput("a", "lost", "first")
+	raw := cxJoin(first, first, cxCall("b", "known"), cxCustomOutput("c", "known", "wrong shape"),
+		`{"timestamp":42,"type":"response_item","payload":{"type":"function_call_output","call_id":"known","output":"matched"}}`)
+	got, ok := ReadCodexRollout(raw)
+	if !ok || len(got.Events) != 4 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	for i, output := range map[int]string{0: "first", 2: "wrong shape"} {
+		e := got.Events[i]
+		if !e.Orphan || e.Name != "" || e.Result == nil || e.Result.Output != output {
+			t.Errorf("orphan %d: %+v", i, e)
+		}
+	}
+	if e := got.Events[3]; e.Orphan || e.Timestamp != "" || e.Result == nil || e.Result.Output != "matched" {
+		t.Errorf("matched delivery: %+v", e)
+	}
+}
+
+func TestReadCodexSnapshotMismatch(t *testing.T) {
+	t.Parallel()
+	start := `{"timestamp":"early","type":"event_msg","payload":{"type":"item_started","item":{"type":"CommandExecution","id":"e1","command":["/bin/bash","-lc","ls"],"aggregated_output":"other"}}}`
+	lines := strings.Split(codexItemsRollout, "\n")
+	raw := cxJoin(strings.Join(lines[:6], "\n"), start, start, lines[6], lines[6])
+	got, ok := ReadCodexRollout(raw)
+	if !ok || len(got.Events) != 3 || !got.Events[1].Partial || got.Events[1].Result.Output != "other" {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	if e := got.Events[2]; e.Result == nil || !e.Partial || e.OutputSnapshot == nil || *e.OutputSnapshot != "a.txt\n" || e.Result.Output != "" {
+		t.Errorf("conflicting delivery: %+v", e)
+	}
+}
+
+func TestReadCodexUsageReplay(t *testing.T) {
+	t.Parallel()
+	a := cxTokens("a", 10, 0, 1)
+	got, ok := ReadCodexRollout(cxJoin(cxCall("start", "id"), a, cxTokens("b", 20, 0, 2), a, cxTokens("c", 30, 0, 3)))
+	if !ok || got.Usage.InputTokens != 30 || got.Usage.OutputTokens != 3 {
+		t.Errorf("replayed usage: %+v", got)
+	}
+}
+
+func TestReadCodexRepeatedNotifications(t *testing.T) {
+	t.Parallel()
+	notify := cxCustomOutput("b", "cell", "same")
+	raw := cxJoin(strings.Replace(cxCustomCall("a", "cell"), "apply_patch", "functions.exec", 1),
+		notify, notify, cxCustomOutput("c", "cell", "same"),
+		cxSpawn("d", "spawn"), cxSpawnOutput("e", "spawn"), cxSubagentStarted("f", "spawn", "thread"))
+	got, ok := ReadCodexRollout(raw)
+	if !ok || len(got.Events) != 5 || got.Events[1].Timestamp != "b" || got.Events[2].Timestamp != "c" || got.Events[4].Timestamp != "e" {
+		t.Fatalf("events: %+v", got.Events)
+	}
+}
+
+func TestReadCodexCommandEnvelope(t *testing.T) {
+	t.Parallel()
+	raw := cxJoin(
+		cxCall("a", "one"), cxOutput("b", "one", "Command: cat x\nWall time: 0.001 seconds\nProcess exited with code 1\nOutput:\nmissing"),
+		cxCall("c", "two"), cxOutput("d", "two", "Command: touch x\nWall time: 0.001 seconds\nProcess exited with code 0"),
+		cxCall("e", "three"), cxOutput("f", "three", `{"output":"Process exited with code 1\nOutput:\nexample","metadata":{"exit_code":0}}`),
+	)
+	got, ok := ReadCodexRollout(raw)
+	if !ok || len(got.Events) != 6 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	for i, output := range []string{"missing", "", "Process exited with code 1\nOutput:\nexample"} {
+		r := got.Events[2*i+1].Result
+		if r == nil || r.Output != output || r.ExitCode == nil || *r.ExitCode != []int{1, 0, 0}[i] || (r.Status == ToolStatusError) != (i == 0) {
+			t.Errorf("delivery %d: %+v", i, r)
+		}
+	}
+}
+
+func TestReadCodexDeliveryID(t *testing.T) {
+	t.Parallel()
+	line := cxOutput("b", "id", "same")
+	excerpt, ok := ReadCodexRollout(cxJoin(line))
+	if !ok || len(excerpt.Events) != 1 || !excerpt.Events[0].Orphan || excerpt.Events[0].DeliveryID == "" {
+		t.Fatalf("excerpt: %+v", excerpt.Events)
+	}
+	full, ok := ReadCodexRollout(cxJoin(cxCall("a", "id"), line, cxOutput("c", "id", "same"), cxCustomOutput("b", "id", "same")))
+	if !ok || len(full.Events) != 4 {
+		t.Fatalf("full: %+v", full.Events)
+	}
+	es := full.Events
+	id := excerpt.Events[0].DeliveryID
+	if es[0].DeliveryID != "" || es[1].Orphan || es[1].DeliveryID != id || es[2].DeliveryID == id || !es[3].Orphan || es[3].DeliveryID == id {
+		t.Fatalf("delivery identities: %+v", es)
+	}
+}

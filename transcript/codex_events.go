@@ -2,6 +2,8 @@ package transcript
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -31,6 +33,16 @@ type CodexToolEvent struct {
 	Result      *ToolResult
 	Partial     bool
 	Usage       *CallUsage
+	// DeliveryID is an opaque identity for a source delivery, stable across
+	// exact replay within a session even when a copy lacks the issuing call.
+	// It is empty on calls and usage deltas.
+	DeliveryID string
+	// Orphan marks an output without a matching call. Name is empty.
+	Orphan bool
+	// OutputSnapshot holds a cumulative output that did not extend the
+	// previous snapshot. Its new bytes cannot be identified. Result.Output
+	// stays empty and Partial stays true, even on a completion line.
+	OutputSnapshot *string
 }
 
 // CodexRolloutMetadata identifies a rollout using the same rules as Convert.
@@ -116,6 +128,8 @@ func ReadCodexRollout(raw []byte) (CodexRollout, bool) {
 		}
 		if len(records) > 0 {
 			events.records(line, records, false)
+		} else if !items && bytes.Contains(line, []byte("call_output")) {
+			events.unmatchedOutput(line)
 		}
 	}
 	return events.CodexRollout, true
@@ -130,16 +144,17 @@ type codexToolLog struct {
 }
 
 type codexDelivery struct {
-	id, output string
-	running    bool
+	id     string
+	source [sha256.Size]byte
 }
 
 func (l *codexToolLog) records(line []byte, records []Record, running bool) {
-	var header struct {
-		Timestamp string `json:"timestamp"`
-	}
-	if json.Unmarshal(line, &header) != nil {
-		return
+	// The adapters already validated the line. As in Convert a missing
+	// or non-string timestamp must not suppress the records themselves.
+	var header codexLine
+	var ts string
+	if err := json.Unmarshal(line, &header); err == nil {
+		ts = header.ts()
 	}
 	for _, r := range records {
 		if d := r.Usage; d != nil {
@@ -147,11 +162,11 @@ func (l *codexToolLog) records(line []byte, records []Record, running bool) {
 			l.Usage.CacheReadTokens += d.CacheReadTokens
 			l.Usage.OutputTokens += d.OutputTokens
 			l.Usage.ReasoningTokens += d.ReasoningTokens
-			l.Events = append(l.Events, CodexToolEvent{Timestamp: header.Timestamp, Usage: d})
+			l.Events = append(l.Events, CodexToolEvent{Timestamp: ts, Usage: d})
 		}
 		switch {
 		case r.Op == OpResult && r.Result != nil:
-			l.deliver(header.Timestamp, r.ToolUseID, r.Result, running)
+			l.deliver(line, CodexToolEvent{Timestamp: ts, CallID: r.ToolUseID, Result: r.Result, Partial: running})
 		case r.Role != TypeUser && bytes.Contains(r.Content, []byte(BlockToolUse)):
 			var blocks []codexItemToolUse
 			if json.Unmarshal(r.Content, &blocks) != nil {
@@ -159,10 +174,38 @@ func (l *codexToolLog) records(line []byte, records []Record, running bool) {
 			}
 			for _, b := range blocks {
 				if b.Type == BlockToolUse {
-					l.issue(header.Timestamp, b)
+					l.issue(ts, b)
 				}
 			}
 		}
+	}
+}
+
+// The compact adapter has no tool block to update for a missing call.
+// Keep that delivery separate, using the same payload decoders.
+func (l *codexToolLog) unmatchedOutput(line []byte) {
+	var cl codexLine
+	if json.Unmarshal(line, &cl) != nil || cl.Type != codexTypeResponseItem {
+		return
+	}
+	id, typ := codexCallIDAndType(cl.Payload)
+	if typ != codexTypeFunctionCallOutput && typ != codexTypeCustomToolCallOutput {
+		return
+	}
+	output := codexToolOutputText(cl.Payload, typ)
+	l.deliver(line, CodexToolEvent{Timestamp: cl.ts(), CallID: id, Result: toolResult(toolResultEntry{output: output}), Orphan: true})
+}
+
+// Only polls take their execution ID from input. Initial executions
+// receive theirs with the first yield.
+func codexExecTool(name string) (exec, poll bool) {
+	switch strings.TrimPrefix(name, "functions.") {
+	case "exec_command", "exec":
+		return true, false
+	case "write_stdin", "wait":
+		return true, true
+	default:
+		return false, false
 	}
 }
 
@@ -171,8 +214,7 @@ func (l *codexToolLog) issue(ts string, b codexItemToolUse) {
 		return
 	}
 	e := CodexToolEvent{Timestamp: ts, CallID: b.ID, Name: b.Name, Input: b.Input}
-	switch b.Name {
-	case "write_stdin", "functions.write_stdin", "wait", "functions.wait":
+	if _, poll := codexExecTool(b.Name); poll {
 		var args struct {
 			Session json.RawMessage `json:"session_id"`
 			Cell    json.RawMessage `json:"cell_id"`
@@ -189,38 +231,51 @@ func (l *codexToolLog) issue(ts string, b codexItemToolUse) {
 	l.calls[b.ID] = e
 }
 
-func (l *codexToolLog) deliver(ts, id string, r *ToolResult, partial bool) {
-	call, ok := l.calls[id]
-	if !ok {
-		return
+func (l *codexToolLog) deliver(line []byte, e CodexToolEvent) {
+	id, r := e.CallID, e.Result
+	if call, ok := l.calls[id]; ok && !e.Orphan && id != "" {
+		e.Name, e.ExecutionID = call.Name, call.ExecutionID
+	} else {
+		e.Orphan = true
 	}
-	// The same output can be replayed, including a spawn result enriched
-	// with a thread ID. A poll is a separate call even for identical text.
-	key := codexDelivery{id: id, output: r.Output, running: partial}
+	// Exact line replay is distinct from two notifications delivering
+	// identical output. A spawn result can also be re-emitted by the
+	// adapter solely to attach a thread ID, without a new delivery.
+	source := sha256.Sum256(bytes.TrimSpace(line))
+	key := codexDelivery{id: id}
+	if e.Name != codexResponseSpawnAgent {
+		key.source = source
+	}
 	if l.seen[key] {
 		return
 	}
 	l.seen[key] = true
+	e.DeliveryID = hex.EncodeToString(source[:])
 	// Item outputs are cumulative, whereas exec_command polls are chunks.
-	if call.Name == "Bash" {
+	if e.Name == "Bash" {
 		snapshot := r.Output
-		r.Output = strings.TrimPrefix(snapshot, l.itemOutput[id])
-		if partial {
-			l.itemOutput[id] = snapshot
+		if delta, extends := strings.CutPrefix(snapshot, l.itemOutput[id]); extends {
+			r.Output = delta
+			if e.Partial {
+				l.itemOutput[id] = snapshot
+			} else {
+				delete(l.itemOutput, id)
+			}
 		} else {
-			delete(l.itemOutput, id)
+			e.OutputSnapshot = &snapshot
+			r.Output = ""
+			e.Partial = true
 		}
 	}
-	e := CodexToolEvent{Timestamp: ts, CallID: id, ExecutionID: call.ExecutionID, Name: call.Name, Result: r, Partial: partial}
-	switch e.Name {
-	case "exec_command", "functions.exec_command", "write_stdin", "functions.write_stdin", "functions.exec", "functions.wait", "exec", "wait":
+	if exec, _ := codexExecTool(e.Name); exec && r.ExitCode == nil {
 		e.execDelivery()
 	}
 	l.Events = append(l.Events, e)
 }
 
 // A native tool can report its process envelope as text. Only consume a
-// recognized header ending at the output marker. Leave arbitrary command
+// recognized header with an output marker, a yield, or a Command: line.
+// Do not re-parse program output from decoded JSON envelopes. Leave arbitrary
 // output (including lines resembling an exit status) untouched.
 func (e *CodexToolEvent) execDelivery() {
 	header, body, ok := strings.Cut(e.Result.Output, "\nOutput:\n")
@@ -228,6 +283,11 @@ func (e *CodexToolEvent) execDelivery() {
 		// Codex can yield without a body. Do not treat plain program
 		// output resembling an exit status as an envelope.
 		header = strings.TrimSuffix(e.Result.Output, "\n")
+	}
+	// Older Command: envelopes omit the output marker on empty results.
+	command := strings.HasPrefix(header, "Command: ")
+	if command {
+		_, header, _ = strings.Cut(header, "\n")
 	}
 	var running string
 	var exit *int
@@ -251,7 +311,7 @@ func (e *CodexToolEvent) execDelivery() {
 			return
 		}
 	}
-	if running == "" && (!ok || (exit == nil && !complete)) {
+	if running == "" && ((!ok && !command) || (exit == nil && !complete)) {
 		return
 	}
 	if running != "" {
