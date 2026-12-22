@@ -734,8 +734,12 @@ repositories](#commits-in-other-repositories-global-enable)).
     line's turn is its top-level `cwd`, or for Codex the `payload.cwd` of
     its `session_meta` and `turn_context` lines, else the previous line's; one
     `entire __session_ref_redact` child per other repository, at most 8, runs
-    there and fails closed; lines whose repository's rules cannot be applied,
-    whose `cwd` no longer exists, or on whose `cwd` git fails other than with
+    there and fails closed; a `cwd` inside the target's worktree is checked
+    too, so a repository nested there (a submodule, a gitignored clone) is
+    another repository, and only a worktree root or a removed folder of the
+    target is taken as the target's own without git; lines whose repository's
+    rules cannot be applied, whose `cwd` no longer exists, or on whose `cwd`
+    git fails other than with
     its discovery verdict that no repository is at or above it (read in C
     messages: `paths.NoRepositoryFound` on `gitdir.CommonDirForPath`'s
     `paths.ErrNotARepository`; a `.git` file pointing nowhere is not that
