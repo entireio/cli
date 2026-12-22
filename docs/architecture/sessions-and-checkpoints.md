@@ -708,9 +708,10 @@ marker-only checkpoints.
     `entire __session_ref_redact` child per other repository, at most 8, runs
     there and fails closed; lines whose repository's rules cannot be applied,
     whose `cwd` no longer exists, or on whose `cwd` git fails other than with
-    its own "not a git repository" verdict (read in C messages, as
-    `gitdir.CommonDirForPath` reports it with `paths.ErrNotARepository`), are
-    left out; work reached in another repository from a
+    its discovery verdict that no repository is at or above it (read in C
+    messages: `paths.NoRepositoryFound` on `gitdir.CommonDirForPath`'s
+    `paths.ErrNotARepository`; a `.git` file pointing nowhere is not that
+    verdict), are left out; work reached in another repository from a
     different `cwd`, by path, is not attributed to it), drops top-level
     `cwd`/`gitBranch` fields that point outside the target's worktrees,
     redacts with the repository's own rules (fail closed, like condensation)
