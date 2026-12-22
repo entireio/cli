@@ -71,7 +71,7 @@ func TestCursorDiscover_RecordedWorkspacesSettleASharedDir(t *testing.T) {
 	f.record(t, cursor.ChatsWorkspaceKey(normalizePath(f.repo)), "mine-new", normalizePath(f.repo))
 	f.record(t, cursor.ChatsWorkspaceKey(normalizePath(f.other)), "theirs", normalizePath(f.other))
 
-	got, err := cursorImporter{}.Discover(f.repo, "", time.Now(), nil)
+	got, err := cursorImporter{}.Discover(f.repo, "", DefaultCutoff(time.Now()), nil)
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestCursorDiscover_UnrecordedSessionInASharedDirIsRefused(t *testing.T) {
 	f := newCursorChatsFixture(t, "mine", "ide")
 	f.record(t, cursor.ChatsWorkspaceKey(f.repo), "mine", "")
 
-	_, err := cursorImporter{}.Discover(f.repo, "", time.Now(), nil)
+	_, err := cursorImporter{}.Discover(f.repo, "", DefaultCutoff(time.Now()), nil)
 	if err == nil || !strings.Contains(err.Error(), "1 of its sessions record no workspace") {
 		t.Fatalf("err = %v, want the shared-directory refusal counting the unrecorded session", err)
 	}
@@ -97,7 +97,7 @@ func TestCursorDiscover_PathStillDropsAnotherWorkspacesSession(t *testing.T) {
 	f := newCursorChatsFixture(t, "ide", "theirs")
 	f.record(t, cursor.ChatsWorkspaceKey(f.other), "theirs", "")
 
-	got, err := cursorImporter{}.Discover(f.repo, f.transcripts, time.Now(), nil)
+	got, err := cursorImporter{}.Discover(f.repo, f.transcripts, DefaultCutoff(time.Now()), nil)
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}

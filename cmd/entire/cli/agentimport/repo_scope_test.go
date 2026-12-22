@@ -126,7 +126,7 @@ func TestRepoScopedDiscover_SkipsSessionsFromCollidingRepo(t *testing.T) {
 				writeLines(t, filepath.Join(dir, stem+".jsonl"), fx.lines(cwd)...)
 			}
 
-			got, err := fx.imp.Discover(a, dir, time.Now(), nil)
+			got, err := fx.imp.Discover(a, dir, DefaultCutoff(time.Now()), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -253,13 +253,13 @@ func TestCursorDiscover_RefusesSharedProjectDir(t *testing.T) {
 	writeLines(t, filepath.Join(transcripts, "sess.jsonl"), `{"role":"user","message":{"content":"hi"}}`)
 	t.Setenv("ENTIRE_TEST_CURSOR_PROJECT_DIR", transcripts)
 
-	_, err := cursorImporter{}.Discover(a, "", time.Now(), nil)
+	_, err := cursorImporter{}.Discover(a, "", DefaultCutoff(time.Now()), nil)
 	if err == nil || !strings.Contains(err.Error(), "none were imported") {
 		t.Fatalf("Discover with colliding %s: err = %v, want refusal", b, err)
 	}
 
 	// An explicit --path is the user's choice of directory; no collision check.
-	got, err := cursorImporter{}.Discover(a, transcripts, time.Now(), nil)
+	got, err := cursorImporter{}.Discover(a, transcripts, DefaultCutoff(time.Now()), nil)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("Discover with override: got %v, err %v; want 1 session", got, err)
 	}
@@ -268,7 +268,7 @@ func TestCursorDiscover_RefusesSharedProjectDir(t *testing.T) {
 	if err := os.RemoveAll(b); err != nil {
 		t.Fatal(err)
 	}
-	got, err = cursorImporter{}.Discover(a, "", time.Now(), nil)
+	got, err = cursorImporter{}.Discover(a, "", DefaultCutoff(time.Now()), nil)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("Discover without collision: got %v, err %v; want 1 session", got, err)
 	}
@@ -395,7 +395,7 @@ func TestDiscoverSessionFiles_KeepRunsAfterCheapFilters(t *testing.T) {
 		seen = append(seen, filepath.Base(path))
 		return true
 	}
-	got, err := discoverSessionFiles(dir, now, []string{"wanted", "old"},
+	got, err := discoverSessionFiles(dir, DefaultCutoff(now), []string{"wanted", "old"},
 		jsonlSessionResolver(identitySessionID), keep)
 	if err != nil {
 		t.Fatal(err)
@@ -405,6 +405,63 @@ func TestDiscoverSessionFiles_KeepRunsAfterCheapFilters(t *testing.T) {
 	}
 	if !slices.Equal(seen, []string{"wanted.jsonl"}) {
 		t.Fatalf("keep saw %v, want only wanted.jsonl", seen)
+	}
+}
+
+// TestDiscoverSessionFiles_Cutoff: the cutoff decides which transcripts are old
+// by modtime, and a zero cutoff (an import of all history) keeps every age.
+func TestDiscoverSessionFiles_Cutoff(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Now()
+	ages := map[string]time.Time{
+		"recent":  now.AddDate(0, 0, -1),
+		"quarter": now.AddDate(0, 0, -90),
+		"ancient": now.AddDate(-3, 0, 0),
+	}
+	for id, mtime := range ages {
+		path := filepath.Join(dir, id+".jsonl")
+		writeLines(t, path, `{}`)
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		cutoff time.Time
+		want   []string
+	}{
+		{"default window", DefaultCutoff(now), []string{"recent"}},
+		{"since 180 days", now.AddDate(0, 0, -180), []string{"quarter", "recent"}},
+		{"all history", time.Time{}, []string{"ancient", "quarter", "recent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := discoverSessionFiles(dir, tc.cutoff, nil, jsonlSessionResolver(identitySessionID), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ids := sessionIDs(got); !slices.Equal(ids, tc.want) {
+				t.Fatalf("discovered %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
+// TestOptionsCutoff: --all wins over --since, and neither leaves the default
+// window ending LookbackDays before Now.
+func TestOptionsCutoff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
+	since := now.AddDate(0, -6, 0)
+	if got, want := (Options{Now: now}).Cutoff(), now.AddDate(0, 0, -LookbackDays); !got.Equal(want) {
+		t.Fatalf("default cutoff = %v, want %v", got, want)
+	}
+	if got := (Options{Now: now, Since: since}).Cutoff(); !got.Equal(since) {
+		t.Fatalf("since cutoff = %v, want %v", got, since)
+	}
+	if got := (Options{Now: now, Since: since, AllHistory: true}).Cutoff(); !got.IsZero() {
+		t.Fatalf("all-history cutoff = %v, want zero", got)
 	}
 }
 

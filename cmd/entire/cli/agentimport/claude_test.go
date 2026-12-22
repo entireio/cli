@@ -30,7 +30,7 @@ func TestClaudeDiscover_LookbackAndFilter(t *testing.T) {
 	writeAged("skip.txt", 1*time.Hour)
 
 	imp := claudeImporter{}
-	got, err := imp.Discover(repoRoot, dir, now, nil)
+	got, err := imp.Discover(repoRoot, dir, DefaultCutoff(now), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestClaudeDiscover_LookbackAndFilter(t *testing.T) {
 	}
 
 	writeAged("abc123.jsonl", 1*24*time.Hour)
-	got, err = imp.Discover(repoRoot, dir, now, []string{"abc123"})
+	got, err = imp.Discover(repoRoot, dir, DefaultCutoff(now), []string{"abc123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestClaudeDiscover_LookbackAndFilter(t *testing.T) {
 
 func TestClaudeDiscover_MissingDirIsEmpty(t *testing.T) {
 	t.Parallel()
-	got, err := claudeImporter{}.Discover("", filepath.Join(t.TempDir(), "nope"), time.Now(), nil)
+	got, err := claudeImporter{}.Discover("", filepath.Join(t.TempDir(), "nope"), DefaultCutoff(time.Now()), nil)
 	if err != nil {
 		t.Fatalf("missing dir should not error: %v", err)
 	}

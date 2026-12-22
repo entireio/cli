@@ -28,8 +28,8 @@ func (cursorImporter) Name() string { return string(agent.AgentNameCursor) }
 
 func (cursorImporter) AgentType() types.AgentType { return agent.AgentTypeCursor }
 
-// Discover returns Cursor transcript files for the repo modified within the
-// lookback window. Cursor stores sessions either flat (<dir>/<id>.jsonl) or
+// Discover returns Cursor transcript files for the repo modified at or after
+// cutoff. Cursor stores sessions either flat (<dir>/<id>.jsonl) or
 // nested (<dir>/<id>/<id>.jsonl, the IDE layout); both are discovered.
 //
 // Cursor's project directory name is a lossy encoding of the repo path, and
@@ -38,12 +38,12 @@ func (cursorImporter) AgentType() types.AgentType { return agent.AgentTypeCursor
 // when the directory was derived from repoRoot (no overridePath), Discover
 // refuses to import if the directory may also belong to another path; see
 // cursorProjectOtherPath.
-func (cursorImporter) Discover(repoRoot, overridePath string, now time.Time, sessionFilter []string) ([]SessionFile, error) {
+func (cursorImporter) Discover(repoRoot, overridePath string, cutoff time.Time, sessionFilter []string) ([]SessionFile, error) {
 	dir, err := resolveDir(repoRoot, overridePath, "cursor", (&cursor.CursorAgent{}).GetSessionDir)
 	if err != nil {
 		return nil, err
 	}
-	files, err := discoverSessionFiles(dir, now, sessionFilter, func(dir string, e os.DirEntry) (string, string, bool) {
+	files, err := discoverSessionFiles(dir, cutoff, sessionFilter, func(dir string, e os.DirEntry) (string, string, bool) {
 		id, path := cursorSessionFile(dir, e)
 		return id, path, path != ""
 	}, nil)

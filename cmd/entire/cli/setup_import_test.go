@@ -408,7 +408,7 @@ func TestRunSelectedImports_NonTTYProgressLines(t *testing.T) {
 	if claudeImp == nil {
 		t.Fatal("claude-code importer not registered")
 	}
-	sessions, err := claudeImp.Discover(dir, sessionsDir, time.Now(), nil)
+	sessions, err := claudeImp.Discover(dir, sessionsDir, agentimport.DefaultCutoff(time.Now()), nil)
 	if err != nil {
 		t.Fatalf("discover fixture sessions: %v", err)
 	}
@@ -510,7 +510,7 @@ func TestRunSelectedImports_NonTTYProgressLines_Reimport(t *testing.T) {
 	if claudeImp == nil {
 		t.Fatal("claude-code importer not registered")
 	}
-	sessions, err := claudeImp.Discover(dir, sessionsDir, time.Now(), nil)
+	sessions, err := claudeImp.Discover(dir, sessionsDir, agentimport.DefaultCutoff(time.Now()), nil)
 	if err != nil {
 		t.Fatalf("discover fixture sessions: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestRunSelectedImports_InterruptedStopsBeforeNextAgent(t *testing.T) {
 	if claudeImp == nil {
 		t.Fatal("claude-code importer not registered")
 	}
-	sessions, err := claudeImp.Discover(dir, sessionsDir, time.Now(), nil)
+	sessions, err := claudeImp.Discover(dir, sessionsDir, agentimport.DefaultCutoff(time.Now()), nil)
 	if err != nil {
 		t.Fatalf("discover fixture sessions: %v", err)
 	}
