@@ -636,7 +636,7 @@ func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPag
 		return fmt.Errorf("failed to get commit %s: %w", abbreviateCommitHash(lookup.repo, hash), commitErr)
 	}
 	cpID, hasCheckpoint := checkpointForCommit(ctx, commit.Message, generate)
-	linkVia := "its Entire-Checkpoint trailer"
+	linkVia := trailerLinkVia
 	if !hasCheckpoint {
 		if cpID, hasCheckpoint = recordedLinkCheckpoint(ctx, errW, lookup, commit); hasCheckpoint {
 			linkVia = recordedLinkVia
@@ -655,7 +655,14 @@ func runExplainAuto(ctx context.Context, w, errW io.Writer, target string, noPag
 		slog.String("target", target),
 		slog.String("commit", abbreviateCommitHash(lookup.repo, hash)),
 		slog.String("checkpoint_id", cpID.String()))
-	if err := runExplainCheckpointWithLookup(ctx, w, errW, cpID.String(), noPager, verbose, full, rawTranscript, generate, force, searchAll, lookup, nil, summaryTimeoutSeconds); err != nil {
+	explain := func(cpID id.CheckpointID) error {
+		return runExplainCheckpointWithLookup(ctx, w, errW, cpID.String(), noPager, verbose, full, rawTranscript, generate, force, searchAll, lookup, nil, summaryTimeoutSeconds)
+	}
+	err := explain(cpID)
+	if linked, ok := unwrittenTrailerLink(ctx, errW, lookup, commit, cpID, linkVia, err); ok {
+		cpID, linkVia, err = linked, overlapLinkVia, explain(linked)
+	}
+	if err != nil {
 		return trailerCheckpointError(ctx, lookup.repo, hash, cpID, linkVia, err)
 	}
 	return nil
@@ -2832,7 +2839,7 @@ func runExplainCommit(ctx context.Context, w, errW io.Writer, commitRef string, 
 
 	// Extract Entire-Checkpoint trailer
 	checkpointID, hasCheckpoint := checkpointForCommit(ctx, commit.Message, generate)
-	linkVia := "its Entire-Checkpoint trailer"
+	linkVia := trailerLinkVia
 	if !hasCheckpoint {
 		if lookup, lookupErr := newExplainCheckpointLookup(ctx); lookupErr == nil {
 			defer lookup.Close()
@@ -2853,10 +2860,49 @@ func runExplainCommit(ctx context.Context, w, errW io.Writer, commitRef string, 
 
 	// Delegate to checkpoint detail view, forwarding the full flag set so
 	// --generate / --raw-transcript / --force work via --commit as well.
-	if err := runExplainCheckpoint(ctx, w, errW, checkpointID.String(), noPager, verbose, full, rawTranscript, generate, force, searchAll, summaryTimeoutSeconds); err != nil {
+	explain := func(cpID id.CheckpointID) error {
+		return runExplainCheckpoint(ctx, w, errW, cpID.String(), noPager, verbose, full, rawTranscript, generate, force, searchAll, summaryTimeoutSeconds)
+	}
+	err = explain(checkpointID)
+	if linked, ok := unwrittenTrailerLink(ctx, errW, nil, commit, checkpointID, linkVia, err); ok {
+		checkpointID, linkVia, err = linked, overlapLinkVia, explain(linked)
+	}
+	if err != nil {
 		return trailerCheckpointError(ctx, repo, hash, checkpointID, linkVia, err)
 	}
 	return nil
+}
+
+const trailerLinkVia = "its Entire-Checkpoint trailer"
+
+const overlapLinkVia = "a link recorded on an overlapping commit's checkpoint"
+
+// unwrittenTrailerLink returns, for a commit whose trailer names cpID and
+// explaining it failed with err, the checkpoint whose recorded links name
+// commit, when no checkpoint is found under cpID: git runs the next
+// commit's hooks before the last one's post-commit, so an overlapping
+// commit's post-commit can condense the work cpID was stamped for into its
+// own checkpoint, and this commit's post-commit then records the commit
+// there. A checkpoint deleted from this clone stays deleted. lookup is opened
+// here when nil. It notes on errW that the link can't be verified.
+func unwrittenTrailerLink(ctx context.Context, errW io.Writer, lookup *explainCheckpointLookup, commit *object.Commit, cpID id.CheckpointID, linkVia string, err error) (id.CheckpointID, bool) {
+	if linkVia != trailerLinkVia || !shouldFallBackToCommitResolution(err) || deletedFromThisClone(ctx, cpID) {
+		return id.EmptyCheckpointID, false
+	}
+	if lookup == nil {
+		opened, openErr := newExplainCheckpointLookup(ctx)
+		if openErr != nil {
+			return id.EmptyCheckpointID, false
+		}
+		defer opened.Close()
+		lookup = opened
+	}
+	linked := checkpoint.CheckpointsLinkedToWithStubs(ctx, lookup.store, lookup.committed, commit.Hash.String(), commit.Committer.When)
+	if len(linked) == 0 {
+		return id.EmptyCheckpointID, false
+	}
+	fmt.Fprintf(errW, "Note: commit %s names checkpoint %s in its Entire-Checkpoint trailer, which wasn't found; checkpoint %s names the commit in a recorded link, as the checkpoint of an overlapping commit that took the same work. The CLI can't verify who recorded the link: anyone who can push checkpoints can name any commit.\n", abbreviateCommitHash(lookup.repo, commit.Hash), cpID, linked[0])
+	return linked[0], true
 }
 
 const recordedLinkVia = "a link recorded by entire session attach"

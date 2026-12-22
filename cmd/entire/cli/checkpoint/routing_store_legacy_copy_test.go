@@ -306,6 +306,12 @@ func TestKindRoutingStore_BackfillCopiesLegacyCheckpointIntoItsRef(t *testing.T)
 				}}}
 			},
 		},
+		{
+			name: "commit links",
+			write: func(cid id.CheckpointID) WriteRequest {
+				return CommitLinks{CheckpointID: cid, LinkedCommits: []LinkedCommit{{SHA: "4444444444444444444444444444444444444444"}}}
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

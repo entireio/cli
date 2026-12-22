@@ -247,6 +247,43 @@ func (s *treeWriter) applyTasksBackfill(ctx context.Context, existing *object.Tr
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
 }
 
+// applyCommitLinksBackfill adds links to the root summary's LinkedCommits on
+// the checkpoint's current subtree, leaving every session file as stored, and
+// returns the new subtree hash. changed is false when the summary already
+// holds every link, so the caller can leave the checkpoint as it is. Returns
+// ErrCheckpointNotFound when the checkpoint has no root summary.
+func (s *treeWriter) applyCommitLinksBackfill(ctx context.Context, existing *object.Tree, basePath string, links []LinkedCommit) (subtree plumbing.Hash, changed bool, err error) {
+	entries, err := s.flattenExisting(existing, basePath)
+	if err != nil {
+		return plumbing.ZeroHash, false, err
+	}
+	rootMetadataPath := checkpointSubtreePath(basePath, paths.MetadataFileName)
+	entry, exists := entries[rootMetadataPath]
+	if !exists {
+		return plumbing.ZeroHash, false, ErrCheckpointNotFound
+	}
+	summary, err := s.readSummaryFromBlob(entry.Hash)
+	if err != nil {
+		return plumbing.ZeroHash, false, fmt.Errorf("failed to read checkpoint summary: %w", err)
+	}
+	merged := unionLinkedCommits(summary.LinkedCommits, links)
+	if len(merged) == len(summary.LinkedCommits) {
+		return plumbing.ZeroHash, false, nil
+	}
+	summary.LinkedCommits = merged
+	summaryJSON, err := jsonutil.MarshalIndentWithNewline(summary, "", "  ")
+	if err != nil {
+		return plumbing.ZeroHash, false, fmt.Errorf("failed to marshal checkpoint summary: %w", err)
+	}
+	summaryHash, err := CreateBlobFromContent(s.repo, summaryJSON)
+	if err != nil {
+		return plumbing.ZeroHash, false, fmt.Errorf("failed to create checkpoint summary blob: %w", err)
+	}
+	entries[rootMetadataPath] = object.TreeEntry{Name: rootMetadataPath, Mode: filemode.Regular, Hash: summaryHash}
+	subtree, err = s.buildCheckpointSubtree(ctx, entries, basePath)
+	return subtree, true, err
+}
+
 // applySummaryBackfill rewrites the latest session's summary on the checkpoint's
 // current subtree, returning the new subtree hash and that session's ID (for the
 // commit message). Returns ErrCheckpointNotFound when the checkpoint has no root
@@ -1927,6 +1964,40 @@ func (s *GitStore) backfillTasks(ctx context.Context, req Tasks) error {
 
 		authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
 		commitMsg := fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID)
+		return CreateCommit(ctx, s.repo, newTreeHash, parentHash, commitMsg, authorName, authorEmail)
+	})
+}
+
+// backfillCommitLinks adds trailer-less commit links to an existing
+// checkpoint, leaving the branch as it is when it already holds them all.
+// Returns ErrCheckpointNotFound if the checkpoint doesn't exist.
+func (s *GitStore) backfillCommitLinks(ctx context.Context, req CommitLinks) error {
+	if err := ctx.Err(); err != nil {
+		return err //nolint:wrapcheck // Propagating context cancellation
+	}
+
+	// Backfills require the branch to exist; a miss must not create it.
+	if err := s.requireSessionsBranch(); err != nil {
+		return err
+	}
+
+	return s.updatePrimaryRef(ctx, func(parentHash, rootTreeHash plumbing.Hash) (plumbing.Hash, error) {
+		existing, err := s.subtreeObjAt(rootTreeHash, req.CheckpointID.Path())
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		checkpointSubtree, changed, err := s.applyCommitLinksBackfill(ctx, existing, req.CheckpointID.Path()+"/", req.LinkedCommits)
+		if err != nil || !changed {
+			return parentHash, err
+		}
+
+		newTreeHash, err := s.spliceCheckpointSubtree(rootTreeHash, req.CheckpointID, checkpointSubtree)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+
+		authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
+		commitMsg := fmt.Sprintf("Link commits to checkpoint %s", req.CheckpointID)
 		return CreateCommit(ctx, s.repo, newTreeHash, parentHash, commitMsg, authorName, authorEmail)
 	})
 }

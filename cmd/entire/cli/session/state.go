@@ -324,6 +324,14 @@ type State struct {
 	// sessions that have been condensed at least once. Cleared on new prompt.
 	LastCheckpointID id.CheckpointID `json:"last_checkpoint_id,omitempty"`
 
+	// Condensations counts the condensations and attaches that have recorded
+	// this session's work in a checkpoint; LastCheckpointID names the latest.
+	// It only grows. A post-commit compares it with the count prepare
+	// recorded for its trailer, to tell the condensation that took the work
+	// the trailer was stamped for from a later one. Zero in state written
+	// before the field existed.
+	Condensations int `json:"condensations,omitempty"`
+
 	// CondensationAttempt is saved before a persistent checkpoint write so a
 	// retry after process death keeps both the intended ID and recovery mode.
 	CondensationAttempt *CondensationAttempt `json:"condensation_attempt,omitempty"`

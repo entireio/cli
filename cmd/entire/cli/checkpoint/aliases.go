@@ -51,12 +51,14 @@ type (
 	Writer                 = apicheckpoint.Writer
 	WriteRequest           = apicheckpoint.WriteRequest
 	// Write request union: session-level (Session, ReservedSession,
-	// SessionTranscript, SessionSummary) and checkpoint-level (Tasks).
+	// SessionTranscript, SessionSummary) and checkpoint-level (Tasks,
+	// CommitLinks).
 	Session           = apicheckpoint.Session
 	ReservedSession   = apicheckpoint.ReservedSession
 	SessionTranscript = apicheckpoint.SessionTranscript
 	SessionSummary    = apicheckpoint.SessionSummary
 	Tasks             = apicheckpoint.Tasks
+	CommitLinks       = apicheckpoint.CommitLinks
 )
 
 // Sentinel errors (re-exported so errors.Is keeps working across packages).

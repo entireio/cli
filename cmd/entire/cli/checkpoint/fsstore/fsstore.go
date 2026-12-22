@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -131,6 +132,8 @@ func (s *Store) Write(_ context.Context, req cp.WriteRequest) error {
 		return s.writeSessionSummary(r)
 	case cp.Tasks:
 		return s.writeCheckpointTasks(r)
+	case cp.CommitLinks:
+		return s.writeCommitLinks(r)
 	default:
 		return fmt.Errorf("fsstore: unsupported write request %T", req)
 	}
@@ -145,6 +148,22 @@ func (s *Store) writeCheckpointTasks(req cp.Tasks) error {
 		return cp.ErrCheckpointNotFound
 	}
 	sc.Tasks = upsertTasks(sc.Tasks, req.Tasks)
+	return s.save(sc)
+}
+
+func (s *Store) writeCommitLinks(req cp.CommitLinks) error {
+	sc, err := s.load(req.CheckpointID)
+	if err != nil {
+		return err
+	}
+	if sc == nil {
+		return cp.ErrCheckpointNotFound
+	}
+	for _, link := range req.LinkedCommits {
+		if !slices.ContainsFunc(sc.Summary.LinkedCommits, func(l cp.LinkedCommit) bool { return l.SHA == link.SHA }) {
+			sc.Summary.LinkedCommits = append(sc.Summary.LinkedCommits, link)
+		}
+	}
 	return s.save(sc)
 }
 
