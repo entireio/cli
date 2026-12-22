@@ -177,6 +177,15 @@ installation docs state; don't add a version fallback.
 The one exception fetches into Entire's own plugin index clone, where the
 following `reset --hard FETCH_HEAD` needs the file.
 
+#### Checkpoint Token - Scope It to the Target Host
+
+Run git commands that contact a checkpoint remote through `runCommand` in `checkpoint/remote/git.go` (`Fetch`, `PushWithOptions`, `LsRemoteInDir`). It supplies `ENTIRE_CHECKPOINT_TOKEN` through `credential.<origin>.helper` in `GIT_CONFIG_*`, where the origin is the scheme, host and port of the target. Git asks a credential helper per host, and again after a redirect. Never pass credentials in `http.extraHeader`: git keeps it after a redirect, and child git processes inherit it, for example submodule fetches.
+
+- A remote name is scoped to the URLs git contacts for it, after `insteadOf`: the fetch URL, or for a push every push URL. A URL target is scoped to itself, so an `insteadOf` rewrite to another host gets no token. Without an HTTPS URL nothing is added.
+- Git sends the token only when the server answers with a 401 and a `WWW-Authenticate` challenge.
+- Credentials git finds first win over the token: a username and password in a remote's URL, a matching `.netrc` entry that the server accepts, or a configured `Authorization` header (`actions/checkout` sets one). Credentials in a URL target are removed. Other credential helpers are cleared for the origin, so none stores the token.
+- `Fetch` and pushes pass `--recurse-submodules=no`. Fetches of a branch the user will check out set `FetchOptions.RecurseSubmodules`, because a checkout with `submodule.recurse=true` needs the submodule commits.
+
 #### Git Subprocesses in Hooks - Keep the Commit Index
 
 Git subprocesses that target a repository independently of the current hook must

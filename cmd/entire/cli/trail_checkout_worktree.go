@@ -640,6 +640,8 @@ func fetchTrailWorktreeBranch(ctx context.Context, branch string) error {
 		Remote:   "origin",
 		RefSpecs: []string{refSpec},
 		NoFilter: true,
+		// The user's branch, not checkpoint data.
+		RecurseSubmodules: true,
 	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

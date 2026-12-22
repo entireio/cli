@@ -3,14 +3,15 @@ package remote
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,11 +31,10 @@ const stampConfigTimeout = 10 * time.Second
 
 // CheckpointTokenEnvVar is the environment variable for providing an access token
 // used to authenticate git push/fetch operations for checkpoint branches.
-// The token is injected as an HTTP Basic Authorization header per RFC 7617:
-// the credentials string "x-access-token:<token>" is base64-encoded and sent as
-// "Authorization: Basic <base64>". GitHub accepts this as a token credential, and
-// GitLab ignores the Basic-auth username for Personal/Project Access Tokens, so
-// one header serves both checkpoint_remote providers.
+// A git credential helper scoped to the target's scheme, host and port supplies it
+// as the password for user "x-access-token" (see appendCheckpointTokenEnv). GitHub
+// accepts this as a token credential, and GitLab ignores the username for
+// Personal/Project Access Tokens, so it serves both checkpoint_remote providers.
 // SSH remotes ignore the token (with a warning).
 const CheckpointTokenEnvVar = "ENTIRE_CHECKPOINT_TOKEN"
 
@@ -295,6 +295,11 @@ type FetchOptions struct {
 	Depth     int
 	Dir       string   // working directory (empty = CWD)
 	ExtraArgs []string // additional flags before remote
+	// RecurseSubmodules leaves submodule recursion to git's configuration
+	// instead of turning it off. Set it when fetching a branch the user will
+	// check out: with submodule.recurse=true the checkout needs the submodule
+	// commits. Checkpoint data never does.
+	RecurseSubmodules bool
 	// AbortStalled kills a fetch that goes stallAbortIdle without git printing
 	// anything, for callers whose transfer can legitimately take longer than a
 	// fixed per-fetch deadline. It requests --progress so git reports the
@@ -313,6 +318,9 @@ func Fetch(ctx context.Context, opts FetchOptions) ([]byte, error) {
 	args := []string{"fetch", "--no-auto-gc", "--no-write-fetch-head"}
 	if opts.NoTags {
 		args = append(args, "--no-tags")
+	}
+	if !opts.RecurseSubmodules {
+		args = append(args, "--recurse-submodules=no")
 	}
 	args = append(args, opts.ExtraArgs...)
 	if opts.AbortStalled {
@@ -347,26 +355,19 @@ func Fetch(ctx context.Context, opts FetchOptions) ([]byte, error) {
 		stampURL = opts.Remote
 		if token := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar)); token != "" && isValidToken(token) {
 			// With a checkpoint token, newCommand rewrites SSH targets to HTTPS
-			// and git records the section under the rewritten URL.
-			stampURL, _ = resolveTargetForTokenAuth(ctx, stampURL)
+			// and removes URL credentials, and git records the section under the rewritten URL.
+			stampURL, _, _ = resolveTargetForTokenAuth(ctx, opts.Dir, stampURL, false)
 		}
 		existedBefore = gitRemoteSectionExists(ctx, opts.Dir, stampURL)
 	}
 
 	cmdCtx, cancelCmd := context.WithCancelCause(ctx)
 	defer cancelCmd(nil)
-	cmd := newCommand(cmdCtx, args...)
-	if opts.Dir != "" {
-		cmd.Dir = opts.Dir
-	}
-	disableTerminalPrompt(cmd)
-	var out []byte
-	var err error
+	run := (*exec.Cmd).CombinedOutput
 	if opts.AbortStalled {
-		out, err = runAbortingStalls(cmd, cancelCmd)
-	} else {
-		out, err = cmd.CombinedOutput()
+		run = func(cmd *exec.Cmd) ([]byte, error) { return runAbortingStalls(cmd, cancelCmd) }
 	}
+	out, err := runCommand(cmdCtx, opts.Dir, run, args...)
 
 	if stampCandidate && !existedBefore {
 		stampNewlyCreatedRemote(ctx, opts.Dir, stampURL)
@@ -474,9 +475,7 @@ func FetchBlobs(ctx context.Context, remote string, hashes []string) error {
 	args := []string{"fetch-pack", remote}
 	args = append(args, hashes...)
 
-	cmd := newCommand(ctx, args...)
-	disableTerminalPrompt(cmd)
-	output, err := cmd.CombinedOutput()
+	output, err := runCommand(ctx, "", (*exec.Cmd).CombinedOutput, args...)
 	if err != nil {
 		redactedURL := RedactURL(remote)
 		msg := strings.TrimSpace(strings.ReplaceAll(string(output), remote, redactedURL))
@@ -518,21 +517,53 @@ func PushWithOptions(ctx context.Context, opts PushOptions) (PushResult, error) 
 		return PushResult{}, fmt.Errorf("resolve push target: %w", err)
 	}
 
-	args := []string{"push", "--no-verify", "--porcelain"}
+	targets := splitPushTargetForTokenAuth(ctx, opts.Dir, pushTarget)
+	if len(targets) == 1 {
+		return pushTo(ctx, targets[0], opts)
+	}
+	// Like git with several push URLs: push to all, fail if any failed.
+	var output strings.Builder
+	var errs []error
+	for _, target := range targets {
+		res, err := pushTo(ctx, target, opts)
+		output.WriteString(res.Output)
+		errs = append(errs, err)
+	}
+	return PushResult{Output: output.String()}, errors.Join(errs...)
+}
+
+func pushTo(ctx context.Context, target string, opts PushOptions) (PushResult, error) {
+	args := []string{"push", "--no-verify", "--porcelain", "--recurse-submodules=no"}
 	args = append(args, opts.ExtraArgs...)
-	args = append(args, pushTarget)
+	args = append(args, target)
 	args = append(args, opts.RefSpecs...)
 
-	cmd := newCommand(ctx, args...)
-	if opts.Dir != "" {
-		cmd.Dir = opts.Dir
-	}
-	disableTerminalPrompt(cmd)
-	output, err := cmd.CombinedOutput()
+	output, err := runCommand(ctx, opts.Dir, (*exec.Cmd).CombinedOutput, args...)
 	if err != nil {
-		return PushResult{Output: string(output)}, fmt.Errorf("git push: %w", formatGitPushError(ctx, err, output, pushTarget))
+		return PushResult{Output: string(output)}, fmt.Errorf("git push: %w", formatGitPushError(ctx, err, output, target))
 	}
 	return PushResult{Output: string(output)}, nil
+}
+
+// splitPushTargetForTokenAuth returns the targets to push to one by one. That is
+// target itself, except for a remote name with several push URLs of which some
+// are SSH: rewriting those to HTTPS for the token replaces the remote argument,
+// which only works for one URL at a time.
+func splitPushTargetForTokenAuth(ctx context.Context, dir, target string) []string {
+	token := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar))
+	if token == "" || !isValidToken(token) || target == "" || IsURL(target) || isLocalPath(target) {
+		return []string{target}
+	}
+	urls, err := gitremote.GetPushURLsInDir(ctx, dir, nil, target)
+	if err != nil || len(urls) < 2 {
+		return []string{target}
+	}
+	for _, u := range urls {
+		if info, err := ParseURL(u); err == nil && info.Protocol == ProtocolSSH {
+			return urls
+		}
+	}
+	return []string{target}
 }
 
 // PushError retains bounded Git diagnostics in two forms: a single-line Error
@@ -686,12 +717,7 @@ func LsRemoteInDir(ctx context.Context, dir, remote string, patterns ...string) 
 
 func lsRemote(ctx context.Context, dir, remote string, patterns ...string) ([]byte, error) {
 	args := append([]string{"ls-remote", remote}, patterns...)
-	cmd := newCommand(ctx, args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	disableTerminalPrompt(cmd)
-	out, err := cmd.Output()
+	out, err := runCommand(ctx, dir, (*exec.Cmd).Output, args...)
 	if err != nil {
 		return out, fmt.Errorf("git ls-remote: %w", formatGitCommandError(ctx, err, remote))
 	}
@@ -757,13 +783,23 @@ func isShallowRepository(ctx context.Context, dir string) bool {
 	return strings.TrimSpace(string(out)) == "true"
 }
 
-// newCommand creates an exec.Cmd for a git operation that may need
-// checkpoint token authentication. If ENTIRE_CHECKPOINT_TOKEN is set:
+// runCommand builds a checkpoint git command (see newCommand) and executes it
+// with run, one of exec.Cmd's output methods. GIT_TERMINAL_PROMPT=0 is always set.
+func runCommand(ctx context.Context, dir string, run func(*exec.Cmd) ([]byte, error), args ...string) ([]byte, error) {
+	cmd := newCommand(ctx, dir, args...)
+	disableTerminalPrompt(cmd)
+	return run(cmd)
+}
+
+// newCommand creates an exec.Cmd for a git operation in dir (empty = CWD) that may
+// need checkpoint token authentication. If ENTIRE_CHECKPOINT_TOKEN is set:
 //   - if the target in args is (or resolves to) an SSH remote, the target is
 //     rewritten in the args to the equivalent HTTPS URL so git uses HTTP
-//     transport and our injected Authorization header applies;
-//   - a Basic auth token is then injected via GIT_CONFIG_COUNT/GIT_CONFIG_KEY_*/
-//     GIT_CONFIG_VALUE_* environment variables.
+//     transport and asks for credentials;
+//   - credentials in an HTTPS URL target are removed, because git would use them
+//     instead of the token;
+//   - a credential helper that answers with the token is then configured via
+//     GIT_CONFIG_* environment variables, scoped to the target's origin.
 //
 // If rewriting fails (unparseable URL, missing owner/repo) the command runs
 // unmodified and a one-shot warning is printed.
@@ -772,11 +808,12 @@ func isShallowRepository(ctx context.Context, dir string) bool {
 // The remote is extracted from args by skipping the git subcommand and any flags
 // (arguments starting with "-"). For example, in
 // ["push", "--no-verify", "origin", "main"], the remote is "origin".
-func newCommand(ctx context.Context, args ...string) *exec.Cmd {
+func newCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	token := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar))
 
 	mkCmd := func(finalArgs []string) *exec.Cmd {
 		c := exec.CommandContext(ctx, "git", finalArgs...)
+		c.Dir = dir
 		c.Stdin = nil // Disconnect stdin to prevent hanging in hook context
 		terminateOnCancel(c)
 		// Fail fast on interactive SSH prompts (e.g. a key passphrase with no
@@ -801,7 +838,7 @@ func newCommand(ctx context.Context, args ...string) *exec.Cmd {
 		return mkCmd(args)
 	}
 
-	newTarget, protocol := resolveTargetForTokenAuth(ctx, target)
+	newTarget, protocol, urls := resolveTargetForTokenAuth(ctx, dir, target, args[0] == "push")
 	if newTarget != target {
 		args = replaceFirstPositional(args, newTarget)
 	}
@@ -813,51 +850,99 @@ func newCommand(ctx context.Context, args ...string) *exec.Cmd {
 		sshTokenWarningOnce.Do(func() {
 			fmt.Fprintf(os.Stderr, "[entire] Warning: %s is set but remote uses SSH — token ignored for SSH remotes\n", CheckpointTokenEnvVar)
 		})
-		return cmd
 	case ProtocolHTTPS:
-		cmd.Env = appendCheckpointTokenEnv(os.Environ(), token)
-		return cmd
+		if origins := tokenOrigins(urls); len(origins) > 0 {
+			cmd.Env = appendCheckpointTokenEnv(os.Environ(), token, origins)
+		}
 	default:
 		// Unknown protocol (e.g., local path, or resolution failed) — don't inject
-		return cmd
 	}
+	return cmd
 }
 
 // resolveTargetForTokenAuth resolves a git target (remote name or URL) to its
 // effective protocol, rewriting SSH targets to the equivalent HTTPS URL so
-// token-based auth can be applied. Returns the (possibly rewritten) target and
-// its final protocol. Protocol is "" when resolution fails (local path,
-// nonexistent remote, unparseable URL).
+// token-based auth can be applied, and removing credentials from an HTTPS URL
+// target. Returns the (possibly rewritten) target, its final protocol, and the
+// HTTPS URLs the token is meant for. Protocol is "" when resolution fails (local
+// path, nonexistent remote, unparseable URL).
+//
+// A remote name resolves to the URLs git contacts for it, after insteadOf: its
+// fetch URL, or with push every push URL. Credentials in those stay in effect. A
+// URL stands for itself, so if git rewrites it to another host, that host is not
+// covered.
 //
 // This is only meaningful when ENTIRE_CHECKPOINT_TOKEN is set; callers gate on
 // that themselves.
-func resolveTargetForTokenAuth(ctx context.Context, target string) (string, string) {
+func resolveTargetForTokenAuth(ctx context.Context, dir, target string, push bool) (newTarget, protocol string, httpsURLs []string) {
 	if target == "" || isLocalPath(target) {
-		return target, ""
+		return target, "", nil
 	}
 
-	rawURL := target
+	urls := []string{target}
 	if !IsURL(target) {
 		var err error
-		rawURL, err = GetRemoteURL(ctx, target)
+		if push {
+			urls, err = gitremote.GetPushURLsInDir(ctx, dir, nil, target)
+		} else {
+			urls[0], err = gitremote.GetRemoteURLInDir(ctx, dir, target)
+		}
 		if err != nil {
-			return target, ""
+			return target, "", nil
 		}
 	}
 
-	info, err := ParseURL(rawURL)
-	if err != nil {
-		return target, ""
-	}
-
-	if info.Protocol == ProtocolSSH {
-		if httpsURL, ok := deriveTokenOriginURL(rawURL); ok {
-			return httpsURL, ProtocolHTTPS
+	for _, rawURL := range urls {
+		info, err := ParseURL(rawURL)
+		if err != nil {
+			continue
 		}
-		return target, ProtocolSSH
+		if info.Protocol == ProtocolSSH && len(urls) == 1 {
+			if httpsURL, ok := deriveTokenOriginURL(rawURL); ok {
+				return httpsURL, ProtocolHTTPS, []string{httpsURL}
+			}
+		}
+		if info.Protocol == ProtocolHTTPS {
+			if rawURL == target {
+				rawURL = stripURLUserinfo(rawURL)
+				target = rawURL
+			}
+			httpsURLs = append(httpsURLs, rawURL)
+		}
+		if protocol != ProtocolHTTPS {
+			protocol = info.Protocol
+		}
 	}
+	return target, protocol, httpsURLs
+}
 
-	return target, info.Protocol
+// stripURLUserinfo removes "user:password@" from an HTTPS URL, leaving the rest
+// as written.
+func stripURLUserinfo(rawURL string) string {
+	scheme, rest, ok := strings.Cut(rawURL, "://")
+	if !ok {
+		return rawURL
+	}
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	return scheme + "://" + rest[strings.LastIndexByte(authority, '@')+1:]
+}
+
+// tokenOrigins returns the distinct origins ("https://host:port") of urls.
+func tokenOrigins(urls []string) []string {
+	var origins []string
+	for _, rawURL := range urls {
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		if origin := u.Scheme + "://" + u.Host; !slices.Contains(origins, origin) {
+			origins = append(origins, origin)
+		}
+	}
+	return origins
 }
 
 // replaceFirstPositional returns a copy of args with the first non-flag
@@ -892,18 +977,34 @@ func extractRemoteFromArgs(args []string) string {
 	return ""
 }
 
-// appendCheckpointTokenEnv appends GIT_CONFIG_COUNT-based env vars to inject
-// an Authorization header into git HTTP requests. The token is sent as a Basic
-// credential with the format "x-access-token:<token>" (base64-encoded). GitHub
-// accepts this as a token credential; GitLab ignores the Basic-auth username for
-// Personal/Project Access Tokens, so one header serves both checkpoint_remote
-// providers.
+// checkpointTokenHelper is a git credential helper that answers with the token
+// from the environment. Git runs it with sh on every platform.
+const checkpointTokenHelper = `!f() { test "$1" = get && printf 'username=x-access-token\npassword=%s\n' "$` + CheckpointTokenEnvVar + `"; }; f`
+
+// appendCheckpointTokenEnv configures checkpointTokenHelper for origins. Git asks
+// it when a server wants credentials, and asks again for the host it ends up on
+// after a redirect, so the token stays with origins; an http.extraHeader would not.
+//
+// Other helpers are cleared for origins, so none stores the token or drops its own
+// entry when the token is rejected. As for any helper, credentials in the URL that
+// git contacts, a matching .netrc entry and a configured Authorization header take
+// precedence.
+func appendCheckpointTokenEnv(baseEnv []string, token string, origins []string) []string {
+	var entries [][2]string
+	for _, origin := range origins {
+		key := "credential." + origin + ".helper"
+		entries = append(entries, [2]string{key, ""}, [2]string{key, checkpointTokenHelper})
+	}
+	return append(appendGitConfigEnv(baseEnv, entries), CheckpointTokenEnvVar+"="+token)
+}
+
+// appendGitConfigEnv appends config entries (key, value) as GIT_CONFIG_* env vars.
 //
 // Existing GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries are preserved; the new
-// http.extraHeader entry is appended at the next free index and
-// GIT_CONFIG_COUNT is updated accordingly. This keeps caller-injected git
-// config (e.g., safe.directory, custom CA settings) intact.
-func appendCheckpointTokenEnv(baseEnv []string, token string) []string {
+// ones are appended from the next free index and GIT_CONFIG_COUNT is updated
+// accordingly. This keeps caller-injected git config (e.g., safe.directory,
+// custom CA settings) intact.
+func appendGitConfigEnv(baseEnv []string, entries [][2]string) []string {
 	existingCount := 0
 	for _, e := range baseEnv {
 		rest, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT=")
@@ -917,21 +1018,22 @@ func appendCheckpointTokenEnv(baseEnv []string, token string) []string {
 
 	// Strip the old GIT_CONFIG_COUNT entry (we'll emit a new one) but keep
 	// GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries in place.
-	filtered := make([]string, 0, len(baseEnv)+3)
+	env := make([]string, 0, len(baseEnv)+1+2*len(entries))
 	for _, e := range baseEnv {
 		if strings.HasPrefix(e, "GIT_CONFIG_COUNT=") {
 			continue
 		}
-		filtered = append(filtered, e)
+		env = append(env, e)
 	}
 
-	idx := existingCount
-	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	return append(filtered,
-		fmt.Sprintf("GIT_CONFIG_COUNT=%d", existingCount+1),
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.extraHeader", idx),
-		fmt.Sprintf("GIT_CONFIG_VALUE_%d=Authorization: Basic %s", idx, encoded),
-	)
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", existingCount+len(entries)))
+	for i, entry := range entries {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", existingCount+i, entry[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", existingCount+i, entry[1]),
+		)
+	}
+	return env
 }
 
 // isValidToken returns false if the token contains control characters (bytes < 0x20
