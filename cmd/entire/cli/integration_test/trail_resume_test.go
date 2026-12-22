@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/coreapi"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
@@ -256,7 +256,7 @@ func configureTrailResumeIntegrationAuth(t *testing.T, env *TestEnv, coreURL str
 			{
 				Name:            "tester@trail-resume",
 				CoreURL:         coreURL,
-				Handle:          handle,
+				Sub:             handle,
 				KeychainService: service,
 			},
 		},

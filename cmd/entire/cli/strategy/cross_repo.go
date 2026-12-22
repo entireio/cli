@@ -46,6 +46,10 @@ import (
 // (OpenCode) may host several sessions.
 const crossRepoPointersDir = "session-owners"
 
+// crossRepoGCMaxFiles bounds the pointers one GC pass examines, homed or
+// homeless, so a hook never pays for an arbitrarily large directory.
+const crossRepoGCMaxFiles = 256
+
 // crossRepoPointer is what a commit hook in another repository needs to find
 // the session its committing agent belongs to.
 //
@@ -713,6 +717,9 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 		CheckpointID: cpID, SessionID: src.SessionID, Strategy: StrategyNameManualCommit,
 		Branch: GetCurrentBranchName(repo), FilesTouched: committedFilesExcludingMetadata(filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)),
 		Agent: src.Agent, AuthorName: authorName, AuthorEmail: authorEmail,
+		// The commit's post-commit writes the marker, so it is recorded like
+		// any other: the server reads one field for every checkpoint.
+		WrittenByCommits: []string{commit.Hash.String()},
 		CrossRepo: &cpkg.CrossRepoMarker{
 			CommitSHA: commit.Hash.String(), Repo: repoKey, HomeRepoID: homeID,
 			SessionID: src.SessionID, Agent: src.Agent, TurnID: src.TurnID,

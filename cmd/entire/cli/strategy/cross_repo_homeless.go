@@ -34,9 +34,6 @@ const (
 	// homelessPointerMaxAge is how long an untouched homeless pointer is
 	// kept when its owner's liveness cannot be judged.
 	homelessPointerMaxAge = 30 * 24 * time.Hour
-	// crossRepoGCMaxFiles bounds the pointers one GC pass examines, so a
-	// hook never pays for an arbitrarily large directory.
-	crossRepoGCMaxFiles = 256
 	// homelessReadMaxFiles bounds the homeless pointers one commit-time
 	// selection reads.
 	homelessReadMaxFiles = 4 * crossRepoGCMaxFiles

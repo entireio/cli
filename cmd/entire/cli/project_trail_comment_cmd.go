@@ -58,7 +58,7 @@ func newProjectTrailCommentCmd() *cobra.Command {
 		cmd.AddCommand(child)
 	}
 	guardTrailCommentWrites(cmd)
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 func discussionNeedsBody(action string) bool {
