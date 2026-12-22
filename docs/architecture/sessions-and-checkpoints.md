@@ -632,15 +632,19 @@ store; nothing links its commits yet.
   command touches the store (`clean --all` included); `entire doctor` reports
   it and `entire personal-repo reset` removes it.
 - **Upload** (`strategy/personal_store_upload.go`, `entire personal-repo`):
-  each write queues its ref in the store's own push queue. With the
+  each write queues its ref in the store's own push queue, retrying a failed
+  enqueue twice (a ref missing from the queue is not uploaded until its
+  session is written again). With the
   user-level `personal_store` setting naming an Entire repository
   (`personal-repo set`), the child then starts a detached
   `entire personal-repo push --background` in the data directory, without
   repository selectors or environment tokens. The upload holds the store's one
   `.push.lock` (shared with `set` and `disable`; one more upload may wait on
-  `.push.wait`, others exit), pushes each queued ref's local tip non-force
-  from the store's directory and removes the exact queued generation once
-  delivered. Each ref has one writer, so a non-fast-forward rejection means
+  `.push.wait`, others exit; the wait and the upload each get 10 min, so
+  waiting never shortens the push), pushes each queued ref's local tip
+  non-force from the store's directory and removes the exact queued
+  generation once delivered. A queued ref that no longer exists is dropped;
+  one that cannot be read stays queued and is reported. Each ref has one writer, so a non-fast-forward rejection means
   the store went back in time (restored from an older backup): the ref stays
   queued and the rejection is reported, never overwriting the remote. A reset
   store writes the session under a new logID, beside the old copy, which the

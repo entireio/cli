@@ -55,8 +55,8 @@ func newSessionRefCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-ref"), sessionRefBudget(flags.ended))
 			defer cancel()
 			req, err := flags.request()
+			var wrote bool
 			if err == nil {
-				var wrote bool
 				if wrote, err = strategy.WriteSessionRefFor(ctx, req); wrote && err == nil {
 					startPersonalRepoDrainIfSet(ctx, spawnPersonalRepoDrain)
 				}
@@ -66,8 +66,11 @@ func newSessionRefCmd() *cobra.Command {
 				if len(msg) > sessionRefLogCap {
 					msg = msg[:sessionRefLogCap] + "…(truncated)"
 				}
-				logging.Warn(ctx, "session ref not written",
-					slog.String("session_id", req.SessionID), slog.String("error", msg))
+				what := "session ref not written"
+				if wrote {
+					what = "session ref written but not queued for upload"
+				}
+				logging.Warn(ctx, what, slog.String("session_id", req.SessionID), slog.String("error", msg))
 			}
 			return err //nolint:wrapcheck // strategy names the step; logged above
 		},

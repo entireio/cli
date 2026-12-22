@@ -277,7 +277,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, nil
 	}
 	gcPersonalStore(ctx, dir)
-	return true, enqueueSessionRef(ctx, repo, ref)
+	return true, enqueueWrittenSessionRef(ctx, repo, ref)
 }
 
 // readSessionTranscript reads req's transcript through ag's session store

@@ -22,7 +22,9 @@ import (
 	"github.com/entireio/cli/internal/coreapi"
 )
 
-// personalRepoPushTimeout bounds one upload.
+// personalRepoPushTimeout bounds one upload's work, and separately its wait
+// for a running upload (which its own timeout bounds), so time spent waiting
+// never shortens the push.
 const personalRepoPushTimeout = 10 * time.Minute
 
 // personalRepoPushRemedy is the command that uploads waiting sessions now.
@@ -49,8 +51,7 @@ func newPersonalRepoPushCmd() *cobra.Command {
 				installLogger(cmd, newHomelessLogger)
 			}
 			clearPersonalRepoEnv()
-			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "personal-repo"), personalRepoPushTimeout)
-			defer cancel()
+			ctx := logging.WithComponent(cmd.Context(), "personal-repo")
 			err := runPersonalRepoPush(ctx, cmd.OutOrStdout(), personalRepoCoreClient(cmd))
 			if err != nil && background {
 				logging.Warn(ctx, "personal store upload failed", slog.String("error", err.Error()))
@@ -69,9 +70,12 @@ func newPersonalRepoPushCmd() *cobra.Command {
 // waiting for the lock, this one has nothing to do. Before every push it
 // checks again that the repository can be used (resolvable, pushable, and
 // readable by nobody but the owner); otherwise the sessions stay queued and
-// the reason is recorded for status and doctor.
+// the reason is recorded for status and doctor. The wait for the lock and the
+// upload itself each get personalRepoPushTimeout.
 func runPersonalRepoPush(ctx context.Context, w io.Writer, newClient func(context.Context) (*coreapi.Client, error)) error {
-	lock, err := strategy.LockPersonalStore(ctx, strategy.PersonalStoreLockDrain, nil)
+	waitCtx, cancelWait := context.WithTimeout(ctx, personalRepoPushTimeout)
+	lock, err := strategy.LockPersonalStore(waitCtx, strategy.PersonalStoreLockDrain, nil)
+	cancelWait()
 	if errors.Is(err, strategy.ErrPersonalStoreDrainBusy) {
 		fmt.Fprintln(w, "Another upload is running; it will send waiting sessions.")
 		return nil
@@ -80,6 +84,8 @@ func runPersonalRepoPush(ctx context.Context, w io.Writer, newClient func(contex
 		return err //nolint:wrapcheck // strategy names the store and lock
 	}
 	defer lock.Release()
+	ctx, cancel := context.WithTimeout(ctx, personalRepoPushTimeout)
+	defer cancel()
 	ps, err := requirePersonalStore(ctx)
 	if errors.Is(err, errPersonalRepoNotSet) {
 		fmt.Fprintln(w, "No personal repository is set; sessions stay local.")
