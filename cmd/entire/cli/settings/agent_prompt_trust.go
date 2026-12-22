@@ -220,7 +220,7 @@ func enforceAgentPromptTrust(ctx context.Context, s *EntireSettings, localSettin
 		profile := s.ReviewProfiles[name]
 		localSetsProfile := rawHasKey(localRaw, "review_profiles", name)
 		prefsOwnProfile := !localSetsProfile && prefs != nil && prefsHaveProfile(prefs, name)
-		userOwnsProfile := s.userPromptOwnership.ownsProfile(name)
+		userOwnsProfile := !localSetsProfile && s.userPromptOwnership.ownsProfile(name)
 		// The task is the primary instruction channel: it lands in the same
 		// composed prompt the per-agent Prompt is appended to, so leaving it
 		// ungated would make the prompt gate a formality. A dropped task falls
