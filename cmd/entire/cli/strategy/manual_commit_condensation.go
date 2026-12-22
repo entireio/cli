@@ -768,7 +768,21 @@ func checkpointStepCount(s *SessionState) int {
 // The transcript comes from the agent's live transcript, falling back to the
 // sanitized copy the last Stop stored under .entire/metadata/<session>/ (see
 // condensationTranscript); files touched come from session state.
+//
+// A condensation that writes the session into a checkpoint (or finds that an
+// interrupted one already did) adds the checkpoint to state.CheckpointIDs, so
+// every caller that saves the state afterwards keeps the session's checkpoint
+// history the same way. The snapshot, which discards the state, appends the ID
+// itself.
 func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Repository, checkpointID id.CheckpointID, state *SessionState, committedFiles map[string]struct{}, opts ...condenseOpts) (*CondenseResult, error) {
+	result, err := s.condenseSession(ctx, repo, checkpointID, state, committedFiles, opts...)
+	if err == nil && result != nil && !result.Skipped {
+		state.RecordCheckpointID(result.CheckpointID)
+	}
+	return result, err
+}
+
+func (s *ManualCommitStrategy) condenseSession(ctx context.Context, repo *git.Repository, checkpointID id.CheckpointID, state *SessionState, committedFiles map[string]struct{}, opts ...condenseOpts) (*CondenseResult, error) {
 	ag, _ := agent.GetByAgentType(state.AgentType) //nolint:errcheck // ag may be nil for unknown agent types; callers use type assertions so nil is safe
 	var o condenseOpts
 	if len(opts) > 0 {
@@ -1005,6 +1019,7 @@ func buildCondensationWriteOptions(
 		Agent:                       state.AgentType,
 		Model:                       state.ModelName,
 		TurnID:                      state.TurnID,
+		PreviousCheckpointID:        new(state.PreviousCheckpointIDFor(checkpointID)),
 		TranscriptIdentifierAtStart: state.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   state.CheckpointTranscriptStart,
 		TokenUsage:                  sessionData.TokenUsage,
@@ -2455,6 +2470,19 @@ func (s *ManualCommitStrategy) CondenseSessionByID(ctx context.Context, sessionI
 		// records) has nothing to condense; record-bearing sessions must
 		// materialize their records, not be cleared.
 		if !state.HasPendingWork() {
+			// A state with a checkpoint history is kept, so the session's
+			// next checkpoint still follows its last one rather than
+			// recording itself as the first; only the reservation goes.
+			if len(state.CheckpointIDs) > 0 {
+				logging.Info(logCtx, "no pending work for session, keeping its checkpoint history",
+					slog.String("session_id", sessionID),
+				)
+				state.ClearCondensationAttempt()
+				if state.Phase == session.PhaseEnded {
+					state.FullyCondensed = true
+				}
+				return nil
+			}
 			logging.Info(logCtx, "no pending work for session, clearing state only",
 				slog.String("session_id", sessionID),
 			)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -102,6 +103,7 @@ with --dry-run — in a repository with no resolvable commit.`, imp.AgentType())
 			}
 			fmt.Fprintf(c.OutOrStdout(), "%s %d turn(s) from %d session(s) (%d already imported).\n",
 				verb, res.TurnsImported, res.SessionsScanned, res.TurnsSkipped)
+			printCapturedSessionsSkipped(c.OutOrStdout(), res)
 			// A dry run writes nothing locally, so there is nothing to sync.
 			if !dryRun {
 				warnIfImportNotSynced(c.OutOrStdout(), res.TurnsImported > 0 || res.TurnsSkipped > 0)
@@ -113,4 +115,12 @@ with --dry-run — in a repository with no resolvable commit.`, imp.AgentType())
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report what would be imported without writing")
 	cmd.Flags().StringSliceVar(&sessions, "session", nil, "Import only these session IDs (repeatable)")
 	return cmd
+}
+
+// printCapturedSessionsSkipped names the sessions import left out because
+// Entire captured them live, so their checkpoints already hold those turns.
+func printCapturedSessionsSkipped(w io.Writer, res agentimport.Result) {
+	if res.SessionsCaptured > 0 {
+		fmt.Fprintf(w, "Skipped %d session(s) Entire already captured.\n", res.SessionsCaptured)
+	}
 }
