@@ -23,10 +23,10 @@ const (
 	MirrorPlacementsRetryTTL = 5 * time.Minute
 )
 
-// MirrorPlacementsCache maps a cluster host and a GitHub repository to the
-// clusters core says serve a mirror of that repository, as seen from the core
-// fronting that cluster. It stores the list core returned, never a choice made
-// from it, so a change in how a cluster is picked needs no cache migration.
+// MirrorPlacementsCache maps a MirrorPlacementsKey to the clusters core says
+// serve a mirror of that repository. It stores the list core returned, never a
+// choice made from it, so a change in how a cluster is picked needs no cache
+// migration.
 //
 // Cache file: mirror_placements.json in the cache dir (alongside nodes.json).
 // Safe to delete by hand to force a fresh lookup.
@@ -90,24 +90,36 @@ func writeMirrorPlacementsNoLock(f cacheFile, cache MirrorPlacementsCache) error
 	return writeCacheFile(f, cache)
 }
 
-// Get returns the entry for repo ("owner/name") as seen from clusterHost, and
-// whether there is one. Hosts and repositories are matched case-insensitively.
-// The caller checks Fresh.
-func (c MirrorPlacementsCache) Get(clusterHost, repo string) (MirrorPlacementsEntry, bool) {
-	e := c[mirrorPlacementsKey(clusterHost, repo)]
+// MirrorPlacementsKey names one cached answer: who asked, the cluster whose
+// fronting core answered, and the GitHub repository ("owner/name") asked about.
+// Core lists only the mirrors the caller may pull, so an answer for one login
+// says nothing about another's.
+type MirrorPlacementsKey struct {
+	// Identity is the caller's local auth identity key, as
+	// auth.LocalIdentityCacheKey gives it. Matched exactly.
+	Identity string
+	// ClusterHost and Repo are matched case-insensitively.
+	ClusterHost string
+	Repo        string
+}
+
+func (k MirrorPlacementsKey) String() string {
+	return k.Identity + " " + strings.ToLower(k.ClusterHost) + " " + strings.ToLower(k.Repo)
+}
+
+// Get returns the entry for k, and whether there is one. The caller checks
+// Fresh.
+func (c MirrorPlacementsCache) Get(k MirrorPlacementsKey) (MirrorPlacementsEntry, bool) {
+	e := c[k.String()]
 	if e == nil {
 		return MirrorPlacementsEntry{}, false
 	}
 	return *e, true
 }
 
-// Set records the entry for repo as seen from clusterHost. The host list is
-// copied so later mutation by the caller can't corrupt the cache.
-func (c MirrorPlacementsCache) Set(clusterHost, repo string, entry MirrorPlacementsEntry) {
+// Set records the entry for k. The host list is copied so later mutation by
+// the caller can't corrupt the cache.
+func (c MirrorPlacementsCache) Set(k MirrorPlacementsKey, entry MirrorPlacementsEntry) {
 	entry.Hosts = append([]string{}, entry.Hosts...)
-	c[mirrorPlacementsKey(clusterHost, repo)] = &entry
-}
-
-func mirrorPlacementsKey(clusterHost, repo string) string {
-	return strings.ToLower(clusterHost) + " " + strings.ToLower(repo)
+	c[k.String()] = &entry
 }

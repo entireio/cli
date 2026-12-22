@@ -16,8 +16,8 @@ func TestMirrorPlacements_RoundTrip(t *testing.T) {
 	checked := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 
 	if err := ModifyMirrorPlacements(dir, func(c MirrorPlacementsCache) error {
-		c.Set("in.entire.io", "acme/checkpoints", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: checked})
-		c.Set("in.entire.io", "acme/nowhere", MirrorPlacementsEntry{CheckedAt: checked})
+		c.Set(testKey("in.entire.io", "acme/checkpoints"), MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: checked})
+		c.Set(testKey("in.entire.io", "acme/nowhere"), MirrorPlacementsEntry{CheckedAt: checked})
 		return nil
 	}); err != nil {
 		t.Fatalf("ModifyMirrorPlacements: %v", err)
@@ -28,7 +28,7 @@ func TestMirrorPlacements_RoundTrip(t *testing.T) {
 		t.Fatalf("LoadMirrorPlacements: %v", err)
 	}
 	// Hosts and repositories match case-insensitively.
-	e, ok := cache.Get("IN.entire.io", "Acme/Checkpoints")
+	e, ok := cache.Get(testKey("IN.entire.io", "Acme/Checkpoints"))
 	if !ok {
 		t.Fatal("entry missing")
 	}
@@ -36,13 +36,22 @@ func TestMirrorPlacements_RoundTrip(t *testing.T) {
 		t.Fatalf("entry = %+v", e)
 	}
 	// "Mirrored nowhere" is an answer and survives the round trip as one.
-	e, ok = cache.Get("in.entire.io", "acme/nowhere")
+	e, ok = cache.Get(testKey("in.entire.io", "acme/nowhere"))
 	if !ok || e.Hosts == nil || len(e.Hosts) != 0 || e.Failed {
 		t.Fatalf("nowhere entry = %+v, %v; want empty non-nil hosts, not failed", e, ok)
 	}
-	if _, ok := cache.Get("us.entire.io", "acme/checkpoints"); ok {
+	if _, ok := cache.Get(testKey("us.entire.io", "acme/checkpoints")); ok {
 		t.Fatal("an entry is per asking cluster")
 	}
+	other := testKey("in.entire.io", "acme/nowhere")
+	other.Identity = "context|https://entire.io|other"
+	if _, ok := cache.Get(other); ok {
+		t.Fatal("an entry is per caller identity")
+	}
+}
+
+func testKey(clusterHost, repo string) MirrorPlacementsKey {
+	return MirrorPlacementsKey{Identity: "context|https://entire.io|work", ClusterHost: clusterHost, Repo: repo}
 }
 
 func TestMirrorPlacements_Fresh(t *testing.T) {
@@ -84,7 +93,7 @@ func TestMirrorPlacements_ConcurrentWritersKeepEveryEntry(t *testing.T) {
 	for i := range writers {
 		wg.Go(func() {
 			errs <- ModifyMirrorPlacements(dir, func(c MirrorPlacementsCache) error {
-				c.Set("in.entire.io", fmt.Sprintf("acme/repo-%d", i), MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: time.Now()})
+				c.Set(testKey("in.entire.io", fmt.Sprintf("acme/repo-%d", i)), MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: time.Now()})
 				return nil
 			})
 		})
@@ -102,7 +111,7 @@ func TestMirrorPlacements_ConcurrentWritersKeepEveryEntry(t *testing.T) {
 		t.Fatalf("LoadMirrorPlacements: %v", err)
 	}
 	for i := range writers {
-		if _, ok := cache.Get("in.entire.io", fmt.Sprintf("acme/repo-%d", i)); !ok {
+		if _, ok := cache.Get(testKey("in.entire.io", fmt.Sprintf("acme/repo-%d", i))); !ok {
 			t.Errorf("entry for acme/repo-%d lost", i)
 		}
 	}
@@ -114,9 +123,9 @@ func TestMirrorPlacements_WritePrunesExpired(t *testing.T) {
 	now := time.Now()
 
 	if err := ModifyMirrorPlacements(dir, func(c MirrorPlacementsCache) error {
-		c.Set("in.entire.io", "acme/old", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now.Add(-2 * MirrorPlacementsTTL)})
-		c.Set("in.entire.io", "acme/old-failure", MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-2 * MirrorPlacementsRetryTTL)})
-		c.Set("in.entire.io", "acme/current", MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now})
+		c.Set(testKey("in.entire.io", "acme/old"), MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now.Add(-2 * MirrorPlacementsTTL)})
+		c.Set(testKey("in.entire.io", "acme/old-failure"), MirrorPlacementsEntry{Failed: true, CheckedAt: now.Add(-2 * MirrorPlacementsRetryTTL)})
+		c.Set(testKey("in.entire.io", "acme/current"), MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: now})
 		return nil
 	}); err != nil {
 		t.Fatalf("ModifyMirrorPlacements: %v", err)
@@ -127,11 +136,11 @@ func TestMirrorPlacements_WritePrunesExpired(t *testing.T) {
 		t.Fatalf("LoadMirrorPlacements: %v", err)
 	}
 	for _, repo := range []string{"acme/old", "acme/old-failure"} {
-		if _, ok := cache.Get("in.entire.io", repo); ok {
+		if _, ok := cache.Get(testKey("in.entire.io", repo)); ok {
 			t.Errorf("expired entry %s was written", repo)
 		}
 	}
-	if _, ok := cache.Get("in.entire.io", "acme/current"); !ok {
+	if _, ok := cache.Get(testKey("in.entire.io", "acme/current")); !ok {
 		t.Error("current entry was pruned")
 	}
 }
@@ -156,10 +165,10 @@ func TestMirrorPlacements_SetCopiesHosts(t *testing.T) {
 	t.Parallel()
 	hosts := []string{"us.entire.io"}
 	cache := make(MirrorPlacementsCache)
-	cache.Set("in.entire.io", "acme/checkpoints", MirrorPlacementsEntry{Hosts: hosts})
+	cache.Set(testKey("in.entire.io", "acme/checkpoints"), MirrorPlacementsEntry{Hosts: hosts})
 	hosts[0] = "mutated"
 
-	e, _ := cache.Get("in.entire.io", "acme/checkpoints")
+	e, _ := cache.Get(testKey("in.entire.io", "acme/checkpoints"))
 	if e.Hosts[0] != "us.entire.io" {
 		t.Fatalf("cached hosts = %v, want the value at Set time", e.Hosts)
 	}

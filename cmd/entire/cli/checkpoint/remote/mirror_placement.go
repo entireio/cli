@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -37,7 +38,9 @@ import (
 // The check is opt-in on the context (WithMirrorPlacementLookup, installed by
 // main) so in-process unit tests stay off the network, and its answer is
 // cached beside the other discovery caches (discovery.MirrorPlacementsCache)
-// so that only the first resolution in a cache window dials.
+// so that only the first resolution in a cache window dials. Core lists only
+// the mirrors the caller may pull, so an answer is cached per login: another
+// account, or a fresh `entire login`, asks again.
 // When core cannot be asked, the derived address is used unchanged: that was
 // the behaviour before this check, and a failed lookup proves nothing about the
 // cluster.
@@ -54,6 +57,9 @@ type mirrorPlacementLookup func(ctx context.Context, clusterHost, owner, repo st
 // lives on the context for the life of one process.
 type mirrorPlacementResolver struct {
 	lookup mirrorPlacementLookup
+	// identity names the login the lookup acts as (auth.LocalIdentityCacheKey).
+	// Nil means one fixed, unnamed identity.
+	identity func() (string, error)
 	// cacheDir names the directory holding the shared cache file
 	// (discovery.LoadMirrorPlacements). Nil disables the on-disk cache; the
 	// in-process one still applies.
@@ -79,6 +85,7 @@ func WithMirrorPlacementLookup(ctx context.Context) context.Context {
 	}
 	return withMirrorPlacementResolver(ctx, &mirrorPlacementResolver{
 		lookup:   coreMirrorPlacements,
+		identity: auth.LocalIdentityCacheKey,
 		cacheDir: userdirs.CacheDirChecked,
 		now:      time.Now,
 	})
@@ -223,8 +230,19 @@ func pickMirrorHost(remoteHost string, hosts []string) (host string, mirrored bo
 // clusterHost's core, from the cache when it holds a fresh answer. answered is
 // false when no answer is available, fresh or from a lookup.
 func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, owner, repo string) (hosts []string, answered bool) {
-	fullName := owner + "/" + repo
-	memKey := strings.ToLower(clusterHost) + " " + strings.ToLower(fullName)
+	key := discovery.MirrorPlacementsKey{ClusterHost: clusterHost, Repo: owner + "/" + repo}
+	if r.identity != nil {
+		id, err := r.identity()
+		if err != nil {
+			// The lookup would act as this same unreadable login.
+			logging.Debug(ctx, "checkpoint-remote: no login identity for the mirror placement lookup; keeping the remote's cluster",
+				slog.String("error", err.Error()),
+			)
+			return nil, false
+		}
+		key.Identity = id
+	}
+	memKey := key.String()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -233,7 +251,7 @@ func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, o
 	if e, ok := r.mem[memKey]; ok && e.Fresh(now) {
 		return e.Hosts, !e.Failed
 	}
-	if e, ok := r.readCached(ctx, clusterHost, fullName); ok && e.Fresh(now) {
+	if e, ok := r.readCached(ctx, key); ok && e.Fresh(now) {
 		r.remember(memKey, e)
 		return e.Hosts, !e.Failed
 	}
@@ -250,7 +268,7 @@ func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, o
 	if err != nil {
 		logging.Debug(ctx, "checkpoint-remote: mirror placement lookup failed; keeping the remote's cluster",
 			slog.String("cluster", clusterHost),
-			slog.String("checkpoint_repo", fullName),
+			slog.String("checkpoint_repo", key.Repo),
 			slog.String("error", err.Error()),
 		)
 		entry = discovery.MirrorPlacementsEntry{Failed: true, CheckedAt: entry.CheckedAt}
@@ -259,7 +277,7 @@ func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, o
 		entry.Hosts = []string{}
 	}
 	r.remember(memKey, entry)
-	r.writeCached(ctx, clusterHost, fullName, entry)
+	r.writeCached(ctx, key, entry)
 	return entry.Hosts, !entry.Failed
 }
 
@@ -272,7 +290,7 @@ func (r *mirrorPlacementResolver) remember(key string, e discovery.MirrorPlaceme
 
 // readCached returns the shared cache's entry. An unreadable cache is an empty
 // one: it only ever saves a lookup.
-func (r *mirrorPlacementResolver) readCached(ctx context.Context, clusterHost, fullName string) (discovery.MirrorPlacementsEntry, bool) {
+func (r *mirrorPlacementResolver) readCached(ctx context.Context, key discovery.MirrorPlacementsKey) (discovery.MirrorPlacementsEntry, bool) {
 	if r.cacheDir == nil {
 		return discovery.MirrorPlacementsEntry{}, false
 	}
@@ -286,11 +304,11 @@ func (r *mirrorPlacementResolver) readCached(ctx context.Context, clusterHost, f
 		logging.Debug(ctx, "checkpoint-remote: could not read mirror placement cache", slog.String("error", err.Error()))
 		return discovery.MirrorPlacementsEntry{}, false
 	}
-	return cache.Get(clusterHost, fullName)
+	return cache.Get(key)
 }
 
 // writeCached stores one entry in the shared cache, under its lock.
-func (r *mirrorPlacementResolver) writeCached(ctx context.Context, clusterHost, fullName string, e discovery.MirrorPlacementsEntry) {
+func (r *mirrorPlacementResolver) writeCached(ctx context.Context, key discovery.MirrorPlacementsKey, e discovery.MirrorPlacementsEntry) {
 	if r.cacheDir == nil {
 		return
 	}
@@ -299,7 +317,7 @@ func (r *mirrorPlacementResolver) writeCached(ctx context.Context, clusterHost, 
 		return
 	}
 	if err := discovery.ModifyMirrorPlacements(dir, func(c discovery.MirrorPlacementsCache) error {
-		c.Set(clusterHost, fullName, e)
+		c.Set(key, e)
 		return nil
 	}); err != nil {
 		logging.Debug(ctx, "checkpoint-remote: could not write mirror placement cache", slog.String("error", err.Error()))

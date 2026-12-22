@@ -315,6 +315,93 @@ func TestMirrorPlacementResolver_CancelledLookupNotRemembered(t *testing.T) {
 }
 
 // fakePlacementsClient serves one ResolveMirrorPlacements response.
+// Core lists only the mirrors the caller may pull, so one login's "mirrored
+// nowhere" must not be served to another, in this process or the next.
+func TestMirrorPlacementResolver_AnswersArePerLogin(t *testing.T) {
+	t.Parallel()
+
+	cacheDir := testCacheDir(t)
+	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	f := &fakePlacements{hosts: []string{}}
+	info, err := ParseURL("entire://in.entire.io/gh/acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	login := "context|https://entire.io|no-access"
+	shared := newTestResolver(f, cacheDir, clock)
+	shared.identity = func() (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return login, nil
+	}
+	switchLogin := func(id string, hosts []string) {
+		mu.Lock()
+		login = id
+		mu.Unlock()
+		f.mu.Lock()
+		f.hosts = hosts
+		f.mu.Unlock()
+	}
+	deriveWith := func(r *mirrorPlacementResolver) (string, error) {
+		return deriveCheckpointURL(withMirrorPlacementResolver(context.Background(), r), info, checkpointsConfig)
+	}
+
+	if _, err := deriveWith(shared); !errors.Is(err, errNoCheckpointMirror) {
+		t.Fatalf("no-access login: error = %v, want errNoCheckpointMirror", err)
+	}
+
+	switchLogin("context|https://entire.io|member", []string{"us.entire.io"})
+	const want = "entire://us.entire.io/gh/acme/checkpoints"
+	if got, err := deriveWith(shared); err != nil || got != want {
+		t.Fatalf("same process after switching login = %q, %v; want %q", got, err, want)
+	}
+	next := newTestResolver(f, cacheDir, clock)
+	next.identity = shared.identity
+	if got, err := deriveWith(next); err != nil || got != want {
+		t.Fatalf("next process = %q, %v; want %q", got, err, want)
+	}
+	if n := f.callCount(); n != 2 {
+		t.Fatalf("lookup calls = %d, want one per login", n)
+	}
+
+	// Each login's answer is still cached for that login.
+	switchLogin("context|https://entire.io|no-access", []string{"us.entire.io"})
+	if _, err := deriveWith(newTestResolver(f, cacheDir, clock)); err != nil {
+		// A resolver without an identity is a different (unnamed) login.
+		t.Fatalf("unnamed login: error = %v", err)
+	}
+	if _, err := deriveWith(shared); !errors.Is(err, errNoCheckpointMirror) {
+		t.Fatalf("back to the no-access login: error = %v, want its cached errNoCheckpointMirror", err)
+	}
+	if n := f.callCount(); n != 3 {
+		t.Fatalf("lookup calls = %d, want 3 (the unnamed login asked once)", n)
+	}
+}
+
+func TestMirrorPlacementResolver_UnreadableLoginKeepsDerivedURL(t *testing.T) {
+	t.Parallel()
+
+	f := &fakePlacements{hosts: []string{"us.entire.io"}}
+	r := newTestResolver(f, testCacheDir(t), &testClock{now: time.Unix(1_800_000_000, 0)})
+	r.identity = func() (string, error) { return "", errors.New("parse ENTIRE_TOKEN claims: malformed") }
+	info, err := ParseURL("entire://in.entire.io/gh/acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := deriveCheckpointURL(withMirrorPlacementResolver(context.Background(), r), info, checkpointsConfig)
+	if err != nil {
+		t.Fatalf("deriveCheckpointURL() error = %v", err)
+	}
+	if want := "entire://in.entire.io/gh/acme/checkpoints"; got != want {
+		t.Fatalf("deriveCheckpointURL() = %q, want %q", got, want)
+	}
+	if n := f.callCount(); n != 0 {
+		t.Fatalf("lookup calls = %d, want 0", n)
+	}
+}
+
 type fakePlacementsClient struct {
 	out    *coreapi.ResolvePlacementsOutputBody
 	err    error
