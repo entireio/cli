@@ -251,7 +251,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("agent: %w", err)
 	}
-	raw, err := readSessionTranscript(ag, req)
+	raw, err := readSessionTranscript(ctx, ag, req)
 	if err != nil {
 		return false, err
 	}
@@ -292,8 +292,10 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 // readSessionTranscript reads req's transcript through ag's session store
 // for the start directory, never following a symlink, and keeps whole lines
 // only: the agent may be writing the last one. A transcript with no newline
-// at all is one document, read whole.
-func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error) {
+// at all is one document, read whole. An agent that writes its transcript
+// asynchronously (agent.TranscriptPreparer, such as Cursor) is waited for
+// first, on the path inside the store, as turn end does in a repository.
+func readSessionTranscript(ctx context.Context, ag agent.Agent, req SessionRefRequest) ([]byte, error) {
 	store, err := agent.OpenSessionStore(ag, req.StartDir)
 	if err != nil {
 		return nil, fmt.Errorf("open the agent's session store: %w", err)
@@ -301,6 +303,11 @@ func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error
 	name, err := sessionTranscriptName(store, req)
 	if err != nil {
 		return nil, fmt.Errorf("read the transcript: %w", err)
+	}
+	if preparer, ok := agent.AsTranscriptPreparer(ag); ok {
+		if err := preparer.PrepareTranscript(ctx, filepath.Join(store.Dir(), filepath.FromSlash(name))); err != nil {
+			logging.Debug(ctx, "could not prepare the transcript for a session ref", slog.String("error", err.Error()))
+		}
 	}
 	raw, err := store.ReadFile(name)
 	if err != nil {
@@ -318,7 +325,9 @@ func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error
 // sessionTranscriptName returns req's transcript as a name in store: the
 // hook's path, or, when the hook named none (Pi's turn end outside a
 // repository, Copilot's session end), the first of the agent's candidate
-// files for the session that is a regular file, no symlink at any component.
+// files for the session that is a regular file, no symlink at any component;
+// with none yet, the session's own file name, for the agent's preparer to
+// wait on.
 func sessionTranscriptName(store *agent.SessionStore, req SessionRefRequest) (string, error) {
 	if req.TranscriptPath != "" {
 		return store.Name(req.TranscriptPath) //nolint:wrapcheck // the caller names the step
@@ -336,7 +345,8 @@ func sessionTranscriptName(store *agent.SessionStore, req SessionRefRequest) (st
 			return name, nil
 		}
 	}
-	return "", errors.New("no transcript for the session in the agent's session store")
+	name, _, err := store.SessionFile(req.SessionID)
+	return name, err //nolint:wrapcheck // the caller names the step
 }
 
 // sessionPrompts extracts the user's prompts from content, unredacted; none

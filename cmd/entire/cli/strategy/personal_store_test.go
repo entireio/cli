@@ -181,6 +181,29 @@ func TestWriteSessionRefFor_ResolvesMissingTranscriptPath(t *testing.T) {
 	}
 }
 
+// An agent that flushes its transcript after the hook (Cursor) has its
+// preparer run before the read, so a write that starts first still reads
+// it.
+func TestWriteSessionRefFor_PreparesTranscriptBeforeReading(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	sessions := t.TempDir()
+	t.Setenv("ENTIRE_TEST_CURSOR_PROJECT_DIR", sessions)
+	req.Agent = agent.AgentNameCursor
+	req.TranscriptPath = filepath.Join(sessions, req.SessionID+".jsonl")
+	flushed := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		flushed <- os.WriteFile(req.TranscriptPath, []byte(userLine), 0o600)
+	}()
+	wrote, err := WriteSessionRefFor(context.Background(), req)
+	if ferr := <-flushed; ferr != nil {
+		t.Fatal(ferr)
+	}
+	if err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v, want the flushed transcript written", wrote, err)
+	}
+}
+
 // A transcript outside the agent's session directory is not read.
 func TestWriteSessionRefFor_RefusesTranscriptOutsideSessionStore(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
