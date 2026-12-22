@@ -622,7 +622,11 @@ store; nothing links its commits yet.
   so the ref only fast-forwards, under the checkpoint refs' writer lock and
   compare-and-swap retry. Runs for one session are serialized, and a run that
   finds another already waiting leaves the write to it, so the latest turn
-  wins; an `ended` run queues behind the waiter instead. `ended` is the
+  wins; an `ended` run queues behind the waiter instead. A turn-end run
+  waits at most 50 s for the run before it; an `ended` run waits as long as
+  its child's budget allows (twice a turn-end child's 2 min, so it outlasts
+  every run queued before it and still has time to write), since giving up
+  would leave the session open without its last turn. `ended` is the
   pointer's sticky flag, so a turn end landing after the session end keeps it.
   The child then runs `git gc --auto` on the store. No repository-scoped
   command touches the store (`clean --all` included); `entire doctor` reports
