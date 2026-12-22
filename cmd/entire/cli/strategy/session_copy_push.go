@@ -568,6 +568,20 @@ func (d *sessionCopyDrain) landed(ctx context.Context, c queuedCopy, res *Sessio
 	})
 }
 
+// pushedTo is where a push to d.target delivers: the target itself when it
+// is a URL, else its remote's (first) push URL, so a takeover reads the tip
+// from the repository the copy was pushed to even when the remote's pushurl
+// differs from its fetch URL. When git cannot say, the target as given.
+func (d *sessionCopyDrain) pushedTo(ctx context.Context) string {
+	if remote.IsURL(d.target) {
+		return d.target
+	}
+	if urls, err := remote.GetPushURLs(ctx, d.target); err == nil && len(urls) > 0 {
+		return urls[0]
+	}
+	return d.target
+}
+
 // takeover handles a non-fast-forward: the copy was rewritten (a parentless
 // commit), or this machine's history for it was lost (a reclone). The
 // remote tip is fetched to a temporary ref; when this machine wrote it for
@@ -577,7 +591,7 @@ func (d *sessionCopyDrain) takeover(ctx context.Context, c queuedCopy, res *Sess
 	tmp := plumbing.ReferenceName(sessionCopyFetchPrefix + c.keySHA)
 	defer func() { _ = d.repo.Storer.RemoveReference(tmp) }() //nolint:errcheck // a stale temporary ref is overwritten next time
 	_, err := remote.Fetch(ctx, remote.FetchOptions{
-		Remote: d.target, RefSpecs: []string{"+" + c.entry.Ref.String() + ":" + tmp.String()}, NoTags: true, NoFilter: true,
+		Remote: d.pushedTo(ctx), RefSpecs: []string{"+" + c.entry.Ref.String() + ":" + tmp.String()}, NoTags: true, NoFilter: true,
 	})
 	if err != nil {
 		res.Failed++
