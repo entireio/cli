@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
 
@@ -22,17 +22,13 @@ const sessionTempSweepInterval = 24 * time.Hour
 // and, when it is, records now as its latest run. Same flock-serialized marker
 // as the zombie-sweep throttle (recentlySpawnedMarker), in the shared git
 // common dir but named per worktree, because each worktree has its own
-// .entire. Any failure to identify the worktree reads as not due.
+// .entire. The name comes from the resolved worktree root, which every layout
+// has: git's worktree ID does not exist for a separate git dir or a bare repo
+// whose storage is not named .git or .bare, and keying on it would turn the
+// sweep off there. A moved worktree only gets its next sweep early.
 func sessionTempSweepDue(worktreeRoot, commonDir string, now time.Time) bool {
-	id, err := paths.GetWorktreeID(worktreeRoot)
-	if err != nil {
-		return false
-	}
-	marker := "session-temp-sweep"
-	if id != "" {
-		sum := sha256.Sum256([]byte(id))
-		marker += "-" + hex.EncodeToString(sum[:8])
-	}
+	sum := sha256.Sum256([]byte(filepath.Clean(worktreeRoot)))
+	marker := "session-temp-sweep-" + hex.EncodeToString(sum[:8])
 	return !recentlySpawnedMarker(commonDir, marker, sessionTempSweepInterval, now)
 }
 

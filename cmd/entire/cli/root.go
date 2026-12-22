@@ -284,7 +284,8 @@ func newSendAnalyticsCmd() *cobra.Command {
 // runSessionSweep). Not for direct use; `entire doctor` is the interactive
 // surface for the same repairs.
 func newSweepSessionsCmd() *cobra.Command {
-	return &cobra.Command{
+	var tempsOnly bool
+	cmd := &cobra.Command{
 		Use:    "__sweep_sessions",
 		Hidden: true,
 		Args:   cobra.NoArgs,
@@ -299,6 +300,10 @@ func newSweepSessionsCmd() *cobra.Command {
 			// logger ends up on the context.
 			ensureLogger(cmd)
 			ctx := cmd.Context()
+			if tempsOnly {
+				runSessionTempSweep(ctx)
+				return nil
+			}
 			// Log the top-level error too: main.go prints RunE errors to
 			// stderr, which is io.Discard for a detached child — without this
 			// line a sweep that fails before its loop leaves no trace.
@@ -309,6 +314,8 @@ func newSweepSessionsCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&tempsOnly, sweepTempsOnlyFlag, false, "only reap interrupted-write temps from session metadata")
+	return cmd
 }
 
 // rootPostRun performs optional telemetry and update checks.

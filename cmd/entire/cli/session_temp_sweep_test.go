@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -31,7 +33,10 @@ func TestMaybeSpawnSessionSweep_DailyTempSweep(t *testing.T) {
 
 	var spawns atomic.Int32
 	prevSpawn := sweepSpawn
-	sweepSpawn = func(string) { spawns.Add(1) }
+	sweepSpawn = func(_ string, tempsOnly bool) {
+		assert.True(t, tempsOnly, "with no zombie the child runs only the temp sweep")
+		spawns.Add(1)
+	}
 	t.Cleanup(func() { sweepSpawn = prevSpawn })
 
 	maybeSpawnSessionSweep(ctx, nil)
@@ -41,8 +46,27 @@ func TestMaybeSpawnSessionSweep_DailyTempSweep(t *testing.T) {
 
 	commonDir, err := session.GetGitCommonDir(ctx)
 	require.NoError(t, err)
+	root, err := paths.WorktreeRoot(ctx)
+	require.NoError(t, err)
+	require.False(t, sessionTempSweepDue(root, commonDir, time.Now().Add(time.Hour)), "the hook's marker is the one this worktree reads")
 	tomorrow := time.Now().Add(sessionTempSweepInterval + time.Hour)
-	require.True(t, sessionTempSweepDue(dir, commonDir, tomorrow), "the next day the sweep is due again")
+	require.True(t, sessionTempSweepDue(root, commonDir, tomorrow), "the next day the sweep is due again")
+}
+
+// TestSessionTempSweepDue_AnyLayoutPerWorktree: the throttle is keyed on the
+// worktree root, so it works for a separate git dir, whose .git file names a
+// directory git's worktree ID cannot be read from, and still keeps one marker
+// per worktree.
+func TestSessionTempSweepDue_AnyLayoutPerWorktree(t *testing.T) {
+	t.Parallel()
+	commonDir := t.TempDir()
+	now := time.Now()
+	separate, other := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(separate, ".git"), []byte("gitdir: /elsewhere/storage\n"), 0o600))
+
+	require.True(t, sessionTempSweepDue(separate, commonDir, now), "a separate git dir must still get its sweep")
+	require.False(t, sessionTempSweepDue(separate, commonDir, now.Add(time.Minute)), "and only once a day")
+	require.True(t, sessionTempSweepDue(other, commonDir, now), "another worktree has its own marker")
 }
 
 // TestRunSessionTempSweep_ReapsEndedSessionOrphans covers the orphans no
@@ -63,7 +87,14 @@ func TestRunSessionTempSweep_ReapsEndedSessionOrphans(t *testing.T) {
 	kept := filepath.Join(sessionDir, paths.TranscriptFileName)
 	require.NoError(t, os.WriteFile(kept, []byte("{}\n"), 0o600))
 
-	runSessionTempSweep(context.Background())
+	// Through the root command with the flag the spawn passes, so a renamed or
+	// unregistered flag fails here instead of every daily child exiting on
+	// "unknown flag" into a discarded stderr.
+	root := NewRootCmd()
+	root.SetArgs([]string{"__sweep_sessions", "--" + sweepTempsOnlyFlag})
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	require.NoError(t, root.Execute())
 
 	require.NoFileExists(t, orphan, "an ended session's orphan is reaped")
 	require.FileExists(t, kept, "a real staged file is never swept")

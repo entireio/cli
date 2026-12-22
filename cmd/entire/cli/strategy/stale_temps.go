@@ -44,9 +44,10 @@ func RemoveStaleSessionTemps(ctx context.Context, entireRoot *os.Root, sessionID
 	removeStaleTempsIn(ctx, dir, sessionID)
 }
 
-// SweepAllSessionTemps runs RemoveStaleSessionTemps over every session
-// directory under the current worktree's .entire/metadata, and reports how many
-// temps it removed and their total size.
+// SweepAllSessionTemps runs the per-session sweep RemoveStaleSessionTemps
+// uses (removeStaleTempsIn) over every session directory under the current
+// worktree's .entire/metadata, and reports how many temps it removed and their
+// total size.
 //
 // The per-session sweeps run only when a session ends a turn or is condensed.
 // A session that ended with an orphan younger than jsonutil.StaleTempAge, or
@@ -73,7 +74,6 @@ func SweepAllSessionTemps(ctx context.Context) (files int, bytes int64, err erro
 	if err != nil {
 		return 0, 0, fmt.Errorf("list %s: %w", paths.EntireMetadataDir, err)
 	}
-	now := time.Now()
 	for _, entry := range entries {
 		if !entry.IsDir() || validation.ValidateSessionID(entry.Name()) != nil {
 			continue
@@ -82,7 +82,7 @@ func SweepAllSessionTemps(ctx context.Context) (files int, bytes int64, err erro
 		if openErr != nil {
 			continue
 		}
-		n, b, _ := jsonutil.RemoveStaleTemps(dir, now) //nolint:errcheck // best-effort per session; the next pass retries
+		n, b := removeStaleTempsIn(ctx, dir, entry.Name())
 		closeDir()
 		files += n
 		bytes += b
@@ -91,15 +91,16 @@ func SweepAllSessionTemps(ctx context.Context) (files int, bytes int64, err erro
 }
 
 // removeStaleTempsIn is RemoveStaleSessionTemps for a caller that already
-// holds the session's metadata directory open.
-func removeStaleTempsIn(ctx context.Context, dir *os.Root, sessionID string) {
+// holds the session's metadata directory open. It logs what it removed and
+// returns the count and total size.
+func removeStaleTempsIn(ctx context.Context, dir *os.Root, sessionID string) (removed int, freed int64) {
 	removed, freed, err := jsonutil.RemoveStaleTemps(dir, time.Now())
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 	if err != nil {
 		logging.Debug(logCtx, "stale temp sweep of session metadata failed",
 			slog.String("session_id", sessionID),
 			slog.String("error", err.Error()))
-		return
+		return 0, 0
 	}
 	if removed > 0 {
 		logging.Info(logCtx, "removed interrupted-write temps from session metadata",
@@ -107,4 +108,5 @@ func removeStaleTempsIn(ctx context.Context, dir *os.Root, sessionID string) {
 			slog.Int("files", removed),
 			slog.Int64("bytes", freed))
 	}
+	return removed, freed
 }

@@ -544,18 +544,6 @@ func TestRedactCache_PruneBoundsTheCache(t *testing.T) {
 		p := filepath.Join(cache.dir, name)
 		require.NoError(t, os.Chtimes(p, mtime, mtime))
 	}
-	// tempOf leaves the temp a store killed mid-write would: CreateTempIn's own
-	// name for target, never renamed.
-	tempOf := func(target string, mtime time.Time) string {
-		t.Helper()
-		f, name, err := jsonutil.CreateTempIn(cache.root, cache.name+"/"+target)
-		require.NoError(t, err)
-		require.NoError(t, f.Close())
-		leaf := path.Base(name)
-		require.NoError(t, os.Chtimes(filepath.Join(cache.dir, leaf), mtime, mtime))
-		return leaf
-	}
-
 	mine, active, ended := hashOf("committed/mine/full.jsonl"), hashOf("committed/active/full.jsonl"), hashOf("committed/ended/full.jsonl")
 	keep := mine + "-new.prefix"
 
@@ -565,12 +553,9 @@ func TestRedactCache_PruneBoundsTheCache(t *testing.T) {
 	put(active+"-a.prefix", now.Add(-time.Hour))
 	put(ended+".json", idle)
 	put(ended+"-e.prefix", idle)
-	put(hashOf("gone")+"-orphan.prefix", stale)        // no entry, old: removed
-	put(hashOf("inflight")+"-young.prefix", now)       // no entry yet, young: kept
-	staleTemp := tempOf(mine+"-killed.prefix", stale)  // killed store: removed
-	staleOtherTemp := tempOf(active+".json", stale)    // another key's killed write: removed
-	freshTemp := tempOf(active+"-writing.prefix", now) // store in flight: kept
-	put("README", stale)                               // not ours: kept
+	put(hashOf("gone")+"-orphan.prefix", stale)  // no entry, old: removed
+	put(hashOf("inflight")+"-young.prefix", now) // no entry yet, young: kept
+	put("README", stale)                         // not ours: kept
 
 	cache.prune("committed/mine/full.jsonl", keep, now)
 
@@ -586,11 +571,50 @@ func TestRedactCache_PruneBoundsTheCache(t *testing.T) {
 		active + ".json",
 		active + "-a.prefix",
 		hashOf("inflight") + "-young.prefix",
-		freshTemp,
 		"README",
 	}, left)
-	require.NotContains(t, left, staleTemp)
-	require.NotContains(t, left, staleOtherTemp)
+}
+
+// TestRedactCache_StoreReapsStaleTempsEvenWhenItFails covers the session whose
+// every store is killed or fails: prune never runs for it, so the
+// interrupted-write temps have to go before the store writes anything.
+func TestRedactCache_StoreReapsStaleTempsEvenWhenItFails(t *testing.T) {
+	// Not parallel: replaces the package-level writeCacheFile.
+	_, dir := newTestRepoForCache(t)
+	cache := newRedactCache(filepath.Join(dir, ".git"))
+	require.NotNil(t, cache)
+	require.NoError(t, osroot.MkdirAllNoSymlink(cache.root, cache.name, 0o750))
+
+	// tempOf leaves the temp a store killed mid-write would: CreateTempIn's own
+	// name for target, never renamed.
+	tempOf := func(target string, age time.Duration) string {
+		t.Helper()
+		f, name, err := jsonutil.CreateTempIn(cache.root, cache.name+"/"+target)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		leaf := path.Base(name)
+		mtime := time.Now().Add(-age)
+		require.NoError(t, os.Chtimes(filepath.Join(cache.dir, leaf), mtime, mtime))
+		return leaf
+	}
+	key := strings.Repeat("ab", 32)
+	staleTemp := tempOf(key+"-killed.prefix", 2*jsonutil.StaleTempAge)
+	staleEntryTemp := tempOf(key+entrySuffix, 2*jsonutil.StaleTempAge)
+	freshTemp := tempOf(key+"-writing.prefix", 0)
+
+	original := writeCacheFile
+	defer func() { writeCacheFile = original }()
+	writeCacheFile = func(*os.Root, string, []byte, fs.FileMode) error { return errStopStore }
+
+	cache.storePrefixBytes(context.Background(), "committed/s/full.jsonl", "hash", 10, []byte("redacted\n"), nil)
+
+	files, err := osroot.ReadDir(cache.root, cache.name)
+	require.NoError(t, err)
+	var left []string
+	for _, f := range files {
+		left = append(left, f.Name())
+	}
+	require.ElementsMatch(t, []string{freshTemp}, left, "stale temps %s and %s must go; the fresh one may be a store in flight", staleTemp, staleEntryTemp)
 }
 
 func TestPayloadKey(t *testing.T) {

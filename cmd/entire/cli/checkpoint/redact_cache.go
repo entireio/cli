@@ -216,6 +216,8 @@ func (c *redactCache) storePrefixBytes(ctx context.Context, treePath, sourceHash
 		return
 	}
 	logCtx := logging.WithComponent(ctx, "redaction")
+	now := time.Now()
+	c.removeStaleTemps(now)
 	name := keyName(treePath) + "-" + rand.Text() + prefixFileSuffix
 	payload := c.name + "/" + name
 	if err := writeCacheFile(c.root, payload, redacted, 0o600); err != nil {
@@ -238,7 +240,24 @@ func (c *redactCache) storePrefixBytes(ctx context.Context, treePath, sourceHash
 		_ = osroot.RemoveNoSymlinks(c.root, payload) //nolint:errcheck // best-effort: no entry names it, and the next store removes it
 		return
 	}
-	c.prune(treePath, name, time.Now())
+	c.prune(treePath, name, now)
+}
+
+// removeStaleTemps deletes the interrupted-write temps of every key
+// (jsonutil.RemoveStaleTemps) before a store writes its own payload. A store
+// killed mid-write, by an agent's hook timeout on a multi-GiB transcript,
+// leaves a full-size <payload>.<hex>.tmp. This runs ahead of the write, not in
+// prune, because prune runs only after a store succeeds: a session whose
+// every store is killed would otherwise add one such temp per checkpoint and
+// never remove any, and on a full disk the write that would lead to prune is
+// the one that fails.
+func (c *redactCache) removeStaleTemps(now time.Time) {
+	dir, closeDir, err := osroot.OpenDirNoSymlinks(c.root, c.name)
+	if err != nil {
+		return
+	}
+	defer closeDir()
+	_, _, _ = jsonutil.RemoveStaleTemps(dir, now) //nolint:errcheck // best-effort: the next store tries again
 }
 
 // redactCacheIdleExpiry is how long a key's entry may go unwritten before a
@@ -252,7 +271,7 @@ func (c *redactCache) storePrefixBytes(ctx context.Context, treePath, sourceHash
 const redactCacheIdleExpiry = 7 * 24 * time.Hour
 
 // prune runs after a successful store for treePath, whose new payload is keep,
-// and is the only thing that bounds the cache's size. It removes:
+// and with removeStaleTemps is all that bounds the cache's size. It removes:
 //
 //   - every other payload of treePath: the one the previous entry named, any
 //     left by a store that stopped before its entry, and the fixed-name payload
@@ -261,10 +280,10 @@ const redactCacheIdleExpiry = 7 * 24 * time.Hour
 //     entry and payloads together;
 //   - payloads no entry can name any more, once they are older than
 //     jsonutil.StaleTempAge (younger ones may belong to a store in flight,
-//     which writes its payload before its entry);
-//   - interrupted-write temps of any key, under the same age rule. A store
-//     killed mid-write (an agent's hook timeout on a multi-GiB transcript)
-//     leaves a full-size <payload>.<hex>.tmp that no name rule above matches.
+//     which writes its payload before its entry).
+//
+// Interrupted-write temps are not prune's: removeStaleTemps removes them
+// before the write, so they go even when no store succeeds.
 //
 // Removing something a concurrent hook is about to read costs that hook a full
 // redaction, never a wrong one: load and readPrefix fall back on a missing or
@@ -304,14 +323,8 @@ func (c *redactCache) prune(treePath, keep string, now time.Time) {
 		if name == keep || !f.Type().IsRegular() {
 			continue
 		}
-		var remove bool
-		if jsonutil.IsTempName(name) {
-			info, statErr := dir.Lstat(name)
-			remove = statErr == nil && jsonutil.IsStaleTemp(info, now)
-		} else if k, ok := payloadKey(name); ok {
-			remove = k == key || (!live[k] && olderThan(name, jsonutil.StaleTempAge))
-		}
-		if remove {
+		k, ok := payloadKey(name)
+		if ok && (k == key || (!live[k] && olderThan(name, jsonutil.StaleTempAge))) {
 			_ = osroot.Remove(dir, name) //nolint:errcheck // best-effort: the next store tries again
 		}
 	}

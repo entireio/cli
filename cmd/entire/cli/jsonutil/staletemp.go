@@ -15,8 +15,15 @@ import (
 // writer streaming into its temp keeps bumping it, and the step after the last
 // write (close, chmod, rename) takes microseconds. A temp untouched for an hour
 // therefore belongs to a process that was killed, or failed and could not
-// remove it, and no live rename can still target it. An hour is far beyond
-// any hook budget and the slowest write of a multi-GiB transcript.
+// remove it. An hour is far beyond any hook budget and the slowest write of a
+// multi-GiB transcript.
+//
+// The one live writer this can misjudge is a process suspended for over an
+// hour mid-write (a stopped job, a host asleep with the hook in flight). Its
+// rename then fails and that one write is lost, which no caller depends on:
+// the session transcript is copied again at the next turn end, and a lost
+// redaction-cache store costs one full redaction. That is why there is no
+// ownership lock here, which every writer would have to take.
 const StaleTempAge = time.Hour
 
 // IsStaleTemp reports whether info describes a regular file that CreateTempIn
