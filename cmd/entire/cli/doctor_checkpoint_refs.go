@@ -1,19 +1,15 @@
 package cli
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"sort"
 
-	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
-	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
@@ -40,7 +36,7 @@ import (
 //
 // Elsewhere the check is read-only. A ref under the other spelling there came
 // from another filesystem, and Entire reads and writes it where it is.
-func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
+func checkCheckpointRefShardCase(cmd *cobra.Command, fixes *doctorFixes) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 
@@ -56,7 +52,7 @@ func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
 				slog.String("error", pendingErr.Error()))
 			return
 		}
-		reportUppercaseShardRefs(cmd, repo, renames, divergedIDs, force)
+		reportUppercaseShardRefs(cmd, renames, divergedIDs, fixes)
 		return
 	}
 
@@ -160,7 +156,7 @@ func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
 // case-insensitive filesystem. There every checkpoint ref belongs under its
 // lowercase shard (checkpoint.LocalRefName), and doctor can rename the others
 // safely, which the next push would also do.
-func reportUppercaseShardRefs(cmd *cobra.Command, repo *git.Repository, renames []plumbing.ReferenceName, diverged []id.CheckpointID, force bool) {
+func reportUppercaseShardRefs(cmd *cobra.Command, renames []plumbing.ReferenceName, diverged []id.CheckpointID, fixes *doctorFixes) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 
@@ -175,13 +171,27 @@ func reportUppercaseShardRefs(cmd *cobra.Command, repo *git.Repository, renames 
 		fmt.Fprintln(w, "  checkpoint across two refs. Entire stores refs under lowercase shards and")
 		fmt.Fprintln(w, "  renames these after the next push:")
 		printCappedList(w, names, func(name string) string { return name })
-		if renameNow(ctx, w, force) {
-			result, err := checkpoint.NormalizeShardSpelling(ctx, repo)
-			if err != nil {
-				fmt.Fprintf(w, "  Renamed %d checkpoint ref(s); the rest keep their names: %v\n", result.Renamed, err)
-			} else {
-				fmt.Fprintf(w, "  Renamed %d checkpoint ref(s).\n", result.Renamed)
-			}
+		// The rename may run after this check returned and closed its
+		// repository (see doctorFixes), so it opens its own.
+		if err := fixes.offer(w, doctorFix{
+			title:    fmt.Sprintf("Rename %d checkpoint ref(s) to their lowercase shard", len(renames)),
+			headless: []string{"  Run `entire doctor --force` to rename them now."},
+			apply: func() error {
+				repo, err := strategy.OpenRepository(ctx)
+				if err != nil {
+					return fmt.Errorf("open repository: %w", err)
+				}
+				defer repo.Close()
+				result, err := checkpoint.NormalizeShardSpelling(ctx, repo)
+				if err != nil {
+					fmt.Fprintf(w, "  Renamed %d checkpoint ref(s); the rest keep their names: %v\n", result.Renamed, err)
+				} else {
+					fmt.Fprintf(w, "  Renamed %d checkpoint ref(s).\n", result.Renamed)
+				}
+				return nil
+			},
+		}); err != nil {
+			logging.Warn(ctx, "doctor: shard rename failed", slog.String("error", err.Error()))
 		}
 	}
 
@@ -202,22 +212,4 @@ func reportUppercaseShardRefs(cmd *cobra.Command, repo *git.Repository, renames 
 		}
 		printCappedList(w, pairs, func(pair string) string { return pair })
 	}
-}
-
-// renameNow reports whether doctor should rename the refs now: with --force, or
-// when the user agrees at the prompt. Without a terminal it says how instead.
-func renameNow(ctx context.Context, w io.Writer, force bool) bool {
-	if force {
-		return true
-	}
-	if !interactive.CanPromptInteractively() {
-		fmt.Fprintln(w, "  Run `entire doctor --force` to rename them now.")
-		return false
-	}
-	proceed, err := confirmDoctorFix(ctx, w, "Rename these checkpoint refs now?")
-	if err != nil {
-		logging.Warn(ctx, "doctor: shard rename prompt failed", slog.String("error", err.Error()))
-		return false
-	}
-	return proceed
 }
