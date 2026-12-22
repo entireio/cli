@@ -620,7 +620,8 @@ marker-only checkpoints.
   links through the stale homed pointer of an owner that has exited. The repository stores no transcript; the session's log is only in the
   personal store (below).
   `entire checkpoint explain` prints "session started
-  outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
+  outside a repository; its log is not stored in this repository (only in its
+  owner's personal store)" (`cross_repo_note` in `--json`).
 - **Session ref** (`strategy.WriteSessionRefFor`, tree in
   `checkpoint/session_tree.go`): turn end and session end start the detached
   `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
