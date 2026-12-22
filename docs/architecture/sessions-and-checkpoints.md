@@ -735,8 +735,10 @@ marker-only checkpoints.
     messages: `paths.NoRepositoryFound` on `gitdir.CommonDirForPath`'s
     `paths.ErrNotARepository`; a `.git` file pointing nowhere is not that
     verdict), are left out; work reached in another repository from a
-    different `cwd`, by path, is not attributed to it), drops top-level
-    `cwd`/`gitBranch` fields that point outside the target's worktrees,
+    different `cwd`, by path, is not attributed to it), drops the location
+    fields of lines whose `lineCwd` is outside the target's worktrees
+    (top-level `cwd`/`gitBranch`, or Codex's `payload.cwd`/`payload.git`
+    via `codex.StripRolloutLineLocation`),
     redacts with the repository's own rules (fail closed, like condensation)
     and writes through
     `WriteSessionRef` with `first_line`, the rule set and an `Entire-Writer`
