@@ -151,9 +151,10 @@ func TestResolveTargetForTokenAuth_RemoteName_SSH_RewritesToHTTPS(t *testing.T) 
 	t.Chdir(tmpDir)
 
 	res := resolveTargetForTokenAuth(ctx, "", "origin", false)
-	got, proto := res.remote, res.protocol
-	assert.Equal(t, "https://github.com/org/repo.git", got)
-	assert.Equal(t, ProtocolHTTPS, proto)
+	assert.Equal(t, "origin", res.remote, "the name is kept so git updates its tracking refs")
+	assert.Equal(t, ProtocolHTTPS, res.protocol)
+	assert.Equal(t, []string{"https://github.com/org/repo.git"}, res.httpsURLs)
+	assert.Equal(t, [][2]string{{"url.https://github.com/org/repo.git.insteadOf", "git@github.com:org/repo.git"}}, res.rewrites)
 }
 
 // Not parallel: uses t.Chdir()

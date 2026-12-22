@@ -753,7 +753,7 @@ func runCommand(ctx context.Context, dir string, run func(*exec.Cmd) ([]byte, er
 	disableTerminalPrompt(cmd)
 	out, err := run(cmd)
 	if err != nil && slices.ContainsFunc(cmd.Args, isTokenHelperArg) && looksLikeTokenAuthFailure(out, err) {
-		err = fmt.Errorf("%w; if %s has access, check for a .netrc entry or http.extraHeader for this host, which git may use instead", err, CheckpointTokenEnvVar)
+		err = fmt.Errorf("%w; if %s has access, check for a .netrc entry or http.extraHeader for this host, which git may use instead (actions/checkout sets one unless persist-credentials is false)", err, CheckpointTokenEnvVar)
 	}
 	return out, err
 }
@@ -769,9 +769,9 @@ func looksLikeTokenAuthFailure(out []byte, err error) bool {
 
 // newCommand creates an exec.Cmd for a git operation in dir (empty = CWD) that may
 // need checkpoint token authentication. If ENTIRE_CHECKPOINT_TOKEN is set:
-//   - if the target in args is (or resolves to) an SSH remote, the target is
-//     rewritten in the args to the equivalent HTTPS URL so git uses HTTP
-//     transport and asks for credentials;
+//   - an SSH target is replaced by the equivalent HTTPS URL so git uses HTTP
+//     transport and asks for credentials: a URL in the args, a remote name through
+//     insteadOf config, which keeps the name;
 //   - credentials in the target's URLs are removed, because git would use them
 //     instead of the token;
 //   - a credential helper that answers with the token is then configured with
@@ -879,9 +879,6 @@ func resolveTargetForTokenAuth(ctx context.Context, dir, target string, push boo
 		protocol := info.Protocol
 		if protocol == ProtocolSSH && (!push || isSSHRemote(ctx, dir, target)) {
 			if httpsURL, ok := deriveTokenOriginURL(rawURL); ok {
-				if len(urls) == 1 {
-					return resolveURLForTokenAuth(ctx, dir, httpsURL)
-				}
 				wanted[i], protocol = httpsURL, ProtocolHTTPS
 			}
 		}

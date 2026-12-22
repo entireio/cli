@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -597,8 +598,15 @@ func TestTokenScope_SSHPushURL(t *testing.T) {
 		testutil.RunGit(t, dir, "remote", "set-url", "origin", "git@fetch.invalid:org/repo.git")
 		addPushURL(t, dir, sshURL)
 
-		cmd := newCommand(context.Background(), dir, "push", "origin", "main")
-		assert.Contains(t, cmd.Args, "https://push.invalid/org/ssh.git")
+		assertRemoteURL(t, dir, "https://push.invalid/org/ssh.git", "push", "--push")
+	})
+
+	t.Run("SSH remote", func(t *testing.T) {
+		dir, _, _ := setup(t)
+		testutil.RunGit(t, dir, "remote", "set-url", "origin", "git@fetch.invalid:org/repo.git")
+
+		assertRemoteURL(t, dir, "https://fetch.invalid/org/repo.git", "push", "--push")
+		assertRemoteURL(t, dir, "https://fetch.invalid/org/repo.git", "fetch")
 	})
 
 	t.Run("several with an SSH fetch URL", func(t *testing.T) {
@@ -613,6 +621,38 @@ func TestTokenScope_SSHPushURL(t *testing.T) {
 	})
 }
 
+// assertRemoteURL checks that newCommand passes origin by name, so git updates its
+// tracking refs, and that git resolves it to want.
+func assertRemoteURL(t *testing.T, dir, want, subcommand string, getURLFlags ...string) {
+	t.Helper()
+	cmd := newCommand(context.Background(), dir, subcommand, "origin", "main")
+	assert.Equal(t, []string{subcommand, "origin", "main"}, cmd.Args[len(cmd.Args)-3:])
+
+	getURL := exec.CommandContext(context.Background(), "git", append(append([]string{"remote", "get-url"}, getURLFlags...), "origin")...)
+	getURL.Dir, getURL.Env = dir, cmd.Env
+	out, err := getURL.Output()
+	require.NoError(t, err)
+	assert.Equal(t, want, strings.TrimSpace(string(out)))
+}
+
+// The name selects this test for the Windows CI job, where git runs the helper
+// with its bundled sh.
+func TestCheckpointTokenHelper_WindowsAndUnix(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	t.Setenv(CheckpointTokenEnvVar, scopeTestToken)
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+
+	args := append(checkpointTokenArgs([]string{"https://git.invalid:8443"}), "credential", "fill")
+	cmd := exec.CommandContext(context.Background(), "git", args...)
+	cmd.Dir = t.TempDir()
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=git.invalid:8443\n\n")
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+	assert.Contains(t, lines, "username=x-access-token")
+	assert.Contains(t, lines, "password="+scopeTestToken)
+}
+
 func TestTokenAuthFailureNamesNetrc(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -625,6 +665,7 @@ func TestTokenAuthFailureNamesNetrc(t *testing.T) {
 			_, lsRemoteErr := LsRemoteInDir(context.Background(), dir, target)
 			for _, err := range []error{pushMain(dir, target), fetchMain(dir, target), lsRemoteErr} {
 				require.ErrorContains(t, err, ".netrc")
+				require.ErrorContains(t, err, "persist-credentials")
 				assert.NotContains(t, err.Error(), scopeTestToken)
 			}
 
