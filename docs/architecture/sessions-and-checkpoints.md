@@ -756,7 +756,11 @@ marker-only checkpoints.
     `entire __session_ref_copy` child in the target's worktree (argv: agent,
     session ID, common dir). The child refuses unless its repository is that
     common dir and an active target, re-checks the repository's settings,
-    reads the personal tip, keeps the whole transcript (every turn, before
+    takes the copy's run lock for that repository (as for personal writes, a
+    copy that finds another already waiting leaves the work to it, but the
+    waiter outwaits the copy before it, whose work is bounded at 5 min, so
+    the copy that reads the newest tip always runs, even after the session
+    ended), reads the personal tip, keeps the whole transcript (every turn, before
     and after the link: the copy carries the session's context), redacts the
     lines of turns run in another
     repository with that repository's rules too (`redactForeignTurns`: a

@@ -622,3 +622,29 @@ func TestSessionCopyDrainAdmit_BusyTargetsLockKeepsCopyQueued(t *testing.T) {
 	assert.Equal(t, copyActive, readTargets(t).Targets[0].State)
 	assert.Equal(t, 1, queuedSessionCopies(ctx, repo))
 }
+
+// A copy waiting behind another copy that holds the run lock longer than
+// sessionRefLockTimeout (another repository's rules can take minutes) still
+// runs: it is the one that reads the newest tip, and after the session ends
+// nothing starts another.
+func TestSessionCopy_OutwaitsASlowCopy(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	linkCopy(t, b)
+	writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
+	prev := sessionRefLockTimeout
+	sessionRefLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { sessionRefLockTimeout = prev })
+	key, err := cpkg.SessionRefKey(agent.AgentNameClaudeCode, copySessionID)
+	require.NoError(t, err)
+	root, err := openPersonalLocks()
+	require.NoError(t, err)
+	defer root.Close()
+	release, err := flock.AcquireIn(root, sessionLockName(key+"\x00"+copyRequest(t).CommonDir, "run"))
+	require.NoError(t, err)
+	time.AfterFunc(300*time.Millisecond, release)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wrote, err := WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	assert.True(t, wrote)
+}
