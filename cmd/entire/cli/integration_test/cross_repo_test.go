@@ -182,6 +182,11 @@ func TestCrossRepo_AgentCommitLinksAndLeavesHomeUntouched(t *testing.T) {
 	if meta.SessionID != x.sess.ID || meta.TokenUsage != nil {
 		t.Errorf("marker metadata: session %q, tokens %+v", meta.SessionID, meta.TokenUsage)
 	}
+	// The marker records its commit in written_by_commits like any other
+	// checkpoint, and that links nothing.
+	if summary := readSummaryAnyBackend(t, x.b, cpID); !slices.Equal(summary.WrittenByCommits, []string{sha}) || len(summary.LinkedCommits) != 0 {
+		t.Errorf("marker summary: written_by_commits %v, linked_commits %v; want [%s] and none", summary.WrittenByCommits, summary.LinkedCommits, sha)
+	}
 	wantLine := "Linked commit " + sha + "; session " + x.sess.ID + "'s log is in another repository (id " + m.HomeRepoID + ")"
 	if out := x.b.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, wantLine) {
 		t.Errorf("explain does not show the marker line %q:\n%s", wantLine, out)

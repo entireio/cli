@@ -162,6 +162,31 @@ type WriteOptions struct {
 	// same checkpoint keeps the existing entries and adds new ones.
 	LinkedCommits []LinkedCommit
 
+	// WrittenByCommits records the commits whose post-commit hook wrote this
+	// checkpoint: full lowercase SHAs, oldest first, without duplicates. It is
+	// a record of where the checkpoint was written, so a reader can find the
+	// commit's own `[branch abc1234] subject` output in the session log and
+	// place the checkpoint inside its turn.
+	//
+	// It is NON-ATTRIBUTING. Readers must never treat an entry as a commit
+	// link: the Entire-Checkpoint trailer and LinkedCommits remain the only
+	// links. A commit listed here can have been amended or rebased away, and
+	// an entry proves nothing about which commit carries the checkpoint now.
+	// Nor does a missing entry prove no commit carries it: when post-commit
+	// dies before its write (a hook timeout), doctor or session-end
+	// condensation later writes the same reserved checkpoint without one.
+	//
+	// Set only by post-commit, to the commit being made: by condensation, and
+	// by a cross-repository marker, which records the same commit as its own
+	// CrossRepo.CommitSHA so every checkpoint carries it here. Writes that no
+	// commit makes (attach, import, doctor and session-end
+	// condensation, snapshots, backfills) leave it empty. A rewrite of the
+	// same checkpoint by a later commit (an amend that keeps the trailer and
+	// carries new session work) appends that commit and keeps the earlier
+	// ones, whose output is still in the log. This comment is the canonical
+	// description; CheckpointSummary.WrittenByCommits points back here.
+	WrittenByCommits []string
+
 	// Transcript is the session transcript content (full.jsonl).
 	// Must be pre-redacted (via redact.JSONLBytes or redact.AlreadyRedacted for trusted sources).
 	Transcript redact.RedactedBytes
@@ -661,6 +686,10 @@ type CheckpointSummary struct {
 	Redaction *redact.Counts `json:"redaction,omitempty"`
 	// LinkedCommits: attributing trailer-less links; see WriteOptions.LinkedCommits.
 	LinkedCommits []LinkedCommit `json:"linked_commits,omitempty"`
+	// WrittenByCommits: NON-ATTRIBUTING record of the commits whose
+	// post-commit wrote this checkpoint, never a link; see
+	// WriteOptions.WrittenByCommits.
+	WrittenByCommits []string `json:"written_by_commits,omitempty"`
 
 	// LegacyCombinedAttribution carries the combined_attribution older CLIs
 	// wrote into the root summary through rewrites, byte for byte; see

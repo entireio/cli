@@ -588,3 +588,25 @@ func TestGlobalEnable_ReposEntryStillTurnsARepoOff(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, s.Enabled)
 }
+
+// UserTierLogLevel reads only the user file's preferences block.
+func TestUserTierLogLevel(t *testing.T) {
+	cases := map[string]struct {
+		file string
+		want string
+	}{
+		"set":                 {`{"preferences": {"log_level": "debug"}}`, "debug"},
+		"unset":               {`{"preferences": {"telemetry": true}}`, ""},
+		"only in a repo rule": {`{"repos": {"/somewhere": {"log_level": "debug"}}}`, ""},
+		"no file":             {"", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			newUserTierRepo(t)
+			if tc.file != "" {
+				writeUserSettings(t, tc.file)
+			}
+			assert.Equal(t, tc.want, UserTierLogLevel(t.Context()))
+		})
+	}
+}
