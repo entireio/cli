@@ -98,10 +98,10 @@ func writePersonal(t *testing.T, transcript string, at time.Time) string {
 	return logID
 }
 
-func numberedLines(from, n int) string {
+func numberedLines(n int) string {
 	var sb strings.Builder
 	for i := range n {
-		sb.WriteString(`{"type":"assistant","n":` + strings.Repeat("1", from+i+1) + `}` + "\n")
+		sb.WriteString(`{"type":"assistant","n":` + strings.Repeat("1", i+1) + `}` + "\n")
 	}
 	return sb.String()
 }
@@ -131,18 +131,12 @@ func readTargets(t *testing.T) sessionCopyTargets {
 	return f
 }
 
-// linkAt links B at the given time, as post-commit does.
-func linkAt(t *testing.T, b string, at time.Time) {
+// linkCopy links B, as post-commit does.
+func linkCopy(t *testing.T, b string) {
 	t.Helper()
 	cpID, err := id.Generate()
 	require.NoError(t, err)
 	linkSessionCopy(context.Background(), b, homelessSource(), cpID)
-	require.NoError(t, updateSessionCopyTargets(context.Background(), copyKeySHA(), func(f *sessionCopyTargets) (bool, error) {
-		for i := range f.Targets {
-			f.Targets[i].LinkedAt = at
-		}
-		return true, nil
-	}))
 }
 
 func openB(t *testing.T) *git.Repository {
@@ -153,14 +147,14 @@ func openB(t *testing.T) *git.Repository {
 	return repo
 }
 
-// The copy holds the session from its last write before the link on, under
+// The copy holds the whole session, turns before the link included, under
 // the personal store's ref name and logID, with this machine's writer.
-func TestSessionCopy_StartsAtTheLinkTurnUnderThePersonalLogID(t *testing.T) {
+func TestSessionCopy_HoldsTheWholeSessionUnderThePersonalLogID(t *testing.T) {
 	b, _, spawned := copyEnv(t, "")
-	writePersonal(t, numberedLines(0, 2), copyT0)
-	linkAt(t, b, copyT0.Add(time.Minute))
+	writePersonal(t, numberedLines(2), copyT0)
+	linkCopy(t, b)
 	require.Len(t, *spawned, 1, "the link starts the copy")
-	logID := writePersonal(t, numberedLines(0, 4), copyT0.Add(2*time.Minute))
+	logID := writePersonal(t, numberedLines(4), copyT0.Add(2*time.Minute))
 
 	wrote, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
 	require.NoError(t, err)
@@ -170,8 +164,7 @@ func TestSessionCopy_StartsAtTheLinkTurnUnderThePersonalLogID(t *testing.T) {
 	snap, ok, err := cpkg.ReadSessionRefTip(openB(t), ref)
 	require.NoError(t, err)
 	require.True(t, ok, "B holds the session under the personal ref's name")
-	assert.Equal(t, numberedLines(2, 2), string(snap.Transcript), "turns before the link stay out of B")
-	assert.Equal(t, 2, snap.Meta.FirstLine)
+	assert.Equal(t, numberedLines(4), string(snap.Transcript), "turns before the link are in B's copy too")
 	assert.Equal(t, logID, snap.Meta.LogID)
 	assert.Equal(t, readTargets(t).Targets[0].Writer, snap.Writer)
 	assert.Equal(t, 1, queuedSessionCopies(context.Background(), openB(t)))
@@ -182,7 +175,7 @@ func TestSessionCopy_StartsAtTheLinkTurnUnderThePersonalLogID(t *testing.T) {
 // redaction already made.
 func TestSessionCopy_RedactsWithTheRepositorysRules(t *testing.T) {
 	b, _, _ := copyEnv(t, `, "redaction": {"custom_redactions": {"codename": "PROJECTX[0-9]+"}}`)
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	logID := writePersonal(t, `{"type":"assistant","text":"PROJECTX42 and [REDACTED]"}`+"\n", copyT0.Add(time.Minute))
 	_, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
 	require.NoError(t, err)
@@ -197,7 +190,7 @@ func TestSessionCopy_RedactsWithTheRepositorysRules(t *testing.T) {
 // The child writes only to a repository the targets file lists as active.
 func TestSessionCopy_RefusesARepositoryNotListed(t *testing.T) {
 	_, _, _ = copyEnv(t, "")
-	writePersonal(t, numberedLines(0, 1), copyT0)
+	writePersonal(t, numberedLines(1), copyT0)
 	_, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
 	require.ErrorIs(t, err, ErrSessionCopyNotTarget)
 
@@ -210,7 +203,7 @@ func TestSessionCopy_RefusesARepositoryNotListed(t *testing.T) {
 // No personal ref: nothing to copy, and no logID is minted.
 func TestSessionCopy_NoPersonalRefWritesNothing(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	wrote, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
 	require.NoError(t, err)
 	assert.False(t, wrote)
@@ -233,7 +226,7 @@ func TestLinkSessionCopy_RepositoryGates(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, _, spawned := copyEnv(t, tc.extra)
-			linkAt(t, b, copyT0)
+			linkCopy(t, b)
 			assert.Empty(t, *spawned)
 			f := readTargets(t)
 			if tc.state == "" {
@@ -252,7 +245,7 @@ func TestLinkSessionCopy_BranchBackendWarnsOnce(t *testing.T) {
 	b, _, spawned := copyEnv(t, "")
 	require.NoError(t, os.WriteFile(filepath.Join(b, ".entire", "settings.json"),
 		[]byte(`{"enabled": true, "checkpoints": {"primary": {"type": "git-branch"}}}`), 0o600))
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	assert.Empty(t, *spawned)
 	require.Equal(t, copySkippedBranchBackend, readTargets(t).Targets[0].State)
 
@@ -269,7 +262,7 @@ func TestLinkSessionCopy_BranchBackendWarnsOnce(t *testing.T) {
 func TestLinkSessionCopy_OptedOut(t *testing.T) {
 	b, _, spawned := copyEnv(t, "")
 	require.NoError(t, settings.SaveSessionCopies(context.Background(), false, copyT0))
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	assert.Empty(t, *spawned)
 	assert.Empty(t, readTargets(t).Targets)
 }
@@ -284,7 +277,7 @@ func TestLinkSessionCopy_SharedDestinationHasOneWriter(t *testing.T) {
 	for _, dir := range []string{first, second} {
 		t.Chdir(dir)
 		paths.ClearWorktreeRootCache()
-		linkAt(t, dir, copyT0)
+		linkCopy(t, dir)
 	}
 	f := readTargets(t)
 	require.Len(t, f.Targets, 2)
@@ -303,7 +296,7 @@ func TestLinkSessionCopy_CapsTargets(t *testing.T) {
 		}
 		return true, nil
 	}))
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	assert.Len(t, readTargets(t).Targets, maxSessionCopyTargets, "past the cap a commit gets its marker only")
 }
 
@@ -320,8 +313,8 @@ func remoteRef(t *testing.T, remoteDir string, ref plumbing.ReferenceName) strin
 // a rewrite (a parentless commit) replaces it under a lease.
 func TestDrainSessionCopies_AcknowledgedPushAndOwnRewrite(t *testing.T) {
 	b, remoteDir, _ := copyEnv(t, "")
-	linkAt(t, b, copyT0)
-	logID := writePersonal(t, numberedLines(0, 2), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	logID := writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
 	ctx := context.Background()
 	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
@@ -364,8 +357,8 @@ func TestDrainSessionCopies_OwnRewriteWithSeparatePushURL(t *testing.T) {
 	testutil.RunGit(t, b, "remote", "set-url", "--push", "origin", remoteDir)
 	ctx := context.Background()
 	require.NoError(t, settings.SaveSessionCopies(ctx, true, copyT0))
-	linkAt(t, b, copyT0)
-	logID := writePersonal(t, numberedLines(0, 2), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	logID := writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
 	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
 	ref, err := cpkg.SessionRefName(agent.AgentNameClaudeCode, copySessionID, logID)
@@ -394,8 +387,8 @@ func TestDrainSessionCopies_ForeignWriterIsRejected(t *testing.T) {
 	b, remoteDir, _ := copyEnv(t, "")
 	ctx := context.Background()
 	require.NoError(t, settings.SaveSessionCopies(ctx, true, copyT0))
-	linkAt(t, b, copyT0)
-	logID := writePersonal(t, numberedLines(0, 2), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	logID := writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
 	ref, err := cpkg.SessionRefName(agent.AgentNameClaudeCode, copySessionID, logID)
 	require.NoError(t, err)
 
@@ -405,7 +398,7 @@ func TestDrainSessionCopies_ForeignWriterIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	_, err = cpkg.WriteSessionRef(ctx, otherRepo, ref, cpkg.SessionRefContent{
 		SessionID: copySessionID, Agent: agent.AgentTypeClaudeCode, AgentName: agent.AgentNameClaudeCode, LogID: logID,
-		Transcript: redact.AlreadyRedacted([]byte(numberedLines(0, 1))), Writer: "someone-else",
+		Transcript: redact.AlreadyRedacted([]byte(numberedLines(1))), Writer: "someone-else",
 	})
 	require.NoError(t, err)
 	otherRepo.Close()
@@ -428,8 +421,8 @@ func TestDrainSessionCopies_ForeignWriterIsRejected(t *testing.T) {
 func TestReconcileSessionCopies_OptOutDeletesLocalCopies(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
-	linkAt(t, b, copyT0)
-	logID := writePersonal(t, numberedLines(0, 2), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	logID := writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
 	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
 	require.NoError(t, settings.SaveSessionCopies(ctx, false, copyT0))
@@ -452,19 +445,6 @@ func TestCheckOuterPushSessionCopies(t *testing.T) {
 	require.ErrorIs(t, checkOuterPushSessionCopies(ctx, mirror), ErrOuterPushCarriesHeldCheckpoints)
 	require.NoError(t, settings.SaveSessionCopies(ctx, true, copyT0))
 	require.NoError(t, checkOuterPushSessionCopies(ctx, mirror))
-}
-
-func TestLinesFrom(t *testing.T) {
-	t.Parallel()
-	data := []byte("a\nb\nc\n")
-	got, ok := linesFrom(data, 1)
-	assert.True(t, ok)
-	assert.Equal(t, "b\nc\n", string(got))
-	_, ok = linesFrom(data, 3)
-	assert.False(t, ok, "nothing past the last line")
-	got, ok = linesFrom([]byte("a\nb"), 1)
-	assert.True(t, ok)
-	assert.Equal(t, "b", string(got))
 }
 
 func TestStripOutsidePaths(t *testing.T) {
@@ -527,8 +507,8 @@ func TestSessionCopyPushEnv_DropsOneOffConfig(t *testing.T) {
 func TestReconcileSessionCopies_OrphanCopyIsDeleted(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
-	linkAt(t, b, copyT0)
-	logID := writePersonal(t, numberedLines(0, 2), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	logID := writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
 	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
 	require.NoError(t, updateSessionCopyTargets(ctx, copyKeySHA(), func(f *sessionCopyTargets) (bool, error) {
@@ -549,7 +529,7 @@ func TestReconcileSessionCopies_OrphanCopyIsDeleted(t *testing.T) {
 func TestSessionCopyDestStill_RepositoryKeyMovesToForge(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	commonDir := copyRequest(t).CommonDir
 	f := readTargets(t)
 	require.Equal(t, "dir:"+commonDir, f.Targets[0].Dest)
@@ -567,7 +547,7 @@ func TestSessionCopyDestStill_RepositoryKeyMovesToForge(t *testing.T) {
 func TestSessionCopySpawns_SkipsGoneWorktrees(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	spawns := SessionCopySpawns(ctx, agent.AgentNameClaudeCode, copySessionID)
 	require.Len(t, spawns, 1)
 	assert.Equal(t, b, spawns[0].Worktree)
@@ -583,8 +563,8 @@ func TestSessionCopySpawns_SkipsGoneWorktrees(t *testing.T) {
 // retries instead of stopping the copy.
 func TestSessionCopy_SettingsReadErrorKeepsTarget(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
-	linkAt(t, b, copyT0)
-	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	writePersonal(t, numberedLines(1), copyT0.Add(time.Minute))
 	require.NoError(t, os.WriteFile(filepath.Join(b, ".entire", "settings.json"), []byte(`{"enabled": tru`), 0o600))
 	_, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
 	require.Error(t, err)
@@ -596,14 +576,14 @@ func TestSessionCopy_SettingsReadErrorKeepsTarget(t *testing.T) {
 func TestGCSessionCopyTargets(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
-	linkAt(t, b, copyT0)
+	linkCopy(t, b)
 	updated := readTargets(t).UpdatedAt
 	gcSessionCopyTargets(ctx, updated.Add(sessionCopyTargetsMaxAge-time.Hour))
 	_, found, err := readSessionCopyTargets(copyKeySHA())
 	require.NoError(t, err)
 	require.True(t, found)
 
-	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	writePersonal(t, numberedLines(1), copyT0.Add(time.Minute))
 	_, err = WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
 	assert.True(t, readTargets(t).UpdatedAt.After(updated), "a copy write refreshes the file")
@@ -619,8 +599,8 @@ func TestGCSessionCopyTargets(t *testing.T) {
 func TestSessionCopyDrainAdmit_BusyTargetsLockKeepsCopyQueued(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
-	linkAt(t, b, copyT0)
-	writePersonal(t, numberedLines(0, 1), copyT0.Add(time.Minute))
+	linkCopy(t, b)
+	writePersonal(t, numberedLines(1), copyT0.Add(time.Minute))
 	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
 	repo := openB(t)

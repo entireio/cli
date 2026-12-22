@@ -21,8 +21,8 @@ func newPersonalRepoShareCopiesCmd() *cobra.Command {
 		Use:   "share-copies",
 		Short: "Share sessions started outside a repository with the repositories they commit in",
 		Long: "A session started outside any repository that commits in a repository keeps a copy of its log " +
-			"in that repository, from the turn it first committed there on, redacted with your rules and the " +
-			"repository's. The copy includes every later turn of the session, also work in other folders and " +
+			"in that repository: the whole session, redacted with your rules and the " +
+			"repository's. The copy includes every turn of the session, also work in other folders and " +
 			"repositories; turns whose working folder is in another repository are also redacted with that " +
 			"repository's rules, or left out when they cannot be applied (work reached from another folder, by " +
 			"path, gets only your rules and the copy's repository's). It is pushed with the repository's checkpoints, so its readers can see it, but " +

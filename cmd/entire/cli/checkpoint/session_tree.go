@@ -94,10 +94,6 @@ type SessionRefMetadata struct {
 	// PrefixSHA256 and Lines describe the redacted transcript stored so far.
 	PrefixSHA256 string `json:"prefix_sha256"`
 	Lines        int    `json:"lines"`
-	// FirstLine is set on a copy in a linked repository: the stored
-	// transcript starts at this line of the session's transcript (0-based),
-	// the turn the session first committed there.
-	FirstLine int `json:"first_line,omitempty"`
 }
 
 // SessionRefContent is one write of a session ref. Prompt and Transcript are
@@ -126,8 +122,6 @@ type SessionRefContent struct {
 	Ruleset string
 	// Now is the write time; zero means time.Now.
 	Now time.Time
-	// FirstLine is the metadata's first_line (a copy's).
-	FirstLine int
 	// Writer, when set, is recorded in each commit's Entire-Writer trailer:
 	// who wrote the ref, so a writer can tell its own history from another's.
 	Writer string
@@ -358,61 +352,6 @@ func ReadSessionRefCommit(repo *git.Repository, hash plumbing.Hash) (SessionRefS
 	return snap, nil
 }
 
-// SessionRefLinesBefore returns how many transcript lines ref held at its
-// newest commit written before t, walking back from the tip; 0 when none
-// was. It is where a copy starts: the session as it stood before a commit
-// linked it, so earlier turns stay out of the copy. A commit whose metadata
-// cannot be read is skipped.
-func SessionRefLinesBefore(repo *git.Repository, ref plumbing.ReferenceName, t time.Time) (int, error) {
-	r, err := repo.Reference(ref, true)
-	if errors.Is(err, plumbing.ErrReferenceNotFound) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read %s: %w", ref, err)
-	}
-	hash := r.Hash()
-	for range maxSessionHistoryWalk {
-		commit, err := repo.CommitObject(hash)
-		if err != nil {
-			return 0, fmt.Errorf("read session commit %s: %w", hash, err)
-		}
-		if meta, ok := commitSessionMetadata(commit); ok && meta.UpdatedAt.Before(t) {
-			return meta.Lines, nil
-		}
-		if commit.NumParents() == 0 {
-			return 0, nil
-		}
-		hash = commit.ParentHashes[0]
-	}
-	// Starting at 0 would copy turns from before the link: refuse instead.
-	return 0, fmt.Errorf("%s: no write before %s in its last %d commits", ref, t.Format(time.RFC3339), maxSessionHistoryWalk)
-}
-
-// maxSessionHistoryWalk bounds SessionRefLinesBefore's walk: one commit per
-// turn end, so this is far past any real session.
-const maxSessionHistoryWalk = 10000
-
-func commitSessionMetadata(commit *object.Commit) (SessionRefMetadata, bool) {
-	tree, err := commit.Tree()
-	if err != nil {
-		return SessionRefMetadata{}, false
-	}
-	f, err := tree.File(sessionMetadataFile)
-	if err != nil {
-		return SessionRefMetadata{}, false
-	}
-	raw, err := f.Contents()
-	if err != nil {
-		return SessionRefMetadata{}, false
-	}
-	var meta SessionRefMetadata
-	if json.Unmarshal([]byte(raw), &meta) != nil {
-		return SessionRefMetadata{}, false
-	}
-	return meta, true
-}
-
 // SessionRefWriter returns a session commit message's Entire-Writer trailer,
 // or "".
 func SessionRefWriter(message string) string {
@@ -491,7 +430,6 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 		LogID: c.LogID, Revision: revision, StartedAt: started.UTC(), UpdatedAt: tip.meta.UpdatedAt,
 		Turns: c.Turns, TokenUsage: c.TokenUsage, Ended: ended, CLIVersion: versioninfo.Version,
 		RedactionRuleset: ruleset, PrefixSHA256: hashBytes(data), Lines: countLines(data),
-		FirstLine: c.FirstLine,
 	}
 	if c.MetadataOnly {
 		// The stored transcript stays as it is described.
