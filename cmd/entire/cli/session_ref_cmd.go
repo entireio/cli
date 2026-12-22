@@ -23,8 +23,19 @@ import (
 const sessionRefCmdName = "__session_ref"
 
 // sessionRefTimeout bounds the detached child's work, its wait for an
-// earlier run included.
+// earlier run included (sessionRefBudget).
 const sessionRefTimeout = 2 * time.Minute
+
+// sessionRefBudget is the child's whole budget. An ended child waits for the
+// runs queued before it however long they take (strategy.WriteSessionRefFor),
+// and each of those is bounded by sessionRefTimeout, so it gets that wait on
+// top of its own write.
+func sessionRefBudget(ended bool) time.Duration {
+	if ended {
+		return 2 * sessionRefTimeout
+	}
+	return sessionRefTimeout
+}
 
 // sessionRefLogCap caps an error message the child logs.
 const sessionRefLogCap = 4 << 10
@@ -41,7 +52,7 @@ func newSessionRefCmd() *cobra.Command {
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			installLogger(cmd, newHomelessLogger)
-			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-ref"), sessionRefTimeout)
+			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-ref"), sessionRefBudget(flags.ended))
 			defer cancel()
 			req, err := flags.request()
 			if err == nil {
