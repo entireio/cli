@@ -716,7 +716,8 @@ marker-only checkpoints.
     count of the last personal write before the link, found by walking the
     personal ref's history), redacts the lines of turns run in another
     repository with that repository's rules too (`redactForeignTurns`: a
-    line's turn is its top-level `cwd`, else the previous line's; one
+    line's turn is its top-level `cwd`, or for Codex the `payload.cwd` of
+    its `session_meta` and `turn_context` lines, else the previous line's; one
     `entire __session_ref_redact` child per other repository, at most 8, runs
     there and fails closed; lines whose repository's rules cannot be applied,
     whose `cwd` no longer exists, or on whose `cwd` git fails other than with
