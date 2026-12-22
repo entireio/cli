@@ -1,6 +1,8 @@
 package paths
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -250,6 +252,27 @@ func TestNormalizeMSYSPath(t *testing.T) {
 				if got != tt.path {
 					t.Errorf("normalizeMSYSPath(%q) should be no-op on %s, got %q", tt.path, runtime.GOOS, got)
 				}
+			}
+		})
+	}
+}
+
+func TestNoRepositoryFound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no repository at or above", fmt.Errorf("%w: fatal: not a git repository (or any of the parent directories): .git", ErrNotARepository), true},
+		{"stopped at a filesystem boundary", fmt.Errorf("%w: fatal: not a git repository (or any parent up to mount point /home)", ErrNotARepository), true},
+		{"a .git file pointing nowhere", fmt.Errorf("%w: fatal: not a git repository: /gone/.git/worktrees/w", ErrNotARepository), false},
+		{"another failure", errors.New("fatal: not a git repository (or any of the parent directories): .git"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NoRepositoryFound(tc.err); got != tc.want {
+				t.Fatalf("NoRepositoryFound(%q) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}
