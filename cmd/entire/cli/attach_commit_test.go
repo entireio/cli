@@ -557,6 +557,50 @@ func TestAttachCommit_RefusesACheckpointDeletedFromThisClone(t *testing.T) {
 	}
 }
 
+// A Claude Code cloud session in a git-refs repository writes hex checkpoints
+// only to v1. A clone whose v1 predates that push, and which pulled only the
+// code branch, has no ref for the checkpoint (there is none) and an old v1, so
+// attach must refresh v1 rather than refuse the commit.
+func TestAttachCommit_RefreshesAStaleV1ForAHexCheckpointOnGitRefs(t *testing.T) {
+	setupAttachTestRepo(t)
+	if out, err := attachHeadless(t, "attach-stale-v1-first", attachOptions{}); err != nil {
+		t.Fatalf("first attach: %v\n%s", err, out)
+	}
+	remote := pushToOrigin(t)
+	dir := mustGetwd(t)
+	pushV1 := paths.MetadataBranchName + ":" + paths.MetadataBranchName
+	testutil.RunGit(t, dir, "push", "-q", "origin", pushV1)
+
+	other := t.TempDir()
+	testutil.RunGit(t, other, "clone", "-q", "-b", "main", remote, ".")
+	testutil.RunGit(t, other, "fetch", "-q", "origin", pushV1)
+
+	commitAt(t, "second.txt")
+	if out, err := attachHeadless(t, "attach-stale-v1-second", attachOptions{}); err != nil {
+		t.Fatalf("second attach: %v\n%s", err, out)
+	}
+	target := headCommitOf(t)
+	cpID, ok := trailers.ParseCheckpoint(target.Message)
+	if !ok || cpID.Kind() == checkpointid.KindULID {
+		t.Fatalf("expected a hex checkpoint trailer, got %q", target.Message)
+	}
+	testutil.RunGit(t, dir, "push", "-q", "origin", "HEAD:refs/heads/main", pushV1)
+
+	t.Chdir(other)
+	enableEntire(t, other)
+	testutil.RunGit(t, other, "pull", "-q", "--ff-only", "origin", "main")
+	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
+
+	out, err := attachHeadless(t, "attach-stale-v1-clone", attachOptions{Commit: target.Hash.String()})
+	if err != nil {
+		t.Fatalf("attach from the clone with a stale v1: %v\n%s", err, out)
+	}
+	want := []string{"attach-stale-v1-second", "attach-stale-v1-clone"}
+	if got := checkpointRefSessionIDs(t, remote, cpID); !slices.Equal(got, want) {
+		t.Fatalf("remote checkpoint sessions = %v, want %v", got, want)
+	}
+}
+
 // Two clones that each attach a session to the same legacy checkpoint both
 // deliver, and neither session is lost: the second clone builds on the ref the
 // first one pushed instead of copying v1 again.

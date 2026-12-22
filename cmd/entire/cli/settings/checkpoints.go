@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 )
 
@@ -71,7 +72,9 @@ func LoadCheckpointsConfig(ctx context.Context) (*CheckpointsConfig, error) {
 // LoadCheckpointsConfigWithSource is LoadCheckpointsConfig plus where the
 // selection came from. Precedence, highest first:
 //
-//	ENTIRE_CHECKPOINTS_PRIMARY → settings.local.json → settings.json →
+//	ENTIRE_CHECKPOINTS_PRIMARY → settings.local.json → settings.json
+//	(a git-refs block read as git-branch in a Claude Code cloud session, see
+//	claudeCloudCheckpointsConfig) →
 //	then, with neither settings file: preferences.checkpoints in the user
 //	settings file → the per-clone decision (recorded, else made from local
 //	refs); with a settings file but no checkpoints block: the recorded
@@ -133,7 +136,65 @@ func LoadCheckpointsConfigWithSource(ctx context.Context) (*CheckpointsConfig, C
 	if err := cfg.validate(); err != nil {
 		return nil, "", err
 	}
+	if cloud, ok := claudeCloudCheckpointsConfig(ctx, &cfg, base); ok {
+		return cloud, CheckpointsSourceClaudeCloud, nil
+	}
 	return &cfg, source, nil
+}
+
+// claudeCloudCheckpointsConfig returns the git-branch backend in place of a
+// git-refs block from a settings file when this process runs in a Claude Code
+// cloud session. That environment's GitHub proxy rejects pushes to
+// refs/entire/*, so per-checkpoint refs would never leave the VM, while the
+// entire/checkpoints/v1 branch pushes like any other branch. Every reader
+// resolves a hex checkpoint on that branch in a git-refs repository.
+//
+// It is scoped so that a stray or forged CLAUDE_CODE_REMOTE does little:
+//
+//   - Only an explicit block in settings.json or settings.local.json is
+//     replaced. The env override wins before this runs, and a user preference
+//     or per-clone decision is left alone: a v1 branch pushed from the cloud
+//     would otherwise move every later auto decision to git-branch for good.
+//   - A clone holding checkpoints for manual upload keeps git-refs. The manual
+//     policy does not apply to the v1 branch, so switching would upload what
+//     the user chose to hold. An unreadable policy counts as manual.
+//   - Nothing is recorded or written, so the switch lasts as long as the
+//     process env does.
+//
+// The git-refs primary's config block is dropped (it does not apply to
+// git-branch), and so is a git-branch mirror, which the primary now is.
+func claudeCloudCheckpointsConfig(ctx context.Context, cfg *CheckpointsConfig, settingsFile string) (*CheckpointsConfig, bool) {
+	if cfg.Primary.Type != autoBackendGitRefs || !cloudsession.IsClaudeCloud() {
+		return nil, false
+	}
+	if clonePushPolicyHoldsCheckpoints(ctx, worktreeRootOfSettingsFile(settingsFile)) {
+		logging.Info(ctx, "Claude Code cloud session: keeping git-refs, this clone uploads checkpoints manually")
+		return nil, false
+	}
+	cloud := &CheckpointsConfig{Primary: BackendConfig{Type: autoBackendGitBranch}}
+	for _, m := range cfg.Mirrors {
+		if m.Type != autoBackendGitBranch {
+			cloud.Mirrors = append(cloud.Mirrors, m)
+		}
+	}
+	return cloud, true
+}
+
+// clonePushPolicyHoldsCheckpoints reports whether the clone at worktreeRoot
+// uploads checkpoints only on request, failing closed when the policy cannot
+// be read.
+func clonePushPolicyHoldsCheckpoints(ctx context.Context, worktreeRoot string) bool {
+	commonDir, err := cachedCommonDir(ctx, worktreeRoot)
+	if err != nil {
+		logging.Debug(ctx, "checkpoint push policy: git common dir unresolved", slog.String("error", err.Error()))
+		return true
+	}
+	policy, err := LoadCheckpointPushPolicyAt(commonDir)
+	if err != nil {
+		logging.Debug(ctx, "checkpoint push policy unreadable", slog.String("error", err.Error()))
+		return true
+	}
+	return policy == CheckpointPushPolicyManual
 }
 
 // checkpointsConfigBelowFiles resolves the layers under the two settings
