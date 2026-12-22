@@ -179,11 +179,13 @@ following `reset --hard FETCH_HEAD` needs the file.
 
 #### Checkpoint Token - Scope It to the Target Host
 
-Run git commands that contact a checkpoint remote through `runCommand` in `checkpoint/remote/git.go` (`Fetch`, `PushWithOptions`, `LsRemoteInDir`). It supplies `ENTIRE_CHECKPOINT_TOKEN` through `credential.<origin>.helper` in `GIT_CONFIG_*`, where the origin is the scheme, host and port of the target. Git asks a credential helper per host, and again after a redirect. Never pass credentials in `http.extraHeader`: git keeps it after a redirect, and child git processes inherit it, for example submodule fetches.
+Run git commands that contact a checkpoint remote through `runCommand` in `checkpoint/remote/git.go` (`Fetch`, `PushWithOptions`, `LsRemoteInDir`). It supplies `ENTIRE_CHECKPOINT_TOKEN` through `git -c credential.<origin>.helper=...`, where the origin is the scheme, host and port of the target. The helper text names the variable, so the token is not in the arguments. `GIT_CONFIG_COUNT` entries would not do: a hook inherits the `-c` options of the user's `git push` in `GIT_CONFIG_PARAMETERS`, which git applies after them. Git asks a credential helper per host, and again after a redirect. Never pass credentials in `http.extraHeader`: git keeps it after a redirect, and child git processes inherit it, for example submodule fetches.
 
 - A remote name is scoped to the URLs git contacts for it, after `insteadOf`: the fetch URL, or for a push every push URL. A URL target is scoped to itself, so an `insteadOf` rewrite to another host gets no token. Without an HTTPS URL nothing is added.
+- An SSH push URL is rewritten to HTTPS only when the fetch URL is SSH too. Otherwise it stays on SSH, and only HTTPS push URLs get the token.
 - Git sends the token only when the server answers with a 401 and a `WWW-Authenticate` challenge.
-- Credentials git finds first win over the token: a username and password in a remote's URL, a matching `.netrc` entry that the server accepts, or a configured `Authorization` header (`actions/checkout` sets one). Credentials in a URL target are removed. Other credential helpers are cleared for the origin, so none stores the token.
+- The token wins over credentials in a URL, whether configured or added by `insteadOf`. They are removed with a `url.<clean>.insteadOf` entry for the complete configured URL, passed through `GIT_CONFIG_*` because it can contain them (git 2.31 or later). Two cases keep the URL's credentials: an `insteadOf` rule that already names the complete URL, and `pushInsteadOf` applied to a URL target.
+- A matching `.netrc` entry that the server accepts or a configured `Authorization` header (`actions/checkout` sets one) wins over the token. The error for a refused login mentions both. Other credential helpers are cleared for the origin, so none stores the token.
 - `Fetch` and pushes pass `--recurse-submodules=no`. Fetches of a branch the user will check out set `FetchOptions.RecurseSubmodules`, because a checkout with `submodule.recurse=true` needs the submodule commits.
 
 #### Git Subprocesses in Hooks - Keep the Commit Index

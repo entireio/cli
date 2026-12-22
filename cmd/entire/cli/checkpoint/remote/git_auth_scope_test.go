@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -37,6 +38,8 @@ type authServer struct {
 	// after any redirect (as GitLab does) unless challengeFirst is set.
 	requireAuth    bool
 	challengeFirst bool
+	// rejectStatus answers requests with credentials, if set.
+	rejectStatus int
 
 	requests [][]string // Authorization header values per request
 }
@@ -49,7 +52,7 @@ func newAuthServer(t *testing.T) *authServer {
 		auth := r.Header.Values("Authorization")
 		s.mu.Lock()
 		s.requests = append(s.requests, auth)
-		redirect, requireAuth, challengeFirst := s.redirect, s.requireAuth, s.challengeFirst
+		redirect, requireAuth, challengeFirst, rejectStatus := s.redirect, s.requireAuth, s.challengeFirst, s.rejectStatus
 		s.mu.Unlock()
 
 		var location string
@@ -62,9 +65,15 @@ func newAuthServer(t *testing.T) *authServer {
 			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
+		case rejectStatus != 0 && len(auth) > 0:
+			w.WriteHeader(rejectStatus)
+			return
 		case location != "":
 			http.Redirect(w, r, location, http.StatusMovedPermanently)
 			return
+		}
+		if len(auth) == 0 {
+			r.Header.Set("Authorization", "anonymous") // the backend refuses pushes without one
 		}
 		git.ServeHTTP(w, r)
 	}))
@@ -89,6 +98,12 @@ func (s *authServer) setRedirect(redirect func(r *http.Request) string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.redirect = redirect
+}
+
+func (s *authServer) setRejectStatus(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectStatus = status
 }
 
 func (s *authServer) bareRepo(t *testing.T, name string) string {
@@ -197,25 +212,103 @@ func TestTokenScope_ReplacesConfiguredHelper(t *testing.T) {
 	assert.NoFileExists(t, calls, "the configured helper should be neither asked nor given the token")
 }
 
+// "git -c credential.helper=... push" reaches the pre-push hook as
+// GIT_CONFIG_PARAMETERS.
+func TestTokenScope_CommandLineHelper(t *testing.T) {
+	const other = `'credential.helper'='!f() { echo "$1" >>"$HELPER_CALLS"; echo username=user; echo password=stored; }; f'`
+	for _, tc := range []struct{ name, params string }{
+		{"cleared", `'credential.helper='`},
+		{"cleared for the host", `'credential.%s.helper='`},
+		{"another helper", other},
+		{"replaced by another helper", `'credential.helper=' ` + other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setupAuthScopeTest(t)
+			srv := newAuthServer(t)
+			srv.setRequireAuth()
+			srv.bareRepo(t, "repo")
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("HELPER_CALLS", filepath.ToSlash(calls))
+			t.Setenv("GIT_CONFIG_PARAMETERS", strings.Replace(tc.params, "%s", srv.URL, 1))
+
+			require.NoError(t, pushMain(dir, srv.URL+"/org/repo.git"))
+			require.NoError(t, fetchMain(dir, srv.URL+"/org/repo.git"))
+			srv.assertGotToken(t)
+			assert.NoFileExists(t, calls, "the other helper should be neither asked nor given the token")
+		})
+	}
+}
+
 func TestTokenScope_URLCredentials(t *testing.T) {
-	setup := func(t *testing.T) (dir string, srv *authServer, target string) {
+	setup := func(t *testing.T) (dir string, srv *authServer, plain, withCredentials string) {
 		t.Helper()
 		dir = setupAuthScopeTest(t)
 		srv = newAuthServer(t)
 		srv.setRequireAuth()
-		srv.bareRepo(t, "repo")
-		return dir, srv, strings.Replace(srv.URL, "https://", "https://user:password@", 1) + "/org/repo.git"
+		seedMain(t, dir, srv.bareRepo(t, "repo"))
+		return dir, srv, srv.URL + "/", strings.Replace(srv.URL, "https://", "https://user:password@", 1) + "/"
+	}
+	const repo = "org/repo.git"
+	assertTokenWins := func(t *testing.T, dir string, srv *authServer, target string) {
+		t.Helper()
+		require.NoError(t, pushMain(dir, target))
+		require.NoError(t, fetchMain(dir, target))
+		_, err := LsRemoteInDir(context.Background(), dir, target)
+		require.NoError(t, err)
+		srv.assertGotToken(t)
 	}
 
-	t.Run("replaced in a URL target", func(t *testing.T) {
-		dir, srv, target := setup(t)
-		require.NoError(t, pushMain(dir, target))
-		srv.assertGotToken(t)
+	t.Run("URL target", func(t *testing.T) {
+		dir, srv, _, withCredentials := setup(t)
+		assertTokenWins(t, dir, srv, withCredentials+repo)
 	})
 
-	t.Run("kept in a remote", func(t *testing.T) {
-		dir, srv, target := setup(t)
-		testutil.RunGit(t, dir, "remote", "add", "origin", target)
+	t.Run("URL target with insteadOf", func(t *testing.T) {
+		dir, srv, plain, withCredentials := setup(t)
+		testutil.RunGit(t, dir, "config", "url."+withCredentials+".insteadOf", plain)
+		assertTokenWins(t, dir, srv, plain+repo)
+	})
+
+	t.Run("remote", func(t *testing.T) {
+		dir, srv, _, withCredentials := setup(t)
+		testutil.RunGit(t, dir, "remote", "add", "origin", withCredentials+repo)
+		assertTokenWins(t, dir, srv, "origin")
+		testutil.RunGit(t, dir, "rev-parse", "--verify", "refs/remotes/origin/main")
+	})
+
+	t.Run("remote with insteadOf", func(t *testing.T) {
+		dir, srv, plain, withCredentials := setup(t)
+		testutil.RunGit(t, dir, "config", "url."+withCredentials+".insteadOf", plain)
+		testutil.RunGit(t, dir, "remote", "add", "origin", plain+repo)
+		assertTokenWins(t, dir, srv, "origin")
+	})
+
+	t.Run("remote with pushInsteadOf", func(t *testing.T) {
+		dir, srv, plain, withCredentials := setup(t)
+		testutil.RunGit(t, dir, "config", "url."+withCredentials+".pushInsteadOf", plain)
+		testutil.RunGit(t, dir, "remote", "add", "origin", plain+repo)
+		assertTokenWins(t, dir, srv, "origin")
+	})
+
+	t.Run("push URL", func(t *testing.T) {
+		dir, srv, plain, withCredentials := setup(t)
+		testutil.RunGit(t, dir, "remote", "add", "origin", plain+repo)
+		testutil.RunGit(t, dir, "remote", "set-url", "--push", "origin", withCredentials+repo)
+		assertTokenWins(t, dir, srv, "origin")
+	})
+
+	t.Run("not in the arguments", func(t *testing.T) {
+		dir, _, _, withCredentials := setup(t)
+		testutil.RunGit(t, dir, "remote", "add", "origin", withCredentials+repo)
+		args := strings.Join(newCommand(context.Background(), dir, "push", "origin", "main").Args, " ")
+		assert.NotContains(t, args, "password@")
+		assert.NotContains(t, args, scopeTestToken)
+	})
+
+	t.Run("kept without a token", func(t *testing.T) {
+		dir, srv, _, withCredentials := setup(t)
+		t.Setenv(CheckpointTokenEnvVar, "")
+		testutil.RunGit(t, dir, "remote", "add", "origin", withCredentials+repo)
 		require.NoError(t, pushMain(dir, "origin"))
 		_, auth := srv.seen()
 		assert.Equal(t, []string{basicAuth("user", "password")}, auth)
@@ -288,6 +381,31 @@ func TestTokenScope_SubmoduleOnOtherHost(t *testing.T) {
 	})
 }
 
+func TestTokenScope_PushLeavesSubmodulesAlone(t *testing.T) {
+	subSource := setupAuthScopeTest(t)
+	main, sub := newAuthServer(t), newAuthServer(t)
+	subBare := sub.bareRepo(t, "sub")
+	main.bareRepo(t, "repo")
+	seedMain(t, subSource, subBare)
+
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, "commit", "--allow-empty", "-m", "base") // git skips submodules in a root commit
+	testutil.RunGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", subBare, "sub")
+	subDir := filepath.Join(dir, "sub")
+	testutil.RunGit(t, subDir, "remote", "set-url", "origin", sub.URL+"/org/sub.git")
+	testutil.RunGit(t, subDir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "not pushed")
+	testutil.RunGit(t, dir, "add", "sub")
+	testutil.RunGit(t, dir, "commit", "-m", "add submodule")
+	testutil.RunGit(t, dir, "remote", "add", "origin", main.URL+"/org/repo.git")
+	testutil.RunGit(t, dir, "config", "push.recurseSubmodules", "on-demand")
+	t.Chdir(dir)
+
+	require.NoError(t, pushMain(dir, "origin"))
+	requests, _ := sub.seen()
+	assert.Zero(t, requests)
+}
+
 func TestTokenScope_CrossHostRedirect(t *testing.T) {
 	dir := setupAuthScopeTest(t)
 	first, second := newAuthServer(t), newAuthServer(t)
@@ -321,8 +439,11 @@ func TestTokenScope_CrossHostRedirectPush(t *testing.T) {
 	first, second := newAuthServer(t), newAuthServer(t)
 	first.setRedirect(func(r *http.Request) string { return second.URL + r.URL.String() })
 	second.bareRepo(t, "repo")
-	second.setRequireAuth()
 
+	require.NoError(t, pushMain(dir, first.URL+"/org/repo.git"))
+	second.assertContactedWithoutToken(t)
+
+	second.setRequireAuth()
 	require.Error(t, pushMain(dir, first.URL+"/org/repo.git"))
 	second.assertContactedWithoutToken(t)
 }
@@ -417,27 +538,101 @@ func TestTokenScope_PushURL(t *testing.T) {
 	})
 }
 
-func TestSplitPushTargetForTokenAuth(t *testing.T) {
-	const httpsURL, sshURL = "https://a.example.com/org/repo.git", "git@b.example.com:org/repo.git"
-	for _, tc := range []struct {
-		name     string
-		token    string
-		pushURLs []string
-		want     []string
-	}{
-		{"single SSH", "tok", []string{sshURL}, []string{"origin"}},
-		{"several HTTPS", "tok", []string{httpsURL, httpsURL}, []string{"origin"}},
-		{"mixed", "tok", []string{httpsURL, sshURL}, []string{httpsURL, sshURL}},
-		{"mixed without token", "", []string{httpsURL, sshURL}, []string{"origin"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// localSSH makes git's ssh run the remote command locally below root, and returns
+// the file it logs its arguments to.
+func localSSH(t *testing.T, root string) string {
+	t.Helper()
+	log := filepath.ToSlash(filepath.Join(t.TempDir(), "ssh.log"))
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	t.Setenv("GIT_SSH_COMMAND", `f() { echo "$*" >>"`+log+`"; for a; do :; done; cd "`+filepath.ToSlash(root)+`" && eval "$a"; }; f`)
+	return log
+}
+
+func TestTokenScope_SSHPushURL(t *testing.T) {
+	const sshURL = "git@push.invalid:org/ssh.git"
+	setup := func(t *testing.T) (dir string, srv *authServer, sshLog string) {
+		t.Helper()
+		dir = setupAuthScopeTest(t)
+		srv = newAuthServer(t)
+		srv.setRequireAuth()
+		srv.bareRepo(t, "repo")
+		srv.bareRepo(t, "ssh")
+		testutil.RunGit(t, dir, "remote", "add", "origin", srv.URL+"/org/repo.git")
+		return dir, srv, localSSH(t, srv.Dir)
+	}
+	addPushURL := func(t *testing.T, dir, url string) {
+		t.Helper()
+		testutil.RunGit(t, dir, "config", "--add", "remote.origin.pushurl", url)
+	}
+
+	t.Run("HTTPS fetch URL", func(t *testing.T) {
+		dir, srv, sshLog := setup(t)
+		addPushURL(t, dir, sshURL)
+
+		require.NoError(t, pushMain(dir, "origin"))
+		assert.FileExists(t, sshLog)
+		requests, _ := srv.seen()
+		assert.Zero(t, requests)
+		testutil.RunGit(t, dir, "rev-parse", "--verify", "refs/remotes/origin/main")
+	})
+
+	t.Run("with an HTTPS push URL", func(t *testing.T) {
+		dir, srv, sshLog := setup(t)
+		addPushURL(t, dir, sshURL)
+		addPushURL(t, dir, srv.URL+"/org/repo.git")
+
+		_, err := PushWithOptions(WithNonInteractiveSSH(context.Background()), PushOptions{
+			Remote: "origin", RefSpecs: []string{"HEAD:refs/heads/main"}, Dir: dir,
+		})
+		require.NoError(t, err)
+		srv.assertGotToken(t)
+		logged, err := os.ReadFile(sshLog)
+		require.NoError(t, err)
+		assert.Contains(t, string(logged), "BatchMode=yes")
+		testutil.RunGit(t, dir, "rev-parse", "--verify", "refs/remotes/origin/main")
+	})
+
+	t.Run("SSH fetch URL", func(t *testing.T) {
+		dir, _, _ := setup(t)
+		testutil.RunGit(t, dir, "remote", "set-url", "origin", "git@fetch.invalid:org/repo.git")
+		addPushURL(t, dir, sshURL)
+
+		cmd := newCommand(context.Background(), dir, "push", "origin", "main")
+		assert.Contains(t, cmd.Args, "https://push.invalid/org/ssh.git")
+	})
+
+	t.Run("several with an SSH fetch URL", func(t *testing.T) {
+		dir, srv, sshLog := setup(t)
+		testutil.RunGit(t, dir, "remote", "set-url", "origin", "git@fetch.invalid:org/repo.git")
+		addPushURL(t, dir, srv.URL+"/org/repo.git")
+		addPushURL(t, dir, sshURL)
+
+		require.ErrorContains(t, pushMain(dir, "origin"), "https://push.invalid/org/ssh.git")
+		srv.assertGotToken(t)
+		assert.NoFileExists(t, sshLog)
+	})
+}
+
+func TestTokenAuthFailureNamesNetrc(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			dir := setupAuthScopeTest(t)
-			t.Setenv(CheckpointTokenEnvVar, tc.token)
-			testutil.RunGit(t, dir, "remote", "add", "origin", httpsURL)
-			for _, u := range tc.pushURLs {
-				testutil.RunGit(t, dir, "config", "--add", "remote.origin.pushurl", u)
+			srv := newAuthServer(t)
+			srv.setRequireAuth()
+			srv.setRejectStatus(status)
+			target := srv.URL + "/org/repo.git"
+
+			_, lsRemoteErr := LsRemoteInDir(context.Background(), dir, target)
+			for _, err := range []error{pushMain(dir, target), fetchMain(dir, target), lsRemoteErr} {
+				require.ErrorContains(t, err, ".netrc")
+				assert.NotContains(t, err.Error(), scopeTestToken)
 			}
-			assert.Equal(t, tc.want, splitPushTargetForTokenAuth(context.Background(), dir, "origin"))
+
+			t.Setenv(CheckpointTokenEnvVar, "")
+			err := pushMain(dir, strings.Replace(target, "https://", "https://user:password@", 1))
+			require.ErrorContains(t, err, "exit status")
+			assert.Regexp(t, tokenAuthFailureRe, err.Error())
+			assert.NotContains(t, err.Error(), ".netrc")
 		})
 	}
 }

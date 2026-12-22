@@ -13,7 +13,7 @@ import (
 func TestNewCommand_TerminatesOnCancel(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "")
 
-	cmd := newCommand(context.Background(), "push", "origin", "main")
+	cmd := newCommand(context.Background(), "", "push", "origin", "main")
 
 	if cmd.WaitDelay != killWaitDelay {
 		t.Errorf("WaitDelay = %v; want %v", cmd.WaitDelay, killWaitDelay)
