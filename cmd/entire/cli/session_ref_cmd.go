@@ -23,8 +23,19 @@ import (
 const sessionRefCmdName = "__session_ref"
 
 // sessionRefTimeout bounds the detached child's work, its wait for an
-// earlier run included.
+// earlier run included (sessionRefBudget).
 const sessionRefTimeout = 2 * time.Minute
+
+// sessionRefBudget is the child's whole budget. An ended child waits for the
+// runs queued before it however long they take (strategy.WriteSessionRefFor),
+// and each of those is bounded by sessionRefTimeout, so it gets that wait on
+// top of its own write.
+func sessionRefBudget(ended bool) time.Duration {
+	if ended {
+		return 2 * sessionRefTimeout
+	}
+	return sessionRefTimeout
+}
 
 // sessionRefLogCap caps an error message the child logs.
 const sessionRefLogCap = 4 << 10
@@ -41,11 +52,11 @@ func newSessionRefCmd() *cobra.Command {
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			installLogger(cmd, newHomelessLogger)
-			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-ref"), sessionRefTimeout)
+			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-ref"), sessionRefBudget(flags.ended))
 			defer cancel()
 			req, err := flags.request()
+			var wrote bool
 			if err == nil {
-				var wrote bool
 				if wrote, err = strategy.WriteSessionRefFor(ctx, req); wrote && err == nil {
 					startPersonalRepoDrainIfSet(ctx, spawnPersonalRepoDrain)
 				}
@@ -56,8 +67,11 @@ func newSessionRefCmd() *cobra.Command {
 				}
 			}
 			if err != nil {
-				logging.Warn(ctx, "session ref not written",
-					slog.String("session_id", req.SessionID), slog.String("error", capLogMessage(err.Error())))
+				what := "session ref not written"
+				if wrote {
+					what = "session ref written but not queued for upload"
+				}
+				logging.Warn(ctx, what, slog.String("session_id", req.SessionID), slog.String("error", capLogMessage(err.Error())))
 			}
 			return err //nolint:wrapcheck // strategy names the step; logged above
 		},

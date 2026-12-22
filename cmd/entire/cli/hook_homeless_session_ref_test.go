@@ -106,6 +106,18 @@ func TestHomelessGate_UnrecordedSessionStartsNoSessionRefWrite(t *testing.T) {
 
 var t0Ref = time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)
 
+// An ended child waits out every run queued before it (each bounded by
+// sessionRefTimeout) and still has a whole budget for its own write.
+func TestSessionRefBudget(t *testing.T) {
+	t.Parallel()
+	if got := sessionRefBudget(false); got != sessionRefTimeout {
+		t.Fatalf("turn-end budget = %v, want %v", got, sessionRefTimeout)
+	}
+	if got := sessionRefBudget(true); got < 2*sessionRefTimeout {
+		t.Fatalf("ended budget = %v, want at least %v", got, 2*sessionRefTimeout)
+	}
+}
+
 // The child's arguments carry paths and IDs, never transcript or prompt
 // content.
 func TestSessionRefArgs(t *testing.T) {
