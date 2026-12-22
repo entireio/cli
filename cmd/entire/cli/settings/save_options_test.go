@@ -84,9 +84,9 @@ func TestSaveOptionsToFile_Enabled(t *testing.T) {
 }
 
 // The decoder reads the project file's "enabled" in any case and the local
-// merge reads only the lowercase key, so an option change keeps the stored
-// spelling.
-func TestSaveOptionsToFile_EnabledInAnotherCase(t *testing.T) {
+// merge reads only the lowercase key, so an option change keeps the spelling
+// that decided the value.
+func TestSaveOptionsToFile_EnabledSpellings(t *testing.T) {
 	for name, tc := range map[string]struct {
 		file, project, local string
 		wantKeys             map[string]any
@@ -110,7 +110,19 @@ func TestSaveOptionsToFile_EnabledInAnotherCase(t *testing.T) {
 		},
 		"project last spelling wins": {
 			file: EntireSettingsFile, project: `{"enabled": true, "Enabled": false}`,
-			wantKeys: map[string]any{"enabled": true, "Enabled": false},
+			wantKeys: map[string]any{"Enabled": false},
+		},
+		"project repeated key ending in null": {
+			file: EntireSettingsFile, project: `{"enabled": false, "enabled": null}`,
+			wantKeys: map[string]any{"enabled": false},
+		},
+		"project repeated across spellings": {
+			file: EntireSettingsFile, project: `{"enabled": true, "Enabled": false, "enabled": true}`,
+			wantKeys: map[string]any{"enabled": true}, wantEnabled: true,
+		},
+		"local repeated key ending in null": {
+			file: EntireSettingsLocalFile, project: `{"enabled": true}`, local: `{"enabled": false, "enabled": null}`,
+			wantKeys: map[string]any{}, wantEnabled: true,
 		},
 		"local false": {
 			file: EntireSettingsLocalFile, project: `{"enabled": true}`, local: `{"Enabled": false}`,
