@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -23,7 +23,7 @@ import (
 // marks it current.
 func writeActiveContext(t *testing.T, configDir, name, coreURL, handle, svc string) {
 	t.Helper()
-	c := &contexts.Context{Name: name, CoreURL: coreURL, Handle: handle, KeychainService: svc}
+	c := &contexts.Context{Name: name, CoreURL: coreURL, Sub: handle, KeychainService: svc}
 	if err := contexts.Save(configDir, &contexts.File{CurrentContext: name, Contexts: []*contexts.Context{c}}); err != nil {
 		t.Fatalf("write contexts.json: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestResolveControlPlaneTarget_ActiveContextWins(t *testing.T) {
 
 	const coreURL = "https://ctx-core.example"
 	svc := tokenstore.CoreKeyringService(coreURL)
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, coreURL, time.Now().Add(2*time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, coreURL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
@@ -85,13 +85,13 @@ func TestResolveControlPlaneTargetForCluster_DialsClusterCoreNotActive(t *testin
 	// expect to win. The active (partial) context deliberately has no token, so
 	// a regression that dialed it would fail loudly rather than pass by luck.
 	clusterSvc := tokenstore.CoreKeyringService(clusterCore)
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, clusterCore, time.Now().Add(2*time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, clusterCore, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(clusterSvc, "alice", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
 
-	activeCtx := &contexts.Context{Name: "alice@partial", CoreURL: activeCore, Handle: "alice", KeychainService: tokenstore.CoreKeyringService(activeCore)}
-	clusterCtx := &contexts.Context{Name: "alice@prod", CoreURL: clusterCore, Handle: "alice", KeychainService: clusterSvc}
+	activeCtx := &contexts.Context{Name: "alice@partial", CoreURL: activeCore, Sub: "alice", KeychainService: tokenstore.CoreKeyringService(activeCore)}
+	clusterCtx := &contexts.Context{Name: "alice@prod", CoreURL: clusterCore, Sub: "alice", KeychainService: clusterSvc}
 	if err := contexts.Save(configDir, &contexts.File{CurrentContext: activeCtx.Name, Contexts: []*contexts.Context{activeCtx, clusterCtx}}); err != nil {
 		t.Fatalf("write contexts.json: %v", err)
 	}

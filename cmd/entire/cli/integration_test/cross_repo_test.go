@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 )
@@ -180,6 +182,11 @@ func TestCrossRepo_AgentCommitLinksAndLeavesHomeUntouched(t *testing.T) {
 	if meta.SessionID != x.sess.ID || meta.TokenUsage != nil {
 		t.Errorf("marker metadata: session %q, tokens %+v", meta.SessionID, meta.TokenUsage)
 	}
+	// The marker records its commit in written_by_commits like any other
+	// checkpoint, and that links nothing.
+	if summary := readSummaryAnyBackend(t, x.b, cpID); !slices.Equal(summary.WrittenByCommits, []string{sha}) || len(summary.LinkedCommits) != 0 {
+		t.Errorf("marker summary: written_by_commits %v, linked_commits %v; want [%s] and none", summary.WrittenByCommits, summary.LinkedCommits, sha)
+	}
 	wantLine := "Linked commit " + sha + "; session " + x.sess.ID + "'s log is in another repository (id " + m.HomeRepoID + ")"
 	if out := x.b.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, wantLine) {
 		t.Errorf("explain does not show the marker line %q:\n%s", wantLine, out)
@@ -312,6 +319,10 @@ func TestCrossRepo_UnrelatedRepoSessionDoesNotBlock(t *testing.T) {
 		t.Skip("process identity is not available")
 	}
 	state.Owner = &live // alive, and no ancestor of the commit
+	// A checkpoint already in B's session's list, which the marker must
+	// neither follow nor join: the marker is the home session's, not B's.
+	earlier := id.MustCheckpointID("0123456789ab")
+	state.CheckpointIDs = []id.CheckpointID{earlier}
 	if err := x.b.WriteSessionState(other.ID, state); err != nil {
 		t.Fatal(err)
 	}
@@ -326,10 +337,16 @@ func TestCrossRepo_UnrelatedRepoSessionDoesNotBlock(t *testing.T) {
 	if meta.CrossRepo == nil || meta.SessionID != x.sess.ID {
 		t.Fatalf("checkpoint %s: session %q, marker %+v; want a marker of %q", cpID, meta.SessionID, meta.CrossRepo, x.sess.ID)
 	}
+	if meta.PreviousCheckpointID != nil {
+		t.Errorf("marker %s records previous checkpoint %q; a marker takes none from this repository's sessions", cpID, *meta.PreviousCheckpointID)
+	}
 	// HEAD moved under B's own session, so its base follows it.
 	after, err := x.b.GetSessionState(other.ID)
 	if err != nil || after == nil || after.BaseCommit != sha {
 		t.Fatalf("B's session base after the linked commit = %+v, %v; want %s", after, err, sha)
+	}
+	if !slices.Equal(after.CheckpointIDs, []id.CheckpointID{earlier}) {
+		t.Errorf("B's session lists %v after the marker, want only %v", after.CheckpointIDs, earlier)
 	}
 }
 

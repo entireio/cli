@@ -87,18 +87,21 @@ func TestDedupeDeleteTargets_MergesNamesByURL(t *testing.T) {
 	assert.Equal(t, []string{"origin"}, targets[1].Remotes)
 }
 
-// Deleting a checkpoint clears only the fields that would write its ID again.
+// Deleting a checkpoint clears only the fields that would write its ID again,
+// or name it as the previous checkpoint of the session's next one.
 // Token offsets, usage and baselines must stay exactly as they were: resetting
 // any of them makes the next checkpoint re-count tokens that surviving
 // checkpoints already carry.
 func TestClearDeletedCheckpointFromState_LeavesTokenFieldsUntouched(t *testing.T) {
 	t.Parallel()
 	cid := id.MustCheckpointID("a1b2c3d4e5f6")
+	earlier := id.MustCheckpointID("0123456789ab")
 	complete := true
 	state := &SessionState{
 		SessionID:                      "s1",
 		LastCheckpointID:               cid,
 		TurnCheckpointIDs:              []string{"ffffffffffff", cid.String()},
+		CheckpointIDs:                  []id.CheckpointID{earlier, cid},
 		CheckpointTranscriptStart:      42,
 		TokenUsage:                     &types.TokenUsage{InputTokens: 10, OutputTokens: 20},
 		CheckpointTokenUsage:           &types.TokenUsage{InputTokens: 1, OutputTokens: 2},
@@ -108,15 +111,19 @@ func TestClearDeletedCheckpointFromState_LeavesTokenFieldsUntouched(t *testing.T
 	state.BeginCondensationAttempt(cid)
 	before := snapshotState(t, state)
 
-	assert.Equal(t, []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids"}, deleteStateFields(state, cid))
+	assert.Equal(t, []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids", "checkpoint_ids"}, deleteStateFields(state, cid))
 	require.True(t, clearDeletedCheckpointFromState(state, cid))
 
 	assert.Empty(t, state.LastCheckpointID)
 	assert.Nil(t, state.CondensationAttempt)
 	assert.Equal(t, []string{"ffffffffffff"}, state.TurnCheckpointIDs)
+	// The next checkpoint follows the one before the deleted one, not a
+	// predecessor no reader will receive.
+	assert.Equal(t, []id.CheckpointID{earlier}, state.CheckpointIDs)
+	assert.Equal(t, earlier, state.PreviousCheckpointIDFor(id.MustCheckpointID("c0c0c0c0c0c0")))
 
 	after := snapshotState(t, state)
-	for _, cleared := range []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids"} {
+	for _, cleared := range []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids", "checkpoint_ids"} {
 		delete(before, cleared)
 		delete(after, cleared)
 	}
@@ -450,6 +457,30 @@ func TestPlanCheckpointDelete_LocalOnlySkipsTheProbe(t *testing.T) {
 		assert.Empty(t, target.ProbeError, "an unchecked target was never probed")
 	}
 	assert.Empty(t, plan.Warnings, "nothing was unreachable, because nothing was contacted")
+}
+
+// A running session blocks a delete only through a field it could write the
+// ID back from. Its checkpoint history cannot, so an older checkpoint of a
+// running session is listed for clearing without needing --force.
+func TestPlanCheckpointDelete_HistoryAloneDoesNotBlock(t *testing.T) {
+	f := newDeleteFixture(t, "git-refs")
+	cid := id.MustCheckpointID("01K6ZQ2M8E3V7R5T9Y4X6W2A1B")
+	f.writeCheckpoint(t, cid, "sess-old")
+	saveDeleteState(t, &SessionState{SessionID: "sess-old", Phase: session.PhaseActive, CheckpointIDs: []id.CheckpointID{cid}})
+	saveDeleteState(t, &SessionState{SessionID: "sess-last", Phase: session.PhaseActive, LastCheckpointID: cid, CheckpointIDs: []id.CheckpointID{cid}})
+
+	plan, err := PlanCheckpointDelete(t.Context(), cid, CheckpointDeletePlanOptions{LocalOnly: true})
+	require.NoError(t, err)
+	states := map[string]CheckpointDeleteState{}
+	for _, s := range plan.SessionStates {
+		states[s.SessionID] = s
+	}
+	require.Len(t, states, 2)
+	assert.Equal(t, []string{"checkpoint_ids"}, states["sess-old"].Fields)
+	assert.False(t, states["sess-old"].Active, "a running session holding the ID only in its history does not block")
+	assert.Equal(t, []string{"last_checkpoint_id", "checkpoint_ids"}, states["sess-last"].Fields)
+	assert.True(t, states["sess-last"].Active, "a running session that could restore the trailer blocks")
+	require.Len(t, plan.ActiveStates(), 1)
 }
 
 // The same repository reached under two spellings (push URL and fetch URL)

@@ -53,3 +53,50 @@ func RequireEOF(dec *json.Decoder) error {
 		return fmt.Errorf("trailing data: %w", err)
 	}
 }
+
+// Member is one key of a JSON object and its value as written.
+type Member struct {
+	Key   string
+	Value json.RawMessage
+}
+
+// ObjectMembers returns every member of the JSON object data in file order,
+// each occurrence of a repeated key included: decoding into a map or struct
+// keeps only the last one. A JSON null has no members; anything else that is
+// not exactly one object is an error.
+func ObjectMembers(data []byte) ([]Member, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("reading JSON object: %w", err)
+	}
+	if tok == nil {
+		return nil, RequireEOF(dec)
+	}
+	if tok != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	var members []Member
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("reading JSON object: %w", err)
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil, errors.New("not a JSON object")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, fmt.Errorf("reading JSON object: %w", err)
+		}
+		members = append(members, Member{Key: key, Value: value})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("reading JSON object: %w", err)
+	}
+	if err := RequireEOF(dec); err != nil {
+		return nil, err
+	}
+	return members, nil
+}

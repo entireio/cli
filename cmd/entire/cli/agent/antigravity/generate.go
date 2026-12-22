@@ -209,6 +209,8 @@ func isolatedHomeEnv(home string, auth textGenerationAuth) ([]string, error) {
 	}
 	env := []string{
 		"HOME=" + home,
+		// An inherited GEMINI_HOME would point agy back at the user's home.
+		"GEMINI_HOME=" + filepath.Join(home, ".gemini"),
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),

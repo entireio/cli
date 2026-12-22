@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 )
 
 // These tests drive process-global state (ENTIRE_CONFIG_DIR) so they cannot run

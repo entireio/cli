@@ -26,7 +26,7 @@ accept a core's JWTs.
 cell, see "Cloud dispatch" in [API routing](../development/api-routing.md).
 
 `contexts.json` (`$ENTIRE_CONFIG_DIR/contexts.json`, shared with entiredb's
-CLIs) stores each login as `{Name, CoreURL, Handle, KeychainService}` plus a
+CLIs) stores each login as `{Name, CoreURL, Sub, KeychainService}` plus a
 `CurrentContext` pointer. `CoreURL` is the JWT `iss` — the core that minted the
 token. `entire auth switch <ctx>` flips `CurrentContext`.
 
