@@ -540,6 +540,33 @@ func TestRunPersonalRepoPush_LockBusy(t *testing.T) {
 	assert.Equal(t, 1, unpushedSessions(t))
 }
 
+// An upload that waits for a running one starts its push timeout once it
+// holds the lock: the wait does not eat into the time its push gets.
+func TestRunPersonalRepoPush_TimeoutStartsAfterLockWait(t *testing.T) {
+	_, dataDir := personalRepoTestEnv(t)
+	savePersonalStoreForTest(t)
+	root, err := os.OpenRoot(filepath.Join(dataDir, "personal"))
+	require.NoError(t, err)
+	defer root.Close()
+	release, err := flock.TryAcquireIn(root, ".push.lock")
+	require.NoError(t, err)
+	const held = 300 * time.Millisecond
+	time.AfterFunc(held, release)
+
+	start := time.Now()
+	var deadline time.Time
+	var hasDeadline bool
+	var out bytes.Buffer
+	err = runPersonalRepoPush(t.Context(), &out, func(ctx context.Context) (*coreapi.Client, error) {
+		deadline, hasDeadline = ctx.Deadline()
+		return nil, assert.AnError
+	})
+	require.ErrorIs(t, err, assert.AnError)
+	require.True(t, hasDeadline, "the upload's work runs under its push timeout")
+	assert.True(t, deadline.After(start.Add(held+personalRepoPushTimeout)),
+		"deadline %v: the push timeout started before the lock wait ended", deadline.Sub(start))
+}
+
 // disable waits for a running upload, saying so, then clears the setting and
 // keeps the local store.
 func TestRunPersonalRepoDisable_WaitsForRunningUpload(t *testing.T) {

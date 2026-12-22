@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 
+	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 )
 
@@ -209,6 +210,63 @@ func TestPersonalStorePush_RemoteRefusalStaysQueued(t *testing.T) {
 	}
 	if got := gitHash(t, remoteDir, ref.String()); got != "" {
 		t.Fatalf("remote has %s", got)
+	}
+	if n := unpushed(t); n != 1 {
+		t.Fatalf("unpushed = %d, want 1", n)
+	}
+}
+
+// A queued ref that cannot be read (a corrupt packed-refs file) stays queued
+// and is reported: only a ref that is gone is dropped from the queue.
+func TestPersonalStorePush_UnreadableRefStaysQueued(t *testing.T) {
+	_, ref := writeQueuedSession(t)
+	store := personalStoreTestDir(t)
+	testutil.RunGit(t, store, "pack-refs", "--all")
+	if err := os.WriteFile(filepath.Join(store, "packed-refs"), []byte("not a packed ref line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remoteDir := newSessionRemote(t)
+	res, err := uploadStore(t, remoteDir, nil)
+	if err == nil || res.Failed != 1 || res.Pushed != 0 {
+		t.Fatalf("push: %+v, %v", res, err)
+	}
+	if got := gitHash(t, remoteDir, ref.String()); got != "" {
+		t.Fatalf("remote has %s", got)
+	}
+	if n := unpushed(t); n != 1 {
+		t.Fatalf("unpushed = %d, want 1", n)
+	}
+}
+
+// A ref deleted locally is dropped from the queue: there is nothing to send.
+func TestPersonalStorePush_GoneRefLeavesQueue(t *testing.T) {
+	_, ref := writeQueuedSession(t)
+	testutil.RunGit(t, personalStoreTestDir(t), "update-ref", "-d", ref.String())
+	res, err := uploadStore(t, newSessionRemote(t), nil)
+	if err != nil || res.Failed != 0 || res.Pushed != 0 {
+		t.Fatalf("push: %+v, %v", res, err)
+	}
+	if n := unpushed(t); n != 0 {
+		t.Fatalf("unpushed = %d, want 0", n)
+	}
+}
+
+// A ref whose enqueue fails once is queued by the retry: on the session's
+// last write nothing else would queue it.
+func TestWriteSessionRefFor_RetriesFailedEnqueue(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	prev := sessionRefEnqueue
+	calls := 0
+	sessionRefEnqueue = func(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName) error {
+		calls++
+		if calls == 1 {
+			return errors.New("queue unavailable")
+		}
+		return prev(ctx, repo, ref)
+	}
+	t.Cleanup(func() { sessionRefEnqueue = prev })
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("write: wrote=%v err=%v", wrote, err)
 	}
 	if n := unpushed(t); n != 1 {
 		t.Fatalf("unpushed = %d, want 1", n)

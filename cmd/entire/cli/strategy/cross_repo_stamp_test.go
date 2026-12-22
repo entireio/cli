@@ -46,7 +46,8 @@ func TestStampedCrossRepoHome_LocalSessionIsNotCrossRepo(t *testing.T) {
 	store, err := session.NewStateStoreForCommonDir(homeCommon)
 	require.NoError(t, err)
 	require.NoError(t, store.Save(ctx, &session.State{SessionID: "sess", StartedAt: time.Now()}))
-	require.NoError(t, writeCrossRepoPointer(crossRepoPointer{SessionID: "sess", Worktree: home}))
+	// Owned by an ancestor of the "commit" (this process), as post-commit requires.
+	require.NoError(t, writeCrossRepoPointer(crossRepoPointer{SessionID: "sess", Owner: *selfAncestorOwner(t), Worktree: home}))
 
 	t.Chdir(here)
 	paths.ClearWorktreeRootCache()

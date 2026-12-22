@@ -73,6 +73,30 @@ func TestRedactForeignTurns_AppliesOtherRepositorysRules(t *testing.T) {
 	assert.Len(t, e.calls, 1, "one child per other repository")
 }
 
+// Codex records the directory under payload (session_meta, turn_context), not
+// at the top level: a Codex turn in C gets C's rules too.
+func TestRedactForeignTurns_CodexPayloadCwd(t *testing.T) {
+	e := newForeignEnv(t)
+	meta := func(cwd string) string {
+		return `{"timestamp":"2026-03-25T11:31:11.752Z","type":"session_meta","payload":{"id":"019d24c3","timestamp":"2026-03-25T11:31:10.922Z","cwd":"` + cwd + `","originator":"codex_exec","cli_version":"0.116.0","source":"exec"}}` + "\n"
+	}
+	turn := func(cwd string) string {
+		return `{"timestamp":"2026-03-25T11:32:00.000Z","type":"turn_context","payload":{"cwd":"` + cwd + `","approval_policy":"never","model":"gpt-5"}}` + "\n"
+	}
+	msg := func(text string) string {
+		return `{"timestamp":"2026-03-25T11:32:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}` + "\n"
+	}
+	in := meta(e.b) + msg("SECRET in b") +
+		turn(filepath.Join(e.c, "sub")) + msg("SECRET in c") +
+		turn(e.b) + msg("SECRET back in b")
+	got := strings.Split(strings.TrimSuffix(e.run(t, in), "\n"), "\n")
+	require.Len(t, got, 6)
+	assert.Contains(t, got[1], "SECRET in b")
+	assert.Contains(t, got[3], "C-REDACTED in c")
+	assert.Contains(t, got[5], "SECRET back in b")
+	assert.Equal(t, []string{filepath.Join(e.c, "sub")}, e.calls, "one child, run in C")
+}
+
 // When C's rules cannot be applied, its turns are left out of the copy.
 func TestRedactForeignTurns_FailsClosed(t *testing.T) {
 	e := newForeignEnv(t)

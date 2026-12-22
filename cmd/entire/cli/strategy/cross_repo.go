@@ -406,11 +406,15 @@ func selectCrossRepoPointer(pointers []crossRepoPointer, ev crossRepoEvidence) *
 		}
 		return found
 	}
-	if !oneOwner(unclaimed) || ev.active == nil {
+	if !oneOwner(unclaimed) || ev.active == nil || slices.ContainsFunc(unclaimed, isHomeless) {
 		return nil
 	}
 	return uniqueSession(unclaimed, ev.active)
 }
+
+// isHomeless reports whether p is a homeless pointer: its session started
+// outside any repository.
+func isHomeless(p crossRepoPointer) bool { return p.Worktree == "" }
 
 // nearerOwner reports whether a pointer of another session has an owner
 // nearer the commit than claimed's owner.
@@ -619,16 +623,27 @@ func stampedCrossRepoSource(ctx context.Context, stampedSessionIDs []string) *cr
 	if hasLiveLocalSession(ctx, sessionID) {
 		return nil
 	}
-	for _, p := range readCrossRepoPointers() {
-		if p.SessionID == sessionID {
-			return pointerSource(ctx, &p)
-		}
-	}
-	p := stampedHomelessPointer(readHomelessPointers(), sessionID, commitEvidence(ctx).depth)
+	p := stampedPointer(readCrossRepoPointers(), readHomelessPointers(), sessionID, commitEvidence(ctx).depth)
 	if p == nil {
 		return nil
 	}
 	return pointerSource(ctx, p)
+}
+
+// stampedPointer returns the pointer of sessionID that selection chose at
+// prepare-commit-msg: like selection, only a pointer whose owner is in the
+// committing process's ancestry, the first such homed one (selection reads
+// homed pointers first), else the nearest such homeless one. A session's
+// homed pointer outlives its owner until a homed turn start collects it, so
+// without the ancestry rule a session resumed outside any repository would
+// link through that stale pointer's home and turn.
+func stampedPointer(homed, homeless []crossRepoPointer, sessionID string, depth func(proclive.Identity) int) *crossRepoPointer {
+	for i := range homed {
+		if homed[i].SessionID == sessionID && depth(homed[i].Owner) >= 0 {
+			return &homed[i]
+		}
+	}
+	return stampedHomelessPointer(homeless, sessionID, depth)
 }
 
 // stampedHomelessPointer returns the homeless pointer of sessionID that

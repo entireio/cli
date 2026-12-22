@@ -91,6 +91,26 @@ func TestSelect_HomelessMatrix(t *testing.T) {
 	}
 }
 
+// Unclaimed, a homeless session on the same owner as an active homed one
+// competes with it: one owner running both proves neither made the commit,
+// so it stays unlinked rather than going to the homed session.
+func TestSelect_UnclaimedHomelessBlocksActiveHomedOnSameOwner(t *testing.T) {
+	t.Parallel()
+	now := t0.Add(time.Minute)
+	homed := crossRepoPointer{SessionID: "homed", Owner: ownerA, Worktree: "/home"}
+	ev := evidence(nil, map[proclive.Identity]int{ownerA: 0})
+	ev.active = func(p crossRepoPointer) bool { return p.SessionID == homed.SessionID }
+	ev.linkable = func(p crossRepoPointer) bool { return homelessLinkable(p, now, allAlive) }
+	if got := selectCrossRepoPointer([]crossRepoPointer{inTurn("h", ownerA), homed}, ev); got != nil {
+		t.Fatalf("got session %q, want no link", got.SessionID)
+	}
+	// Beside an idle homed session instead, the active homed one is picked.
+	idle := crossRepoPointer{SessionID: "idle", Owner: ownerA, Worktree: "/home"}
+	if got := selectCrossRepoPointer([]crossRepoPointer{homed, idle}, ev); got == nil || got.SessionID != homed.SessionID {
+		t.Fatalf("got %+v, want the active homed session", got)
+	}
+}
+
 // A claim names a session and its agent: another agent's variable carrying
 // the same ID does not link it.
 func TestSelect_HomelessClaimMatchesAgent(t *testing.T) {
@@ -186,6 +206,27 @@ func TestStampedHomelessPointer_UsesSelectedOwner(t *testing.T) {
 	}
 	if stampedHomelessPointer(pointers, "s", evidence(nil, nil).depth) != nil {
 		t.Fatal("picked a pointer whose owner is no ancestor")
+	}
+}
+
+// Post-commit applies selection's ancestry rule to homed pointers too: a
+// session homed under an owner that has since exited and resumed outside any
+// repository links through the pointer of the owner making the commit, not
+// the stale homed one, whose home and turn would be wrong.
+func TestStampedPointer_HomedNeedsAncestorOwner(t *testing.T) {
+	t.Parallel()
+	staleHomed := crossRepoPointer{SessionID: "s", Owner: ownerA, Worktree: "/home", TurnID: "turn-old"}
+	resumed := inTurn("s", ownerB)
+	depth := evidence(nil, map[proclive.Identity]int{ownerB: 0}).depth
+	got := stampedPointer([]crossRepoPointer{staleHomed}, []crossRepoPointer{resumed}, "s", depth)
+	if got == nil || got.Owner != ownerB || got.Worktree != "" {
+		t.Fatalf("got %+v, want the resumed homeless pointer", got)
+	}
+	// A homed pointer whose owner is making the commit is still the one used.
+	homed := stampedPointer([]crossRepoPointer{staleHomed}, []crossRepoPointer{resumed}, "s",
+		evidence(nil, map[proclive.Identity]int{ownerA: 0, ownerB: 1}).depth)
+	if homed == nil || homed.Owner != ownerA || homed.Worktree == "" {
+		t.Fatalf("got %+v, want the ancestor's homed pointer", homed)
 	}
 }
 

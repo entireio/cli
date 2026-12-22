@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
@@ -196,8 +197,9 @@ type sessionRefPass struct {
 }
 
 // pushAll pushes entries' refs at their current local tips in chunks and
-// removes each delivered entry from the queue; any failure, a
-// non-fast-forward rejection included, leaves the entry queued.
+// removes each delivered entry from the queue, and each whose ref no longer
+// exists; any failure, a ref that cannot be read or a non-fast-forward
+// rejection included, leaves the entry queued.
 func (u *sessionRefUpload) pushAll(ctx context.Context, entries []cpkg.PushQueueEntry) sessionRefPass {
 	var pass sessionRefPass
 	fail := func(err error) {
@@ -213,9 +215,14 @@ func (u *sessionRefUpload) pushAll(ctx context.Context, entries []cpkg.PushQueue
 		var gone []cpkg.PushQueueEntry
 		for _, e := range chunk {
 			ref, err := u.repo.Reference(e.Ref, true)
-			if err != nil {
+			if errors.Is(err, plumbing.ErrReferenceNotFound) {
 				// Gone locally: nothing to send.
 				gone = append(gone, e)
+				continue
+			}
+			if err != nil {
+				// Unreadable, not gone: keep it queued for the next upload.
+				fail(fmt.Errorf("read %s: %w", e.Ref, err))
 				continue
 			}
 			tips[e.Ref] = ref.Hash()
@@ -360,6 +367,32 @@ func PersonalStoreUnpushed(ctx context.Context) (int, error) {
 		return nil
 	})
 	return count, err
+}
+
+// sessionRefEnqueue is enqueueSessionRef; a variable for tests.
+var sessionRefEnqueue = enqueueSessionRef
+
+// sessionRefEnqueueRetries are the waits before each retry of a failed
+// enqueue. A ref written but never queued is not uploaded until the session
+// is written again, which never happens after its last write.
+var sessionRefEnqueueRetries = []time.Duration{100 * time.Millisecond, time.Second}
+
+// enqueueWrittenSessionRef queues ref, just written, retrying a failure.
+func enqueueWrittenSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName) error {
+	err := sessionRefEnqueue(ctx, repo, ref)
+	for _, wait := range sessionRefEnqueueRetries {
+		if err == nil {
+			return nil
+		}
+		logging.Debug(ctx, "retrying the session ref's upload queue entry", slog.String("error", err.Error()))
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		err = sessionRefEnqueue(ctx, repo, ref)
+	}
+	return err
 }
 
 // enqueueSessionRef queues ref, just written, for upload.
