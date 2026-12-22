@@ -101,8 +101,7 @@ export type StreamChildPath = { path?: string } | { unavailable: string };
  * does not move past it, since the child's own lookup would not either. Only
  * the child gets the PATH, so Claude's own shell commands are not handed a
  * whole shared bin directory. A Windows path, or a command name on a Windows
- * PATH, keeps the session's PATH: this lookup knows neither `;`-separated
- * PATHs nor `.exe` names.
+ * PATH, follows windowsChildPath's rules instead.
  */
 export async function streamChildPath(
   $: EngineInterface,
@@ -111,10 +110,8 @@ export async function streamChildPath(
   dataDir: string | undefined,
 ): Promise<StreamChildPath> {
   if (bin === "entire") return {};
-  if (isAbsolutePath(bin) ? !bin.startsWith("/") : path !== undefined && isWindowsPath(path)) return {};
-  if (path === undefined) {
-    return { unavailable: `Streaming not started: could not read the session's PATH to check that the stream plugin's \`entire\` is ${bin}.` };
-  }
+  if (isAbsolutePath(bin) ? !bin.startsWith("/") : path !== undefined && isWindowsPath(path)) return windowsChildPath(bin, path);
+  if (path === undefined) return unreadablePath(bin);
   let target = bin;
   if (!isAbsolutePath(bin)) {
     const found = await firstOnPath($, path, bin);
@@ -134,12 +131,48 @@ export async function streamChildPath(
   if (linkDir && real !== undefined && (await realPathOf($, `${linkDir}/entire`)) === real) return { path: prependDir(linkDir, path) };
   const cut = target.lastIndexOf("/");
   if (target.slice(cut + 1) === "entire") return { path: prependDir(target.slice(0, cut) || "/", path) };
-  const named = target === bin ? bin : `${bin} (${target})`;
+  return otherName(target === bin ? bin : `${bin} (${target})`, "entire");
+}
+
+/**
+ * The child's PATH on native Windows. The stream plugin finds `entire` with
+ * Go's exec.LookPath, which tries the PATHEXT extensions in each
+ * `;`-separated entry, so:
+ *   - a binary named `entire.exe` (any case) puts its own directory first,
+ *     where that lookup finds it; when it is the PATH's first `entire`
+ *     already, that changes nothing it runs. A directory with a `;` in its
+ *     name goes in double quotes, which that lookup strips;
+ *   - the command name `entire.exe` keeps the session's PATH, as `entire`
+ *     does: the PATH is not searched, so an `entire.cmd` or `entire.bat` in
+ *     an earlier entry would win that lookup for either;
+ *   - any other name, or a PATH that could not be read, starts nothing.
+ * A renamed binary has no pinned-bin route here: that link is named `entire`,
+ * without the `.exe` the lookup needs, and is made only where real symbolic
+ * links work.
+ */
+function windowsChildPath(bin: string, path: string | undefined): StreamChildPath {
+  const cut = Math.max(bin.lastIndexOf("\\"), bin.lastIndexOf("/"));
+  if (bin.slice(cut + 1).toLowerCase() !== "entire.exe") return otherName(bin, "entire.exe");
+  if (cut < 0) return {};
+  if (path === undefined) return unreadablePath(bin);
+  // `C:` alone is the drive's working directory, not its root.
+  const dir = /^[A-Za-z]:$/.test(bin.slice(0, cut)) ? bin.slice(0, cut + 1) : bin.slice(0, cut);
+  // Windows names cannot hold `"`, so quoting is always possible.
+  const entry = dir.includes(";") ? `"${dir}"` : dir;
+  return { path: path ? `${entry};${path}` : entry };
+}
+
+function unreadablePath(bin: string): StreamChildPath {
+  return { unavailable: `Streaming not started: could not read the session's PATH to check that the stream plugin's \`entire\` is ${bin}.` };
+}
+
+/** A binary the stream plugin's `entire` lookup would not run: `name` is what it would need to be called. */
+function otherName(named: string, name: string): StreamChildPath {
   return {
     unavailable:
       `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which would not be ${named}, ` +
-      "the binary whose redaction rules apply. Set the Entire binary option in /config to a binary named `entire`, " +
-      `or put ${named} on PATH as \`entire\`.`,
+      `the binary whose redaction rules apply. Set the Entire binary option in /config to a binary named \`${name}\`, ` +
+      `or put ${named} on PATH as \`${name}\`.`,
   };
 }
 

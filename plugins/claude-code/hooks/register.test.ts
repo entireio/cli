@@ -616,31 +616,96 @@ test("a configured binary named entire elsewhere on PATH goes first on the child
   expect(w.spawnEnv[0]?.PATH).toBe("/opt/entire:/other/bin:/opt/entire:/usr/bin");
 });
 
-// A Windows PATH is `;`-separated and its binaries end in .exe: the lookup leaves it alone.
-test("a configured Windows path keeps the session's PATH for the stream child", { options: { entireBinary: "C:\\Entire\\entire.exe" } }, async ($, on) => {
+// A Windows PATH is `;`-separated, and the stream plugin's lookup (Go's
+// exec.LookPath) finds `entire` as entire.exe in its first entry that has one.
+test("a configured Windows entire.exe goes first on the child's PATH, ahead of another entire", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
-  w.env.PATH = "C:\\Windows;C:\\Other";
+  w.files.add("C:\\Other\\entire.exe");
+  w.env.PATH = "C:\\Other;C:\\Pinned";
   mock.clock(on);
 
   await start($);
-  await entire($, "stream");
-  expect(w.spawned[0]?.[0]).toBe("C:\\Entire\\entire.exe");
-  expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+  expect(w.spawned[0]?.[0]).toBe("C:\\Pinned\\entire.exe");
+  expect(w.spawnEnv[0]?.PATH).toBe("C:\\Pinned;C:\\Other;C:\\Pinned");
+  // Only the child: Claude's own commands keep the session's PATH.
+  expect(w.envSets.filter(([name]) => name === "PATH")).toEqual([]);
 });
 
-for (const bin of ["entire-beta", "entire.exe"]) {
-  test(`a configured command name ${bin} on a Windows PATH keeps the session's PATH for the stream child`, { options: { entireBinary: bin } }, async ($, on) => {
+const WINDOWS_DIRS: [string, string, string][] = [
+  ["any case and forward slashes", "D:/Tools/Entire/ENTIRE.EXE", "D:/Tools/Entire"],
+  ["a drive's root", "C:\\entire.exe", "C:\\"],
+  ["a network share", "\\\\server\\share\\entire.exe", "\\\\server\\share"],
+  // exec.LookPath splits PATH on `;` outside double quotes.
+  ["a directory with a ; in its name", "C:\\Tools;Beta\\entire.exe", '"C:\\Tools;Beta"'],
+];
+
+for (const [name, bin, dir] of WINDOWS_DIRS) {
+  test(`a configured Windows entire.exe at ${name} puts its own directory first`, { options: { entireBinary: bin } }, async ($, on) => {
     const w = world(on, [child([liveLine(SID)])]);
-    w.files.add(`C:\\Beta\\${bin}`);
-    w.env.PATH = "C:\\Windows;C:\\Beta";
+    w.env.PATH = "C:\\Windows";
     mock.clock(on);
 
     await start($);
-    expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+    await entire($, "stream");
     expect(w.spawned[0]?.[0]).toBe(bin);
-    expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+    expect(w.spawnEnv[0]?.PATH).toBe(`${dir};C:\\Windows`);
   });
 }
+
+const WINDOWS_OTHER_NAMES: [string, string][] = [
+  ["a renamed Windows binary", "C:\\Beta\\entire-beta.exe"],
+  ["a Windows binary without .exe", "C:\\Beta\\entire"],
+];
+
+for (const [name, bin] of WINDOWS_OTHER_NAMES) {
+  test(`${name} starts no stream, naming the binary`, { options: { entireBinary: bin } }, async ($, on) => {
+    const w = world(on, [child([liveLine(SID)])]);
+    w.files.add("C:\\Other\\entire.exe");
+    w.env.PATH = "C:\\Other;C:\\Beta";
+    mock.clock(on);
+
+    await start($);
+    expect((await entire($, "stream")).text).toBe(
+      `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which would not be ${bin}, ` +
+        `the binary whose redaction rules apply. Set the Entire binary option in /config to a binary named \`entire.exe\`, ` +
+        `or put ${bin} on PATH as \`entire.exe\`.`,
+    );
+    expect(w.spawned).toEqual([]);
+  });
+}
+
+test("a command name entire.exe on a Windows PATH keeps the session's PATH for the stream child", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.env.PATH = "C:\\Windows;C:\\Entire";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+  expect(w.spawned[0]?.[0]).toBe("entire.exe");
+  expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+});
+
+test("a command name other than entire on a Windows PATH starts no stream", { options: { entireBinary: "entire-beta" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.env.PATH = "C:\\Windows;C:\\Beta";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/^Streaming not started: .*which would not be entire-beta, .*named `entire\.exe`/);
+  expect(w.spawned).toEqual([]);
+});
+
+test("a Windows PATH the module cannot read at the start starts no stream for a configured entire.exe", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.env.PATH = "C:\\Windows";
+  mock.clock(on);
+
+  await start($);
+  w.gates["env:PATH"] = failedLookup();
+  expect((await entire($, "stream")).text).toMatch(/^Streaming not started: could not read the session's PATH to check that the stream plugin's `entire` is C:\\Pinned\\entire\.exe\./);
+  expect(w.spawned).toEqual([]);
+});
 
 // An `entire` the module cannot look at may still be the one the child's
 // lookup runs: it is never taken for the pin, nor passed over.
