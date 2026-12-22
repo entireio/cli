@@ -606,15 +606,18 @@ marker-only checkpoints.
   the turn started within 6 hours. Other sessions on the same owner do not
   block a claim, since one process can run several and the variable names
   which. Unclaimed, a homeless ancestor still competes, so a tie (several
-  sessions on one owner with no variable) leaves the commit unlinked.
+  sessions on one owner with no variable, even when only a homed one is
+  active) leaves the commit unlinked.
   Commits after turn end (watchers, tmux panes, background work, post-turn
   hooks) are not linked.
 - **Marker**: the cross-repo marker with `home_repo_id` omitted and `turn_id`
   set; `cross_repo.commit_sha` is the commit. No transcript, prompts or token
   usage; `files_touched` is the committed files. A marker that cannot be
   written is logged and the commit keeps its trailer. Post-commit takes the
-  turn ID from the pointer selection chose (`stampedHomelessPointer`: the
-  owner in the commit's ancestry). The repository stores no transcript; the session's log is only in the
+  turn ID from the pointer selection chose (`stampedPointer`: only pointers
+  whose owner is in the commit's ancestry, a homed one first, else the
+  nearest homeless one), so a session resumed outside any repository never
+  links through the stale homed pointer of an owner that has exited. The repository stores no transcript; the session's log is only in the
   personal store (below).
   `entire checkpoint explain` prints "session started
   outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
