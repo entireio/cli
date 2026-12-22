@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,7 +331,7 @@ func TestStatus_PluginCaptureOptedOutInProjectWithPartialHooks(t *testing.T) {
 	doctor := doctorCaptureCmd(t, false)
 	assert.NotContains(t, doctor, "✓ Claude Code capture")
 	assert.Contains(t, doctor, "PLUGIN TURNED OFF IN THIS PROJECT")
-	assert.Contains(t, doctor, "its own Entire hooks miss some events, so its Claude Code sessions are only partly recorded")
+	assert.Contains(t, doctor, "its own Entire hooks miss some of the hooks Entire installs, so its Claude Code sessions are only partly recorded")
 	assert.Contains(t, doctor, "Run `entire agent add claude-code` here to add the missing hooks")
 }
 
@@ -432,11 +433,50 @@ func TestStatus_PluginCaptureOptedOutInProjectWithPartialLocalHooks(t *testing.T
 
 	doctor := doctorCaptureCmd(t, false)
 	assert.NotContains(t, doctor, "✓ Claude Code capture")
-	assert.Contains(t, doctor, "its own Entire hooks miss some events, so its Claude Code sessions are only partly recorded")
+	assert.Contains(t, doctor, "its own Entire hooks miss some of the hooks Entire installs, so its Claude Code sessions are only partly recorded")
 
 	var buf bytes.Buffer
 	require.NoError(t, runAgentList(ctx, &buf))
 	assert.Contains(t, buf.String(), "! claude-code")
+}
+
+// A project that turns the plugin off, with every Entire hook but the Agent
+// and Skill post-task ones: each event still has an Entire hook, so the
+// project's hooks take precedence (ProjectHooksSupersede), but they record
+// less than the plugin would. Status keeps its warning and doctor says the
+// sessions are only partly recorded, not a check mark.
+func TestStatus_PluginCaptureOptedOutInProjectWithoutPostTaskHooks(t *testing.T) {
+	optOutOfClaudePluginInProject(t, func(t *testing.T, path string) {
+		t.Helper()
+		_, err := (&claudecode.ClaudeCodeAgent{}).InstallHooks(context.Background(), false)
+		require.NoError(t, err)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var doc struct {
+			Hooks map[string][]claudecode.ClaudeHookMatcher `json:"hooks"`
+		}
+		require.NoError(t, json.Unmarshal(data, &doc))
+		before := len(doc.Hooks["PostToolUse"])
+		doc.Hooks["PostToolUse"] = slices.DeleteFunc(doc.Hooks["PostToolUse"], func(m claudecode.ClaudeHookMatcher) bool {
+			return m.Matcher == "Agent" || m.Matcher == "Skill"
+		})
+		require.Len(t, doc.Hooks["PostToolUse"], before-2)
+		out := map[string]any{"hooks": doc.Hooks, "enabledPlugins": map[string]any{claudecode.PluginID: false}}
+		data, err = json.Marshal(out)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	})
+	ctx := context.Background()
+	require.True(t, (&claudecode.ClaudeCodeAgent{}).ProjectHooksSupersede(ctx), "precedence still goes to the project's hooks")
+
+	agents := resolveStatusAgents(ctx)
+	var b strings.Builder
+	writeStatusAgentLines(ctx, &b, agents, statusStylesFor(false, 0))
+	assert.Contains(t, b.String(), "which is turned off in this project")
+
+	doctor := doctorCaptureCmd(t, false)
+	assert.NotContains(t, doctor, "✓ Claude Code capture")
+	assert.Contains(t, doctor, "its own Entire hooks miss some of the hooks Entire installs, so its Claude Code sessions are only partly recorded")
 }
 
 // doctorCaptureCmd runs checkClaudePluginCapture and returns its output.

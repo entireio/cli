@@ -246,9 +246,9 @@ type agentHookScopes struct {
 
 // pluginIdleAgent is an agent set to record through its plugin that does
 // not, and why. coveredByProject marks a plugin this project turns off
-// (PluginCaptureOffInProject) whose own Entire hooks here take over every
-// event (ProjectHooksSupersede), so the project's sessions are still
-// recorded in full, by those hooks, and the agent is listed among the
+// (PluginCaptureOffInProject) whose own Entire hooks here are every hook the
+// plugin would run (agent.PluginCaptureReporter.ProjectHooksComplete), so
+// the project's sessions are still recorded in full, by those hooks, and the agent is listed among the
 // project's (addPluginAgent); the state stays the plugin's own.
 type pluginIdleAgent struct {
 	name             types.AgentName
@@ -321,23 +321,33 @@ func resolveAgentHookScopesIn(ctx context.Context, inRepo bool) agentHookScopes 
 
 // addPluginAgent files an agent set to record through its plugin by whether
 // the plugin records it, noting for a plugin this project turns off whether
-// the project's own hooks cover every event. Such an agent is also listed
-// among the project's: the project install scan (GetAgentsWithHooksInstalled)
-// reads only the repository's own hook file, so hooks that take over from a
-// personal settings file (Claude Code's .claude/settings.local.json) or the
-// launch directory's would otherwise appear nowhere, while doctor, which asks
-// ProjectHooksSupersede, gives them a check mark.
+// the project's own hooks are the full set the plugin would run
+// (agent.PluginCaptureReporter.ProjectHooksComplete). Such an agent is also
+// listed among the project's: the project install scan
+// (GetAgentsWithHooksInstalled) reads only the repository's own hook file, so
+// a full set in a personal settings file (Claude Code's
+// .claude/settings.local.json) or the launch directory's would otherwise
+// appear nowhere, while doctor, which asks the same question, gives it a
+// check mark.
 func addPluginAgent(ctx context.Context, s *agentHookScopes, installer agent.UserHookInstaller, state agent.PluginCaptureState) {
 	name := installer.Name()
 	if state.Recording() {
 		s.plugin = append(s.plugin, name)
 		return
 	}
-	covered := state == agent.PluginCaptureOffInProject && installer.ProjectHooksSupersede(ctx)
+	covered := state == agent.PluginCaptureOffInProject && projectHooksComplete(ctx, installer)
 	if covered && !slices.Contains(s.project, name) {
 		s.project = append(slices.Clone(s.project), name)
 	}
 	s.pluginIdle = append(s.pluginIdle, pluginIdleAgent{name: name, state: state, coveredByProject: covered})
+}
+
+// projectHooksComplete reports whether the project's own hooks for the agent
+// are the full set its plugin would run; false for an agent without plugin
+// capture.
+func projectHooksComplete(ctx context.Context, installer agent.UserHookInstaller) bool {
+	reporter, ok := agent.AsPluginCaptureReporter(installer)
+	return ok && reporter.ProjectHooksComplete(ctx)
 }
 
 // sameFile reports whether a and b name one existing file, however spelled

@@ -373,15 +373,16 @@ func writeClaudePluginCaptureHealth(ctx context.Context, w io.Writer, installer 
 
 // writeClaudePluginOffInProject is doctor's report on a project whose Claude
 // Code settings turn the Entire plugin off: what records its sessions then is
-// the project's own Entire hooks, in full when they take over every event
-// (ProjectHooksSupersede), in part when they miss some, or nothing.
+// the project's own Entire hooks, in full when they are every hook the plugin
+// would run (agent.PluginCaptureReporter.ProjectHooksComplete), in part when
+// they miss some, or nothing.
 func writeClaudePluginOffInProject(ctx context.Context, w io.Writer, installer agent.UserHookInstaller, switchBack string) {
 	switch {
-	case installer.ProjectHooksSupersede(ctx):
+	case projectHooksComplete(ctx, installer):
 		fmt.Fprintln(w, "✓ Claude Code capture: this project's own Entire hooks (the Entire plugin is turned off here)")
 	case claudecode.ProjectHasEntireHooks(ctx):
 		fmt.Fprintln(w, "Claude Code capture: PLUGIN TURNED OFF IN THIS PROJECT")
-		fmt.Fprintln(w, "  This project's Claude Code settings turn the Entire plugin off (enabledPlugins), and its own Entire hooks miss some events, so its Claude Code sessions are only partly recorded.")
+		fmt.Fprintln(w, "  This project's Claude Code settings turn the Entire plugin off (enabledPlugins), and its own Entire hooks miss some of the hooks Entire installs, so its Claude Code sessions are only partly recorded.")
 		fmt.Fprintln(w, "  Run `entire agent add claude-code` here to add the missing hooks, or remove that enabledPlugins entry.")
 	default:
 		fmt.Fprintln(w, "Claude Code capture: PLUGIN TURNED OFF IN THIS PROJECT")
