@@ -99,7 +99,10 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	})
 	logging.Debug(ctx, "recorded a session event outside any repository",
 		slog.String("session_id", event.SessionID), slog.String("hook", hookName))
-	if started.IsZero() || event.SessionRef == "" || (kind != strategy.HomelessTurnEnd && kind != strategy.HomelessSessionEnd) {
+	// No SessionRef is no reason to skip the write (Pi's turn end outside a
+	// repository and Copilot's session end name none): the child then finds
+	// the session's file in the agent's store itself.
+	if started.IsZero() || (kind != strategy.HomelessTurnEnd && kind != strategy.HomelessSessionEnd) {
 		return
 	}
 	env.spawnSessionRef(strategy.SessionRefRequest{

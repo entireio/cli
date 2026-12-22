@@ -92,7 +92,7 @@ const (
 func (f *sessionRefFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.sessionID, sessionRefFlagSession, "", "session ID")
 	cmd.Flags().StringVar(&f.agent, sessionRefFlagAgent, "", "agent name")
-	cmd.Flags().StringVar(&f.transcript, sessionRefFlagTranscript, "", "transcript path")
+	cmd.Flags().StringVar(&f.transcript, sessionRefFlagTranscript, "", "transcript path; without it, the session's file in the agent's store")
 	cmd.Flags().StringVar(&f.startDir, sessionRefFlagStartDir, "", "directory the session started in")
 	cmd.Flags().StringVar(&f.started, sessionRefFlagStarted, "", "session start time (RFC 3339): metadata.json's started_at")
 	cmd.Flags().BoolVar(&f.ended, sessionRefFlagEnded, false, "the session ended")
@@ -103,8 +103,8 @@ func (f *sessionRefFlags) request() (strategy.SessionRefRequest, error) {
 		SessionID: f.sessionID, Agent: types.AgentName(f.agent), TranscriptPath: f.transcript,
 		StartDir: f.startDir, Ended: f.ended,
 	}
-	if f.transcript == "" || f.startDir == "" {
-		return req, errors.New("--transcript and --start-dir are required")
+	if f.startDir == "" {
+		return req, errors.New("--start-dir is required")
 	}
 	started, err := time.Parse(time.RFC3339Nano, f.started)
 	if err != nil {
@@ -118,8 +118,11 @@ func (f *sessionRefFlags) request() (strategy.SessionRefRequest, error) {
 func sessionRefArgs(req strategy.SessionRefRequest) []string {
 	args := []string{sessionRefCmdName,
 		"--" + sessionRefFlagSession, req.SessionID, "--" + sessionRefFlagAgent, string(req.Agent),
-		"--" + sessionRefFlagTranscript, req.TranscriptPath, "--" + sessionRefFlagStartDir, req.StartDir,
+		"--" + sessionRefFlagStartDir, req.StartDir,
 		"--" + sessionRefFlagStarted, req.StartedAt.UTC().Format(time.RFC3339Nano)}
+	if req.TranscriptPath != "" {
+		args = append(args, "--"+sessionRefFlagTranscript, req.TranscriptPath)
+	}
 	if req.Ended {
 		args = append(args, "--"+sessionRefFlagEnded)
 	}

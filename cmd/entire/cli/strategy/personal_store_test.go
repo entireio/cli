@@ -150,6 +150,36 @@ func TestWriteSessionRefFor_UnloadedRulesWriteNothing(t *testing.T) {
 	}
 }
 
+// A hook that names no transcript (Pi's turn end outside a repository,
+// Copilot's session end) has the session's own file in the agent's store
+// read; a symlinked one is still refused.
+func TestWriteSessionRefFor_ResolvesMissingTranscriptPath(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	transcript := req.TranscriptPath
+	req.TranscriptPath = ""
+	wrote, err := WriteSessionRefFor(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wrote || len(storeRefs(t)) != 1 {
+		t.Fatalf("wrote = %v, refs = %v, want the session's ref", wrote, storeRefs(t))
+	}
+
+	target := filepath.Join(t.TempDir(), "secret.jsonl")
+	if err := os.WriteFile(target, []byte(userLine+userLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(transcript); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, transcript); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+	if _, err := WriteSessionRefFor(context.Background(), req); err == nil {
+		t.Fatal("a symlinked transcript was read")
+	}
+}
+
 // A transcript outside the agent's session directory is not read.
 func TestWriteSessionRefFor_RefusesTranscriptOutsideSessionStore(t *testing.T) {
 	req := sessionRefEnv(t, userLine)

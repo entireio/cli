@@ -76,7 +76,8 @@ type SessionRefRequest struct {
 	// SessionID it is the session's key (checkpoint.SessionRefKey).
 	Agent types.AgentName
 	// TranscriptPath is the agent's transcript, read through the agent's
-	// session store for StartDir.
+	// session store for StartDir. Empty when the hook named none: the
+	// session's own file in that store is read instead.
 	TranscriptPath string
 	// StartDir is the directory the session started in.
 	StartDir string
@@ -287,7 +288,7 @@ func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("open the agent's session store: %w", err)
 	}
-	name, err := store.Name(req.TranscriptPath)
+	name, err := sessionTranscriptName(store, req)
 	if err != nil {
 		return nil, fmt.Errorf("read the transcript: %w", err)
 	}
@@ -302,6 +303,30 @@ func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error
 		return nil, errors.New("empty transcript")
 	}
 	return raw, nil
+}
+
+// sessionTranscriptName returns req's transcript as a name in store: the
+// hook's path, or, when the hook named none (Pi's turn end outside a
+// repository, Copilot's session end), the first of the agent's candidate
+// files for the session that is a regular file, no symlink at any component.
+func sessionTranscriptName(store *agent.SessionStore, req SessionRefRequest) (string, error) {
+	if req.TranscriptPath != "" {
+		return store.Name(req.TranscriptPath) //nolint:wrapcheck // the caller names the step
+	}
+	candidates, err := store.SessionFileCandidatesIn(store.Dir(), req.SessionID)
+	if err != nil {
+		return "", err //nolint:wrapcheck // the caller names the step
+	}
+	for _, path := range candidates {
+		name, err := store.Name(path)
+		if err != nil {
+			continue
+		}
+		if info, err := store.Lstat(name); err == nil && info.Mode().IsRegular() {
+			return name, nil
+		}
+	}
+	return "", errors.New("no transcript for the session in the agent's session store")
 }
 
 // sessionPrompts extracts the user's prompts from content, unredacted; none
