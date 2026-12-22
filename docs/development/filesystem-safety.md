@@ -198,6 +198,10 @@ permission failures, both of which happen *inside* a repository. Locale
 variables are pinned to C for that subprocess so the message is recognisable on
 a translated machine. Every other outcome — git missing from `PATH`, a cancelled
 context, a killed child, success with empty output — fails closed.
+`gitdir.CommonDirForPath` gives the same verdict for a directory it is handed
+(`paths.NotARepository`, with the same C locale), so a caller asking about
+another directory tells "in no repository" from "could not find out" the same
+way.
 
 The reason is that "we could not find out" is not the same as "there is nothing
 here", and guessing costs more than a skipped check: `settingsAbsPaths` falls

@@ -1,15 +1,18 @@
 package gitdir_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 )
 
 func initRepo(t *testing.T, dir string) {
@@ -72,4 +75,47 @@ func TestCommonDirForWorktree_HonorsAnExportedRepo(t *testing.T) {
 	got, err := gitdir.CommonDirForWorktree(t.Context(), target)
 	require.NoError(t, err)
 	assert.Equal(t, otherCommon, got, "the exported repository selectors decide")
+}
+
+// A directory in no repository is git's positive verdict, read in C
+// messages whatever the locale: paths.ErrNotARepository. Any other failure
+// is not that verdict. The stub git answers in German unless the locale is
+// pinned to C.
+func TestCommonDirForPath_NotARepositoryVerdict(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script git stub is Unix-only")
+	}
+	plain := t.TempDir()
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+case "$PWD" in
+*/dubious) echo "fatal: detected dubious ownership in repository at '$PWD'" >&2; exit 128;;
+esac
+if [ "$LC_ALL" = "C" ] && [ -z "$LANGUAGE" ]; then
+  echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+else
+  echo "fatal: Kein Git-Repository (oder irgendein Elternverzeichnis): .git" >&2
+fi
+exit 128
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o755))
+	t.Setenv("PATH", bin)
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANG", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
+
+	_, err := gitdir.CommonDirForPath(t.Context(), plain)
+	require.ErrorIs(t, err, paths.ErrNotARepository)
+
+	dubious := filepath.Join(plain, "dubious")
+	require.NoError(t, os.Mkdir(dubious, 0o755))
+	_, err = gitdir.CommonDirForPath(t.Context(), dubious)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, paths.ErrNotARepository)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = gitdir.CommonDirForPath(ctx, plain)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, paths.ErrNotARepository)
 }
