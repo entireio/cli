@@ -176,6 +176,15 @@ func TestReadCodexRepeatedNotifications(t *testing.T) {
 	if !ok || len(got.Events) != 5 || got.Events[1].Timestamp != "b" || got.Events[2].Timestamp != "c" || got.Events[4].Timestamp != "e" {
 		t.Fatalf("events: %+v", got.Events)
 	}
+	before, ok := ReadCodexRollout(cxJoin(cxSpawn("d", "spawn"), cxSpawnOutput("e", "spawn")))
+	if !ok || len(before.Events) != 2 || before.Events[1].Result == nil || before.Events[1].Result.Agent != nil {
+		t.Fatalf("before child activity: %+v", before.Events)
+	}
+	first, enriched := before.Events[1], got.Events[4]
+	if enriched.Result == nil || enriched.Result.Agent == nil || enriched.Result.Agent.ID != "thread" ||
+		enriched.Result.Output != first.Result.Output || enriched.DeliveryID == "" || enriched.DeliveryID != first.DeliveryID {
+		t.Fatalf("spawn enrichment: %+v, result: %+v", enriched, enriched.Result)
+	}
 }
 
 func TestReadCodexCommandEnvelope(t *testing.T) {

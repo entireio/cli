@@ -88,7 +88,7 @@ func ReadCodexRollout(raw []byte) (CodexRollout, bool) {
 	events := codexToolLog{
 		CodexRollout: CodexRollout{SessionID: id, CWD: cwd},
 		calls:        make(map[string]CodexToolEvent),
-		seen:         make(map[codexDelivery]bool),
+		seen:         make(map[codexDelivery]*ToolResult),
 		itemOutput:   make(map[string]string),
 	}
 	// Feed a line at a time to retain the delivery timestamp. Presetting the
@@ -139,7 +139,7 @@ type codexToolLog struct {
 	CodexRollout
 
 	calls      map[string]CodexToolEvent
-	seen       map[codexDelivery]bool
+	seen       map[codexDelivery]*ToolResult
 	itemOutput map[string]string
 }
 
@@ -246,10 +246,13 @@ func (l *codexToolLog) deliver(line []byte, e CodexToolEvent) {
 	if e.Name != codexResponseSpawnAgent {
 		key.source = source
 	}
-	if l.seen[key] {
+	if previous := l.seen[key]; previous != nil {
+		if e.Name == codexResponseSpawnAgent && r.Agent != nil {
+			previous.Agent = r.Agent
+		}
 		return
 	}
-	l.seen[key] = true
+	l.seen[key] = r
 	e.DeliveryID = hex.EncodeToString(source[:])
 	// Item outputs are cumulative, whereas exec_command polls are chunks.
 	if e.Name == "Bash" {
