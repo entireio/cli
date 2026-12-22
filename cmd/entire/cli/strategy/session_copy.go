@@ -3,6 +3,8 @@ package strategy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -218,10 +220,12 @@ func sessionCopyRepoVerdict(ctx context.Context, worktree, commonDir string) (se
 }
 
 // sessionCopyDestKey names where a copy pushed through remoteName goes,
-// without the network or ssh: the forge repository its first push URL names,
+// without the network or ssh: the forge repository its first push URL names;
 // else the repository's own common directory (never shared, so never
-// deduplicated). Two clones of one forge repository share a key, so only one
-// of them writes the session's copy there.
+// deduplicated) with a hash of that URL, so pointing the remote elsewhere is
+// a different destination; with no push URL, the common directory alone.
+// Two clones of one forge repository share a key, so only one of them
+// writes the session's copy there.
 func sessionCopyDestKey(ctx context.Context, worktree, remoteName, commonDir string) string {
 	if remoteName != "" {
 		urls, err := gitremote.GetPushURLsInDir(ctx, worktree, gitrepo.EnvWithoutRepoOverrides(), remoteName)
@@ -231,6 +235,9 @@ func sessionCopyDestKey(ctx context.Context, worktree, remoteName, commonDir str
 					return "repo:" + strings.ToLower(r.Forge+"/"+r.Owner+"/"+r.Repo)
 				}
 			}
+			// Hashed: a URL can carry credentials.
+			sum := sha256.Sum256([]byte(urls[0]))
+			return "dir:" + commonDir + ":" + hex.EncodeToString(sum[:8])
 		}
 	}
 	return "dir:" + commonDir
@@ -238,7 +245,7 @@ func sessionCopyDestKey(ctx context.Context, worktree, remoteName, commonDir str
 
 // sessionCopyDestStill reports whether a target recorded with destination
 // recorded still pushes to the same place as current. A repository-local key
-// (the target was linked before a forge remote was known) moves to the forge
+// with no push URL (the target was linked before a remote was known) moves to the forge
 // repository it now pushes to, unless another target already writes there;
 // any other change is a different destination. An error (the targets lock
 // busy) decides nothing: the caller retries later.

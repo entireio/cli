@@ -724,7 +724,9 @@ repositories](#commits-in-other-repositories-global-enable)).
     (any configured or malformed `checkpoint_remote`: not supported in this
     version); `shared_destination` (a second clone pushing to the same forge
     repository, keyed `repo:<forge>/<owner>/<repo>` from the sync remote's
-    first push URL, else `dir:<common dir>`: one writer per destination, so
+    first push URL, else `dir:<common dir>:<hash of that URL>` (so pointing
+    a remote no forge names elsewhere is `dest_changed` too), else, with no
+    push URL, `dir:<common dir>`: one writer per destination, so
     the copy carries the first clone's redaction rules); `dest_changed`;
     `rejected`; `dropped`.
   - *Write*: post-commit and each personal write start the detached
@@ -779,7 +781,8 @@ repositories](#commits-in-other-repositories-global-enable)).
     own process) after taking its lock; pre-push says why queued copies are
     held. Pre-push also deletes local copies no active target lists (stopped,
     or their targets file collected). A target linked before its repository
-    had a forge remote (`dir:` key) moves to the forge key once it has one.
+    had a remote (`dir:<common dir>` key) moves to the forge key once it has
+    one; any other change of key stops the target (`dest_changed`).
     The user's own push may not carry `refs/entire/sessions/` before the
     acknowledgement (`CheckOuterPushHeldCheckpoints`).
   - *Deleting* a pushed copy is a follow-up (`entire checkpoint delete`);

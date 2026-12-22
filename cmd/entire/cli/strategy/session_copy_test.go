@@ -529,6 +529,7 @@ func TestReconcileSessionCopies_OrphanCopyIsDeleted(t *testing.T) {
 func TestSessionCopyDestStill_RepositoryKeyMovesToForge(t *testing.T) {
 	b, _, _ := copyEnv(t, "")
 	ctx := context.Background()
+	testutil.RunGit(t, b, "remote", "remove", "origin")
 	linkCopy(t, b)
 	commonDir := copyRequest(t).CommonDir
 	f := readTargets(t)
@@ -647,4 +648,22 @@ func TestSessionCopy_OutwaitsASlowCopy(t *testing.T) {
 	wrote, err := WriteSessionRefCopy(ctx, copyRequest(t))
 	require.NoError(t, err)
 	assert.True(t, wrote)
+}
+
+// A remote no forge names keys by its push URL too: pointing it elsewhere is
+// a different destination, which needs a new commit there, not a quiet
+// switch of where the copy goes.
+func TestSessionCopy_NonForgeRemoteURLChangeIsANewDestination(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	linkCopy(t, b)
+	writePersonal(t, numberedLines(2), copyT0.Add(time.Minute))
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere.git")
+	out, err := exec.CommandContext(t.Context(), "git", "init", "--bare", "--quiet", elsewhere).CombinedOutput()
+	require.NoError(t, err, string(out))
+	testutil.RunGit(t, b, "remote", "set-url", "origin", elsewhere)
+
+	wrote, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
+	require.NoError(t, err)
+	assert.False(t, wrote)
+	assert.Equal(t, copyDestChanged, readTargets(t).Targets[0].State)
 }
