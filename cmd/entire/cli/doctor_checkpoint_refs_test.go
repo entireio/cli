@@ -52,7 +52,7 @@ func TestCheckCheckpointRefShardCase_ReportsFoldedRef(t *testing.T) {
 	testutil.GitUpdateRef(t, dir, shardCaseFoldedRef, head)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	output := stdout.String()
 	assert.Contains(t, output, "FOLDED SHARD DIRECTORY")
@@ -71,7 +71,7 @@ func TestCheckCheckpointRefShardCase_ReportsSplitCheckpoint(t *testing.T) {
 	testutil.GitUpdateRef(t, dir, shardCaseULIDRef, head)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	output := stdout.String()
 	assert.Contains(t, output, "SPLIT ACROSS SHARD SPELLINGS")
@@ -100,7 +100,7 @@ func TestCheckCheckpointRefShardCase_NamesTheEarlierRefOfASplit(t *testing.T) {
 			testutil.RunGit(t, dir, "pack-refs", "--all")
 
 			cmd, stdout := newTestCmd(t)
-			checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+			require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 			output := stdout.String()
 			assert.Contains(t, output, "git update-ref -d "+tc.earlier+" "+head,
@@ -124,7 +124,7 @@ func TestCheckCheckpointRefShardCase_PrintedDeleteKeepsTheLaterVersion(t *testin
 	testutil.GitUpdateRef(t, dir, shardCaseULIDRef, later)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	var printed []string
 	for line := range strings.SplitSeq(stdout.String(), "\n") {
@@ -154,7 +154,7 @@ func TestCheckCheckpointRefShardCase_OffersNoDeleteForDivergedRefs(t *testing.T)
 	testutil.RunGit(t, dir, "pack-refs", "--all")
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	output := stdout.String()
 	assert.Contains(t, output, shardCaseFoldedRef)
@@ -168,7 +168,7 @@ func TestCheckCheckpointRefShardCase_SilentOnCanonicalRefs(t *testing.T) {
 	testutil.GitUpdateRef(t, dir, "refs/entire/checkpoints/f6/a1b2c3d4e5f6", head)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	assert.Empty(t, stdout.String(), "a repo whose checkpoint refs all sit at their canonical spelling says nothing")
 }
@@ -180,11 +180,34 @@ func TestCheckCheckpointRefShardCase_ForceRenamesUppercaseShardRefs(t *testing.T
 	testutil.GitUpdateRef(t, dir, shardCaseULIDRef, head)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(true))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(true)))
 
 	output := stdout.String()
 	assert.Contains(t, output, "UPPERCASE SHARD")
 	assert.Contains(t, output, "Renamed 1 checkpoint ref(s)")
+	assert.Equal(t, shardCaseFoldedRef+" "+head,
+		strings.TrimSpace(testutil.RunGit(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/entire/checkpoints/")))
+}
+
+// At a terminal the rename is queued, and runs once chosen: after the check
+// returned and closed its repository.
+func TestCheckCheckpointRefShardCase_QueuedRenameRunsWhenChosen(t *testing.T) {
+	dir, head := foldingShardCaseRepo(t)
+	testutil.GitUpdateRef(t, dir, shardCaseULIDRef, head)
+	asked := answerDoctorFixes(t, chooseAllFixes)
+
+	cmd, stdout := newTestCmd(t)
+	fixes := newDoctorFixes(false)
+	require.NoError(t, checkCheckpointRefShardCase(cmd, fixes))
+
+	require.Contains(t, stdout.String(), "Doctor offers this fix below.")
+	require.Equal(t, shardCaseULIDRef+" "+head,
+		strings.TrimSpace(testutil.RunGit(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/entire/checkpoints/")))
+
+	require.NoError(t, fixes.resolve(cmd, nil))
+
+	require.Equal(t, [][]string{{"Rename 1 checkpoint ref(s) to their lowercase shard"}}, *asked)
+	assert.Contains(t, stdout.String(), "Renamed 1 checkpoint ref(s)")
 	assert.Equal(t, shardCaseFoldedRef+" "+head,
 		strings.TrimSpace(testutil.RunGit(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/entire/checkpoints/")))
 }
@@ -196,7 +219,7 @@ func TestCheckCheckpointRefShardCase_ReportsUppercaseShardRefsWithoutRenaming(t 
 	testutil.GitUpdateRef(t, dir, shardCaseULIDRef, head)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	output := stdout.String()
 	assert.Contains(t, output, "UPPERCASE SHARD")
@@ -211,7 +234,7 @@ func TestCheckCheckpointRefShardCase_FoldingRepoSilentOnLowercaseRefs(t *testing
 	testutil.GitUpdateRef(t, dir, "refs/entire/checkpoints/f6/a1b2c3d4e5f6", head)
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	assert.Empty(t, stdout.String())
 }
@@ -231,7 +254,7 @@ func TestCheckCheckpointRefShardCase_FoldingRepoNamesBothRefsOfADivergedLegacySp
 	testutil.RunGit(t, dir, "pack-refs", "--all")
 
 	cmd, stdout := newTestCmd(t)
-	checkCheckpointRefShardCase(cmd, newDoctorFixes(false))
+	require.NoError(t, checkCheckpointRefShardCase(cmd, newDoctorFixes(false)))
 
 	output := stdout.String()
 	assert.Contains(t, output, "SPLIT ACROSS SHARD SPELLINGS")

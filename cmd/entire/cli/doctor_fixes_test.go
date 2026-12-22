@@ -229,20 +229,7 @@ func TestCheckHookDrift_HeadlessNamesAgentAdd(t *testing.T) {
 // the same way: once chosen, the file Codex discovers declares every hook this
 // CLI installs.
 func TestCheckCodexHookTrust_OffersToUpdateOutdatedHooks(t *testing.T) {
-	dir := setupGitRepoForPhaseTest(t)
-	t.Chdir(dir)
-	codexDir := filepath.Join(dir, ".codex")
-	require.NoError(t, os.MkdirAll(codexDir, 0o750))
-	// The install set of an older release: no PostToolUse and no SessionEnd.
-	stale := `{"hooks":{
-		"SessionStart":[{"matcher":null,"hooks":[{"type":"command","command":"entire hooks codex session-start","timeout":30}]}],
-		"UserPromptSubmit":[{"matcher":null,"hooks":[{"type":"command","command":"entire hooks codex user-prompt-submit","timeout":30}]}],
-		"Stop":[{"matcher":null,"hooks":[{"type":"command","command":"entire hooks codex stop","timeout":30}]}]
-	}}`
-	require.NoError(t, os.WriteFile(filepath.Join(codexDir, "hooks.json"), []byte(stale), 0o600))
-	codexHome := filepath.Join(t.TempDir(), "codex-home")
-	require.NoError(t, os.MkdirAll(codexHome, 0o750))
-	t.Setenv("CODEX_HOME", codexHome)
+	writeStaleCodexHooks(t)
 	asked := answerDoctorFixes(t, chooseAllFixes)
 
 	cmd, stdout := newTestCmd(t)
@@ -260,4 +247,67 @@ func TestCheckCodexHookTrust_OffersToUpdateOutdatedHooks(t *testing.T) {
 	require.Contains(t, stdout.String(), "✓ Fixed: hooks updated")
 	discovered := codex.InspectHookDiagnostics(context.Background()).Discovered
 	require.True(t, discovered.Current, "missing after the update: %v", discovered.Missing)
+}
+
+// writeStaleCodexHooks puts the test in a repo whose Codex hooks are the
+// install set of an older release, with an empty Codex home.
+func writeStaleCodexHooks(t *testing.T) {
+	t.Helper()
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	codexDir := filepath.Join(dir, ".codex")
+	require.NoError(t, os.MkdirAll(codexDir, 0o750))
+	// The install set of an older release: no PostToolUse and no SessionEnd.
+	stale := `{"hooks":{
+		"SessionStart":[{"matcher":null,"hooks":[{"type":"command","command":"entire hooks codex session-start","timeout":30}]}],
+		"UserPromptSubmit":[{"matcher":null,"hooks":[{"type":"command","command":"entire hooks codex user-prompt-submit","timeout":30}]}],
+		"Stop":[{"matcher":null,"hooks":[{"type":"command","command":"entire hooks codex stop","timeout":30}]}]
+	}}`
+	require.NoError(t, os.WriteFile(filepath.Join(codexDir, "hooks.json"), []byte(stale), 0o600))
+	codexHome := filepath.Join(t.TempDir(), "codex-home")
+	require.NoError(t, os.MkdirAll(codexHome, 0o750))
+	t.Setenv("CODEX_HOME", codexHome)
+}
+
+// --force updates Codex's hooks where the report finds them.
+func TestCheckCodexHookTrust_ForceUpdatesOutdatedHooks(t *testing.T) {
+	writeStaleCodexHooks(t)
+
+	cmd, stdout := newTestCmd(t)
+	require.NoError(t, checkCodexHookTrust(cmd, newDoctorFixes(true)))
+
+	out := stdout.String()
+	require.Contains(t, out, "Codex hooks: OUT OF DATE")
+	require.Contains(t, out, "✓ Fixed: hooks updated")
+	require.Contains(t, out, "✓ Codex hooks: INSTALLED")
+	discovered := codex.InspectHookDiagnostics(context.Background()).Discovered
+	require.True(t, discovered.Current, "missing after the update: %v", discovered.Missing)
+}
+
+// Accepting the picker as shown must never delete anything: an optIn fix
+// starts unselected, every other one selected.
+func TestDoctorFixOptions_OptInStartsUnselected(t *testing.T) {
+	t.Parallel()
+	noop := func() error { return nil }
+	tests := []struct {
+		name  string
+		fixes []doctorFix
+		want  []int
+	}{
+		{"all plain", []doctorFix{{title: "a", apply: noop}, {title: "b", apply: noop}}, []int{0, 1}},
+		{"opt-in in the middle", []doctorFix{{title: "a", apply: noop}, {title: "delete", optIn: true, apply: noop}, {title: "c", apply: noop}}, []int{0, 2}},
+		{"only opt-in", []doctorFix{{title: "delete", optIn: true, apply: noop}, {title: "delete more", optIn: true, apply: noop}}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			options, selected := doctorFixOptions(tt.fixes)
+			require.Len(t, options, len(tt.fixes))
+			require.Equal(t, tt.want, selected)
+			for i, option := range options {
+				require.Equal(t, tt.fixes[i].title, option.Key)
+				require.Equal(t, i, option.Value)
+			}
+		})
+	}
 }

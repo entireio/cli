@@ -8,8 +8,9 @@ import (
 	"slices"
 
 	"charm.land/huh/v2"
-	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/spf13/cobra"
+
+	"github.com/entireio/cli/cmd/entire/cli/interactive"
 )
 
 // doctorFix is one repair a doctor check found and can make itself.
@@ -131,14 +132,7 @@ func promptDoctorFixes(ctx context.Context, w io.Writer, fixes []doctorFix) ([]i
 		return nil, nil //nolint:nilerr // a cancelled context is a clean skip, not an error
 	}
 
-	options := make([]huh.Option[int], len(fixes))
-	var selected []int
-	for i, fix := range fixes {
-		options[i] = huh.NewOption(fix.title, i).Selected(!fix.optIn)
-		if !fix.optIn {
-			selected = append(selected, i)
-		}
-	}
+	options, selected := doctorFixOptions(fixes)
 	form := NewAccessibleForm(huh.NewGroup(
 		huh.NewMultiSelect[int]().
 			Title(fmt.Sprintf("Doctor can fix %d issues. Which should it fix?", len(fixes))).
@@ -154,4 +148,18 @@ func promptDoctorFixes(ctx context.Context, w io.Writer, fixes []doctorFix) ([]i
 	}
 	slices.Sort(selected)
 	return selected, nil
+}
+
+// doctorFixOptions builds the picker's rows and its starting selection: every
+// fix except the optIn ones, so accepting the list as shown deletes nothing.
+func doctorFixOptions(fixes []doctorFix) ([]huh.Option[int], []int) {
+	options := make([]huh.Option[int], len(fixes))
+	var selected []int
+	for i, fix := range fixes {
+		options[i] = huh.NewOption(fix.title, i).Selected(!fix.optIn)
+		if !fix.optIn {
+			selected = append(selected, i)
+		}
+	}
+	return options, selected
 }
