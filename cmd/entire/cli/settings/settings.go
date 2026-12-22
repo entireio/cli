@@ -2960,7 +2960,8 @@ func DeleteKeyInAnyCase(raw map[string]json.RawMessage, key string) {
 // already have: LoadFromFile defaults a missing file to Enabled=true, and
 // persisting that would claim a repository that is on only through global
 // enable. A stored null is dropped like a missing key; any other existing
-// "enabled" value is written back unchanged.
+// "enabled" is written back as stored, in its own spelling: the project file is
+// decoded in any case, while the local merge reads only the lowercase key.
 func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
 	var label string
 	switch file {
@@ -2983,8 +2984,11 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("marshal %s settings: %w", label, err)
 	}
-	if !rawHasValue(existing, "enabled") {
-		delete(raw, "enabled")
+	delete(raw, "enabled")
+	for k := range existing {
+		if strings.EqualFold(k, "enabled") && rawHasValue(existing, k) {
+			raw[k] = existing[k]
+		}
 	}
 	// A stored false turns session intent on over a user-wide opt-out, or
 	// the overlap check off, and omitempty would drop it. No typed writer

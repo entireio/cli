@@ -82,3 +82,68 @@ func TestSaveOptionsToFile_Enabled(t *testing.T) {
 		})
 	}
 }
+
+// The decoder reads the project file's "enabled" in any case and the local
+// merge reads only the lowercase key, so an option change keeps the stored
+// spelling.
+func TestSaveOptionsToFile_EnabledInAnotherCase(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, project, local string
+		wantKeys             map[string]any
+		wantEnabled          bool
+	}{
+		"project false": {
+			file: EntireSettingsFile, project: `{"Enabled": false}`,
+			wantKeys: map[string]any{"Enabled": false},
+		},
+		"project true": {
+			file: EntireSettingsFile, project: `{"ENABLED": true}`,
+			wantKeys: map[string]any{"ENABLED": true}, wantEnabled: true,
+		},
+		"project null": {
+			file: EntireSettingsFile, project: `{"Enabled": null}`,
+			wantKeys: map[string]any{}, wantEnabled: true,
+		},
+		"project false then lowercase null": {
+			file: EntireSettingsFile, project: `{"Enabled": false, "enabled": null}`,
+			wantKeys: map[string]any{"Enabled": false},
+		},
+		"project last spelling wins": {
+			file: EntireSettingsFile, project: `{"enabled": true, "Enabled": false}`,
+			wantKeys: map[string]any{"enabled": true, "Enabled": false},
+		},
+		"local false": {
+			file: EntireSettingsLocalFile, project: `{"enabled": true}`, local: `{"Enabled": false}`,
+			wantKeys: map[string]any{"Enabled": false}, wantEnabled: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newCheckpointsSettingsRepo(t)
+			writeFile(t, dir, "settings.json", tc.project)
+			if tc.local != "" {
+				writeFile(t, dir, "settings.local.json", tc.local)
+			}
+			before, err := Load(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEnabled, before.Enabled)
+
+			path := filepath.Join(dir, tc.file)
+			s, err := LoadFromFile(path)
+			require.NoError(t, err)
+			s.SummaryTimeoutSeconds = 30
+			require.NoError(t, SaveOptionsToFile(t.Context(), s, tc.file))
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var saved map[string]any
+			require.NoError(t, json.Unmarshal(data, &saved))
+			delete(saved, "summary_timeout_seconds")
+			assert.Equal(t, tc.wantKeys, saved)
+
+			after, err := Load(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnabled, after.Enabled)
+			assert.Equal(t, 30, after.SummaryTimeoutSeconds)
+		})
+	}
+}
