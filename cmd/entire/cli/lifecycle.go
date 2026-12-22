@@ -30,6 +30,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/provenance"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/session"
@@ -84,6 +85,15 @@ func DispatchLifecycleEvent(ctx context.Context, ag agent.Agent, event *agent.Ev
 		if err := validation.ValidateAgentID(event.SubagentID); err != nil {
 			return fmt.Errorf("invalid subagent ID in %s event: %w", event.Type, err)
 		}
+	}
+
+	// A session started outside any repository that moved into this one
+	// fires its hooks here; its homeless pointer still follows its turns.
+	// Before the global-only skip, which drops such a session's hooks.
+	if kind, ok := homelessEventKind(event.Type); ok {
+		strategy.SyncHomelessPointerFromRepo(ctx, event.SessionID, strategy.HomelessEvent{
+			Kind: kind, AgentType: ag.Type(), TurnID: event.TurnID,
+		}, proclive.ResolveOwner)
 	}
 
 	if skipsUntrackedGlobalOnlySession(ctx, event) {

@@ -596,7 +596,15 @@ marker-only checkpoints.
   and `turn_id` (the agent's, else a generated one); turn end and session end
   set `idle`. Session start leaves it unchanged: Claude Code fires one after
   auto-compaction, mid-turn, and a new process or `/clear` gets a new pointer
-  with no turn.
+  with no turn. Agents fire hooks in their current directory, so a session
+  that moved into a repository sends its turn start, turn end and session end
+  there: `DispatchLifecycleEvent` applies them to the session's existing
+  homeless pointer for the hook's owner too
+  (`SyncHomelessPointerFromRepo`; it never creates one, and resolves the
+  owner only when the session has a pointer). Those hooks write no session
+  ref: that needs the start directory, which the pointer does not keep, so
+  the personal store gets a turn that ends inside a repository only when a
+  later turn ends outside one, and a session end inside one never.
 - **Linking** (`selectCrossRepoPointer` reads both directories; repository gate
   unchanged: `IsSetUpAndEnabled` plus the user-tier `repos` rule): a homeless
   pointer is linked only when the caller-session variable names it (session
@@ -622,7 +630,9 @@ marker-only checkpoints.
   store and, unless copies are off, in a session copy in the repository
   (below).
   `entire checkpoint explain` prints "session started
-  outside a repository; no log is stored yet" (`cross_repo_note` in `--json`).
+  outside a repository; this checkpoint stores no log (it is in its owner's
+  personal store, and in this repository's copy of the session if one was
+  made)" (`cross_repo_note` in `--json`).
 - **Session ref** (`strategy.WriteSessionRefFor`, tree in
   `checkpoint/session_tree.go`): turn end and session end start the detached
   `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
@@ -736,8 +746,10 @@ marker-only checkpoints.
     messages: `paths.NoRepositoryFound` on `gitdir.CommonDirForPath`'s
     `paths.ErrNotARepository`; a `.git` file pointing nowhere is not that
     verdict), are left out; work reached in another repository from a
-    different `cwd`, by path, is not attributed to it), drops top-level
-    `cwd`/`gitBranch` fields that point outside the target's worktrees,
+    different `cwd`, by path, is not attributed to it), drops the location
+    fields of lines whose `lineCwd` is outside the target's worktrees
+    (top-level `cwd`/`gitBranch`, or Codex's `payload.cwd`/`payload.git`
+    via `codex.StripRolloutLineLocation`),
     redacts with the repository's own rules (fail closed, like condensation)
     and writes through
     `WriteSessionRef` with `first_line`, the rule set and an `Entire-Writer`
