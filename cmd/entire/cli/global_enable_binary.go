@@ -46,7 +46,8 @@ func globalHookBinary(ctx context.Context) (string, error) {
 // running self. An `entire` on PATH that resolves to the same file wins, so
 // the hooks name the stable entry point the user installed
 // (~/.local/bin/entire, Homebrew's /opt/homebrew/bin/entire rather than the
-// versioned Caskroom or Cellar path behind it); otherwise self, as the OS
+// versioned Caskroom or Cellar path behind it, mise's latest/entire rather
+// than the versioned directory behind that); otherwise self, as the OS
 // reports it. Either is refused when places says it is a temporary build or
 // inside a version manager's install directory (see hookBinaryRefusalError), or
 // when a hook command cannot carry it.
@@ -110,11 +111,12 @@ func entiresOnPath() []string {
 type hookBinaryPlaces struct {
 	// temp holds temporary builds: the temp directory and Go's build cache.
 	temp []string
-	// managers are version managers' install directories. Their only stable
-	// entry point is a shim, which picks the binary per directory (a
-	// repository's own config can choose it), and the real path is versioned,
-	// so a pin would keep running the old version after an upgrade and break
-	// once it is pruned.
+	// managers are version managers' install directories. Their shim picks
+	// the binary per directory (a repository's own config can choose it), and
+	// the real path is versioned, so a pin would keep running the old version
+	// after an upgrade and break once it is pruned. The one stable entry
+	// point is a manager's own link to the newest version (see
+	// versionManagerDir.stableLink).
 	managers []versionManagerDir
 	// stores are like managers, but only the path pinned counts, not what it
 	// resolves to: a Nix profile's bin directory is a stable entry point into
@@ -127,6 +129,10 @@ type versionManagerDir struct {
 	// what names an install there, as the refusal says it.
 	what string
 	dir  string
+	// stableLink names the link the manager keeps in each tool's directory,
+	// pointing at the newest version installed (mise's `latest`); "" when it
+	// keeps none. A path through it survives upgrades, so it may be pinned.
+	stableLink string
 }
 
 // hookBinaryPlacesNow is currentHookBinaryPlaces; tests replace it, since
@@ -146,7 +152,9 @@ func currentHookBinaryPlaces() hookBinaryPlaces {
 		places.temp = append(places.temp, filepath.Join(cache, "go-build"))
 	}
 	if dir := miseInstallsDir(); dir != "" {
-		places.managers = append(places.managers, versionManagerDir{what: "a mise-managed install", dir: dir})
+		// mise puts <tool>/latest on PATH for a tool requested as "latest",
+		// and repoints the link after every install.
+		places.managers = append(places.managers, versionManagerDir{what: "a mise-managed install", dir: dir, stableLink: "latest"})
 	}
 	if dir := userDataDir("ASDF_DATA_DIR", ".asdf"); dir != "" {
 		places.managers = append(places.managers, versionManagerDir{what: "an asdf-managed install", dir: filepath.Join(dir, "installs")})
@@ -237,8 +245,26 @@ func installAdvice() string {
 	return "the installer or Homebrew"
 }
 
+// throughStableLink reports whether path, as given, enters a tool's install
+// through the manager's stable link: <dir>/<tool>/<stableLink>/... Only a
+// clean path counts: the hooks carry the path as given, and one with a ".."
+// in it can name a versioned directory on the way.
+func (m versionManagerDir) throughStableLink(path string) bool {
+	if m.stableLink == "" || path != filepath.Clean(path) {
+		return false
+	}
+	rel, ok := relWithin(path, m.dir)
+	if !ok {
+		return false
+	}
+	parts := splitPath(rel)
+	return len(parts) > 2 && parts[1] == m.stableLink
+}
+
 // refuse returns a *hookBinaryRefusalError when binary, or (for temporary builds and
-// version managers) the file it resolves to, lies in one of places.
+// version managers) the file it resolves to, lies in one of places. A binary
+// named through a version manager's stable link is not refused for the
+// versioned directory the link resolves to.
 func (p hookBinaryPlaces) refuse(binary string) error {
 	forms := []string{binary}
 	if resolved, err := filepath.EvalSymlinks(binary); err == nil && resolved != binary {
@@ -249,7 +275,7 @@ func (p hookBinaryPlaces) refuse(binary string) error {
 			return &hookBinaryRefusalError{binary: binary}
 		}
 		for _, m := range p.managers {
-			if within(form, m.dir) {
+			if within(form, m.dir) && !m.throughStableLink(binary) {
 				return &hookBinaryRefusalError{binary: binary, what: m.what}
 			}
 		}
@@ -352,8 +378,14 @@ func withinAny(path string, dirs []string) bool {
 // within reports whether path is dir or below it, comparing dir both as given
 // and resolved (macOS's temp directory is under a symlinked /var).
 func within(path, dir string) bool {
+	_, ok := relWithin(path, dir)
+	return ok
+}
+
+// relWithin is within, and returns path relative to dir.
+func relWithin(path, dir string) (string, bool) {
 	if dir == "" {
-		return false
+		return "", false
 	}
 	dirs := []string{filepath.Clean(dir)}
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
@@ -362,10 +394,10 @@ func within(path, dir string) bool {
 	for _, d := range dirs {
 		rel, err := filepath.Rel(d, path)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			return true
+			return rel, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // isRunningBinary reports whether path is the running binary. Unlike a guess,

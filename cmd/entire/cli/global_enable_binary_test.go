@@ -70,6 +70,24 @@ func installLayout(t *testing.T, realRel string, links ...string) string {
 	return root
 }
 
+// miseLatestLayout is installLayout for a mise install of version 0.14.0 with
+// mise's `latest` link beside it. It returns the root, the binary's versioned
+// path and its path through the link, and places naming the installs
+// directory as kind's (misePlace or asdfPlace).
+func miseLatestLayout(t *testing.T, kind versionManagerDir) (root, versioned, latest string, places hookBinaryPlaces) {
+	t.Helper()
+	root = installLayout(t, "installs/entire/0.14.0/entire")
+	require.NoError(t, os.Symlink("./0.14.0", filepath.Join(root, "installs/entire/latest")))
+	kind.dir = filepath.Join(root, "installs")
+	return root, filepath.Join(root, "installs/entire/0.14.0/entire"), filepath.Join(root, "installs/entire/latest/entire"),
+		hookBinaryPlaces{managers: []versionManagerDir{kind}}
+}
+
+var (
+	misePlace = versionManagerDir{what: "a mise-managed install", stableLink: "latest"}
+	asdfPlace = versionManagerDir{what: "an asdf-managed install"}
+)
+
 // The binary pinned is the stable entry point the user installed: the PATH
 // entry that resolves to the running binary (a Homebrew or Nix profile
 // symlink, not the versioned file behind it), else the running binary as the
@@ -198,6 +216,61 @@ func TestSelectHookBinary(t *testing.T) {
 			wantErr: "an asdf-managed install",
 		},
 		{
+			name: "mise: its latest link on PATH is pinned, not the versioned directory behind it",
+			build: func(t *testing.T) (layout, string) {
+				// Linux reports the resolved, versioned path.
+				_, versioned, latest, places := miseLatestLayout(t, misePlace)
+				return layout{self: versioned, onPath: []string{latest}, places: places}, latest
+			},
+		},
+		{
+			name: "mise: started through its latest link, off PATH",
+			build: func(t *testing.T) (layout, string) {
+				// macOS reports the path it was started by.
+				_, _, latest, places := miseLatestLayout(t, misePlace)
+				return layout{self: latest, places: places}, latest
+			},
+		},
+		{
+			name: "mise: the versioned directory first on PATH is passed over for the latest link",
+			build: func(t *testing.T) (layout, string) {
+				_, versioned, latest, places := miseLatestLayout(t, misePlace)
+				return layout{self: versioned, onPath: []string{versioned, latest}, places: places}, latest
+			},
+		},
+		{
+			name: "mise: a symlink of the user's own to the latest link is refused",
+			build: func(t *testing.T) (layout, string) {
+				root, _, latest, places := miseLatestLayout(t, misePlace)
+				own := filepath.Join(root, "home/bin/entire")
+				require.NoError(t, os.MkdirAll(filepath.Dir(own), 0o755))
+				require.NoError(t, os.Symlink(latest, own))
+				return layout{self: own, onPath: []string{own}, places: places}, ""
+			},
+			wantErr: "a mise-managed install",
+		},
+		{
+			name: "mise: a latest link into a temporary build is refused",
+			build: func(t *testing.T) (layout, string) {
+				root := installLayout(t, "T/0.14.0/entire")
+				require.NoError(t, os.MkdirAll(filepath.Join(root, "installs/entire"), 0o755))
+				require.NoError(t, os.Symlink(filepath.Join(root, "T/0.14.0"), filepath.Join(root, "installs/entire/latest")))
+				kind := misePlace
+				kind.dir = filepath.Join(root, "installs")
+				places := hookBinaryPlaces{temp: []string{filepath.Join(root, "T")}, managers: []versionManagerDir{kind}}
+				return layout{self: filepath.Join(root, "installs/entire/latest/entire"), places: places}, ""
+			},
+			wantErr: "not a temporary build",
+		},
+		{
+			name: "asdf keeps no latest link: a directory of that name is refused",
+			build: func(t *testing.T) (layout, string) {
+				_, versioned, latest, places := miseLatestLayout(t, asdfPlace)
+				return layout{self: versioned, onPath: []string{latest}, places: places}, ""
+			},
+			wantErr: "an asdf-managed install",
+		},
+		{
 			name: "a temporary build is refused",
 			build: func(t *testing.T) (layout, string) {
 				root := installLayout(t, "tmp/go-build123/b001/exe/entire")
@@ -233,6 +306,37 @@ func TestSelectHookBinary(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// Only <installs>/<tool>/<link>/... counts as the manager's stable link: not
+// the link itself, the name at another depth, or a path that is not clean.
+func TestVersionManagerDir_ThroughStableLink(t *testing.T) {
+	t.Parallel()
+	installs := filepath.Join(t.TempDir(), "installs")
+	sep := string(filepath.Separator)
+	mise := versionManagerDir{dir: installs, stableLink: "latest"}
+	for _, tc := range []struct {
+		name string
+		m    versionManagerDir
+		path string
+		want bool
+	}{
+		{name: "the binary under the link", m: mise, path: filepath.Join(installs, "entire", "latest", "entire"), want: true},
+		{name: "deeper under the link", m: mise, path: filepath.Join(installs, "entire", "latest", "bin", "entire"), want: true},
+		{name: "the link itself", m: mise, path: filepath.Join(installs, "entire", "latest")},
+		{name: "a tool named like the link", m: mise, path: filepath.Join(installs, "latest", "0.14.0", "entire")},
+		{name: "the name below a version", m: mise, path: filepath.Join(installs, "entire", "0.14.0", "latest", "entire")},
+		{name: "a version", m: mise, path: filepath.Join(installs, "entire", "0.14.0", "entire")},
+		{name: "through a version and back", m: mise, path: filepath.Join(installs, "entire", "0.14.0") + sep + ".." + sep + filepath.Join("latest", "entire")},
+		{name: "through the link and out", m: mise, path: filepath.Join(installs, "entire", "latest") + sep + ".." + sep + filepath.Join("0.14.0", "entire")},
+		{name: "outside the installs directory", m: mise, path: filepath.Join(filepath.Dir(installs), "entire", "latest", "entire")},
+		{name: "a manager with no link", m: versionManagerDir{dir: installs}, path: filepath.Join(installs, "entire", "latest", "entire")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.m.throughStableLink(tc.path))
 		})
 	}
 }
@@ -273,7 +377,9 @@ func TestPinnedHookBinaryProblem(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(broken), 0o755))
 	require.NoError(t, os.WriteFile(broken, []byte("#!/bin/sh\nexit 3\n"), 0o755))
 	managed := writeFakeEntire(t, filepath.Join(dir, "mise", "installs", "entire", "1", "bin"), versioninfo.Version)
-	places := hookBinaryPlaces{managers: []versionManagerDir{{what: "a mise-managed install", dir: filepath.Join(dir, "mise", "installs")}}}
+	require.NoError(t, os.Symlink("./1", filepath.Join(dir, "mise", "installs", "entire", "latest")))
+	throughLatest := filepath.Join(dir, "mise", "installs", "entire", "latest", "bin", entireBinaryName)
+	places := hookBinaryPlaces{managers: []versionManagerDir{{what: "a mise-managed install", dir: filepath.Join(dir, "mise", "installs"), stableLink: "latest"}}}
 
 	for _, tc := range []struct {
 		name, binary, problem, summary string
@@ -283,6 +389,7 @@ func TestPinnedHookBinaryProblem(t *testing.T) {
 		{name: "another version", binary: older, problem: "version 0.12.0", summary: "binary is version 0.12.0"},
 		{name: "fails to run", binary: broken, problem: "failed to report its version", summary: "binary fails to run"},
 		{name: "version manager", binary: managed, problem: "a mise-managed install", summary: "binary is a mise-managed install"},
+		{name: "version manager's latest link", binary: throughLatest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -400,6 +507,11 @@ func TestCurrentHookBinaryPlaces_MiseInstallsDir(t *testing.T) {
 	var dirs []string
 	for _, m := range currentHookBinaryPlaces().managers {
 		dirs = append(dirs, m.dir)
+		if m.dir == installs {
+			assert.Equal(t, "latest", m.stableLink, "mise keeps a latest link in each tool's directory")
+		} else {
+			assert.Empty(t, m.stableLink, "%s keeps no such link", m.what)
+		}
 	}
 	assert.Contains(t, dirs, installs)
 }
