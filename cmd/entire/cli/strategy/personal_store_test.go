@@ -257,6 +257,55 @@ func TestWriteSessionRefFor_EndedRunQueuesBehindWaiter(t *testing.T) {
 	}
 }
 
+// An ended run outwaits a write that holds the run lock past
+// sessionRefLockTimeout (a whole-transcript redaction can): giving up would
+// leave the session open, missing its last turn. Only its context bounds it.
+func TestWriteSessionRefFor_EndedRunOutwaitsSlowWrite(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	req.Ended = true
+	prev := sessionRefLockTimeout
+	sessionRefLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { sessionRefLockTimeout = prev })
+	root, err := openPersonalLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	release, err := flock.AcquireIn(root, sessionLockName(sessionKey(t, req), "run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, release)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wrote, err := WriteSessionRefFor(ctx, req)
+	if err != nil || !wrote {
+		t.Fatalf("ended run behind a slow write: wrote=%v err=%v", wrote, err)
+	}
+}
+
+// A turn-end run still gives up after sessionRefLockTimeout: a later turn
+// end or the session end writes the session again.
+func TestWriteSessionRefFor_TurnEndRunGivesUpOnSlowWrite(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	prev := sessionRefLockTimeout
+	sessionRefLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { sessionRefLockTimeout = prev })
+	root, err := openPersonalLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	release, err := flock.AcquireIn(root, sessionLockName(sessionKey(t, req), "run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err == nil || wrote {
+		t.Fatalf("turn-end run behind a slow write: wrote=%v err=%v", wrote, err)
+	}
+}
+
 // A session that already has a ref keeps it, whatever start time a later
 // write carries (a resume whose pointer was collected).
 func TestWriteSessionRefFor_ReusesExistingRef(t *testing.T) {

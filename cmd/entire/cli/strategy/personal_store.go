@@ -62,8 +62,12 @@ const personalStoreRepo = "sessions.git"
 // personalLocksDir holds the per-session locks inside personalStoreDir.
 const personalLocksDir = "locks"
 
-// sessionRefLockTimeout bounds a child's wait for the run before it.
-const sessionRefLockTimeout = 50 * time.Second
+// sessionRefLockTimeout bounds a turn-end run's wait for the run before it;
+// a variable for tests. An ended run waits as long as its context allows
+// instead: a write that redacts a whole transcript can outlast this bound,
+// and an ended run that gave up would leave the session open, missing its
+// last turn.
+var sessionRefLockTimeout = 50 * time.Second
 
 // SessionRefRequest is what the detached child needs to write a session's
 // ref. Paths and IDs only: the child reads everything else itself.
@@ -178,15 +182,20 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 // checkpoint.SessionRefKey), first holding its pending lock while it waits.
 // ok is false when another run already holds the pending
 // lock: that one will run after the current one. With queue set it waits for
-// the pending lock instead, and so runs after that one.
+// the pending lock instead, and so runs after that one, bounded by ctx alone
+// rather than sessionRefLockTimeout.
 func lockSessionRef(ctx context.Context, key string, queue bool) (release func(), ok bool, err error) {
 	root, err := openPersonalLocks()
 	if err != nil {
 		return nil, false, err
 	}
 	defer root.Close()
-	waitCtx, cancel := context.WithTimeout(ctx, sessionRefLockTimeout)
-	defer cancel()
+	waitCtx := ctx
+	if !queue {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, sessionRefLockTimeout)
+		defer cancel()
+	}
 	pending := sessionLockName(key, "pending")
 	var releasePending func()
 	if queue {
@@ -268,7 +277,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, nil
 	}
 	gcPersonalStore(ctx, dir)
-	return true, enqueueSessionRef(ctx, repo, ref)
+	return true, enqueueWrittenSessionRef(ctx, repo, ref)
 }
 
 // readSessionTranscript reads req's transcript through ag's session store
