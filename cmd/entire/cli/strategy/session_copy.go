@@ -21,6 +21,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -54,6 +55,20 @@ import (
 
 // SessionCopyCmdName is the hidden command that writes one session copy.
 const SessionCopyCmdName = "__session_ref_copy"
+
+// SessionCopyWorkTimeout bounds a copy's work once it holds its run lock,
+// so no copy holds the lock longer than that.
+const SessionCopyWorkTimeout = 5 * time.Minute
+
+// sessionCopyLockWait bounds a copy's wait for the run lock: longer than any
+// holder's work, so a waiting copy always runs. It is the one that reads
+// the newest personal tip, and after the session ends nothing starts
+// another.
+const sessionCopyLockWait = SessionCopyWorkTimeout + 30*time.Second
+
+// SessionCopyChildTimeout bounds a whole copy child: the wait, then the
+// work.
+const SessionCopyChildTimeout = sessionCopyLockWait + SessionCopyWorkTimeout
 
 // SessionCopyRequest is the copy child's argv: IDs only. The repository is
 // the child's working directory and must be a target listed for the session.
@@ -290,11 +305,13 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if !ok || t == nil || t.State != copyActive || !slices.Contains(t.Worktrees, worktree) {
 		return false, ErrSessionCopyNotTarget
 	}
-	release, ok, err := lockSessionRef(ctx, key+"\x00"+commonDir, false)
+	release, ok, err := lockSessionCopy(ctx, key+"\x00"+commonDir)
 	if err != nil || !ok {
 		return false, err
 	}
 	defer release()
+	ctx, cancel := context.WithTimeout(ctx, SessionCopyWorkTimeout)
+	defer cancel()
 
 	// A read failure leaves the target as it is: the next write retries.
 	verdict, err := sessionCopyRepoVerdict(ctx, worktree, commonDir)
@@ -389,6 +406,34 @@ func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sess
 		return cpkg.SessionRefSnapshot{}, "", false, err //nolint:wrapcheck // checkpoint names the ref
 	}
 	return snap, logID, true, nil
+}
+
+// lockSessionCopy takes the copy run lock keyed key. ok is false when
+// another copy already waits for it: that one runs after the current one
+// and reads the newest tip. Unlike a personal write at turn end, the waiter
+// does not give up after sessionRefLockTimeout but outwaits the holder
+// (sessionCopyLockWait).
+func lockSessionCopy(ctx context.Context, key string) (release func(), ok bool, err error) {
+	root, err := openPersonalLocks()
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
+	releasePending, err := flock.TryAcquireIn(root, sessionLockName(key, "pending"))
+	if errors.Is(err, flock.ErrLocked) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("lock the session copy: %w", err)
+	}
+	defer releasePending()
+	waitCtx, cancel := context.WithTimeout(ctx, sessionCopyLockWait)
+	defer cancel()
+	releaseRun, err := flock.AcquireContextIn(waitCtx, root, sessionLockName(key, "run"))
+	if err != nil {
+		return nil, false, fmt.Errorf("lock the session copy: %w", err)
+	}
+	return releaseRun, true, nil
 }
 
 // stopSessionCopyTarget records that the repository no longer takes the

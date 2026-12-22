@@ -30,7 +30,7 @@ func newSessionRefCopyCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-copy"), sessionCopyTimeout)
+			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-copy"), strategy.SessionCopyChildTimeout)
 			defer cancel()
 			_, err := strategy.WriteSessionRefCopy(ctx, strategy.SessionCopyRequest{
 				Agent: types.AgentName(agentName), SessionID: sessionID, CommonDir: commonDir,
