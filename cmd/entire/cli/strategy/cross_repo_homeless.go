@@ -2,6 +2,8 @@ package strategy
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -120,6 +122,36 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		gcHomelessPointers(ctx, root, p, now, proclive.NewChecker())
 	}
 	return started, p.Ended
+}
+
+// homelessSessionEnded reports whether the homeless pointer of sessionID and
+// owner now says the session has ended: the sticky flag a session end sets
+// and only a session start (a resume) clears. A pointer that is gone counts
+// as ended: its hook wrote it before starting the write, and GC removes only
+// an ended session's, a dead owner's or a long-untouched one's (which the
+// hook would have rewritten). ok is false when it cannot tell (no owner, an
+// unreadable pointer): the caller keeps what its hook saw.
+func homelessSessionEnded(sessionID string, owner proclive.Identity) (ended, ok bool) {
+	if owner == (proclive.Identity{}) {
+		return false, false
+	}
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, true
+	}
+	if err != nil {
+		return false, false
+	}
+	defer root.Close()
+	name := crossRepoPointerName(crossRepoPointer{SessionID: sessionID, Owner: owner})
+	if _, err := osroot.LstatNoSymlinks(root, name); errors.Is(err, fs.ErrNotExist) {
+		return true, true
+	}
+	p, ok := readCrossRepoPointerIn(root, name)
+	if !ok || p.SessionID != sessionID {
+		return false, false
+	}
+	return p.Ended, true
 }
 
 // lockHomeless takes the homeless pointers' lock, waiting at most
