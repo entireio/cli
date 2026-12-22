@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,4 +105,41 @@ func TestFetchMetadataTreeOnly_ElectedCandidateWinsAndAdvancesLocal(t *testing.T
 	got := revParse(t, localDir, "refs/heads/"+paths.MetadataBranchName)
 	assert.Equal(t, upstreamHash, got, "the elected candidate must win")
 	assert.NotEqual(t, originHash, got)
+}
+
+// A failed candidate fetch counts as absence only when that remote answered
+// without the branch. One remote that could not be read makes the outcome a
+// failure, because the branch may be there.
+func TestFetchMetadataTreeOnly_ClassifiesAbsenceAndFailureAcrossCandidates(t *testing.T) {
+	unreadable := func(t *testing.T, localDir, remoteName string) {
+		t.Helper()
+		runGit(t, localDir, "remote", "set-url", remoteName, filepath.Join(t.TempDir(), "missing.git"))
+	}
+	tests := []struct {
+		name                 string
+		onOrigin, onUpstream bool
+		unreadable           string
+		wantErr, wantAbsent  bool
+	}{
+		{name: "no remote has the branch", wantErr: true, wantAbsent: true},
+		{name: "elected unreadable, origin lacks the branch", unreadable: "upstream", wantErr: true},
+		{name: "origin unreadable, elected lacks the branch", unreadable: "origin", wantErr: true},
+		{name: "elected fetched, origin unreadable", onUpstream: true, unreadable: "origin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			localDir, _, _ := metadataCandidatesFixture(t, tt.onOrigin, tt.onUpstream)
+			if tt.unreadable != "" {
+				unreadable(t, localDir, tt.unreadable)
+			}
+
+			err := FetchMetadataTreeOnly(context.Background())
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, tt.wantAbsent, errors.Is(err, plumbing.ErrReferenceNotFound), "err: %v", err)
+		})
+	}
 }

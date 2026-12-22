@@ -591,17 +591,19 @@ func formatGitPushError(ctx context.Context, err error, output []byte, remote st
 	}
 }
 
-// gitOutputDetail trims git's combined output and redacts a URL-shaped target
-// out of it, because git echoes the remote back into its messages and a URL may
-// carry credentials (same reasoning as formatGitCommandError and FetchBlobs).
+// gitOutputDetail trims git's combined output and redacts credentials out of
+// it: a URL-shaped target, because git echoes the remote back into its
+// messages (same reasoning as formatGitCommandError and FetchBlobs), and the
+// userinfo of any other URL, because with tracing on git also prints the URL it
+// resolved for a remote name.
 // Returns "" when git produced no output — which is what a process killed by a
 // cancelled context or an exhausted budget does.
 func gitOutputDetail(output []byte, remote string) string {
 	detail := strings.TrimSpace(finalProgressText(string(output)))
-	if detail == "" || remote == "" {
-		return detail
+	if remote != "" {
+		detail = strings.ReplaceAll(detail, remote, RedactURLOrPath(remote))
 	}
-	return strings.ReplaceAll(detail, remote, RedactURLOrPath(remote))
+	return gitremote.RedactCredentialsInText(detail)
 }
 
 // finalProgressText keeps, for each line, only what a terminal would end up
@@ -702,7 +704,8 @@ func lsRemote(ctx context.Context, dir, remote string, patterns ...string) ([]by
 // useful detail: context deadline expiry by name, and git's stderr (auth denied,
 // repository not found, DNS) which ExitError otherwise hides behind "exit status N".
 // When remote is a URL it may carry credentials that git echoes into stderr;
-// those are redacted before the error is returned (same pattern as FetchBlobs).
+// those are redacted before the error is returned (same pattern as FetchBlobs),
+// and so is the userinfo of any other URL in it.
 func formatGitCommandError(ctx context.Context, err error, remote string) error {
 	if err == nil {
 		return nil
@@ -716,6 +719,7 @@ func formatGitCommandError(ctx context.Context, err error, remote string) error 
 			if remote != "" {
 				stderr = strings.ReplaceAll(stderr, remote, RedactURLOrPath(remote))
 			}
+			stderr = gitremote.RedactCredentialsInText(stderr)
 			// Collapse whitespace so multi-line git stderr stays one log/attr value.
 			stderr = strings.Join(strings.Fields(stderr), " ")
 			return fmt.Errorf("%w (%s)", err, stderr)

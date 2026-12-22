@@ -94,7 +94,11 @@ func runCheckpointResume(ctx context.Context, cmd *cobra.Command, target, checkp
 	switch {
 	case checkpointFlag != "":
 		var matches []id.CheckpointID
-		matches, lookup = matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, checkpointFlag)
+		var fetchErr error
+		matches, lookup, fetchErr = matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, checkpointFlag)
+		if len(matches) == 0 && fetchErr != nil {
+			return fetchErr
+		}
 		return resumeMatchedCheckpoints(ctx, cmd, lookup, checkpointFlag, matches, force)
 	case commitFlag != "":
 		return resumeCommitTarget(ctx, cmd, lookup, commitFlag, force)
@@ -129,8 +133,13 @@ func resumeAutoTarget(ctx context.Context, cmd *cobra.Command, lookup *explainCh
 		return runResume(ctx, cmd, target, force)
 	}
 
+	// A fetch failure is the answer only if the target is not a commit or a
+	// remote branch either.
+	var fetchErr error
 	if shapedLikeCheckpoint {
-		matches, fresh := matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, target)
+		var matches []id.CheckpointID
+		var fresh *explainCheckpointLookup
+		matches, fresh, fetchErr = matchCheckpointPrefixWithRemoteFallback(ctx, cmd.ErrOrStderr(), lookup, target)
 		if fresh != lookup {
 			defer func() { _ = fresh.Close() }()
 			lookup = fresh
@@ -144,6 +153,9 @@ func resumeAutoTarget(ctx context.Context, cmd *cobra.Command, lookup *explainCh
 	if errors.Is(err, errNoResumeCommit) {
 		if remoteExists, remoteErr := BranchExistsOnRemote(ctx, target); remoteErr == nil && remoteExists {
 			return runResume(ctx, cmd, target, force)
+		}
+		if fetchErr != nil {
+			return fetchErr
 		}
 		return fmt.Errorf("nothing matched %q as a checkpoint ID, branch, or commit\nHint: run 'entire checkpoint list' to see available checkpoints", target)
 	}
