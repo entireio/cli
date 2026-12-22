@@ -218,9 +218,7 @@ func enforceAgentPromptTrust(ctx context.Context, s *EntireSettings, localSettin
 	// if they carry it, else the project file.
 	for _, name := range sortedKeys(s.ReviewProfiles) {
 		profile := s.ReviewProfiles[name]
-		localSetsProfile := rawHasKey(localRaw, "review_profiles", name)
-		prefsOwnProfile := !localSetsProfile && prefs != nil && prefsHaveProfile(prefs, name)
-		userOwnsProfile := !localSetsProfile && s.userPromptOwnership.ownsProfile(name)
+		userOwnsProfile, prefsOwnProfile := s.profileOwnersBelowLocal(localRaw, prefs, name)
 		// The task is the primary instruction channel: it lands in the same
 		// composed prompt the per-agent Prompt is appended to, so leaving it
 		// ungated would make the prompt gate a formality. A dropped task falls
@@ -253,6 +251,16 @@ func enforceAgentPromptTrust(ctx context.Context, s *EntireSettings, localSettin
 		}
 		s.ReviewProfiles[name] = profile
 	}
+}
+
+// profileOwnersBelowLocal reports whether the user settings file or clone
+// preferences own the named review profile. Neither does when the local file
+// sets it, because the local layer replaces the whole profile.
+func (s *EntireSettings) profileOwnersBelowLocal(localRaw map[string]json.RawMessage, prefs *ClonePreferences, name string) (userOwns, prefsOwn bool) {
+	if rawHasKey(localRaw, "review_profiles", name) {
+		return false, false
+	}
+	return s.userPromptOwnership.ownsProfile(name), prefs != nil && prefsHaveProfile(prefs, name)
 }
 
 func prefsHaveProfile(prefs *ClonePreferences, name string) bool {
