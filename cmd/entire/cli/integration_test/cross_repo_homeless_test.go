@@ -54,7 +54,14 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 // any repository.
 func (h *homelessEnv) hook(t *testing.T, name, sessionID, transcript string) {
 	t.Helper()
-	r := NewHookRunner(h.startDir, h.claudeDir, t)
+	h.hookIn(t, h.startDir, name, sessionID, transcript)
+}
+
+// hookIn runs a Claude Code hook for sessionID in dir, as when the agent has
+// moved there.
+func (h *homelessEnv) hookIn(t *testing.T, dir, name, sessionID, transcript string) {
+	t.Helper()
+	r := NewHookRunner(dir, h.claudeDir, t)
 	r.ExtraEnv = h.extra
 	input, err := json.Marshal(map[string]string{"session_id": sessionID, "transcript_path": transcript, "prompt": "commit in a and b"})
 	if err != nil {

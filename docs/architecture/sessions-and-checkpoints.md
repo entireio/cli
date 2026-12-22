@@ -707,8 +707,12 @@ marker-only checkpoints.
   - *Targets*: post-commit, after the marker, records the repository in the
     session's targets file (`userdirs.DataRoot()/personal/targets/<sha256 of
     the key>.json`, under `personal/locks/targets.lock`): common directory,
-    worktrees seen, destination key, state, link time, first checkpoint and
-    this machine's writer ID for it. At most 16 targets per session; files
+    worktrees seen, destination key, state, first checkpoint and this
+    machine's writer ID for it. A linked commit is the only way in
+    (`linkSessionCopy`, called from `postCommitCrossRepo` alone): a
+    repository the session only moves into, reads from, or ends a turn in
+    gets no copy, though those turns are in the copies of the repositories it
+    committed in. At most 16 targets per session; files
     untouched for 30 days are removed. States: `active`;
     `skipped_branch_backend` (git-branch repositories get the marker only, and
     their next push warns once, recommending refs); `skipped_checkpoint_remote`

@@ -127,6 +127,74 @@ func TestHomeless_CommitCopiesTheSessionIntoTheRepository(t *testing.T) {
 	}
 }
 
+// A repository gets a copy only when the session commits there. Turns that
+// move into repository A and read files there, with a turn ending inside A,
+// put those turns in B's copy (B is where it committed) but make A no
+// target: A holds no session ref and its pushes carry none.
+func TestHomeless_CopyGoesOnlyWhereTheSessionCommits(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	data := filepath.Join(t.TempDir(), "data")
+	h.extra = append(h.extra, "ENTIRE_DATA_DIR="+data)
+	h.a.ExtraEnv, h.b.ExtraEnv = h.extra, h.extra
+	useRefsBackend(h.a)
+	useRefsBackend(h.b)
+	trackDetachedChildren(t, h.a)
+	trackDetachedChildren(t, h.b)
+	remoteA := h.a.SetupBareRemote()
+	h.b.RunCLI("personal-repo", "share-copies", "--yes")
+
+	const sess = "homeless-copy-only-commits"
+	transcript := h.startRecordedTurn(t, sess)
+	readInA := `{"type":"assistant","uuid":"r1","cwd":"` + h.a.RepoDir + `","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd ` + h.a.RepoDir + ` && cat README.md"}}]}}` + "\n" +
+		`{"type":"user","uuid":"r2","cwd":"` + h.a.RepoDir + `","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"read only in a"}]}}` + "\n"
+	f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(readInA); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	h.hookIn(t, h.a.RepoDir, "stop", sess, transcript)
+
+	h.hook(t, "user-prompt-submit", sess, transcript)
+	if _, cpID := commitAsSession(t, h.b, sess, "b.txt"); cpID == "" {
+		t.Fatal("commit in B not linked")
+	}
+	h.hook(t, "stop", sess, transcript)
+
+	copied := pollSessionRefs(t, h.b.RepoDir)
+	body, err := exec.CommandContext(t.Context(), "git", "-C", h.b.RepoDir, "show", strings.Fields(copied[0])[0]+":transcript/000000.jsonl").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "read only in a") {
+		t.Fatalf("B's copy lacks the turn in A: %s", body)
+	}
+	targets, _ := filepath.Glob(filepath.Join(data, "personal", "targets", "*.json")) //nolint:errcheck // empty on error
+	if len(targets) != 1 {
+		t.Fatalf("targets files %v, want one", targets)
+	}
+	listed, err := os.ReadFile(targets[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(listed), h.a.RepoDir) || !strings.Contains(string(listed), h.b.RepoDir) {
+		t.Fatalf("targets list repositories other than B: %s", listed)
+	}
+	if got := sessionRefsIn(t, h.a.RepoDir); got != "" {
+		t.Fatalf("A, where the session only read, holds a copy: %s", got)
+	}
+	h.a.WriteFile("a2.txt", "user work")
+	h.a.GitAdd("a2.txt")
+	h.a.GitCommit("user commit in a")
+	h.a.GitPushWithHooksOutput("origin", "HEAD")
+	if got := sessionRefsIn(t, remoteA); got != "" {
+		t.Fatalf("A's push carried a copy: %s", got)
+	}
+}
+
 // Turning copies off keeps the marker and writes no copy.
 func TestHomeless_CopiesOffWritesMarkerOnly(t *testing.T) {
 	t.Parallel()
