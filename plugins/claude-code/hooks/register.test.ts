@@ -2494,6 +2494,162 @@ for (const [name, rules, described] of UNKEPT_RULES) {
   });
 }
 
+// ---- rules that change while the module's own question is open --------------
+
+// REDACTION_USER_IGNORED's labels (built-in and repository, user rules not
+// applied), another repository rule.
+const REDACTION_USER_IGNORED_OTHER_PATTERN = JSON.stringify({
+  scanners: { betterleaks: true, goredact: true },
+  pii: { enabled: false },
+  inline: { ticket: "T-[0-9]" },
+  user_rules_checked: false,
+  warnings: ["user settings ignored (settings file /home/u/.config/entire/settings.json is a symlink); user_redaction rules not applied"],
+});
+// REDACTION_USER_IGNORED with the repository rules gone.
+const REDACTION_USER_IGNORED_NO_REPO = JSON.stringify({
+  scanners: { betterleaks: true, goredact: true },
+  pii: { enabled: false },
+  user_rules_checked: false,
+  warnings: ["user settings ignored (settings file /home/u/.config/entire/settings.json is a symlink); user_redaction rules not applied"],
+});
+
+// The questions the module asks itself, with their yes: /entire stream
+// without the person's own rules, and a stream tool run whose prompt was not
+// kept (no check ran for its call).
+const ASKING_PATHS = [
+  ["/entire stream's question", "Stream anyway", async ($: Engine) => ({ text: (await entire($, "stream")).text ?? "", isError: undefined })],
+  [
+    "the stream tool's question",
+    "Stream",
+    async ($: Engine) => {
+      const res = await $.tool.run({ tool: TOOL, tool_use_id: "tu_unkept", action: "start" } as never);
+      return { text: String(res.result), isError: res.isError };
+    },
+  ],
+] as const;
+
+const WHILE_ASKING: [string, string][] = [
+  ["a rule changed under the same labels", REDACTION_USER_IGNORED_OTHER_PATTERN],
+  ["the repository rules were removed", REDACTION_USER_IGNORED_NO_REPO],
+];
+
+function redactionLookups(w: World): number {
+  return w.runs.filter((r) => r.argv.slice(1).join(" ") === "redaction-config --json").length;
+}
+
+for (const [path, yes, run] of ASKING_PATHS) {
+  for (const [name, after] of WHILE_ASKING) {
+    test(`${path} answered yes starts nothing when, while it was open, ${name}`, async ($, on) => {
+      const w = world(on, [child([liveLine("s1")])], "s1");
+      w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+      w.askAnswer = yes;
+      const g = gate();
+      w.gates.ask = g.promise;
+      const clock = mock.clock(on);
+
+      const starting = run($);
+      await clock.settle();
+      expect(w.asked.length).toBe(1);
+      expect(w.asked[0]?.question).toMatch(/with built-in and repository redaction rules applied/);
+      w.answers["redaction-config --json"] = { stdout: after };
+      g.open();
+
+      const res = await starting;
+      expect(res.text).toMatch(/^The redaction rules changed while the question was open, so nothing was streamed/);
+      expect(res.text).toMatch(/to be asked with the current rules\.$/);
+      expect(res.isError).toBe(path === "the stream tool's question" ? true : undefined);
+      expect(redactionLookups(w)).toBe(2);
+      expect(w.spawned).toEqual([]);
+      expect(w.statuses).toEqual([]);
+      expect((await entire($, "stream status")).text).toMatch(/Not streaming/);
+
+      // Asked again, the question names the rules as they are now, and its yes streams.
+      w.gates.ask = undefined;
+      expect((await run($)).text).toMatch(/Streaming this session \(s1\)/);
+      expect(w.asked.length).toBe(2);
+      expect(w.spawned.length).toBe(1);
+    });
+  }
+
+  test(`${path} answered yes streams when the rules it named still hold, looking them up again`, async ($, on) => {
+    const w = world(on, [child([liveLine("s1")])], "s1");
+    w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+    w.askAnswer = yes;
+    mock.clock(on);
+
+    expect((await run($)).text).toMatch(/Streaming this session \(s1\)/);
+    expect(redactionLookups(w)).toBe(2);
+    expect(w.spawned.length).toBe(1);
+  });
+
+  test(`/entire stream off cancels a start that ${path} confirmed while it looks the rules up again`, async ($, on) => {
+    const w = world(on, [child([liveLine("s1")])], "s1");
+    w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+    w.askAnswer = yes;
+    const asking = gate();
+    w.gates.ask = asking.promise;
+    const clock = mock.clock(on);
+
+    const starting = run($);
+    await clock.settle();
+    expect(w.asked.length).toBe(1);
+    const lookup = gate();
+    w.gates["run:redaction-config --json"] = lookup.promise;
+    asking.open();
+    await clock.settle();
+    expect(redactionLookups(w)).toBe(2);
+    expect((await entire($, "stream off")).text).toMatch(/Cancelled the pending start/);
+    lookup.open();
+
+    expect((await starting).text).toMatch(/cancelled before it started/);
+    expect(w.spawned).toEqual([]);
+  });
+
+  test(`${path} confirmed starts nothing when the session ends while it looks the rules up again`, async ($, on) => {
+    const w = world(on, [child([liveLine("s1")])], "s1");
+    w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+    w.askAnswer = yes;
+    const asking = gate();
+    w.gates.ask = asking.promise;
+    const clock = mock.clock(on);
+
+    const starting = run($);
+    await clock.settle();
+    const lookup = gate();
+    w.gates["run:redaction-config --json"] = lookup.promise;
+    asking.open();
+    await clock.settle();
+    await end($, "clear", "s1");
+    lookup.open();
+
+    expect((await starting).text).toMatch(/ended while streaming was starting, so nothing was streamed/);
+    expect(w.spawned).toEqual([]);
+  });
+
+  test(`${path} confirmed works out the child's PATH again: a pinned-bin link gone meanwhile starts nothing`, async ($, on) => {
+    const w = world(on, [child([liveLine(SID)])]);
+    w.answers["redaction-config --json"] = { stdout: REDACTION_USER_IGNORED };
+    pin(w, RENAMED);
+    w.files.add("/other/bin/entire");
+    w.env.PATH = "/other/bin:/usr/bin";
+    w.realPaths[`${PINNED_BIN}/entire`] = RENAMED;
+    w.askAnswer = yes;
+    const g = gate();
+    w.gates.ask = g.promise;
+    const clock = mock.clock(on);
+
+    await start($);
+    const starting = run($);
+    await clock.settle();
+    expect(w.asked.length).toBe(1);
+    delete w.realPaths[`${PINNED_BIN}/entire`];
+    g.open();
+
+    expect((await starting).text).toMatch(/would not be \/opt\/beta\/entire-beta,/);
+    expect(w.spawned).toEqual([]);
+  });
+}
+
 // A prompt is kept for at most 16 calls: the run of one pushed out asks with
 // the rules as they are now, never streams under rules nobody was shown.
 for (const [refusal, reply] of [

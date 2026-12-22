@@ -33,6 +33,9 @@
 //     rules, or more prompts came since) always asks first, naming the
 //     rules; a /entire stream that would leave out the person's
 //     user_redaction rules (or use only the built-in ones) asks first.
+//     Either question's yes covers the rules it named: the start looks the
+//     rules and the child's PATH up again after the answer, and starts
+//     nothing when the rules changed while the question was open.
 //   - The stream plugin runs the first `entire` on its PATH for its token
 //     and redaction rules, so they are ctx.bin's only when that `entire` is
 //     ctx.bin. Each start works out the child's PATH from the session's as
@@ -248,6 +251,16 @@ function sessionChangedText(prompted: string, id: string): string {
   );
 }
 
+/** Rules that changed while the module's own question about them was open. */
+function changedWhileAskingText(scope: RedactionScope & { ok: true }, viaTool: boolean): string {
+  return (
+    "The redaction rules changed while the question was open, so nothing was streamed " +
+    `(a stream now would upload the conversation so far ${scope.text}). ` +
+    (viaTool ? 'Call the stream tool with action "start" again' : "Run `/entire stream` again") +
+    " to be asked with the current rules."
+  );
+}
+
 function notConfirmedText(scope: RedactionScope & { ok: true }, viaTool: boolean): string {
   return (
     `Streaming not started: it would upload the conversation so far ${scope.text}, and that was not confirmed. ` +
@@ -267,6 +280,16 @@ async function childPath($: EngineInterface, ctx: Ctx): Promise<StreamChildPath>
     () => undefined,
   );
   return streamChildPath($, ctx.bin, path, dataDir);
+}
+
+/** What a start resolves before it spawns: the environment, the rules, and the child's PATH. */
+async function resolveStart($: EngineInterface, ctx: Ctx): Promise<{ cloud: boolean; scope: RedactionScope; child: StreamChildPath }> {
+  const cloud = await cloudOf($, ctx);
+  const scope = await redactionScope($, ctx, cloud);
+  // Looked up at each start: session-start.sh's pinned-bin link, or a
+  // PATH changed since session start, counts.
+  const child = await childPath($, ctx);
+  return { cloud, scope, child };
 }
 
 /**
@@ -314,8 +337,10 @@ async function confirmToolStart($: EngineInterface, id: string, scope: Redaction
  * stream tool's prompt described: a run whose rules differ starts nothing. A
  * tool run without one (its prompt was the generic fallback, or was not
  * kept) always asks, naming the rules, and starts nothing unless confirmed;
- * /entire stream asks only when the rules leave out the person's own. A
- * start whose child would run another `entire` than ctx.bin starts nothing.
+ * /entire stream asks only when the rules leave out the person's own.
+ * Either question's yes covers the rules it named: the start resolves them
+ * again after the answer and starts nothing when they changed. A start
+ * whose child would run another `entire` than ctx.bin starts nothing.
  */
 export async function startStreaming(
   $: EngineInterface,
@@ -342,18 +367,24 @@ export async function startStreaming(
   let entry: Stream;
   let rules: RedactionScope & { ok: true };
   try {
-    const cloud = await cloudOf($, ctx);
-    const scope = await redactionScope($, ctx, cloud);
-    // Looked up at each start: session-start.sh's pinned-bin link, or a
-    // PATH changed since session start, counts.
-    const child = await childPath($, ctx);
+    let { cloud, scope, child } = await resolveStart($, ctx);
+    // Rules that changed while the question below was open.
+    let changed: string | undefined;
     // A tool prompt that described the rules was the consent; a tool run
     // without one asks whatever the rules, /entire stream with fewer rules.
     const ask = viaTool ? consent === undefined : scope.ok && scope.degraded;
     if (ask && scope.ok && !("unavailable" in child) && !ended() && !pending.cancelled) {
-      const confirmed = await (viaTool ? confirmToolStart($, id, scope) : confirmDegraded($, scope));
+      const asked = scope;
+      const confirmed = await (viaTool ? confirmToolStart($, id, asked) : confirmDegraded($, asked));
       if (!confirmed && !ended() && !pending.cancelled) {
-        return viaTool ? { text: notConfirmedText(scope, true), isError: true } : { text: notConfirmedText(scope, false) };
+        return viaTool ? { text: notConfirmedText(asked, true), isError: true } : { text: notConfirmedText(asked, false) };
+      }
+      if (confirmed) {
+        // The yes covers the rules the question named, not what they became
+        // while it was open: resolve everything again (the child's PATH too,
+        // which may have changed meanwhile) and compare the rules.
+        ({ cloud, scope, child } = await resolveStart($, ctx));
+        if (scope.ok && scope.policy !== asked.policy) changed = changedWhileAskingText(scope, viaTool);
       }
     }
     // From here to the spawn nothing awaits: a session end or a stop lands
@@ -362,6 +393,7 @@ export async function startStreaming(
     if (pending.cancelled || stopped()) return { text: cancelledText(ctx, id, pending) };
     const again = alreadyText(ctx, id);
     if (again) return { text: again };
+    if (changed !== undefined) return viaTool ? { text: changed, isError: true } : { text: changed };
     if (!scope.ok) return { text: scope.text, isError: true };
     if ("unavailable" in child) return { text: child.unavailable, isError: true };
     if (consent !== undefined && consent !== scope.policy) return { text: changedText(scope), isError: true };

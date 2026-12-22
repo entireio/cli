@@ -45,9 +45,9 @@ If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), s
 
 `login` is a Claude Code built-in, so `/login` is Claude's own login; use `/entire login`.
 
-The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first. The `start` prompt names the session and says which redaction rules apply; if the rules change, or Claude runs it in another session or after that session ended, nothing is streamed and Claude has to ask again. If that prompt could not say which rules apply, the tool asks you again, naming the current rules, and streams nothing if you decline or cannot be asked.
+The plugin also registers a `stream` tool (`mcp__entire__stream`, actions `start`, `stop`, `status`) so you can ask in plain language ("stream this session to Entire"). `start` and `stop` always ask you to confirm first. The `start` prompt names the session and says which redaction rules apply; if the rules change, or Claude runs it in another session or after that session ended, nothing is streamed and Claude has to ask again. If that prompt could not say which rules apply, the tool asks you again, naming the current rules, and streams nothing if you decline or cannot be asked, or if the rules change while that question is open.
 
-`/entire stream` asks before it streams when your `user_redaction` rules would not be applied (for example a symlinked user settings file) or only the built-in rules would; it streams nothing if you decline or cannot be asked (`claude -p`). `/entire stream off` also cancels a start that has not begun streaming yet.
+`/entire stream` asks before it streams when your `user_redaction` rules would not be applied (for example a symlinked user settings file) or only the built-in rules would; it streams nothing if you decline or cannot be asked (`claude -p`), or if the rules change while the question is open. `/entire stream off` also cancels a start that has not begun streaming yet.
 
 ## Claude Code cloud
 
