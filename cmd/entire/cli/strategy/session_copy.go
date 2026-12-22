@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
@@ -475,10 +476,12 @@ func linesFrom(data []byte, first int) ([]byte, bool) {
 	return data[start:], true
 }
 
-// stripOutsidePaths drops the top-level cwd and gitBranch fields of
-// transcript lines whose cwd is outside every one of roots: they would
-// publish the user's directory layout and branches of other repositories.
-// Lines that are not JSON objects stay as they are.
+// stripOutsidePaths drops the fields that say where a transcript line's turn
+// ran when that folder (lineCwd) is outside every one of roots: they would
+// publish the user's directory layout and other repositories' branches and
+// remotes. That is the top-level cwd and gitBranch, or for a Codex
+// session_meta or turn_context line the payload's cwd and git. Lines that are
+// not JSON objects stay as they are.
 func stripOutsidePaths(data []byte, roots []string) []byte {
 	var out bytes.Buffer
 	for len(data) > 0 {
@@ -494,16 +497,16 @@ func stripOutsidePaths(data []byte, roots []string) []byte {
 }
 
 func stripLineOutsidePaths(line []byte, roots []string) []byte {
-	if !bytes.Contains(line, []byte(`"cwd"`)) {
+	cwd, ok := lineCwd(line)
+	if !ok || insideAny(cwd, roots) {
 		return line
+	}
+	if _, topLevel := topLevelCwd(line); !topLevel {
+		return codex.StripRolloutLineLocation(line)
 	}
 	body := bytes.TrimRight(line, "\r\n")
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(body, &obj) != nil {
-		return line
-	}
-	var cwd string
-	if raw, ok := obj["cwd"]; !ok || json.Unmarshal(raw, &cwd) != nil || insideAny(cwd, roots) {
 		return line
 	}
 	delete(obj, "cwd")

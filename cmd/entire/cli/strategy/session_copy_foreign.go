@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -202,35 +203,26 @@ func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir str
 // its top-level cwd, or for the Codex rollout lines that carry it
 // (session_meta, turn_context) the payload's cwd.
 func lineCwd(line []byte) (string, bool) {
+	if cwd, ok := topLevelCwd(line); ok {
+		return cwd, true
+	}
+	return codex.RolloutLineCwd(line)
+}
+
+// topLevelCwd returns a line's top-level cwd field (Claude Code and agents
+// shaped like it).
+func topLevelCwd(line []byte) (string, bool) {
 	if !bytes.Contains(line, []byte(`"cwd"`)) {
 		return "", false
 	}
 	var obj struct {
-		Cwd     *string `json:"cwd"`
-		Type    string  `json:"type"`
-		Payload struct {
-			Cwd *string `json:"cwd"`
-		} `json:"payload"`
+		Cwd *string `json:"cwd"`
 	}
-	if json.Unmarshal(bytes.TrimRight(line, "\r\n"), &obj) != nil {
+	if json.Unmarshal(bytes.TrimRight(line, "\r\n"), &obj) != nil || obj.Cwd == nil || *obj.Cwd == "" {
 		return "", false
 	}
-	cwd := obj.Cwd
-	if cwd == nil && (obj.Type == codexSessionMetaLine || obj.Type == codexTurnContextLine) {
-		cwd = obj.Payload.Cwd
-	}
-	if cwd == nil || *cwd == "" {
-		return "", false
-	}
-	return *cwd, true
+	return *obj.Cwd, true
 }
-
-// The Codex rollout line types that record the turn's directory under
-// payload.cwd.
-const (
-	codexSessionMetaLine = "session_meta"
-	codexTurnContextLine = "turn_context"
-)
 
 // splitLinesKeepEnds splits data into lines, each keeping its newline.
 func splitLinesKeepEnds(data []byte) [][]byte {

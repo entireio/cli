@@ -450,6 +450,32 @@ func TestStripOutsidePaths(t *testing.T) {
 	assert.Equal(t, `{"n":3}`, lines[3])
 }
 
+// Codex records the turn's folder under payload.cwd (session_meta,
+// turn_context) and the repository under payload.git; outside every root,
+// both go, and the rest of the payload stays.
+func TestStripOutsidePaths_CodexPayload(t *testing.T) {
+	t.Parallel()
+	root := filepath.FromSlash("/work/repo")
+	meta := func(cwd string) string {
+		return `{"timestamp":"2026-03-25T11:31:11.752Z","type":"session_meta","payload":{"id":"019d24c3","cwd":"` + cwd + `","originator":"codex_exec","git":{"commit_hash":"abc","branch":"secret-branch","repository_url":"git@example.com:me/other.git"}}}`
+	}
+	turn := func(cwd string) string {
+		return `{"timestamp":"2026-03-25T11:32:00.000Z","type":"turn_context","payload":{"cwd":"` + cwd + `","model":"gpt-5"}}`
+	}
+	in := meta("/home/u/other") + "\n" + turn("/home/u/other") + "\n" + meta("/work/repo") + "\n" + turn("/work/repo/sub")
+	lines := strings.Split(string(stripOutsidePaths([]byte(in), []string{root})), "\n")
+	require.Len(t, lines, 4)
+	for _, l := range lines[:2] {
+		assert.NotContains(t, l, "/home/u/other", "an outside folder is dropped")
+		assert.NotContains(t, l, "secret-branch", "an outside repository's branch is dropped")
+		assert.NotContains(t, l, "me/other.git", "an outside repository's remote is dropped")
+	}
+	assert.Contains(t, lines[0], `"id":"019d24c3"`, "the rest of the payload stays")
+	assert.Contains(t, lines[1], `"model":"gpt-5"`, "the rest of the payload stays")
+	assert.Equal(t, meta("/work/repo"), lines[2], "a folder inside the repository stays")
+	assert.Equal(t, turn("/work/repo/sub"), lines[3], "a folder inside the repository stays")
+}
+
 func TestSessionCopyPushEnv_DropsOneOffConfig(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'http.extraheader=Authorization: x'")
 	t.Setenv("GIT_CONFIG_COUNT", "1")
