@@ -2959,7 +2959,8 @@ func DeleteKeyInAnyCase(raw map[string]json.RawMessage, key string) {
 // as `entire configure`. It never adds an "enabled" key the file did not
 // already have: LoadFromFile defaults a missing file to Enabled=true, and
 // persisting that would claim a repository that is on only through global
-// enable. An existing "enabled" key is written back unchanged.
+// enable. A stored null is dropped like a missing key; any other existing
+// "enabled" value is written back unchanged.
 func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
 	var label string
 	switch file {
@@ -2982,7 +2983,7 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("marshal %s settings: %w", label, err)
 	}
-	if _, had := existing["enabled"]; !had {
+	if !rawHasValue(existing, "enabled") {
 		delete(raw, "enabled")
 	}
 	// A stored false turns session intent on over a user-wide opt-out, or
