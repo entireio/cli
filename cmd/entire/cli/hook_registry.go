@@ -156,8 +156,10 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	// or unreadable settings file made every hook invocation pay the full
 	// dispatch cost instead of exiting fast (#524).
 	// settings.IsSetUpAndEnabled is the same fail-closed gate the git hooks
-	// use (see PersistentPreRun in hooks_git_cmd.go).
+	// use (see PersistentPreRun in hooks_git_cmd.go). A homeless session's
+	// turn end still ends its turn here, recording nothing in the repository.
 	if !setUp {
+		syncHomelessEndFromSkippedRepo(cmd, agentName, hookName)
 		return nil
 	}
 	// A repository on only through global enable gets it from the lifecycle

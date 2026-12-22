@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/validation"
 
 	"github.com/spf13/cobra"
 )
@@ -107,6 +108,41 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 		SessionID: event.SessionID, Agent: agentName, TranscriptPath: event.SessionRef,
 		StartDir: cwd, StartedAt: started, Ended: ended,
 	})
+}
+
+// syncHomelessEndFromSkippedRepo ends the homeless session's turn, or the
+// session, when its turn end or session end fires in a repository that
+// records nothing (its settings turn Entire off, or it is not set up): the
+// lifecycle dispatcher, which syncs the pointer elsewhere, never runs there,
+// and a pointer left in progress would let the session's later commits in a
+// recorded repository link. It only updates an existing pointer
+// (strategy.SyncHomelessPointerFromRepo) and writes nothing in the
+// repository: parse warnings go to the homeless log. Best effort.
+func syncHomelessEndFromSkippedRepo(cmd *cobra.Command, agentName types.AgentName, hookName string) {
+	if runtime.GOOS == windowsGOOS || !settings.UserTierEnablesEverywhere(cmd.Context()) {
+		return
+	}
+	ag, err := agent.Get(agentName)
+	if err != nil {
+		return
+	}
+	handler, ok := agent.AsHookSupport(ag)
+	if !ok {
+		return
+	}
+	installLogger(cmd, newHomelessLogger)
+	ctx := logging.WithAgent(logging.WithComponent(cmd.Context(), "hooks"), agentName)
+	event, err := handler.ParseHookEvent(ctx, hookName, cmd.InOrStdin())
+	if err != nil || event == nil || validation.ValidateSessionID(event.SessionID) != nil {
+		return
+	}
+	kind, ok := homelessEventKind(event.Type)
+	if !ok || (kind != strategy.HomelessTurnEnd && kind != strategy.HomelessSessionEnd) {
+		return
+	}
+	strategy.SyncHomelessPointerFromRepo(ctx, event.SessionID, strategy.HomelessEvent{
+		Kind: kind, AgentType: ag.Type(), TurnID: event.TurnID,
+	}, proclive.ResolveOwner)
 }
 
 // homelessFolderRecorded applies the user's recording rules to a start

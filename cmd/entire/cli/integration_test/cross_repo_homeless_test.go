@@ -195,6 +195,38 @@ func TestHomeless_TurnEndInsideARepoEndsTheTurn(t *testing.T) {
 	}
 }
 
+// A turn end fired in a repository whose settings turn Entire off still ends
+// the homeless session's turn (and records nothing there), so a later
+// commit in a recorded repository does not link.
+func TestHomeless_TurnEndInsideAnExcludedRepoEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	const sess = "homeless-sess-cd-excluded"
+	transcript := h.startTurn(t, sess)
+	h.a.WriteFile(".entire/settings.local.json", `{"enabled": false}`)
+	r := NewHookRunner(h.a.RepoDir, h.claudeDir, t)
+	r.ExtraEnv = h.extra
+	input, err := json.Marshal(map[string]string{"session_id": sess, "transcript_path": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runHookInRepoDir("stop", input); err != nil {
+		t.Fatalf("stop in excluded repository A: %v", err)
+	}
+	if sha, cpID := commitAsSession(t, h.b, sess, "late.txt"); cpID != "" {
+		t.Fatalf("commit after a turn end fired in an excluded repository linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
+	}
+	if _, found := h.a.ReadFileFromBranch(paths.MetadataBranchName, "."); found {
+		t.Error("checkpoint ref written in the excluded repository")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(h.a.RepoDir, ".git", "entire-sessions")); len(entries) > 0 { //nolint:errcheck // empty on error
+		t.Errorf("session state recorded in the excluded repository: %v", entries)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(h.a.RepoDir, ".entire", "logs")); len(entries) > 0 { //nolint:errcheck // empty on error
+		t.Errorf("hook logged in the excluded repository: %v", entries)
+	}
+}
+
 // A repository whose settings turn Entire off gets nothing: no trailer, no
 // marker.
 func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {
