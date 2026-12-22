@@ -354,6 +354,39 @@ func TestDrainSessionCopies_AcknowledgedPushAndOwnRewrite(t *testing.T) {
 	assert.Equal(t, readTargets(t).Targets[0].PushedTip, second)
 }
 
+// A remote whose one pushurl differs from its fetch URL: the takeover after
+// a rewrite reads the tip from where the copy was pushed, not the fetch URL.
+func TestDrainSessionCopies_OwnRewriteWithSeparatePushURL(t *testing.T) {
+	b, remoteDir, _ := copyEnv(t, "")
+	fetchDir := filepath.Join(t.TempDir(), "fetch.git")
+	testutil.RunGit(t, b, "init", "--quiet", "--bare", fetchDir)
+	testutil.RunGit(t, b, "remote", "set-url", "origin", fetchDir)
+	testutil.RunGit(t, b, "remote", "set-url", "--push", "origin", remoteDir)
+	ctx := context.Background()
+	require.NoError(t, settings.SaveSessionCopies(ctx, true, copyT0))
+	linkAt(t, b, copyT0)
+	logID := writePersonal(t, numberedLines(0, 2), copyT0.Add(time.Minute))
+	_, err := WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	ref, err := cpkg.SessionRefName(agent.AgentNameClaudeCode, copySessionID, logID)
+	require.NoError(t, err)
+	res, err := DrainSessionCopies(ctx, "origin")
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Pushed)
+	first := remoteRef(t, remoteDir, ref)
+	require.NotEmpty(t, first)
+
+	writeCopyRepoSettings(t, b, `, "redaction": {"custom_redactions": {"word": "type"}}`)
+	resetRedactionConfiguredForTest()
+	_, err = WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	res, err = DrainSessionCopies(ctx, "origin")
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Pushed, "the rewrite replaces the copy at the push URL")
+	assert.NotEqual(t, first, remoteRef(t, remoteDir, ref))
+	assert.Empty(t, remoteRef(t, fetchDir, ref), "nothing goes to the fetch URL")
+}
+
 // A remote tip another writer made is never overwritten: the ref stays
 // unpushed, and after three rejections the target stops and its local copy
 // is deleted.
