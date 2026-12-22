@@ -114,9 +114,6 @@ func TestClaudeCloudIdentity_ReadsProcessEnv(t *testing.T) {
 	t.Setenv(EnvSessionOwner, `{"bot":true}`)
 	t.Setenv("CLAUDE_CODE_USER_EMAIL", "person@example.com")
 
-	if !IsClaudeCloud() {
-		t.Fatal("IsClaudeCloud() = false")
-	}
 	got, err := ClaudeCloudIdentity(testHookSession)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -126,9 +123,6 @@ func TestClaudeCloudIdentity_ReadsProcessEnv(t *testing.T) {
 	}
 
 	t.Setenv(EnvRemote, "false")
-	if IsClaudeCloud() {
-		t.Fatal("IsClaudeCloud() = true with CLAUDE_CODE_REMOTE=false")
-	}
 	if _, err := ClaudeCloudIdentity(testHookSession); !errors.Is(err, ErrNotCloud) {
 		t.Fatalf("err = %v, want ErrNotCloud", err)
 	}

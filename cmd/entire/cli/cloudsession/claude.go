@@ -62,12 +62,6 @@ type Identity struct {
 	OwnerKind string
 }
 
-// IsClaudeCloud reports whether this process runs in Claude Code's cloud
-// environment.
-func IsClaudeCloud() bool {
-	return isClaudeCloud(os.Getenv)
-}
-
 // ClaudeCloudIdentity returns the cloud identity of the Claude Code session
 // hookSessionID, read from the process env. It returns an error when the
 // process is not in Claude Code's cloud, when the remote session ID is

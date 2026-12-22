@@ -15,7 +15,8 @@ import (
 )
 
 // A marker checkpoint for a commit made by a cloud session homed elsewhere
-// carries that session's remote_session, like its home checkpoints do.
+// carries that session's remote_session, like its home checkpoints do, next to
+// the commit that wrote it.
 func TestWriteCrossRepoMarker_CarriesRemoteSession(t *testing.T) {
 	// Not parallel: t.Chdir.
 	dir := t.TempDir()
@@ -41,6 +42,10 @@ func TestWriteCrossRepoMarker_CarriesRemoteSession(t *testing.T) {
 
 	store, err := s.getPersistentStore(context.Background(), repo)
 	require.NoError(t, err)
+	summary, err := store.Read(context.Background(), cpID)
+	require.NoError(t, err)
+	require.NotNil(t, summary)
+	require.Equal(t, []string{commit.Hash.String()}, summary.WrittenByCommits)
 	meta, err := store.ReadSessionMetadata(context.Background(), cpID, 0)
 	require.NoError(t, err)
 	require.NotNil(t, meta.CrossRepo)
