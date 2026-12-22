@@ -410,7 +410,7 @@ Rules that are yours rather than a repository's (your employee ID, your clients'
 
 ### Sessions started outside a repository
 
-With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. The session's transcript is kept only in your personal store (see [Local copies of transcript content](#local-copies-of-transcript-content)), and leaves the machine only if you upload that store with `entire personal-repo set`.
+With global enable on, an agent started in a folder that is not a git repository (for example `~/dev`) is recorded, and the commits it makes in repositories with Entire's hooks are linked with **marker checkpoints**: the session ID, agent, turn ID, the commit and the repository's name. Markers carry no transcript, prompts or token usage, and no home repository. The session's transcript is kept in your personal store (see [Local copies of transcript content](#local-copies-of-transcript-content)), which leaves the machine only if you upload it with `entire personal-repo set`; each repository the session commits in also gets a redacted copy from the turn of its first commit there on, as described in that section.
 
 Limits:
 

@@ -630,8 +630,9 @@ marker-only checkpoints.
   store and, unless copies are off, in a session copy in the repository
   (below).
   `entire checkpoint explain` prints "session started
-  outside a repository; its log is not stored in this repository (only in its
-  owner's personal store)" (`cross_repo_note` in `--json`).
+  outside a repository; this checkpoint stores no log (it is in its owner's
+  personal store, and in this repository's copy of the session if one was
+  made)" (`cross_repo_note` in `--json`).
 - **Session ref** (`strategy.WriteSessionRefFor`, tree in
   `checkpoint/session_tree.go`): turn end and session end start the detached
   `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
