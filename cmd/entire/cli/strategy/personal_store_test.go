@@ -204,6 +204,25 @@ func TestWriteSessionRefFor_PreparesTranscriptBeforeReading(t *testing.T) {
 	}
 }
 
+// The store is created with the files ref backend whatever the user's
+// init.defaultRefFormat says: a bare repository opens through go-git, which
+// cannot read a reftable one.
+func TestWriteSessionRefFor_StoreIgnoresReftableDefault(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[init]\n\tdefaultRefFormat = reftable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	probe := filepath.Join(t.TempDir(), "probe.git")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", probe).CombinedOutput(); err != nil {
+		t.Skipf("git cannot create a reftable repository: %v: %s", err, out)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v, want the session written", wrote, err)
+	}
+}
+
 // A transcript outside the agent's session directory is not read.
 func TestWriteSessionRefFor_RefusesTranscriptOutsideSessionStore(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
