@@ -13,6 +13,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/copilotcli"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/stretchr/testify/require"
 )
 
@@ -310,4 +311,59 @@ func TestDoctorFixOptions_OptInStartsUnselected(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Antigravity's install replaces Entire's whole entry, the user's handlers and
+// timeouts in it included, so doctor never makes that update itself: not even
+// under --force. It names the command and what the command costs.
+func TestCheckHookDrift_AntigravityIsNeverUpdatedByDoctor(t *testing.T) {
+	dir := setupGitRepoForPhaseTest(t)
+	t.Chdir(dir)
+	writeAntigravityPreInvocationEntryForDoctor(t, dir, agent.HookHostIsWindows())
+	hooksPath := filepath.Join(dir, ".agents", "hooks.json")
+	before, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+
+	cmd, stdout := newTestCmd(t)
+	require.NoError(t, checkHookDrift(cmd, nil, newDoctorFixes(true)))
+
+	out := stdout.String()
+	require.Contains(t, out, "hooks: OUT OF DATE")
+	require.Contains(t, out, "Run `entire agent add antigravity` to update it. That replaces Entire's whole entry,")
+	require.NotContains(t, out, "Fixed")
+	after, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
+}
+
+// Codex hooks holding the commands Entire writes on another OS are usually a
+// teammate's committed file, so doctor reports them and rewrites nothing, not
+// even under --force. Mutates the shared host and the working directory, so no
+// t.Parallel().
+func TestCheckCodexHookTrust_WrittenForAnotherOSIsNotUpdated(t *testing.T) {
+	dir := setupGitRepoForPhaseTest(t)
+	t.Cleanup(osroot.ResetShared)
+	t.Chdir(dir)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	noSh := func(context.Context, string) bool { return false }
+	restore := agent.SetWindowsHookProbeForTesting("windows", noSh)
+	_, err := (&codex.CodexAgent{}).InstallHooks(context.Background(), false)
+	restore()
+	require.NoError(t, err)
+	t.Cleanup(agent.SetWindowsHookProbeForTesting("linux", nil))
+	hooksPath := filepath.Join(dir, ".codex", "hooks.json")
+	before, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+
+	cmd, stdout := newTestCmd(t)
+	require.NoError(t, checkCodexHookTrust(cmd, newDoctorFixes(true)))
+
+	out := stdout.String()
+	require.Contains(t, out, "Codex hooks: OUT OF DATE")
+	require.Contains(t, out, "Run `entire agent add codex` to rewrite it for this OS.")
+	require.Contains(t, out, "committed, that breaks it for teammates on the other OS.")
+	require.NotContains(t, out, "Fixed")
+	after, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
 }

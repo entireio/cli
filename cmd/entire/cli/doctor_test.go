@@ -1286,7 +1286,7 @@ const (
 
 const (
 	doctorAskFromTerminal = "Run `entire doctor` from a terminal to be asked first."
-	doctorApplyFixesFirst = "Apply the fixes above first. If this stays, run `entire agent add claude-code` to update it."
+	doctorApplyFixesFirst = "Fix the settings reported above first. If this stays, run `entire agent add claude-code` to update it."
 	doctorKeptNewerHooks  = "Doctor adds only what is missing and keeps every Entire hook it does not know, so"
 	doctorForceFixesToo   = "`entire doctor --force` fixes these too, but applies every other doctor fix without asking."
 	doctorSettingsChanged = "The settings file changed. Commit or revert it as you prefer."
@@ -1675,7 +1675,7 @@ func TestCheckAgentSettings_UnappliedFixKeepsOtherDriftVisible(t *testing.T) {
 	require.NoError(t, checkHookDrift(cmd, pending, newDoctorFixes(false)))
 	out := stdout.String()
 	require.Contains(t, out, "Antigravity hooks: OUT OF DATE")
-	require.Contains(t, out, "Apply the fixes above first. If this stays, run `entire agent add antigravity` to update it.")
+	require.Contains(t, out, "Fix the settings reported above first. If this stays, run `entire agent add antigravity` to update it.")
 
 	cmd, stdout = newTestCmd(t)
 	pending = runAgentSettings(t, cmd, true)
@@ -1686,7 +1686,7 @@ func TestCheckAgentSettings_UnappliedFixKeepsOtherDriftVisible(t *testing.T) {
 	out = stdout.String()
 	require.Contains(t, out, "Antigravity hooks: OUT OF DATE")
 	require.Contains(t, out, "Run `entire agent add antigravity` to update it.")
-	require.NotContains(t, out, "Apply the fixes above first")
+	require.NotContains(t, out, "Fix the settings reported above first")
 	require.NotContains(t, out, doctorKeptNewerHooks, "no hooks were added, so none were kept")
 }
 

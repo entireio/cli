@@ -1499,7 +1499,7 @@ func reportAgentHookDrift(ctx context.Context, w io.Writer, ag agent.Agent, outc
 		fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
 		switch outcome {
 		case settingsPending:
-			fmt.Fprintf(w, "  Apply the fixes above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
+			fmt.Fprintf(w, "  Fix the settings reported above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
 		case settingsHooksAdded:
 			fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
 			fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
@@ -1510,6 +1510,11 @@ func reportAgentHookDrift(ctx context.Context, w io.Writer, ag agent.Agent, outc
 			if fixes == nil {
 				fmt.Fprintln(w, addCommand)
 				break
+			}
+			if !hookUpdateKeepsUserChanges(ag) {
+				fmt.Fprintf(w, "  Run `entire agent add %s` to update it. That replaces Entire's whole entry,\n", ag.Name())
+				fmt.Fprintln(w, "  including handlers and timeouts you added to it.")
+				return nil
 			}
 			fmt.Fprintln(w, "  Fix: update Entire's hooks to the ones this CLI writes. Your own hooks are untouched.")
 			return fixes.offer(w, doctorFix{
@@ -1529,6 +1534,16 @@ func reportAgentHookDrift(ctx context.Context, w io.Writer, ag agent.Agent, outc
 		fmt.Fprintln(w, "  committed, that breaks it for teammates on the other OS.")
 	}
 	return nil
+}
+
+// hookUpdateKeepsUserChanges reports whether ag's hook install, without
+// --force, keeps what the user added to Entire's hooks. Only then does doctor
+// offer the update as a fix that leaves the user's own hooks untouched.
+// Antigravity's does not: its install replaces Entire's whole entry, extra
+// handlers and timeouts included, and the same rewrite is what an entry
+// committed from another OS would get, which breaks it for that OS.
+func hookUpdateKeepsUserChanges(ag agent.Agent) bool {
+	return ag.Name() != agent.AgentNameAntigravity
 }
 
 // updateAgentHooks brings ag's Entire hooks up to what this CLI writes: the
@@ -1946,6 +1961,15 @@ func checkCodexHookTrust(cmd *cobra.Command, fixes *doctorFixes) error {
 			// The file Codex reads belongs to another checkout, and Entire
 			// writes hooks only into the one it runs in.
 			writeCodexPrimaryCheckoutRemedy(w)
+			break
+		}
+		if diagnostics.Discovered.OtherHostForm {
+			// Written for another OS, usually by a teammate's checkout:
+			// rewriting a committed file for this one breaks theirs.
+			fmt.Fprintln(w, "  Some of these hook commands are the ones Entire writes on another OS, which")
+			fmt.Fprintln(w, "  usually means the file was committed from a teammate's checkout on that OS.")
+			fmt.Fprintln(w, "  Run `entire agent add codex` to rewrite it for this OS. If the file is")
+			fmt.Fprintln(w, "  committed, that breaks it for teammates on the other OS.")
 			break
 		}
 		fmt.Fprintln(w, "  Fix: update Entire's hooks there to the ones this CLI writes. Your own hooks are untouched.")
