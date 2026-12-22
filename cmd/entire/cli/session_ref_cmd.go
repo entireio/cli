@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 
 	"github.com/spf13/cobra"
@@ -75,8 +77,8 @@ func newSessionRefCmd() *cobra.Command {
 // sessionRefFlags is the child's command line: paths and IDs only, never
 // transcript or prompt content.
 type sessionRefFlags struct {
-	sessionID, agent, transcript, startDir, started string
-	ended                                           bool
+	sessionID, agent, transcript, startDir, started, owner string
+	ended                                                  bool
 }
 
 // The child's flag names, shared by bind and sessionRefArgs.
@@ -87,6 +89,7 @@ const (
 	sessionRefFlagStartDir   = "start-dir"
 	sessionRefFlagStarted    = "started"
 	sessionRefFlagEnded      = "ended"
+	sessionRefFlagOwner      = "owner"
 )
 
 func (f *sessionRefFlags) bind(cmd *cobra.Command) {
@@ -96,6 +99,7 @@ func (f *sessionRefFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.startDir, sessionRefFlagStartDir, "", "directory the session started in")
 	cmd.Flags().StringVar(&f.started, sessionRefFlagStarted, "", "session start time (RFC 3339): metadata.json's started_at")
 	cmd.Flags().BoolVar(&f.ended, sessionRefFlagEnded, false, "the session ended")
+	cmd.Flags().StringVar(&f.owner, sessionRefFlagOwner, "", "the agent process (JSON): names the session's homeless pointer")
 }
 
 func (f *sessionRefFlags) request() (strategy.SessionRefRequest, error) {
@@ -111,6 +115,11 @@ func (f *sessionRefFlags) request() (strategy.SessionRefRequest, error) {
 		return req, fmt.Errorf("--started: %w", err)
 	}
 	req.StartedAt = started
+	if f.owner != "" {
+		if err := json.Unmarshal([]byte(f.owner), &req.Owner); err != nil {
+			return req, fmt.Errorf("--owner: %w", err)
+		}
+	}
 	return req, nil
 }
 
@@ -125,6 +134,11 @@ func sessionRefArgs(req strategy.SessionRefRequest) []string {
 	}
 	if req.Ended {
 		args = append(args, "--"+sessionRefFlagEnded)
+	}
+	if req.Owner != (proclive.Identity{}) {
+		if owner, err := json.Marshal(req.Owner); err == nil {
+			args = append(args, "--"+sessionRefFlagOwner, string(owner))
+		}
 	}
 	return args
 }

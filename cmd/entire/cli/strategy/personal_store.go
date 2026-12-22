@@ -24,6 +24,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/transcript/imageextract"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -84,7 +85,13 @@ type SessionRefRequest struct {
 	// StartedAt is the session's start (its homeless pointer's): the
 	// metadata's started_at when the session has no ref yet.
 	StartedAt time.Time
-	Ended     bool
+	// Ended is the pointer's sticky flag when the hook ran. With Owner set,
+	// the write takes the pointer's flag as it is under the run lock instead
+	// (homelessSessionEnded): children take that lock in any order.
+	Ended bool
+	// Owner is the agent process (proclive.ResolveOwner): with SessionID it
+	// names the session's homeless pointer.
+	Owner proclive.Identity
 }
 
 // PersonalStoreDir returns the personal store's directory, created (0700):
@@ -175,6 +182,9 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 		return false, err
 	}
 	defer release()
+	if ended, ok := homelessSessionEnded(req.SessionID, req.Owner); ok {
+		req.Ended = ended
+	}
 	return writeSessionRef(ctx, req)
 }
 

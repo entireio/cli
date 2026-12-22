@@ -649,7 +649,10 @@ store; nothing links its commits yet.
   its child's budget allows (twice a turn-end child's 2 min, so it outlasts
   every run queued before it and still has time to write), since giving up
   would leave the session open without its last turn. `ended` is the
-  pointer's sticky flag, so a turn end landing after the session end keeps it.
+  pointer's sticky flag as the write reads it under the run lock (the child's
+  argv names the pointer by session ID and agent process), since children take
+  that lock in any order: a turn end landing after the session end keeps it, a
+  resume reopens it, and a pointer collected since counts as ended.
   The child then runs `git gc --auto` on the store. No repository-scoped
   command touches the store (`clean --all` included); `entire doctor` reports
   it and `entire personal-repo reset` removes it. Nothing pushes it yet.

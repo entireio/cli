@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 
@@ -333,6 +334,61 @@ func TestWriteSessionRefFor_TurnEndRunGivesUpOnSlowWrite(t *testing.T) {
 	defer release()
 	if wrote, err := WriteSessionRefFor(context.Background(), req); err == nil || wrote {
 		t.Fatalf("turn-end run behind a slow write: wrote=%v err=%v", wrote, err)
+	}
+}
+
+// Children take the run lock in any order, so a run's Ended (the pointer's
+// flag when its hook ran) can be stale: the pointer's flag at write time
+// wins. A turn end's child that runs after the session end's keeps the
+// session ended, a session end's child that runs after a resume leaves it
+// open, and a pointer collected since (only an ended session's or a dead
+// owner's is) counts as ended.
+func TestWriteSessionRefFor_EndedFromPointerAtWriteTime(t *testing.T) {
+	owner := proclive.Identity{PID: 4242, Start: "s", Host: "h"}
+	tests := []struct {
+		name       string
+		pointer    *bool // nil: no pointer
+		reqEnded   bool
+		wantEnded  bool
+		otherOwner bool
+	}{
+		{name: "turn end after session end", pointer: new(true), reqEnded: false, wantEnded: true},
+		{name: "session end after resume", pointer: new(false), reqEnded: true, wantEnded: false},
+		{name: "pointer collected", pointer: nil, reqEnded: false, wantEnded: true},
+		{name: "another owner's pointer", pointer: new(true), reqEnded: false, wantEnded: true, otherOwner: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := sessionRefEnv(t, userLine)
+			req.Owner, req.Ended = owner, tt.reqEnded
+			if tt.pointer != nil {
+				p := crossRepoPointer{SessionID: req.SessionID, AgentType: agent.AgentTypeClaudeCode, Owner: owner, StartedAt: req.StartedAt, Ended: *tt.pointer}
+				if tt.otherOwner {
+					p.Owner.PID++
+				}
+				root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				if err := writeCrossRepoPointerIn(root, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := WriteSessionRefFor(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			refs := storeRefs(t)
+			if len(refs) != 1 {
+				t.Fatalf("refs = %v, want one", refs)
+			}
+			for ref := range refs {
+				meta := readStoreFile(t, ref, "metadata.json")
+				if got := strings.Contains(meta, `"ended": true`); got != tt.wantEnded {
+					t.Fatalf("ended = %v, want %v: %s", got, tt.wantEnded, meta)
+				}
+			}
+		})
 	}
 }
 

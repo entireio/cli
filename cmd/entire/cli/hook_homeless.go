@@ -107,7 +107,7 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	}
 	env.spawnSessionRef(strategy.SessionRefRequest{
 		SessionID: event.SessionID, Agent: agentName, TranscriptPath: event.SessionRef,
-		StartDir: cwd, StartedAt: started, Ended: ended,
+		StartDir: cwd, StartedAt: started, Ended: ended, Owner: owner,
 	})
 }
 
