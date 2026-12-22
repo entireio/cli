@@ -17,7 +17,6 @@ import (
 	"charm.land/huh/v2"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
@@ -186,12 +185,6 @@ Examples:
   entire session adopt <session-id> --from ../repo  Adopt a moved session
   entire session resume <branch>           Resume from a branch
   entire session intents                   What sessions here are working on`,
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
-				return errors.New("not a git repository")
-			}
-			return nil
-		},
 	}
 
 	cmd.AddCommand(newListCmd())
@@ -203,8 +196,9 @@ Examples:
 	cmd.AddCommand(newAdoptCmd())
 	cmd.AddCommand(newResumeCmd())
 	cmd.AddCommand(newSessionIntentsCmd())
+	cmd.PersistentPreRunE = requireWorktreeBelow(cmd)
 
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 func newStopCmd() *cobra.Command {

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 func TestWarnIfImportNotSynced(t *testing.T) {

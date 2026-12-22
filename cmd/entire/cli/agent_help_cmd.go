@@ -139,6 +139,7 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail comment":   {agentHelpAudienceTaskDriven, false},
 	"trail finding":   {agentHelpAudienceTaskDriven, false},
 	"trail merge":     {agentHelpAudienceUserOwned, false},
+	"trail close":     {agentHelpAudienceUserOwned, false},
 	"trail resume":    {agentHelpAudienceTaskDriven, false},
 	"trail link":      {agentHelpAudienceUserOwned, false},
 	"trail unlink":    {agentHelpAudienceUserOwned, false},

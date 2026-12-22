@@ -89,9 +89,8 @@ process.exit(0)
 // directory nor runs a copy without setup.
 func TestUserLevelPlugin_StepsAsideForTheProjectPlugin(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	// The driver runs with an empty PATH, so start Node by its own path.
+	node := testutil.NodeExecutable(t)
 	stale := strings.Replace(renderPlugin(), "hookCmd", "hookCmdOld", 1)
 	preV2 := "// " + entireMarker + "\nexport default async () => ({ event: async () => {} })\n"
 	for name, tc := range map[string]struct {
@@ -127,7 +126,7 @@ func TestUserLevelPlugin_StepsAsideForTheProjectPlugin(t *testing.T) {
 					require.NoError(t, os.MkdirAll(filepath.Dir(project), 0o755))
 					require.NoError(t, os.WriteFile(project, []byte(tc.content), 0o644))
 				}
-				cmd := exec.CommandContext(t.Context(), "node", "--experimental-strip-types", driver, userPath, start)
+				cmd := exec.CommandContext(t.Context(), node, "--experimental-strip-types", driver, userPath, start)
 				cmd.Dir = start
 				cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
 				cmd.Env = append(cmd.Env, "OPENCODE=")

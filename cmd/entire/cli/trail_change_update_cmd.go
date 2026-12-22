@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
@@ -103,14 +104,29 @@ not every repository on the trail.`),
 // patchWorkingTrailChange applies a metadata update to the one repository
 // branch the selector resolves to, and returns the updated resource.
 func patchWorkingTrailChange(cmd *cobra.Command, mode *trailMode, selector, branch string, request api.TrailUpdateRequest) (*trailWorkingContext, *api.TrailResource, error) {
+	return patchWorkingTrailChangeWhen(cmd, mode, selector, branch, request, requireOpenTrailWork)
+}
+
+// requireOpenTrailWork refuses merged or closed work. The current branch's
+// change is found without the open-only filter a selector goes through, so
+// the status must be checked here.
+func requireOpenTrailWork(selected *trailWorkingContext, status string) error {
+	if status == string(trail.StatusMerged) || status == string(trail.StatusClosed) {
+		return fmt.Errorf("%s is %s; only open trail work can be changed", selected.description(), status)
+	}
+	return nil
+}
+
+// patchWorkingTrailChangeWhen is patchWorkingTrailChange with the status
+// precondition supplied by the caller. allowed receives the selected work's
+// status, lowercased and trimmed; empty means the server did not report one.
+func patchWorkingTrailChangeWhen(cmd *cobra.Command, mode *trailMode, selector, branch string, request api.TrailUpdateRequest, allowed func(selected *trailWorkingContext, status string) error) (*trailWorkingContext, *api.TrailResource, error) {
 	selected, err := mode.workingContext(cmd, selector, branch, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	// The current branch's change is found without the open-only filter a
-	// selector goes through, so a merged or closed one must be refused here.
-	if status := strings.ToLower(strings.TrimSpace(selected.Work.Status)); status == "merged" || status == "closed" {
-		return nil, nil, fmt.Errorf("%s is %s; only open trail work can be changed", selected.description(), status)
+	if err := allowed(selected, strings.ToLower(strings.TrimSpace(selected.Work.Status))); err != nil {
+		return nil, nil, err
 	}
 	updated, err := sendTrailPatch(cmd.Context(), selected.Client, trailNumberPathForBase(selected.BasePath, selected.Work.Number), request)
 	if err != nil {

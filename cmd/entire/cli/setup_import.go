@@ -323,6 +323,7 @@ func runSelectedImports(ctx context.Context, w io.Writer, repoRoot, linkCommitSH
 		}
 		fmt.Fprintf(w, "Imported %d turn(s) from %d session(s) (%d already imported).\n",
 			res.TurnsImported, res.SessionsScanned, res.TurnsSkipped)
+		printCapturedSessionsSkipped(w, res)
 	}
 	// Enable often runs before the user has logged in; surface once that a
 	// logged-out import stays local and won't reach the dashboard (issue #1773).

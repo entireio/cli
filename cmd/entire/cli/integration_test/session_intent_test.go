@@ -1895,6 +1895,159 @@ func TestSessionIntents_ListEdgeCases(t *testing.T) {
 	})
 }
 
+const callerNotIdentifiedLine = "Could not tell which session is calling, so every session is listed.\n"
+
+// othersEnv is a session intents env whose list holds callerID's row and one
+// from another session, with every caller-session variable left unset except
+// those in callerEnv.
+func othersEnv(t *testing.T, callerID string, callerEnv ...string) *TestEnv {
+	t.Helper()
+	env, server := newSessionIntentEnv(t)
+	env.ExtraEnv = append(env.ExtraEnv, callerEnv...)
+	listCallerAndOther(server, callerID)
+	return env
+}
+
+func listCallerAndOther(server *sessionIntentServer, callerID string) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	server.set(func(s *sessionIntentServer) {
+		s.rows = []map[string]any{
+			{"agent": "claude-code", "session_id": callerID, "intent": "my own work", "intent_at": now, "last_seen_at": now},
+			{"agent": "codex", "session_id": "theirs-0000", "intent": "their work", "intent_at": now, "last_seen_at": now},
+		}
+	})
+}
+
+// startOwnerlessClaudeSession starts a tracked session with no recorded
+// owner. The harness would record the test binary, an ancestor of every
+// command a test runs, which would identify the session by ancestry.
+func startOwnerlessClaudeSession(t *testing.T, env *TestEnv) string {
+	t.Helper()
+	sessionID := startClaudeSession(t, env)
+	withoutOwner(t, env, sessionID)
+	return sessionID
+}
+
+func runSessionIntents(t *testing.T, env *TestEnv, args ...string) (stdout, stderr string) {
+	t.Helper()
+	stdout, stderr, err := runEntire(t, env.cliEnv(), env.RepoDir, append([]string{"session", "intents", "--insecure-http-auth"}, args...)...)
+	require.NoError(t, err, "stdout: %s\nstderr: %s", stdout, stderr)
+	return stdout, stderr
+}
+
+func sessionIntentIDs(t *testing.T, stdout string) []string {
+	t.Helper()
+	var parsed struct {
+		SessionIntents []struct {
+			SessionID string `json:"session_id"`
+		} `json:"session_intents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &parsed), "stdout is JSON: %s", stdout)
+	ids := make([]string, 0, len(parsed.SessionIntents))
+	for _, row := range parsed.SessionIntents {
+		ids = append(ids, row.SessionID)
+	}
+	return ids
+}
+
+// --others leaves out the calling session's row only when Entire identified
+// the caller. Otherwise it lists every session and says so on stderr, without
+// naming the session it would have guessed.
+func TestSessionIntents_Others(t *testing.T) {
+	t.Parallel()
+
+	identified := func(t *testing.T, env *TestEnv) {
+		t.Helper()
+		text, stderr := runSessionIntents(t, env, "--others")
+		require.Empty(t, stderr)
+		require.Contains(t, text, "their work")
+		require.NotContains(t, text, "my own work")
+
+		stdout, stderr := runSessionIntents(t, env, "--others", "--json")
+		require.Empty(t, stderr)
+		require.Equal(t, []string{"theirs-0000"}, sessionIntentIDs(t, stdout))
+	}
+	unidentified := func(t *testing.T, env *TestEnv, guesses ...string) {
+		t.Helper()
+		text, stderr := runSessionIntents(t, env, "--others")
+		require.Equal(t, callerNotIdentifiedLine, stderr)
+		require.Contains(t, text, "their work")
+		require.Contains(t, text, "my own work")
+
+		stdout, stderr := runSessionIntents(t, env, "--others", "--json")
+		require.Equal(t, callerNotIdentifiedLine, stderr)
+		require.Len(t, sessionIntentIDs(t, stdout), 2)
+		for _, guess := range guesses {
+			require.NotContains(t, stderr, guess, "a guessed session is never named")
+		}
+	}
+
+	t.Run("identified tracked caller", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		callerID := startOwnerlessClaudeSession(t, env)
+		env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+callerID)
+		listCallerAndOther(server, callerID)
+		identified(t, env)
+	})
+
+	t.Run("identified untracked caller", func(t *testing.T) {
+		t.Parallel()
+		identified(t, othersEnv(t, "mine-untracked", "CLAUDE_CODE_SESSION_ID=mine-untracked"))
+	})
+
+	t.Run("unidentified caller", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		guess := startOwnerlessClaudeSession(t, env)
+		listCallerAndOther(server, guess)
+		unidentified(t, env, guess)
+	})
+
+	t.Run("ambiguous caller", func(t *testing.T) {
+		t.Parallel()
+		env := othersEnv(t, "outer-claim", "CLAUDE_CODE_SESSION_ID=outer-claim", "CODEX_SESSION_ID=inner-claim")
+		unidentified(t, env, "outer-claim", "inner-claim")
+	})
+
+	t.Run("no session at all", func(t *testing.T) {
+		t.Parallel()
+		unidentified(t, othersEnv(t, "anyone"))
+	})
+
+	t.Run("without --others nothing changes", func(t *testing.T) {
+		t.Parallel()
+		env := othersEnv(t, "mine-untracked", "CLAUDE_CODE_SESSION_ID=mine-untracked")
+		text, stderr := runSessionIntents(t, env)
+		require.Empty(t, stderr)
+		require.Contains(t, text, "my own work")
+		require.Contains(t, text, "their work")
+
+		stdout, stderr := runSessionIntents(t, env, "--json")
+		require.Empty(t, stderr)
+		require.Equal(t, []string{"mine-untracked", "theirs-0000"}, sessionIntentIDs(t, stdout))
+	})
+
+	t.Run("only the caller's own row", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		env.ExtraEnv = append(env.ExtraEnv, "CLAUDE_CODE_SESSION_ID=mine-untracked")
+		now := time.Now().UTC().Format(time.RFC3339)
+		server.set(func(s *sessionIntentServer) {
+			s.rows = []map[string]any{
+				{"agent": "claude-code", "session_id": "mine-untracked", "intent": "my own work", "intent_at": now, "last_seen_at": now},
+			}
+		})
+		text, stderr := runSessionIntents(t, env, "--others")
+		require.Empty(t, stderr)
+		require.Equal(t, "No other active session intents in gh/entireio/cli.\n", text)
+
+		stdout, stderr := runSessionIntents(t, env, "--others", "--json")
+		require.Empty(t, stderr)
+		require.JSONEq(t, `{"session_intents":[]}`, stdout)
+	})
+}
+
 // claudeHooksWithoutIntentHook is a Claude Code config an older CLI wrote:
 // Entire's hooks are installed, but none catches the intent echo.
 const claudeHooksWithoutIntentHook = `{
