@@ -65,6 +65,15 @@ func TestDoctor_ReportsPersonalStore(t *testing.T) {
 	}
 }
 
+// The bare group only prints help, without the root's hooks (config check,
+// telemetry, version check), like the other help-only groups.
+func TestPersonalRepoGroup_IsHelpOnly(t *testing.T) {
+	t.Parallel()
+	if !isBareHelpOnlyGroup(newPersonalRepoGroupCmd()) {
+		t.Fatal("personal-repo is not built with requireSubcommand")
+	}
+}
+
 // Without a terminal, reset refuses unless --force is passed, and removes
 // nothing.
 func TestPersonalRepoReset_RequiresForceWithoutTerminal(t *testing.T) {

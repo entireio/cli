@@ -16,11 +16,7 @@ func newPersonalRepoGroupCmd() *cobra.Command {
 		Long: "Sessions started outside any repository (with global enable) are kept, redacted with the " +
 			"built-in rules and your user_redaction rules, in a local personal store under the Entire " +
 			"data directory. `entire doctor` reports where it is.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
 	}
 	cmd.AddCommand(newPersonalRepoResetCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }
