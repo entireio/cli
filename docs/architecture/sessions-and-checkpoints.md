@@ -558,6 +558,37 @@ other repository's own git hooks; nothing scans for it later.
   no `entire enable`) has nothing to run at commit time, so its commits are not
   linked until it has hooks.
 
+#### Sessions started outside a repository (global enable)
+
+An agent started in a folder that is not a git repository has no session
+state. Its agent hooks record only a **homeless pointer**; nothing links its
+commits yet.
+
+- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
+  without `global_enable`, for an agent that publishes no session ID
+  (`agent.CallerSessionIdentifier`), for any hook other than session start,
+  turn start, turn end and session end (it stops after parsing), when a
+  `repos` rule turns the start directory off, under an org rule
+  (`record_orgs`, or an invalid one) unless a folder rule turns the start
+  directory on, or when `proclive` cannot identify the agent process. Logs go to
+  `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
+- **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
+  session end write it; session end sets `ended`, which stays set until a
+  session start (resume). It is the homed pointer with
+  `worktree: ""`, `updated_at` and `ended`.
+- **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
+  `session-owners/`, whose files v0.13.7 and older rewrite with their older
+  struct. `entire disable --global` removes both.
+- **GC** (session start and end, at most 256 files per pass): removes pointers
+  of ended sessions (`ended` or owner exited; a newer session of the same owner
+  ends nothing, since one process can run several) and pointers untouched for
+  30 days. Files in this directory that hold no pointer are removed after 30
+  days too. GC judges pointers unlocked, then removes each under the
+  directory's `.lock` only if it still holds the state judged, so a pointer
+  rewritten meanwhile (a resume) stays; without the lock it removes nothing.
+  Writers update pointers under the same lock, waiting at most 2 s and then
+  writing without it.
+
 ### Turn-End State
 
 A turn end (`SaveStep`) writes no git objects. It records the turn into session state and leaves the transcript on local disk:
@@ -1086,6 +1117,8 @@ attach to a linked commit finds the checkpoint through every copy, fetches it
 into the local store through the availability guard, and joins it. Git hooks keep writing trailers while a commit is made; nothing in
 Entire rewrites a commit that a remote already holds. A CLI that predates the
 field drops it if it rewrites that checkpoint's root metadata.
+
+Every commit whose post-commit hook writes a checkpoint is recorded in `written_by_commits` on the root `CheckpointSummary`: full lowercase SHAs, oldest first, without duplicates. It is a **non-attributing** record, not a link: readers must never treat an entry as linking the checkpoint to that commit. The trailer and `linked_commits` remain the only links, and `CheckpointsLinkedTo` never consults it. It lets the server place a checkpoint inside its turn: an agent's `git commit` prints `[branch abc1234] subject` into the session log as tool output, and the server matches that short SHA as a prefix of an entry among the session's checkpoints. Only post-commit sets it: condensation (`condenseOpts.writtenByCommit`, the HEAD the hook read when it started), and the cross-repository marker, which records the commit it marks (the same SHA as its own `cross_repo.commit_sha`, which stays) so every checkpoint carries the commit in this one field. An amend that keeps the trailer and carries new work from the same turn writes the checkpoint again and appends the amended commit; the earlier commits stay, since their output is still in the log (`unionCommitSHAs`). Nothing else adds an entry. An amend with no new session work writes nothing, and one after a new prompt is refused (turn start clears `LastCheckpointID`, so `stampedByAnotherCommit` holds) and its work waits for the next commit. Rebases, cherry-picks and reverts skip condensation. `session attach` (joining a trailer, rewriting the commit through `commit-tree` without hooks, or recording `linked_commits`), imports (`commit_sha`), doctor and session-end condensation, snapshots and backfills are made by no commit. The list is best effort, so an empty or missing one never means no commit carries the checkpoint: when post-commit dies before its write (a hook timeout, say), doctor or session-end condensation later writes the same reserved checkpoint ID, already in the commit's trailer, with no entry. A CLI that predates the field drops it if it rewrites that checkpoint's root metadata.
 
 Checkpoints written by the import path — `entire import <agent>` and `entire
 enable`'s optional history import — additionally carry a `commit_sha`

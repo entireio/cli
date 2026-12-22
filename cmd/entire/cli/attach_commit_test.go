@@ -149,8 +149,12 @@ func TestAttachCommit_UnpushedHeadIsAmended(t *testing.T) {
 	if !ok {
 		t.Fatalf("unpushed HEAD was not amended with a trailer:\n%s", out)
 	}
-	if summary := readSummary(t, cpID.String()); len(summary.LinkedCommits) != 0 {
+	summary := readSummary(t, cpID.String())
+	if len(summary.LinkedCommits) != 0 {
 		t.Errorf("LinkedCommits = %v: a trailer-linked checkpoint needs no anchor", summary.LinkedCommits)
+	}
+	if len(summary.WrittenByCommits) != 0 {
+		t.Errorf("WrittenByCommits = %v: attach rewrites the commit without hooks, so no commit wrote the checkpoint", summary.WrittenByCommits)
 	}
 }
 
@@ -172,8 +176,12 @@ func TestAttachCommit_PushedHeadIsLinkedInTheCheckpoint(t *testing.T) {
 	if err != nil || state == nil {
 		t.Fatalf("load state: %v, %v", state, err)
 	}
-	if summary := readSummary(t, state.LastCheckpointID.String()); len(summary.LinkedCommits) != 1 || summary.LinkedCommits[0].SHA != head.Hash.String() {
+	summary := readSummary(t, state.LastCheckpointID.String())
+	if len(summary.LinkedCommits) != 1 || summary.LinkedCommits[0].SHA != head.Hash.String() {
 		t.Fatalf("LinkedCommits = %v, want [%s]", summary.LinkedCommits, head.Hash)
+	}
+	if len(summary.WrittenByCommits) != 0 {
+		t.Errorf("WrittenByCommits = %v: attach links the commit; it did not write the checkpoint", summary.WrittenByCommits)
 	}
 	if state.BaseCommit != head.Hash.String() {
 		t.Errorf("BaseCommit = %q, want HEAD so a still-running session keeps linking", state.BaseCommit)

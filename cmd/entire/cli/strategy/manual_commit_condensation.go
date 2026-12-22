@@ -67,6 +67,12 @@ func (s *ManualCommitStrategy) listCheckpoints(ctx context.Context) ([]Checkpoin
 type condenseOpts struct {
 	repoDir string // Worktree root of the committing worktree (home-worktree check)
 
+	// writtenByCommit is the commit whose post-commit runs this condensation,
+	// recorded in the checkpoint as WriteOptions.WrittenByCommits. Only
+	// PostCommit sets it: every other condensation (doctor, session end,
+	// snapshots) is made by no commit.
+	writtenByCommit string
+
 	// recordedBranch overrides HEAD for ID-based salvage, including an empty
 	// branch recorded at detached HEAD. Commit-driven condensation keeps HEAD.
 	recordedBranch *string
@@ -886,6 +892,9 @@ func (s *ManualCommitStrategy) CondenseSession(ctx context.Context, repo *git.Re
 	}
 	if commitSHA, ok := recordedCommitLink(ctx); ok {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: commitSHA}}
+	}
+	if o.writtenByCommit != "" {
+		writeOpts.WrittenByCommits = []string{o.writtenByCommit}
 	}
 
 	writeV1Start := time.Now()

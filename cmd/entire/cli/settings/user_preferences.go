@@ -811,6 +811,17 @@ func (s *EntireSettings) UserLayerRejections() []string {
 	return s.userLayerRejections
 }
 
+// UserTierLogLevel returns the log level the user settings file's
+// `preferences` block sets, or "" when it sets none. It reads no repository
+// settings, so a caller outside any repository spawns no git for it.
+func UserTierLogLevel(ctx context.Context) string {
+	overlay := loadUserOverlay(ctx)
+	if overlay.preferences == nil {
+		return ""
+	}
+	return overlay.preferences.LogLevel
+}
+
 // UserTierEnablesEverywhere reports whether the user settings file turns
 // Entire on machine-wide (`global_enable: true`, set by `entire enable
 // --global`). That is the one flag that sets up every repository the user
