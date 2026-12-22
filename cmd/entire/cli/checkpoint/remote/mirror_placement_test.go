@@ -112,6 +112,20 @@ func TestDeriveCheckpointURL_MirrorPlacement(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
+			name:      "the remote cluster's port is kept when it mirrors the repo",
+			remoteURL: "entire://in.entire.io:8443/gh/acme/app",
+			hosts:     []string{"us.entire.io", "in.entire.io:8443"},
+			wantURL:   "entire://in.entire.io:8443/gh/acme/checkpoints",
+			wantCalls: 1,
+		},
+		{
+			name:      "a listed host without the port is the remote's cluster",
+			remoteURL: "entire://in.entire.io:8443/gh/acme/app",
+			hosts:     []string{"us.entire.io", "in.entire.io"},
+			wantURL:   "entire://in.entire.io:8443/gh/acme/checkpoints",
+			wantCalls: 1,
+		},
+		{
 			name:      "a host carrying URL syntax is never used",
 			remoteURL: "entire://in.entire.io/gh/acme/app",
 			hosts:     []string{"a.entire.io@evil.example", "us.entire.io", "b.entire.io/x"},
@@ -190,8 +204,8 @@ func TestDeriveCheckpointURL_MirrorPlacement(t *testing.T) {
 			if n := f.callCount(); n != tt.wantCalls {
 				t.Errorf("lookup calls = %d (%v), want %d", n, f.calls, tt.wantCalls)
 			}
-			if tt.wantCalls > 0 && !slices.Contains(f.calls, info.Host+" acme/checkpoints") {
-				t.Errorf("lookup calls = %v, want one asking %s for acme/checkpoints", f.calls, info.Host)
+			if tt.wantCalls > 0 && !slices.Contains(f.calls, info.HostPort()+" acme/checkpoints") {
+				t.Errorf("lookup calls = %v, want one asking %s for acme/checkpoints", f.calls, info.HostPort())
 			}
 		})
 	}
@@ -314,7 +328,6 @@ func TestMirrorPlacementResolver_CancelledLookupNotRemembered(t *testing.T) {
 	}
 }
 
-// fakePlacementsClient serves one ResolveMirrorPlacements response.
 // Core lists only the mirrors the caller may pull, so one login's "mirrored
 // nowhere" must not be served to another, in this process or the next.
 func TestMirrorPlacementResolver_AnswersArePerLogin(t *testing.T) {
@@ -402,6 +415,7 @@ func TestMirrorPlacementResolver_UnreadableLoginKeepsDerivedURL(t *testing.T) {
 	}
 }
 
+// fakePlacementsClient serves one ResolveMirrorPlacements response.
 type fakePlacementsClient struct {
 	out    *coreapi.ResolvePlacementsOutputBody
 	err    error
@@ -499,7 +513,7 @@ func TestPickMirrorHost_DeterministicFallback(t *testing.T) {
 		{"us.entire.io", "eu.entire.io", "jp.entire.io"},
 		{"jp.entire.io", "us.entire.io", "eu.entire.io"},
 	} {
-		got, ok := pickMirrorHost("in.entire.io", hosts)
+		got, ok := pickMirrorHost(&Info{Host: "in.entire.io"}, hosts)
 		if !ok || got != "eu.entire.io" {
 			t.Errorf("pickMirrorHost(%v) = %q, %v; want eu.entire.io, true", hosts, got, ok)
 		}

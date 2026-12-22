@@ -164,7 +164,11 @@ func deriveCheckpointURL(ctx context.Context, info *Info, config *settings.Check
 		return derived, nil
 	}
 
-	listed, answered := r.placements(ctx, info.Host, owner, repo)
+	// The port is part of the cluster's address: git-remote-entire discovers
+	// the cluster's core at host:port, and another port may front another
+	// deployment.
+	clusterHost := info.HostPort()
+	listed, answered := r.placements(ctx, clusterHost, owner, repo)
 	if !answered {
 		return derived, nil
 	}
@@ -174,16 +178,16 @@ func deriveCheckpointURL(ctx context.Context, info *Info, config *settings.Check
 		// whether the remote's cluster has one.
 		return derived, nil
 	}
-	host, mirrored := pickMirrorHost(info.Host, hosts)
+	host, mirrored := pickMirrorHost(info, hosts)
 	if !mirrored {
-		return "", fmt.Errorf("%w (asked the core for %s)", errNoCheckpointMirror, info.Host)
+		return "", fmt.Errorf("%w (asked the core for %s)", errNoCheckpointMirror, clusterHost)
 	}
-	if strings.EqualFold(host, info.Host) {
+	if strings.EqualFold(host, clusterHost) {
 		return derived, nil
 	}
 	logging.Info(ctx, "checkpoint-remote: checkpoint repository is not mirrored on the remote's cluster; using another cluster that mirrors it",
 		slog.String("checkpoint_repo", config.Repo),
-		slog.String("remote_cluster", info.Host),
+		slog.String("remote_cluster", clusterHost),
 		slog.String("checkpoint_cluster", host),
 	)
 	// Another cluster's address: the remote's port belongs to its own cluster.
@@ -211,14 +215,16 @@ func usableMirrorHosts(ctx context.Context, hosts []string) []string {
 // pickMirrorHost chooses the cluster to reach the checkpoint mirror through:
 // the remote's own cluster when it mirrors the repository, otherwise the first
 // mirroring cluster in sorted order, so every process picks the same one.
-// mirrored is false when there is none.
-func pickMirrorHost(remoteHost string, hosts []string) (host string, mirrored bool) {
+// mirrored is false when there is none. The remote's own cluster is returned
+// as its host[:port], and a listed host matches it with or without the port:
+// either way the remote's own address is kept, as before this check.
+func pickMirrorHost(remote *Info, hosts []string) (host string, mirrored bool) {
 	if len(hosts) == 0 {
 		return "", false
 	}
 	for _, h := range hosts {
-		if strings.EqualFold(h, remoteHost) {
-			return remoteHost, true
+		if strings.EqualFold(h, remote.HostPort()) || strings.EqualFold(h, remote.Host) {
+			return remote.HostPort(), true
 		}
 	}
 	sorted := slices.Clone(hosts)
