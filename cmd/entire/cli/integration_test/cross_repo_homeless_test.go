@@ -113,10 +113,10 @@ func assertHomelessMarker(t *testing.T, env *TestEnv, cpID, sha, sessionID strin
 	if strings.Contains(raw, "home_repo_id") {
 		t.Errorf("marker metadata names a home: %s", raw)
 	}
-	if out := env.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "session started outside a repository; no log is stored yet") {
+	if out := env.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)") {
 		t.Errorf("explain does not say the session has no stored log:\n%s", out)
 	}
-	if out := env.RunCLI("checkpoint", "explain", cpID, "--json"); !strings.Contains(out, `"cross_repo_note": "session started outside a repository; no log is stored yet"`) {
+	if out := env.RunCLI("checkpoint", "explain", cpID, "--json"); !strings.Contains(out, `"cross_repo_note": "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)"`) {
 		t.Errorf("explain --json has no cross_repo_note:\n%s", out)
 	}
 }
@@ -171,6 +171,27 @@ func TestHomeless_CommitAfterTurnEndIsUnlinked(t *testing.T) {
 	h.hook(t, "stop", sess, transcript)
 	if sha, cpID := commitAsSession(t, h.b, sess, "late.txt"); cpID != "" {
 		t.Fatalf("commit after turn end linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
+	}
+}
+
+// The agent moved into repository A, so its turn end fires there: the
+// homeless pointer still records it, and a later commit is not linked.
+func TestHomeless_TurnEndInsideARepoEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	const sess = "homeless-sess-cd"
+	transcript := h.startTurn(t, sess)
+	r := NewHookRunner(h.a.RepoDir, h.claudeDir, t)
+	r.ExtraEnv = h.extra
+	input, err := json.Marshal(map[string]string{"session_id": sess, "transcript_path": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runHookInRepoDir("stop", input); err != nil {
+		t.Fatalf("stop in repository A: %v", err)
+	}
+	if sha, cpID := commitAsSession(t, h.b, sess, "late.txt"); cpID != "" {
+		t.Fatalf("commit after a turn end fired in a repository linked (checkpoint %s):\n%s", cpID, h.b.GetCommitMessage(sha))
 	}
 }
 

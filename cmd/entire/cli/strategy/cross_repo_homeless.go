@@ -136,6 +136,60 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 	return started, p.Ended
 }
 
+// SyncHomelessPointerFromRepo applies a turn start, turn end or session end
+// that fired inside a repository to the homeless pointer of sessionID, when
+// the session has one: agents fire hooks in their current directory, so a
+// session started outside any repository that moved into one sends these
+// events there. It only updates the pointer of the hook's owner
+// (resolveOwner, called only when the session has a homeless pointer) and
+// never creates one. It writes no session ref: that needs the start
+// directory, which the pointer does not keep. Global enable only. Best
+// effort.
+func SyncHomelessPointerFromRepo(ctx context.Context, sessionID string, ev HomelessEvent, resolveOwner func() (proclive.Identity, bool)) {
+	if ev.Kind != HomelessTurnStart && ev.Kind != HomelessTurnEnd && ev.Kind != HomelessSessionEnd {
+		return
+	}
+	if !crossRepoRecording(ctx, sessionID) {
+		return
+	}
+	if !slices.ContainsFunc(readHomelessPointers(), func(p crossRepoPointer) bool { return p.SessionID == sessionID }) {
+		return
+	}
+	owner, ok := resolveOwner()
+	if !ok {
+		return
+	}
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, false)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	logCtx := logging.WithComponent(ctx, "cross-repo")
+	release, err := lockHomeless(ctx, root)
+	if err != nil {
+		logging.Debug(logCtx, "could not lock the homeless session pointers; writing without it",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		release = func() {}
+	}
+	defer release()
+	p, ok := readCrossRepoPointerIn(root, crossRepoPointerName(crossRepoPointer{SessionID: sessionID, Owner: owner}))
+	if !ok {
+		return
+	}
+	now := ev.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if ev.AgentType == "" {
+		ev.AgentType = p.AgentType
+	}
+	applyHomelessEvent(&p, ev, now)
+	if err := writeCrossRepoPointerIn(root, p); err != nil {
+		logging.Debug(logCtx, "could not record a repository hook on a homeless session pointer",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
 // applyHomelessEvent records ev, at now, in p. ended is sticky: hooks run in
 // separate processes, so a turn event can land after the session end. Only a
 // session start (a resume) reopens the session. A session start leaves the
