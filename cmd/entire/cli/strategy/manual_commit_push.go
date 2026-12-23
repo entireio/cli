@@ -284,7 +284,7 @@ func opfPrePushDecision(ctx context.Context) (OPFDecision, error) {
 // caller that reaches here without it having run reads "OPF off" and flushes
 // everything unscanned. Every caller must ensure it — the hook path via
 // withHookSession (hooks_git_cmd.go), the migration push via pushMigratedRefs
-// (doctor_migrate.go).
+// (doctor_migrate.go), attach's push via pushAttachedCheckpoint (attach.go).
 //
 // This gate does not call it itself: on the hook path its scanner-config error
 // is deliberately logged and survived rather than propagated, so raising it
