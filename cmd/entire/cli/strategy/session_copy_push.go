@@ -265,7 +265,7 @@ func skippedSessionCopyMessage(state sessionCopyState) string {
 	case copySkippedBranchBackend:
 		return "A session started outside this repository committed here, but its transcript was not copied: this repository stores checkpoints on the git-branch backend. Switch to the refs backend (the default): entire doctor migrate-checkpoints"
 	case copySkippedCheckpointRemote:
-		return "A session started outside this repository committed here; its commits are linked, but its transcript was not copied: this repository's checkpoint_remote cannot be used, so its checkpoints stay on this machine. Run: entire doctor"
+		return "A session started outside this repository committed here; its commits are linked, but its transcript was not copied: this repository's checkpoint_remote cannot be used, so its checkpoints stay on this machine. See why: entire status"
 	case copyActive, copySharedDestination, copyDestChanged, copyRejected, copyDropped:
 	}
 	return ""

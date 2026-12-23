@@ -189,3 +189,12 @@ func TestSessionCopyDestKey_NonForgeCheckpointRemote(t *testing.T) {
 	assert.True(t, strings.HasPrefix(got, "cr:/repo/.git:"), got)
 	assert.NotContains(t, got, "secret")
 }
+
+// The skipped-checkpoint_remote warning points to the command that names
+// why the store cannot be used.
+func TestSkippedSessionCopyMessage_CheckpointRemotePointsToStatus(t *testing.T) {
+	t.Parallel()
+	msg := skippedSessionCopyMessage(copySkippedCheckpointRemote)
+	assert.Contains(t, msg, "entire status")
+	assert.NotContains(t, msg, "entire doctor")
+}
