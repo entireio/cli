@@ -634,14 +634,13 @@ func TestExtractPluginBinary_OversizeEntryIsRejected(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "a.tar.gz")
-	// maxPluginAssetSize+1 zero bytes compress to a few KB, so this stays a
-	// cheap test while exercising the real cap.
-	big := make([]byte, maxPluginAssetSize+1)
+	const limit = 1 << 10
+	big := make([]byte, limit+1)
 	if err := os.WriteFile(archive, makeTarGz(t, map[string][]byte{"entire-run": big}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(dir, "out")
-	err := extractPluginBinary(archive, "run", mustTestRoot(t, dir), "out")
+	err := extractPluginBinaryLimited(archive, "run", mustTestRoot(t, dir), "out", limit)
 	if err == nil {
 		t.Fatal("extractPluginBinary accepted an oversize archive entry")
 	}
