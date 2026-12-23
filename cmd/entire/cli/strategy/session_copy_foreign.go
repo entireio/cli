@@ -97,7 +97,8 @@ func RedactWithThisRepository(ctx context.Context, data []byte) ([]byte, string,
 // it and sends each other repository only its new lines, so a session is not
 // re-sent whole on every write, and a child that fails later cannot change
 // lines already written. The kept result stops before the first line a child
-// failed on, so those lines are tried again. Every write still asks each
+// failed on, or whose folder could not be checked, so those lines are tried
+// again. Every write still asks each
 // other repository for its current rule set; a changed one redoes the whole
 // session.
 func redactForeignTurns(ctx context.Context, data []byte, own []string, ownCommonDir string, cache foreignCache) []byte {
@@ -124,8 +125,10 @@ func redactForeignFrom(ctx context.Context, data []byte, own []string, ownCommon
 	for i, line := range lines {
 		sourceLen[i] = len(line)
 	}
-	owner, dirOf, firstLine := lineOwners(ctx, lines, own, ownCommonDir, entry.Cur, entry.Repos)
-	failedAt := len(lines)
+	owner, dirOf, firstLine, unchecked := lineOwners(ctx, lines, own, ownCommonDir, entry.Cur, entry.Repos)
+	// A folder that could not be checked may be checkable later: nothing
+	// from its first line on is kept.
+	failedAt := unchecked
 	rulesets := map[string]string{}
 	for commonDir, dir := range dirOf {
 		ruleset, failed, ok := redactLinesOf(ctx, lines, owner, commonDir, dir)
@@ -175,21 +178,28 @@ func redactForeignFrom(ctx context.Context, data []byte, own []string, ownCommon
 
 // lineOwners returns, per line, "" for a line kept as is, a common dir for a
 // line of another repository, or dropLine; for each other repository's
-// common dir, a directory in it; and the first line each repository not in
-// known owns. The first line without a cwd belongs to cur, the turn the
-// lines before them ran in; known are the repositories those lines already
-// counted. Turns in repositories past maxForeignRepositories are dropped.
-func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir, cur string, known map[string]foreignRepo) ([]string, map[string]string, map[string]int) {
+// common dir, a directory in it; the first line each repository not in
+// known owns; and the first line whose folder could not be checked
+// (classifyCwd), or len(lines). The first line without a cwd belongs to
+// cur, the turn the lines before them ran in; known are the repositories
+// those lines already counted. Turns in repositories past
+// maxForeignRepositories are dropped.
+func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir, cur string, known map[string]foreignRepo) ([]string, map[string]string, map[string]int, int) {
 	owner := make([]string, len(lines))
 	dirOf := map[string]string{}
 	for commonDir, r := range known {
 		dirOf[commonDir] = r.Dir
 	}
 	firstLine := map[string]int{}
+	unchecked := len(lines)
 	cache := map[string]string{}
 	for i, line := range lines {
 		if cwd, ok := lineCwd(line); ok {
+			_, capped := cache[cwd]
 			cur = classifyCwd(ctx, cwd, own, ownCommonDir, cache)
+			if cur == dropLine && !capped {
+				unchecked = min(unchecked, i)
+			}
 			_, seen := dirOf[cur]
 			switch {
 			case cur == "" || cur == dropLine || seen:
@@ -203,7 +213,7 @@ func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir,
 		}
 		owner[i] = cur
 	}
-	return owner, dirOf, firstLine
+	return owner, dirOf, firstLine, unchecked
 }
 
 // redactLinesOf redacts, in place, the lines owned by commonDir with the
