@@ -166,3 +166,19 @@ func TestGitPush_TrackedLocalSettingsCannotReleaseHeldCheckpoints(t *testing.T) 
 	require.Contains(t, output, settings.RemovedPrivacyFilterSetting)
 	require.Empty(t, remoteCheckpointIDs(t, bareDir), "a tracked local file must not release the hold")
 }
+
+// A push of the user's own that carries checkpoint refs is refused while the
+// setting is on, rather than sending what Entire itself holds back.
+func TestGitPush_RemovedPrivacyFilterRefusesMirrorPush(t *testing.T) {
+	t.Parallel()
+	env := newOutgoingEnv(t)
+	bareDir := env.SetupBareRemote()
+	env.WriteFile(".entire/settings.local.json", removedPrivacyFilterSettings)
+	createCheckpointedCommit(t, env, "First", "first.go", "package first", "First")
+
+	output, err := gitPushArgs(t, env, "--mirror", "origin")
+
+	require.Error(t, err, "a mirror push must not send held checkpoints: %s", output)
+	require.Contains(t, output, settings.RemovedPrivacyFilterSetting)
+	require.Empty(t, remoteCheckpointIDs(t, bareDir))
+}

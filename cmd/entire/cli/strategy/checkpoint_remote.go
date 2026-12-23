@@ -153,15 +153,15 @@ func (ps *pushSettings) hasCheckpointURL() bool {
 	return ps.checkpointURL != ""
 }
 
-// ErrPrivacyFilterRemoved withholds every checkpoint push Entire makes while
-// settings still enable the OpenAI Privacy Filter. That filter ran on
-// checkpoints as they were pushed and has been removed; whoever enabled it
-// expected it to scrub what leaves the machine, so pushing without it would
-// send what they asked to have removed. The checkpoints stay queued until the
-// setting is turned off.
+// ErrPrivacyFilterRemoved withholds every checkpoint push Entire makes, and
+// every session intent, while settings still enable the OpenAI Privacy Filter.
+// That filter ran on checkpoints as they were pushed and has been removed;
+// whoever enabled it expected it to scrub what leaves the machine, so sending
+// without it would send what they asked to have removed. The checkpoints stay
+// queued until the setting is turned off. A user's own push of checkpoint refs
+// is refused for the same reason (checkpointsHeldBecause).
 var ErrPrivacyFilterRemoved = errors.New(settings.RemovedPrivacyFilterSetting +
-	" is enabled, but the OpenAI Privacy Filter has been removed and no longer scrubs checkpoints; " +
-	"turn that setting off or remove it, then push again")
+	" is enabled, but the OpenAI Privacy Filter has been removed; turn that setting off or remove it")
 
 // resolvePushSettings loads settings once and returns the resolved push config.
 // If a structured checkpoint_remote is configured (e.g., {"provider": "github", "repo": "org/repo"}):

@@ -214,7 +214,7 @@ If a custom pattern itself reveals sensitive structure (e.g. an internal ID form
 
 ### The OpenAI Privacy Filter has been removed
 
-Earlier versions could run the OpenAI Privacy Filter over checkpoints as they were pushed and over session intents as they were sent (`redaction.openai_privacy_filter`). That filter no longer exists. The setting still parses, so old settings files keep loading, but nothing runs for it. While it is still set to `"enabled": true`, Entire does not send what the filter would have scrubbed: it pushes no checkpoints (they stay queued locally, and each push says so) and neither stores nor sends session intents. Set `enabled` to `false` or remove the block, in `.entire/settings.json` or `.entire/settings.local.json`, to push and send again with the redaction described above.
+Earlier versions could run the OpenAI Privacy Filter over checkpoints as they were pushed and over session intents as they were sent (`redaction.openai_privacy_filter`). That filter no longer exists. The setting still parses, so old settings files keep loading, but nothing runs for it. While it is still set to `"enabled": true`, Entire does not send what the filter would have scrubbed: it pushes no checkpoints (they stay queued locally, and each push says so), refuses a `git push` of yours that carries checkpoint refs itself (such as `--mirror`), and neither stores nor sends session intents. Set `enabled` to `false` or remove the block, in `.entire/settings.json` or `.entire/settings.local.json`, to push and send again with the redaction described above.
 
 ### Session intent (on by default)
 

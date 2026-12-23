@@ -181,7 +181,7 @@ func ensureSessionIntentRedaction(ctx context.Context) error {
 	// stored or sent until they are changed. Unloadable settings are not
 	// reported here: sessionIntentSendingOn already reads them as off.
 	if s, err := settings.Load(ctx); err == nil && s.RemovedPrivacyFilterEnabled() {
-		return fmt.Errorf("%s is enabled, but the OpenAI Privacy Filter has been removed; turn that setting off or remove it", settings.RemovedPrivacyFilterSetting)
+		return strategy.ErrPrivacyFilterRemoved
 	}
 	return nil
 }

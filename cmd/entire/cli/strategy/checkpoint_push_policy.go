@@ -75,7 +75,7 @@ func CheckpointsHeldForManualPush(ctx context.Context) (bool, error) {
 }
 
 // ErrOuterPushCarriesHeldCheckpoints aborts a user push that sends checkpoint
-// content itself while the clone's policy holds checkpoints back.
+// content itself while checkpoints are held back (see checkpointsHeldBecause).
 var ErrOuterPushCarriesHeldCheckpoints = errors.New("refusing to push checkpoint content")
 
 // ErrOuterPushUncheckable aborts a user push that cannot be checked for held
@@ -83,16 +83,16 @@ var ErrOuterPushCarriesHeldCheckpoints = errors.New("refusing to push checkpoint
 var ErrOuterPushUncheckable = errors.New("refusing a push that could not be checked")
 
 // CheckOuterPushHeldCheckpoints refuses the user's own push when it sends
-// checkpoint content that this clone's policy holds back: `--mirror`, a
+// checkpoint content that is held back (see checkpointsHeldBecause): `--mirror`, a
 // refs/entire refspec, the v1 branch, or a waiting checkpoint's commit under
 // another name. Git has already chosen what to send when the hook runs, so the
 // whole push is refused. A deletion sends nothing and passes.
 //
 // The policy, the queue and the checkpoint refs belong to the whole clone, so
-// this decides from the policy file and the ref list git passed, never from the
-// checked-out branch's settings, and pre-push runs it whether or not Entire's
-// hooks are on for this branch. Checks run cheapest first: a push that sends
-// nothing, or a clone whose policy is automatic, costs no repository I/O.
+// the policy hold is decided from the policy file and the ref list git passed,
+// never from the checked-out branch's settings, and pre-push runs it whether
+// or not Entire's hooks are on for this branch. Checks run cheapest first: a
+// push that sends nothing costs no repository I/O.
 // An old hook line passes no ref list, so there is nothing to refuse, and it
 // warns instead.
 func CheckOuterPushHeldCheckpoints(ctx context.Context) error {
@@ -107,59 +107,84 @@ func CheckOuterPushHeldCheckpoints(ctx context.Context) error {
 	if len(lines) == 0 {
 		return nil
 	}
-	why, held := checkpointsHeldBecause(ctx)
+	hold, held := checkpointsHeldBecause(ctx)
 	if !held {
 		return nil
 	}
-	return checkOuterPushLines(ctx, lines, why)
+	return checkOuterPushLines(ctx, lines, hold)
 }
 
 // refuseOuterPushAfterManualAnswer re-checks the user's push once manual was
 // chosen for it at the first-push question. It takes the answer rather than
 // reading the policy, which may not have been saved.
 func refuseOuterPushAfterManualAnswer(ctx context.Context) error {
-	const why = "you just chose the manual checkpoint push policy"
+	hold := outerPushHold{why: "you just chose the manual checkpoint push policy", howTo: outerPushHowTo}
 	if prePushRefsUnsaved(ctx) {
-		return refuseUncheckedPushWhileWaiting(ctx, why)
+		return refuseUncheckedPushWhileWaiting(ctx, hold.why)
 	}
-	return checkOuterPushLines(ctx, outerPushSendingLines(ctx), why)
+	return checkOuterPushLines(ctx, outerPushSendingLines(ctx), hold)
 }
 
-// checkOuterPushLines refuses lines that send held checkpoint content; why
-// says what holds it back.
-func checkOuterPushLines(ctx context.Context, lines []PrePushRef, why string) error {
+// outerPushHold is what holds checkpoints back from a user's own push.
+type outerPushHold struct {
+	// why completes "this push includes X, and ...".
+	why string
+	// howTo ends the refusal with what to do instead.
+	howTo string
+	// everyBackend also holds the v1 branch on the git-branch backend, which
+	// the push policy does not cover.
+	everyBackend bool
+}
+
+// checkOuterPushLines refuses lines that send held checkpoint content.
+func checkOuterPushLines(ctx context.Context, lines []PrePushRef, hold outerPushHold) error {
 	for _, line := range lines {
 		name := line.checkpointRefName()
 		if strings.HasPrefix(name, checkpoint.CheckpointRefPrefix) {
-			return outerPushHeldError(name, why)
+			return outerPushHeldError(name, hold)
 		}
 		// The v1 branch is the git-branch store, which the policy covers only
 		// on git-refs. Per-checkpoint refs need no such check: only git-refs
 		// writes them.
 		if isCheckpointRefName(name) {
+			if hold.everyBackend {
+				return outerPushHeldError(name, hold)
+			}
 			if isRefs, err := primaryBackendIsGitRefs(ctx); err != nil || isRefs {
-				return outerPushHeldError(name, why)
+				return outerPushHeldError(name, hold)
 			}
 		}
 	}
-	return checkOuterPushOfHeldCommits(ctx, lines, why)
+	return checkOuterPushOfHeldCommits(ctx, lines, hold)
 }
 
-// checkpointsHeldBecause reports whether the clone's policy holds checkpoints
-// back, and why, for the refusal. An unreadable policy holds them.
-func checkpointsHeldBecause(ctx context.Context) (string, bool) {
+// checkpointsHeldBecause reports whether checkpoints are held back from a
+// user's own push, and by what, for the refusal: the clone's push policy (an
+// unreadable policy holds them), or settings that still enable the removed
+// OpenAI Privacy Filter, which hold them on every backend as they hold
+// Entire's own pushes (ErrPrivacyFilterRemoved). Settings that do not load
+// hold nothing here: the hooks are off then, and pre-push refuses checkpoint
+// refs on its own.
+func checkpointsHeldBecause(ctx context.Context) (outerPushHold, bool) {
 	policy, err := settings.LoadCheckpointPushPolicy(ctx)
 	if err != nil {
-		return fmt.Sprintf("the checkpoint push policy could not be read (%v)", err), true
+		return outerPushHold{why: fmt.Sprintf("the checkpoint push policy could not be read (%v)", err), howTo: outerPushHowTo}, true
 	}
-	if policy == settings.CheckpointPushPolicyAutomatic {
-		return "", false
+	if policy != settings.CheckpointPushPolicyAutomatic {
+		return outerPushHold{why: "this clone's checkpoint push policy is manual", howTo: outerPushHowTo}, true
 	}
-	return "this clone's checkpoint push policy is manual", true
+	if s, err := settings.Load(ctx); err == nil && s.RemovedPrivacyFilterEnabled() {
+		return outerPushHold{
+			why:          settings.RemovedPrivacyFilterSetting + " is enabled, but the OpenAI Privacy Filter has been removed",
+			howTo:        outerPushRemovedFilterHowTo,
+			everyBackend: true,
+		}, true
+	}
+	return outerPushHold{}, false
 }
 
-func outerPushHeldError(name, why string) error {
-	return fmt.Errorf("%w: this push includes %s, and %s. %s", ErrOuterPushCarriesHeldCheckpoints, name, why, outerPushHowTo)
+func outerPushHeldError(name string, hold outerPushHold) error {
+	return fmt.Errorf("%w: this push includes %s, and %s. %s", ErrOuterPushCarriesHeldCheckpoints, name, hold.why, hold.howTo)
 }
 
 // checkOuterPushOfHeldCommits refuses the push when any line sends the current
@@ -169,7 +194,7 @@ func outerPushHeldError(name, why string) error {
 // caught: that would need an ancestry check per pushed line. When the
 // repository or the queue cannot be read there is nothing to compare against,
 // and the push is not blocked over it.
-func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why string) error {
+func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, hold outerPushHold) error {
 	repo, err := OpenRepository(ctx)
 	if err != nil {
 		logging.Warn(ctx, "pre-push: cannot open repository to check pushed commits", slog.String("error", err.Error()))
@@ -203,7 +228,7 @@ func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why st
 		}
 		if held {
 			return fmt.Errorf("%w: this push sends %s, the current version of %s, and %s. %s",
-				ErrOuterPushCarriesHeldCheckpoints, line.LocalRef, ref, why, outerPushHowTo)
+				ErrOuterPushCarriesHeldCheckpoints, line.LocalRef, ref, hold.why, hold.howTo)
 		}
 	}
 	return nil
@@ -243,11 +268,11 @@ func peelToCommit(repo *git.Repository, hash plumbing.Hash) plumbing.Hash {
 // save, while checkpoints are held and waiting: it might be a `--mirror`, and
 // there is no way to tell.
 func checkOuterPushUnchecked(ctx context.Context) error {
-	why, held := checkpointsHeldBecause(ctx)
+	hold, held := checkpointsHeldBecause(ctx)
 	if !held {
 		return nil
 	}
-	return refuseUncheckedPushWhileWaiting(ctx, why)
+	return refuseUncheckedPushWhileWaiting(ctx, hold.why)
 }
 
 // refuseUncheckedPushWhileWaiting refuses a push whose ref list the hook could
@@ -267,6 +292,9 @@ func refuseUncheckedPushWhileWaiting(ctx context.Context, why string) error {
 }
 
 const outerPushHowTo = "Leave checkpoint refs out of this push (avoid --mirror) and upload checkpoints with 'entire checkpoint push --all'. " +
+	"To push them anyway, run git push with --no-verify"
+
+const outerPushRemovedFilterHowTo = "Leave checkpoint refs out of this push (avoid --mirror), or turn that setting off or remove it. " +
 	"To push them anyway, run git push with --no-verify"
 
 const outerPushUncheckedHowTo = "Check that TMPDIR exists and is writable, then push again. To push without the check, run git push with --no-verify"

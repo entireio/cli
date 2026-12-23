@@ -130,10 +130,10 @@ func TestCheckOuterPushOfHeldCommits_RefusesCurrentVersionOnly(t *testing.T) {
 	current := revParse(t, workDir, "HEAD")
 	testutil.RunGit(t, workDir, "update-ref", refs[0].String(), current)
 
-	err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(current), "test holds it")
+	err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(current), outerPushHold{why: "test holds it"})
 	require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "the current version is held")
 
-	require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(older), "test holds it"),
+	require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(older), outerPushHold{why: "test holds it"}),
 		"an older version is not matched")
 }
 
@@ -143,7 +143,7 @@ func TestCheckOuterPushOfHeldCommits_PackedRefs(t *testing.T) {
 	enqueueInRepoAt(t, workDir, refs...)
 	testutil.RunGit(t, workDir, "pack-refs", "--all")
 
-	err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, refs[1].String())), "test holds it")
+	err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, refs[1].String())), outerPushHold{why: "test holds it"})
 	require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints)
 }
 
@@ -188,7 +188,7 @@ func TestCheckOuterPushOfHeldCommits_CaseFoldedShard(t *testing.T) {
 			t.Chdir(workDir)
 			stored, _, tip := setupFoldedShardQueue(t, workDir, shape.packed, shape.listed)
 
-			err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
+			err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), outerPushHold{why: "test holds it"})
 
 			require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints)
 			require.Contains(t, err.Error(), "the current version of "+stored.String()+",")
@@ -245,12 +245,12 @@ func TestCheckOuterPushOfHeldCommits_DivergedShardSpellings(t *testing.T) {
 			// The refusal names the spelling that holds the pushed commit,
 			// not the queued spelling it was found through.
 			for tip, holder := range map[string]plumbing.ReferenceName{canonicalTip: canonical, storedTip: stored} {
-				err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
+				err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), outerPushHold{why: "test holds it"})
 				require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "push of %s (canonical %s, stored %s)", tip, canonicalTip, storedTip)
 				require.Contains(t, err.Error(), "the current version of "+holder.String()+",", "push of %s", tip)
 			}
 			testutil.RunGit(t, workDir, "commit", "--allow-empty", "-m", "unrelated")
-			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, "HEAD")), "test holds it"),
+			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(revParse(t, workDir, "HEAD")), outerPushHold{why: "test holds it"}),
 				"a commit no spelling points at is not matched")
 		})
 	}
@@ -287,7 +287,7 @@ func TestCheckOuterPushOfHeldCommits_SHA256Repository(t *testing.T) {
 	t.Chdir(workDir)
 	enqueueInRepoAt(t, workDir, ref)
 
-	err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), "test holds it")
+	err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(tip), outerPushHold{why: "test holds it"})
 	require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints)
 }
 
@@ -385,10 +385,10 @@ func TestCheckOuterPushOfHeldCommits_ListedQueue(t *testing.T) {
 			t.Chdir(workDir)
 			_, older, current := setupListedQueue(t, workDir, shape.packBefore, shape.packAfter)
 
-			err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(current), "test holds it")
+			err := checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(current), outerPushHold{why: "test holds it"})
 			require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "the current version is held")
 
-			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(older), "test holds it"),
+			require.NoError(t, checkOuterPushOfHeldCommits(t.Context(), pushOfCommit(older), outerPushHold{why: "test holds it"}),
 				"an older version is not matched")
 		})
 	}

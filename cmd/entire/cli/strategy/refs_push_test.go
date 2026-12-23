@@ -1332,6 +1332,35 @@ func TestPushCheckpoints_RemovedPrivacyFilterHoldsRefs(t *testing.T) {
 	assertRefsAbsentFromRemote(t, bareDir, refs, "a named checkpoint must not be pushed while the setting is on")
 }
 
+// A user's own push that carries checkpoint content is refused as well, on
+// either backend: the v1 branch is the git-branch store, which the push policy
+// leaves alone there.
+func TestCheckOuterPushHeldCheckpoints_RemovedPrivacyFilter(t *testing.T) {
+	workDir, _, refs := setupRepoWithCheckpointRefs(t)
+	t.Chdir(workDir)
+	paths.ClearWorktreeRootCache()
+	tip := strings.TrimSpace(testutil.RunGit(t, workDir, "rev-parse", refs[0].String()))
+	v1 := plumbing.NewBranchReferenceName(paths.MetadataBranchName).String()
+	pushOf := func(ref string) context.Context {
+		return WithPrePushRefs(t.Context(), []PrePushRef{{
+			LocalRef: ref, LocalSHA: tip, RemoteRef: ref, RemoteSHA: plumbing.ZeroHash.String(),
+		}})
+	}
+	carrying := []string{refs[0].String(), v1}
+
+	for _, ref := range carrying {
+		require.NoError(t, CheckOuterPushHeldCheckpoints(pushOf(ref)), "nothing holds %s under the automatic policy", ref)
+	}
+
+	writeRemovedPrivacyFilterSettings(t, workDir, "")
+	for _, ref := range carrying {
+		err := CheckOuterPushHeldCheckpoints(pushOf(ref))
+		require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "push of %s", ref)
+		assert.Contains(t, err.Error(), settings.RemovedPrivacyFilterSetting, "the refusal names the setting to change")
+	}
+	require.NoError(t, CheckOuterPushHeldCheckpoints(pushOf("refs/heads/feature")), "a push of the user's own branch goes ahead")
+}
+
 // Every push path reads its settings through resolvePushSettings and sends
 // nothing while withheld is set, so this is where the removed filter stops all
 // of them. Turning the setting off locally releases the push.
