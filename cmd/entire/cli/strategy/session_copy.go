@@ -155,7 +155,7 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 			now, verdict.state, verdict.reason, verdict.dest, "", 0, false
 		if t.State == copyActive {
 			for _, other := range f.Targets {
-				if other.CommonDir != commonDir && other.State == copyActive && other.Dest == t.Dest {
+				if other.CommonDir != commonDir && other.State == copyActive && sameSessionCopyDest(other.Dest, t.Dest) {
 					t.State, t.DestOwner = copySharedDestination, other.CommonDir
 					t.Reason = "another repository already writes this session's copy to the same destination"
 					break
@@ -257,6 +257,24 @@ func sessionCopyDestKey(ctx context.Context, worktree string, ps pushSettings, r
 	return "dir:" + commonDir
 }
 
+// sameSessionCopyDest reports whether destination keys a and b name the
+// same place, for the one-writer rule: a checkpoint_remote ("cr:") and a
+// sync remote ("repo:") on the same forge repository do. The prefix still
+// matters elsewhere: configuring a checkpoint_remote is a changed
+// destination (sessionCopyDestStill compares whole keys).
+func sameSessionCopyDest(a, b string) bool {
+	return sessionCopyDestPlace(a) == sessionCopyDestPlace(b)
+}
+
+func sessionCopyDestPlace(key string) string {
+	for _, prefix := range []string{"cr:", "repo:"} {
+		if rest, ok := strings.CutPrefix(key, prefix); ok {
+			return "forge:" + rest
+		}
+	}
+	return key
+}
+
 // forgeRepository names the forge repository url names, the same for every
 // protocol and spelling of it (an entire:// mirror names its upstream).
 func forgeRepository(url string) (string, bool) {
@@ -291,7 +309,7 @@ func sessionCopyDestStill(ctx context.Context, keySHA, commonDir, recorded, curr
 			return false, nil
 		}
 		for _, other := range f.Targets {
-			if other.CommonDir != commonDir && other.State == copyActive && other.Dest == current {
+			if other.CommonDir != commonDir && other.State == copyActive && sameSessionCopyDest(other.Dest, current) {
 				return false, nil
 			}
 		}

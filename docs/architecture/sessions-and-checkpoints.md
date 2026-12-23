@@ -759,7 +759,9 @@ marker-only checkpoints.
     `dir:<common dir>:<hash of that URL>` (so pointing a remote no forge
     names elsewhere is `dest_changed` too), else, with no push URL,
     `dir:<common dir>`. Keys ignore protocol and spelling (`ssh`, `https`,
-    `entire://` mirrors). An inherited store is not used for checkpoints, so
+    `entire://` mirrors), and `shared_destination` compares them without the
+    `cr:`/`repo:` prefix, so a store that is another repository's push remote
+    is the same place. An inherited store is not used for checkpoints, so
     copies follow the push remote too. The worker recomputes the key from the
     settings it pushes with; a different key pushes nothing and marks
     `dest_changed`, except that a `dir:<common dir>` key (no push URL) moves to the `repo:`

@@ -198,3 +198,22 @@ func TestSkippedSessionCopyMessage_CheckpointRemotePointsToStatus(t *testing.T) 
 	assert.Contains(t, msg, "entire status")
 	assert.NotContains(t, msg, "entire doctor")
 }
+
+// A repository whose checkpoint_remote is the forge repository another
+// repository pushes to as its sync remote shares that destination: one
+// writer, whichever key kind each uses.
+func TestLinkSessionCopy_CheckpointRemoteAndSyncRemoteShareADestination(t *testing.T) {
+	b, remoteDir, _ := copyEnv(t, "")
+	useCheckpointRemote(t, b, remoteDir, `{"provider":"github","repo":"`+copyStoreSlug+`"}`)
+	linkCopy(t, b)
+	other := newCopyRepo(t, "", "git@github.com:"+copyStoreSlug+".git")
+	t.Chdir(other)
+	paths.ClearWorktreeRootCache()
+	linkCopy(t, other)
+	f := readTargets(t)
+	require.Len(t, f.Targets, 2)
+	assert.Equal(t, "cr:gh/"+copyStoreSlug, f.Targets[0].Dest)
+	assert.Equal(t, copyActive, f.Targets[0].State)
+	assert.Equal(t, "repo:gh/"+copyStoreSlug, f.Targets[1].Dest)
+	assert.Equal(t, copySharedDestination, f.Targets[1].State)
+}
