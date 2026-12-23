@@ -291,35 +291,12 @@ func offerMigratedPush(ctx context.Context, out io.Writer, repo *git.Repository,
 	return pushMigratedRefs(ctx, out, repo, pushRemote)
 }
 
-// pushMigratedRefs configures redaction, flushes the queued checkpoint refs and
-// reports the outcome.
-//
-// It owns the redaction step rather than a PreRunE because the OPF gate inside
-// the push reads process-global config that only EnsureRedactionConfigured
-// sets, and an unconfigured one reads as "OPF off" and waves un-OPF'd
-// checkpoint content through. Doing it here rather than up-front keeps the
-// precondition on the one path that has it: --dry-run, an already-primary
-// store, and a run with nothing migrated all return above without ever
-// consulting redaction settings, so they must not fail on them. It also means
-// the guarantee does not depend on where a parent command happens to configure
-// redaction — cobra does not inherit PreRunE, and doctor's lives on its own.
+// pushMigratedRefs flushes the queued checkpoint refs and reports the outcome.
 func pushMigratedRefs(ctx context.Context, out io.Writer, repo *git.Repository, pushRemote string) error {
-	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
-		return fmt.Errorf("configure redaction before pushing: %w", err)
-	}
-
 	pushed, pushDisabled, err := strategy.PushQueuedCheckpointRefs(ctx, repo, pushRemote)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return NewSilentError(err)
-		}
-		// Ctrl-C at the OPF prompt is the same gesture as declining the push
-		// prompt, and lands in the same place: nothing shipped, refs still
-		// queued. confirmDoctorFix reports that as a clean decline, so this
-		// must not report it as a failure.
-		if errors.Is(err, strategy.ErrOPFAbortedByUser) {
-			fmt.Fprintln(out, "OPF cancelled; refs stay queued for the next push.")
-			return nil
 		}
 		if errors.Is(err, strategy.ErrCheckpointPushHeldByPolicy) {
 			fmt.Fprintln(out, "Checkpoint push policy is manual; refs stay queued. Upload them with 'entire checkpoint push --all'.")

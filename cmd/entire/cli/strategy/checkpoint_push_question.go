@@ -12,7 +12,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
-	"github.com/entireio/cli/redact"
 	"github.com/go-git/go-git/v6"
 )
 
@@ -30,8 +29,6 @@ const checkpointPushQuestionBackoff = 7 * 24 * time.Hour
 // not a yes/no, and running out of time uploads the push being decided about.
 // Nothing outside pre-push bounds the hook, so the wait is not cut short.
 const checkpointPushQuestionTimeout = 60 * time.Second
-
-const opfDeprecationNotice = "OPF is deprecated and will be removed. To upload only the checkpoints you choose, run `entire configure --checkpoint-push-policy manual`."
 
 // checkpointPushQuestionFormat takes the prompt timeout.
 const checkpointPushQuestionFormat = `
@@ -92,38 +89,21 @@ func recordCheckpointPushQuestionAnswer(prefs *settings.ClonePreferences, answer
 	}
 }
 
-type firstPushPrompt int
-
-const (
-	firstPushPromptNone firstPushPrompt = iota
-	firstPushPromptQuestion
-	firstPushPromptOPFNotice
-)
-
-// firstPushPromptFor decides what a terminal push shows a clone whose
-// preferences are prefs, where policyStored says whether it chose a policy.
-// OPF can ask its own question on a push (unless its prompt_default answers
-// for it), so OPF users get a one-time deprecation line instead of a possible
-// second question.
-// Commit linking asks in prepare-commit-msg, never during a push, so this is
-// the only other question a push can show.
-func firstPushPromptFor(policyStored bool, prefs *settings.ClonePreferences, now time.Time, opfEnabled bool) firstPushPrompt {
+// firstPushQuestionDue reports whether a terminal push asks the policy
+// question of a clone whose preferences are prefs, where policyStored says
+// whether it chose a policy. Commit linking asks in prepare-commit-msg, never
+// during a push, so this is the only question a push can show.
+func firstPushQuestionDue(policyStored bool, prefs *settings.ClonePreferences, now time.Time) bool {
 	if policyStored {
-		return firstPushPromptNone
-	}
-	if opfEnabled {
-		if prefs.OPFDeprecationNoticeShown {
-			return firstPushPromptNone
-		}
-		return firstPushPromptOPFNotice
+		return false
 	}
 	// A back-off further out than one period came from a clock that was ahead,
 	// or a hand edit, and is treated like a malformed one.
 	if until, err := time.Parse(time.RFC3339, prefs.CheckpointPushQuestionBackoffUntil); err == nil &&
 		now.Before(until) && !until.After(now.Add(checkpointPushQuestionBackoff)) {
-		return firstPushPromptNone
+		return false
 	}
-	return firstPushPromptQuestion
+	return true
 }
 
 // askCheckpointPushPolicyOnFirstPush asks a person at a terminal, once, which
@@ -149,19 +129,7 @@ func askCheckpointPushPolicyOnFirstPush(ctx context.Context, repo *git.Repositor
 		return checkpointPushAnswerNotNow, false
 	}
 	now := time.Now()
-	prompt := firstPushPromptFor(stored, prefs, now, redact.OPFEnabled())
-	if prompt == firstPushPromptNone || waitingCheckpointCount(ctx, repo) == 0 {
-		return checkpointPushAnswerNotNow, false
-	}
-
-	if prompt == firstPushPromptOPFNotice {
-		fmt.Fprintln(stderrWriter, "[entire] "+opfDeprecationNotice)
-		if err := settings.ModifyClonePreferences(ctx, func(p *settings.ClonePreferences) error {
-			p.OPFDeprecationNoticeShown = true
-			return nil
-		}); err != nil {
-			logging.Warn(ctx, "pre-push: could not record the OPF deprecation notice", slog.String("error", err.Error()))
-		}
+	if !firstPushQuestionDue(stored, prefs, now) || waitingCheckpointCount(ctx, repo) == 0 {
 		return checkpointPushAnswerNotNow, false
 	}
 

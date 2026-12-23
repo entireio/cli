@@ -35,8 +35,7 @@ const (
 	// will not fix (not logged in, repository unknown to Entire).
 	sessionIntentBlockFor    = time.Hour
 	sessionIntentSendTimeout = 15 * time.Second
-	// sessionIntentLockWait outlasts another sender's privacy filter and
-	// network calls.
+	// sessionIntentLockWait outlasts another sender's network calls.
 	sessionIntentLockWait = 2 * time.Minute
 	// sessionIntentResendLockWait bounds the session-start hook's wait for
 	// the state locks of sessions whose end it retries, shared by all of them.
@@ -107,8 +106,7 @@ func storeSessionIntent(ctx context.Context, sessionID, intent string, statedAt 
 		return
 	}
 	// Secrets never reach session state, so every configured rule must be in
-	// effect before the intent is stored. The privacy filter shells out and
-	// can take seconds inside a hook the agent waits on, so the sender runs it.
+	// effect before the intent is stored.
 	if err := ensureSessionIntentRedaction(ctx); err != nil {
 		logging.Warn(logCtx, "session intent skipped", slog.String("error", err.Error()))
 		return
@@ -177,6 +175,13 @@ func ensureSessionIntentRedaction(ctx context.Context) error {
 	}
 	if err := strategy.RedactionRulesUnloaded(); err != nil {
 		return fmt.Errorf("redaction rules did not load: %w", err)
+	}
+	// The removed OpenAI Privacy Filter used to scrub an intent before it was
+	// sent. Settings that still turn it on asked for that, so nothing is
+	// stored or sent until they are changed. Unloadable settings are not
+	// reported here: sessionIntentSendingOn already reads them as off.
+	if s, err := settings.Load(ctx); err == nil && s.RemovedPrivacyFilterEnabled() {
+		return fmt.Errorf("%s is enabled, but the OpenAI Privacy Filter has been removed; turn that setting off or remove it", settings.RemovedPrivacyFilterSetting)
 	}
 	return nil
 }
@@ -409,7 +414,7 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	}
 	// One sender at a time, each reading the state after the last one
 	// recorded what it sent, so the server and the state agree on what was
-	// sent last. A sender waits out one that is running the privacy filter.
+	// sent last.
 	lockCtx, cancelLock := context.WithTimeout(ctx, sessionIntentLockWait)
 	logging.Debug(ctx, "session intent sender waiting for its turn", slog.String("session_id", sessionID))
 	logging.Flush(ctx)
@@ -430,9 +435,9 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 	}
 	now := time.Now()
 	stored := st.SessionIntent.Text
-	body, send, err := sessionIntentBody(ctx, st, enabled, now)
-	if err != nil || !send {
-		return err
+	body, send := sessionIntentBody(ctx, st, enabled, now)
+	if !send {
+		return nil
 	}
 
 	client, repoID, err := openSessionIntentRepoClientWithin(ctx, insecureHTTP)
@@ -447,6 +452,8 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 
 	// No deadline on the wait for the state lock: a condensation holds it for
 	// tens of seconds at session end, and the hook holding it finishes.
+	logging.Debug(ctx, "session intent sender waiting for the session state", slog.String("session_id", sessionID))
+	logging.Flush(ctx)
 	body, key, err := prepareSessionIntentAttempt(ctx, sessionID, body, enabled)
 	if errors.Is(err, errSessionIntentOptedOut) {
 		logging.Debug(ctx, "session intent send held back", slog.String("session_id", sessionID), slog.String("reason", "opted out"))
@@ -465,8 +472,8 @@ func runSendSessionIntent(ctx context.Context, sessionID string, insecureHTTP bo
 }
 
 // openSessionIntentRepoClientWithin opens the repository's API client under
-// the network deadline. Each network step gets its own deadline, which covers
-// neither the privacy filter nor the wait for the state lock.
+// the network deadline. Each network step gets its own deadline, which does
+// not cover the wait for the state lock.
 func openSessionIntentRepoClientWithin(ctx context.Context, insecureHTTP bool) (*api.Client, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionIntentSendTimeout)
 	defer cancel()
@@ -510,29 +517,24 @@ func heldBackAwayFromHome(si *session.IntentState, now time.Time) bool {
 
 // sessionIntentBody builds what to send for st. It reports false when the
 // intent is held back for now.
-func sessionIntentBody(ctx context.Context, st *strategy.SessionState, enabled bool, now time.Time) (sessionIntentSet, bool, error) {
+func sessionIntentBody(ctx context.Context, st *strategy.SessionState, enabled bool, now time.Time) (sessionIntentSet, bool) {
 	si := st.SessionIntent
 	var body sessionIntentSet
 	if enabled && si.Pending() {
-		// The hook stored the intent with the in-process rules applied; the
-		// privacy filter runs here, off the agent's path, before it is sent.
+		// The hook stored the intent with the redaction rules applied; they
+		// must still be in effect when it is sent.
 		if err := ensureSessionIntentRedaction(ctx); err != nil {
 			blockSessionIntent(ctx, st.SessionID, now)
 			logging.Warn(ctx, "session intent send held back", slog.String("session_id", st.SessionID), slog.String("error", err.Error()))
-			return body, false, nil
+			return body, false
 		}
-		body.Intent = trimSessionIntent(redact.StringWithPrivacyFilter(ctx, si.Text))
-		// A failed filter falls back to the regex rules alone; keep the
-		// intent pending for the next sender rather than send that.
-		if redact.OPFBreakerTripped() {
-			return body, false, errors.New("privacy filter failed; session intent kept pending")
-		}
+		body.Intent = trimSessionIntent(redact.String(si.Text))
 		body.IntentAt, body.Branch = &si.SetAt, st.Branch
 	}
 	if si.EndedDue() {
 		body.EndedAt = si.EndedAt
 	}
-	return body, true, nil
+	return body, true
 }
 
 // settleSessionIntentSend records what entire-api answered to body.
@@ -642,13 +644,13 @@ func sessionIntentRefused(status int) bool {
 // fails, or a sender that dies mid-send, is then retried under the same key,
 // which entire-api treats as the same write.
 //
-// The privacy filter, opening the client and the wait for the state lock,
-// which a condensation can hold for tens of seconds at session end, all come
-// after the setting was read. So a sender that may send a new intent or a
-// "still here" reads it again here, under the lock, right before the send;
-// off, only the end of an intent entire-api may hold goes out, and
-// errSessionIntentOptedOut means nothing does. Only a request already on its
-// way can still carry what was stated before an opt-out.
+// Opening the client and the wait for the state lock, which a condensation can
+// hold for tens of seconds at session end, both come after the setting was
+// read. So a sender that may send a new intent or a "still here" reads it
+// again here, under the lock, right before the send; off, only the end of an
+// intent entire-api may hold goes out, and errSessionIntentOptedOut means
+// nothing does. Only a request already on its way can still carry what was
+// stated before an opt-out.
 func prepareSessionIntentAttempt(ctx context.Context, sessionID string, body sessionIntentSet, enabled bool) (sessionIntentSet, string, error) {
 	key := uuid.NewString()
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
@@ -701,10 +703,10 @@ func trimSessionIntent(s string) string {
 }
 
 // recordSessionIntentSent marks what entire-api has settled. stored is the
-// intent as stored, which sent carries after the privacy filter. entire-api
-// now holds it even if the agent stated another intent meanwhile, or a turn
-// start resumed the session, so that one differs from SentText or SentSetAt
-// and stays pending, as does a new end.
+// intent as stored, which sent carries, redacted and trimmed. entire-api now
+// holds it even if the agent stated another intent meanwhile, or a turn start
+// resumed the session, so that one differs from SentText or SentSetAt and
+// stays pending, as does a new end.
 func recordSessionIntentSent(ctx context.Context, sessionID, stored string, sent sessionIntentSet, now time.Time) error {
 	err := strategy.MutateSessionState(ctx, sessionID, func(st *strategy.SessionState) error {
 		si := st.SessionIntent

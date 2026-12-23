@@ -19,25 +19,12 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/perf"
-	"github.com/entireio/cli/redact"
 )
-
-// ErrOPFAbortedByUser is returned when the user chose Abort (or pressed
-// Ctrl-C) at the OPF prompt. PrePush returns it verbatim; the hook
-// command propagates the non-zero exit code so git push aborts.
-//
-// Exported because a user-initiated abort is a decline, not a failure, and
-// only the calling command knows how to say so: `doctor migrate-checkpoints`
-// matches it to report the same clean "refs stay queued" its own declined
-// prompt does, rather than an error.
-var ErrOPFAbortedByUser = errors.New("OPF prompt aborted by user; push cancelled")
 
 // ErrCheckpointPushHeldByPolicy is returned by PushQueuedCheckpointRefs when
 // the clone's checkpoint push policy is manual: the refs stay queued for
 // `entire checkpoint push`, which is not the same as an empty queue.
 var ErrCheckpointPushHeldByPolicy = errors.New("checkpoint push policy is manual; refs stay queued")
-
-var opfPrePushProgressWriter io.Writer = os.Stderr
 
 // PrePush is called by the git pre-push hook before pushing to a remote.
 // It pushes each ref in refs.Push alongside the user's push.
@@ -75,9 +62,8 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	ctx = checkpointremote.WithNonInteractiveSSH(ctx)
 
 	// Deferred so it runs after any checkpoint push, and also on every path
-	// that sends none: push_sessions off, a remote other than the elected
-	// one, a manual policy, a withheld OPF rewrite. It only renames refs in
-	// this clone.
+	// that sends none: push_sessions off, a remote other than the elected one,
+	// a manual policy. It only renames refs in this clone.
 	defer renameUppercaseShardRefs(ctx)
 
 	// Before push_sessions and the sync-remote gate: those decide what Entire
@@ -138,62 +124,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	// git-branch primary: entire/checkpoints/v1 is a real refs/heads branch, so
 	// on an otherwise-empty remote a forge like GitHub would select it as the
 	// default. Defer publication until the user's own branch exists there.
-	deferAutomaticCheckpointPush := protectFirstUserBranch && deferCheckpointPushOnEmptyRemote(ctx, ps)
-
-	// OPF pre-push rewrite: if OPF is configured, resolve the user's
-	// decision (env > settings > prompt > non-TTY auto-run), then
-	// re-redact unpushed v1 commits with OPF (producing the OPF-applied,
-	// 9-layer pipeline) before pushing. Skipped entirely when OPF is off,
-	// so the common-case fast path is unchanged.
-	if redact.OPFEnabled() {
-		decision, decisionErr := opfPrePushDecision(ctx)
-		if decisionErr != nil {
-			logging.Warn(ctx, "OPF pre-push decision failed; aborting push",
-				slog.String("error", decisionErr.Error()),
-			)
-			return decisionErr
-		}
-		switch decision {
-		case OPFAbort:
-			return ErrOPFAbortedByUser
-		case OPFSkip:
-			// User opted out for this push (or settings/env say
-			// "never"). Push regex-only (8-layer) content as-is.
-			logging.Info(ctx, "OPF skipped for this push (user choice or settings)")
-		case OPFRun:
-			// The open is its own span: opf_pre_push_rewrite names the rewrite
-			// and nothing else, so its timings stay comparable with every trace
-			// recorded while the repository was opened further up this function.
-			// The open is not free — on a reftable repo gitrepo routes reference
-			// reads back through the git CLI.
-			_, openSpan := perf.Start(ctx, "open_repository")
-			repo, repoErr := OpenRepository(ctx)
-			if repoErr != nil {
-				openSpan.RecordError(repoErr)
-				openSpan.End()
-				logging.Warn(ctx, "OPF pre-push: failed to open repo; aborting push",
-					slog.String("error", repoErr.Error()),
-				)
-				return repoErr
-			}
-			openSpan.End()
-			defer repo.Close()
-			_, opfSpan := perf.Start(ctx, "opf_pre_push_rewrite")
-			if _, rewriteErr := RewriteUnpushedV1WithOPF(ctx, repo, ps.pushTarget()); rewriteErr != nil {
-				opfSpan.RecordError(rewriteErr)
-				opfSpan.End()
-				logging.Warn(ctx, "OPF pre-push rewrite failed; aborting push",
-					slog.String("error", rewriteErr.Error()),
-				)
-				return rewriteErr
-			}
-			opfSpan.End()
-		}
-	}
-
-	if deferAutomaticCheckpointPush {
-		// Do this only after OPF has had a chance to rewrite v1: the outer
-		// user push may explicitly include the metadata branch.
+	if protectFirstUserBranch && deferCheckpointPushOnEmptyRemote(ctx, ps) {
 		logging.Info(ctx, "automatic checkpoint push deferred until the remote has a branch",
 			slog.String("remote", ps.remote),
 		)
@@ -250,88 +181,6 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 		warnIgnoredCheckpointRemote(ctx, ps)
 	}
 	return nil
-}
-
-// opfPrePushDecision resolves the user's OPF decision for this push (env >
-// settings > prompt > non-TTY auto-run). Shared by both checkpoint backends so
-// the precedence cannot drift between them.
-func opfPrePushDecision(ctx context.Context) (OPFDecision, error) {
-	cfg, _ := settings.Load(ctx) //nolint:errcheck // Load already failed at hook init; fall back to nil
-	var opfCfg *settings.OPFSettings
-	if cfg != nil && cfg.Redaction != nil {
-		opfCfg = cfg.Redaction.OpenAIPrivacyFilter //nolint:staticcheck // OPF is deprecated but still honored until it is removed
-	}
-	return resolveOPFDecisionForPrePush(ctx, opfCfg, opfPrePushProgressWriter)
-}
-
-// opfGateForCheckpointRefs resolves the OPF decision and, when it says run,
-// rewrites the queued checkpoint refs. A nil error means the flush may proceed;
-// a non-nil one means it must be withheld, leaving the refs queued rather than
-// shipping 8-layer content the user did not opt out of. OPF being disabled is a
-// nil error, so every flush can call this unconditionally.
-//
-// Every path that flushes the queue must pass through here, because skipping it
-// is not the same as an OPFSkip: a skip is a decision the user made for this
-// push and it ships untagged content deliberately, while a missing gate ships
-// exactly the same bytes having never asked.
-//
-// Reporting belongs to the caller: the pre-push hook warns and carries on,
-// because a checkpoint failure must never block the user's own git push, while
-// an explicitly requested push surfaces the error instead.
-//
-// Precondition, and the one way to make this gate a silent no-op: OPFEnabled
-// reads process-global config that only EnsureRedactionConfigured sets, so a
-// caller that reaches here without it having run reads "OPF off" and flushes
-// everything unscanned. Every caller must ensure it — the hook path via
-// withHookSession (hooks_git_cmd.go), the migration push via pushMigratedRefs
-// (doctor_migrate.go), attach's push via pushAttachedCheckpoint (attach.go).
-//
-// This gate does not call it itself: on the hook path its scanner-config error
-// is deliberately logged and survived rather than propagated, so raising it
-// here would withhold pushes on a condition that path documents as
-// non-fatal.
-func opfGateForCheckpointRefs(ctx context.Context, repo *git.Repository) error {
-	if !redact.OPFEnabled() {
-		return nil
-	}
-	decision, err := opfPrePushDecision(ctx)
-	if err != nil {
-		return err
-	}
-	switch decision {
-	case OPFAbort:
-		return ErrOPFAbortedByUser
-	case OPFSkip:
-		// Explicit opt-out for this push: flush the 8-layer content as-is,
-		// untagged — same as the v1 path.
-		logging.Info(ctx, "OPF skipped for this push (user choice or settings)")
-	case OPFRun:
-		_, opfSpan := perf.Start(ctx, "opf_pre_push_rewrite_refs")
-		defer opfSpan.End()
-		if rewriteErr := RewriteQueuedCheckpointRefsWithOPF(ctx, repo); rewriteErr != nil {
-			opfSpan.RecordError(rewriteErr)
-			return rewriteErr
-		}
-	}
-	return nil
-}
-
-// warnOPFCheckpointRefsWithheld reports a withheld flush on both channels: the
-// log for diagnosis, and the user's terminal so a silently un-synced checkpoint
-// is never the first they hear of it.
-//
-// Names no cause, for the reason PushQueuedCheckpointRefs does not either: the
-// gate withholds on an unresolvable decision or a failed scan, but also on a
-// ref update that lost a race after a scan that ran fine. Saying "OPF did not
-// run" on the pre-push channel — the one nearly every withheld flush comes
-// through — would send those users after the wrong problem. The wrapped error
-// says which it was.
-func warnOPFCheckpointRefsWithheld(ctx context.Context, err error) {
-	logging.Warn(ctx, "checkpoint ref push withheld; refs left queued",
-		slog.String("error", err.Error()),
-	)
-	fmt.Fprintf(stderrWriter,
-		"[entire] Your checkpoint refs were not pushed and stay queued for the next push: %v\n", err)
 }
 
 // deferCheckpointPushOnEmptyRemote reports whether publication of the git-branch
@@ -428,8 +277,7 @@ func remoteHasTrackingRefs(ctx context.Context, remote string) bool {
 // recorded refs fast-forward-only (git-refs primary; never a force push — a
 // diverged ref is recovered via fetch+replay). Transient push failures are logged and
 // swallowed — like the v1 path, they must not block the user's git push — and the
-// refs stay queued for the next pre-push. When OPF is enabled the queued refs
-// are re-redacted with it first (RewriteQueuedCheckpointRefsWithOPF).
+// refs stay queued for the next pre-push.
 // fromGitHook is true for a user's git push, the only push that may ask the
 // first-push policy question.
 func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pushSettings, pendingCapture string, fromGitHook bool) error {
@@ -465,19 +313,7 @@ func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pus
 		}
 	}
 
-	// Before OPF, so a manual clone's queue is never scanned on git push:
-	// nothing in it is about to upload.
 	if !announceCheckpointPushPolicy(ctx, repo) {
-		return nil
-	}
-
-	// OPF backend divergence: both paths fail closed, but this one does it
-	// without blocking the user. The v1 path aborts the user's git push; here a
-	// checkpoint-ref failure must never do that (see this function's doc), so
-	// failing closed means withholding the flush — nothing un-OPF'd ships, the
-	// refs stay queued, and the user's push proceeds.
-	if opfErr := opfGateForCheckpointRefs(ctx, repo); opfErr != nil {
-		warnOPFCheckpointRefsWithheld(ctx, opfErr)
 		return nil
 	}
 
@@ -535,10 +371,8 @@ func renameUppercaseShardRefs(ctx context.Context) {
 // caller owns the repo. It returns the number of refs pushed and whether
 // pushing is disabled in settings — a distinct signal from pushed==0 with
 // pushing enabled (an empty queue), so callers can report the two accurately.
-// Like the pre-push paths, an OPF rewrite that cannot run when OPF is enabled
-// errors with the refs left queued, and a manual policy returns
-// ErrCheckpointPushHeldByPolicy. Currently used by the checkpoint migration
-// command's opt-in "push now".
+// A manual policy returns ErrCheckpointPushHeldByPolicy. Currently used by the
+// checkpoint migration command's opt-in "push now".
 func PushQueuedCheckpointRefs(ctx context.Context, repo *git.Repository, remote string) (pushed int, pushDisabled bool, err error) {
 	ps := resolvePushSettings(ctx, remote)
 	if ps.pushDisabled {
@@ -551,14 +385,6 @@ func PushQueuedCheckpointRefs(ctx context.Context, repo *git.Repository, remote 
 	}
 	if ps.withheld != nil {
 		return 0, false, fmt.Errorf("checkpoint refs stay queued: %w", ps.withheld)
-	}
-	if opfErr := opfGateForCheckpointRefs(ctx, repo); opfErr != nil {
-		// Names no cause, matching flushCheckpointRefsQueue's retry message
-		// below: the gate fails on an unresolvable decision or a failed scan,
-		// but also on a ref update that lost a race after a scan that ran
-		// fine, so "OPF did not run" would sometimes send the user after the
-		// wrong problem. The wrapped error says which it was.
-		return 0, false, fmt.Errorf("checkpoint refs stay queued: %w", opfErr)
 	}
 	pushed, err = flushCheckpointRefsQueue(ctx, repo, ps, batchUnbounded)
 	return pushed, false, err
@@ -702,8 +528,8 @@ func checkpointRefPushTokens(refs []checkpointRefPush) []checkpoint.PushQueueEnt
 // queue forever.
 //
 // This is automatic delivery, so it sends nothing unless the clone's policy is
-// automatic. The callers check first to skip OPF; the check is repeated here so
-// a new caller cannot upload under manual by forgetting it.
+// automatic. The callers check first; the check is repeated here so a new
+// caller cannot upload under manual by forgetting it.
 func flushCheckpointRefsQueue(ctx context.Context, repo *git.Repository, ps pushSettings, bound checkpointBatchBound) (int, error) {
 	automatic, err := automaticCheckpointDelivery(repo)
 	if err != nil {

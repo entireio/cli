@@ -23,15 +23,9 @@ const configFingerprintVersion = 19
 // engines selected for them). Callers that cache redacted output use it to tell
 // when a cached result was produced under different rules and must be discarded.
 //
-// Two things it deliberately does NOT cover, because it cannot:
-//
-//   - The OpenAI Privacy Filter. OPF is a network-backed layer whose output is
-//     not a pure function of local config, so cached output must never be shared
-//     between OPF and non-OPF paths. Callers that cache are responsible for
-//     keying on which pipeline produced the bytes.
-//   - The betterleaks ruleset version, which the library does not expose. A
-//     caller that caches across CLI upgrades must mix in the binary's own
-//     version, which moves whenever the vendored ruleset does.
+// It deliberately does NOT cover the betterleaks ruleset version, which the
+// library does not expose. A caller that caches across CLI upgrades must mix
+// in the binary's own version, which moves whenever the vendored ruleset does.
 //
 // Safe for concurrent use.
 func ConfigFingerprint() string {

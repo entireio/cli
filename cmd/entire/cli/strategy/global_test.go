@@ -2,7 +2,6 @@ package strategy
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,8 +16,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	opfPrePushProgressWriter = io.Discard
-
 	// The ConfigLoader plugin below only isolates go-git's IN-PROCESS config
 	// reads. The push and checkpoint-remote paths under test also shell out to
 	// git, and those children read the developer's ~/.gitconfig unless the whole

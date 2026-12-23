@@ -79,7 +79,6 @@ func TestUserRedaction_BadEntryFailsClosed(t *testing.T) {
 	for name, file := range map[string]string{
 		"unknown key":           block(`{"all": {"custom_redaction": {"A": "a+"}}}`),
 		"wrong type":            block(`{"all": {"custom_redactions": ["a+"]}}`),
-		"privacy filter":        block(`{"all": {"openai_privacy_filter": {"enabled": true, "command": "/tmp/x"}}}`),
 		"images not redaction":  block(`{"all": {"images": "drop"}}`),
 		"bad outer shape":       block(`{"everywhere": {}}`),
 		"bad repo entry":        block(`{"repos": {"/": {"pii": {"enabled": "yes"}}}}`),

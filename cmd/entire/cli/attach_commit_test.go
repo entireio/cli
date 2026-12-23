@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -414,47 +415,36 @@ func TestAttachCommit_DeliveryUsesThePolicyAttachWarnedAbout(t *testing.T) {
 	}
 }
 
-// A rerun that only retries the push returns before the fresh-attach path
-// configures redaction, and the OPF gate inside the push reads an unconfigured
-// process as "OPF off" and sends the queued checkpoints unfiltered. The retry
-// must configure redaction itself. The first attach and the retry are separate
-// processes for a user, so the configuration is reset in between.
-// Not parallel: sets ENTIRE_CHECKPOINTS_PRIMARY and resets process-global
-// redaction config.
-func TestAttachCommit_RetryConfiguresRedactionBeforePushing(t *testing.T) {
+// A rerun that only retries the push must hold the checkpoint back like every
+// other push while settings still enable the removed OpenAI Privacy Filter.
+// Not parallel: sets ENTIRE_CHECKPOINTS_PRIMARY.
+func TestAttachCommit_RetryHoldsCheckpointWhileRemovedPrivacyFilterEnabled(t *testing.T) {
 	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
 	setupAttachTestRepo(t)
 	commitAt(t, "work.txt")
-	pushToOrigin(t)
+	remote := pushToOrigin(t)
 	setAttachCheckpointPushPolicy(t, "manual")
-	const sessionID = "attach-retry-configures-redaction"
+	const sessionID = "attach-retry-removed-privacy-filter"
 	if out, err := attachHeadless(t, sessionID, attachOptions{}); err != nil {
 		t.Fatalf("first attach: %v\n%s", err, out)
 	}
 	setAttachCheckpointPushPolicy(t, "automatic")
 	settingsPath := filepath.Join(mustGetwd(t), ".entire", "settings.json")
 	if err := os.WriteFile(settingsPath,
-		[]byte(`{"enabled": true, "redaction": {"openai_privacy_filter": {"enabled": true, "categories": {"private_person": true}}}}`), 0o600); err != nil {
+		[]byte(`{"enabled": true, "redaction": {"openai_privacy_filter": {"enabled": true}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	strategy.ResetRedactionConfiguredForTest()
-	t.Cleanup(strategy.ResetRedactionConfiguredForTest)
-	redact.ResetOPFConfigForTest()
-	t.Cleanup(redact.ResetOPFConfigForTest)
-	if redact.OPFEnabled() {
-		t.Fatal("precondition: OPF must be unconfigured before the retry")
-	}
-
-	// Whether the filter can run here is not the point, so the outcome of the
-	// push is not asserted: only that the gate saw the configured filter.
 	var out bytes.Buffer
 	retryErr := runAttach(context.Background(), &out, &out, sessionID, agent.AgentNameClaudeCode, attachOptions{Force: true})
 	if !strings.Contains(out.String(), "is already in checkpoint") {
 		t.Fatalf("the rerun did not take the retry-only path (err %v):\n%s", retryErr, out.String())
 	}
-	if !redact.OPFEnabled() {
-		t.Fatalf("the retry pushed without configuring redaction, so its privacy-filter gate was a no-op (err %v):\n%s", retryErr, out.String())
+	if !errors.Is(retryErr, strategy.ErrPrivacyFilterRemoved) {
+		t.Fatalf("retry error = %v, want ErrPrivacyFilterRemoved\n%s", retryErr, out.String())
+	}
+	if refs := remoteCheckpointRefs(t, remote); refs != "" {
+		t.Fatalf("the retry uploaded checkpoints with the removed filter still enabled:\n%s", refs)
 	}
 }
 

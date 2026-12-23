@@ -2,7 +2,6 @@ package redact
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -381,10 +379,7 @@ func String(s string) string {
 }
 
 // detectAllLayers runs the always-on, opt-in, and scanner-configurable
-// detection layers and returns their tagged regions. The OpenAI Privacy Filter
-// (the final, network-backed layer) is NOT included — callers that want it
-// append detectOPF spans to the result before passing to applyRegions. See
-// StringWithPrivacyFilter for the augmented flow.
+// detection layers and returns their tagged regions.
 func detectAllLayers(s string) []taggedRegion {
 	var regions []taggedRegion
 	next := 0
@@ -1488,7 +1483,7 @@ func Bytes(b []byte) []byte {
 func JSONLBytes(b []byte) (RedactedBytes, error) {
 	s := string(b)
 	var replaced tally
-	redacted, err := jsonlContentImpl(s, leafRedactor{detect: detectAllLayers, counts: &replaced}, concurrencySafeRedactor)
+	redacted, err := jsonlContentImpl(s, leafRedactor{counts: &replaced}, concurrencySafeRedactor)
 	if err != nil {
 		// Degradation outranks a walk error: callers' errors.Is guards must
 		// see the sentinel so no error path can reach a Bytes fallback.
@@ -1504,45 +1499,6 @@ func JSONLBytes(b []byte) (RedactedBytes, error) {
 		return RedactedBytes{data: b, counts: replaced.counts()}, nil
 	}
 	return RedactedBytes{data: []byte(redacted), counts: replaced.counts()}, nil
-}
-
-// JSONLBytesWithPrivacyFilter augments JSONLBytes with the OpenAI Privacy
-// Filter. Use only at condensation/export boundaries; per-turn writes must
-// use JSONLBytes.
-// Returns ErrScannerDegraded when the goredact scanner degraded while
-// betterleaks is disabled.
-//
-// The result carries no counts (Counts returns nil): the OPF passes do not
-// tally, so this output must not feed checkpoint metadata's redaction counts.
-func JSONLBytesWithPrivacyFilter(ctx context.Context, b []byte) (RedactedBytes, error) {
-	s := string(b)
-	redacted, err := JSONLContentWithPrivacyFilter(ctx, s)
-	if err != nil {
-		// Degradation outranks a walk error; see JSONLBytes.
-		if scannerDegradedSole() {
-			return RedactedBytes{}, fmt.Errorf("%w (content walk also failed: %w)", ErrScannerDegraded, err)
-		}
-		return RedactedBytes{}, err
-	}
-	if scannerDegradedSole() {
-		return RedactedBytes{}, ErrScannerDegraded
-	}
-	if redacted == s {
-		return RedactedBytes{data: b}, nil
-	}
-	return RedactedBytes{data: []byte(redacted)}, nil
-}
-
-// BytesWithPrivacyFilter augments Bytes with the OpenAI Privacy Filter for
-// raw (non-JSONL) byte content. Used by checkpoint write paths that handle
-// metadata files which may or may not be JSONL.
-func BytesWithPrivacyFilter(ctx context.Context, b []byte) []byte {
-	s := string(b)
-	redacted := StringWithPrivacyFilter(ctx, s)
-	if redacted == s {
-		return b
-	}
-	return []byte(redacted)
 }
 
 // JSONLContent parses each line as JSON to determine which string values
@@ -1561,30 +1517,26 @@ func JSONLContent(content string) (string, error) {
 	return jsonlContentImpl(content, regexLayers, concurrencySafeRedactor)
 }
 
-// Whether a per-leaf redactor may be called from several goroutines at once.
-//
-// This is a property of the redactor, not of the entry point that supplies it,
-// so it is passed explicitly rather than implied by which internal function a
-// caller happens to reach: String is pure and shardable, while the OPF flow's
-// collector closures accumulate into a shared map and slice and are not.
+// Whether jsonlContentImpl shards large content across goroutines. Every
+// entry point shards; the sequential pass is the reference the tests compare
+// the sharded output against.
 const (
 	concurrencySafeRedactor   = true
 	concurrencyUnsafeRedactor = false
 )
 
 // leafRedactor redacts the string leaves of one JSONL walk, and each line that
-// is not JSON, with the regions detect finds. When counts is non-nil it also
-// adds what it replaced there.
+// is not JSON, with the regions detectAllLayers finds. When counts is non-nil
+// it also adds what it replaced there.
 type leafRedactor struct {
-	detect func(string) []taggedRegion
 	counts *tally
 }
 
-// regexLayers is the uncounted regex-only redactor, String's walk equivalent.
-var regexLayers = leafRedactor{detect: detectAllLayers}
+// regexLayers is the uncounted redactor, String's walk equivalent.
+var regexLayers = leafRedactor{}
 
 func (r leafRedactor) redact(s string) string {
-	return redactRegions(s, r.detect(s), r.counts)
+	return redactRegions(s, detectAllLayers(s), r.counts)
 }
 
 // mark returns the counts so far, for rollback when a line is redacted again.
@@ -1620,12 +1572,9 @@ func (r leafRedactor) spliced(before tally, written int) {
 }
 
 // jsonlContentImpl is the body of JSONLContent parameterized by a per-leaf
-// redactor. JSONLContent passes the regex layers. The OPF-enabled flow uses
-// two passes: one with a collector that records leaves and finds nothing, one
-// that combines regex layers with cached OPF spans for the recorded leaves.
+// redactor. JSONLContent passes the regex layers.
 //
-// concurrencySafe reports whether redactor.detect tolerates concurrent calls;
-// when it does, large content is sharded across goroutines.
+// With concurrencySafe, large content is sharded across goroutines.
 func jsonlContentImpl(content string, redactor leafRedactor, concurrencySafe bool) (string, error) {
 	if result, handled, err := redactSingleJSONValue(content, redactor); handled {
 		return result, err
@@ -1743,8 +1692,8 @@ var jsonlShardTargetBytes = 1 << 20 // 1MiB
 // to redactJSONLLines over the same lines, because each line is redacted in
 // isolation and shard boundaries fall between lines.
 //
-// redactor.detect MUST be safe for concurrent use. Each shard counts into its
-// own tally, summed in order once every shard is done.
+// Each shard counts into its own tally, summed in order once every shard is
+// done.
 func redactJSONLLinesSharded(lines []string, redactor leafRedactor) (string, error) {
 	// Balance shards by bytes, not by line count: agent transcripts mix
 	// thousands of short lines with occasional multi-MB tool results, so equal
@@ -1760,7 +1709,7 @@ func redactJSONLLinesSharded(lines []string, redactor leafRedactor) (string, err
 	g.SetLimit(runtime.GOMAXPROCS(0))
 	for i, b := range bounds {
 		g.Go(func() error {
-			shard := leafRedactor{detect: redactor.detect}
+			shard := leafRedactor{}
 			if redactor.counts != nil {
 				shard.counts = &shardCounts[i]
 			}
@@ -1867,89 +1816,6 @@ func redactJSONLLines(lines []string, redactor leafRedactor) (string, error) {
 		b.WriteString(result)
 	}
 	return b.String(), nil
-}
-
-// StringWithPrivacyFilter augments String with the OpenAI Privacy Filter.
-// Use only at condensation/export boundaries; per-turn writes must use
-// String to avoid the OPF shell-out cost inside the agent loop.
-func StringWithPrivacyFilter(ctx context.Context, s string) string {
-	regions := detectAllLayers(s)
-	regions = append(regions, detectOPF(ctx, getOPFConfig(), s)...)
-	return applyRegions(s, regions)
-}
-
-// JSONLContentWithPrivacyFilter augments JSONLContent with the OpenAI
-// Privacy Filter via batched inference. Walks the content twice: pass 1
-// collects unique prose-shaped leaves into a single RedactBatch call;
-// pass 2 applies the nine regex layers per leaf plus the cached OPF spans
-// for that leaf. One OPF shell-out covers the whole transcript instead of
-// one per leaf — without batching, a typical 500-leaf transcript would
-// take many minutes per commit.
-//
-// Falls back to the plain JSONLContent flow when OPF is unconfigured, the
-// breaker is tripped, no categories are enabled, or the batch call errors.
-func JSONLContentWithPrivacyFilter(ctx context.Context, content string) (string, error) {
-	cfg := getOPFConfig()
-	if cfg == nil || !cfg.Enabled || cfg.runtime == nil || opfBreakerTripped.Load() {
-		return jsonlContentImpl(content, regexLayers, concurrencySafeRedactor)
-	}
-	cats := enabledCategories(cfg)
-	if len(cats) == 0 {
-		return jsonlContentImpl(content, regexLayers, concurrencySafeRedactor)
-	}
-
-	// Pass 1: collect eligible (has-space, deduped) leaves. The collector
-	// finds no regions, so the JSONL walker doesn't mutate content.
-	seen := make(map[string]struct{})
-	var inputs []string
-	if _, err := jsonlContentImpl(content, leafRedactor{detect: func(v string) []taggedRegion {
-		if strings.ContainsRune(v, ' ') {
-			if _, ok := seen[v]; !ok {
-				seen[v] = struct{}{}
-				inputs = append(inputs, v)
-			}
-		}
-		return nil
-	}}, concurrencyUnsafeRedactor); err != nil {
-		return "", err
-	}
-
-	// Pass 2: single batched OPF call.
-	spansByInput := make(map[string][]Span, len(inputs))
-	if len(inputs) > 0 {
-		fmt.Fprintln(opfStderr, "→ OpenAI Privacy Filter: scanning transcript…")
-		start := time.Now()
-		batched, err := cfg.runtime.RedactBatch(ctx, inputs, cats)
-		if err != nil {
-			handleOPFFailure(ctx, cfg, err)
-			return jsonlContentImpl(content, regexLayers, concurrencySafeRedactor)
-		}
-		fmt.Fprintf(opfStderr, "✓ OpenAI Privacy Filter: done (%.1fs)\n", time.Since(start).Seconds())
-		// A short return means the runtime gave us fewer span slices than
-		// inputs — the tail leaves would receive zero OPF spans and the
-		// caller would proceed as if OPF had found nothing. That silently
-		// produces under-redacted output and is indistinguishable from a
-		// "no PII present" result. Treat as a runtime contract violation:
-		// trip the breaker so the pre-push rewrite's post-loop
-		// OPFBreakerTripped() check aborts before the Entire-OPF-Applied
-		// trailer can be attached to under-redacted commits. The production
-		// shell-out always returns len(inputs), so this only fires for a
-		// misbehaving custom runtime — but the cost of leaving it dormant
-		// is too high for a privacy contract.
-		if len(batched) != len(inputs) {
-			shortErr := fmt.Errorf("opf runtime returned %d span slices for %d inputs", len(batched), len(inputs))
-			handleOPFFailure(ctx, cfg, shortErr)
-			return jsonlContentImpl(content, regexLayers, concurrencySafeRedactor)
-		}
-		for i, in := range inputs {
-			spansByInput[in] = batched[i]
-		}
-	}
-
-	// Pass 3: per-leaf regex layers + cached OPF spans.
-	return jsonlContentImpl(content, leafRedactor{detect: func(v string) []taggedRegion {
-		return append(detectAllLayers(v), opfSpanRegions(v, spansByInput[v], cfg)...)
-	}}, concurrencySafeRedactor)
 }
 
 // applyJSONReplacements applies collected (original, redacted) string pairs
@@ -2154,7 +2020,7 @@ func redactLeafValue(key string, credentialContext bool, val string, redactor le
 		return RedactedPlaceholder
 	}
 	version := isVersionValue(key, val)
-	regions := redactor.detect(val)
+	regions := detectAllLayers(val)
 	if version {
 		regions = slices.DeleteFunc(slices.Clone(regions), func(r taggedRegion) bool { return r.builtinIP })
 	}
@@ -2247,8 +2113,7 @@ type replKey struct {
 
 // collectJSONLReplacements walks a parsed JSON value and collects unique
 // string replacements via the supplied per-leaf redactor. JSONLContent
-// passes the regex layers; the OPF-enabled flow combines them with cached
-// batched OPF spans.
+// passes the regex layers.
 func collectJSONLReplacements(v any, redactor leafRedactor) []jsonReplacement {
 	seen := make(map[replKey]int)
 	var repls []jsonReplacement

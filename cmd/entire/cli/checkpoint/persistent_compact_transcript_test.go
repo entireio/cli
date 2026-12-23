@@ -355,10 +355,10 @@ func assertCompactSliceScoped(t *testing.T, compactContent string, marker int, w
 }
 
 // TestUpdateCommitted_DropsStaleCompactWhenRegenerationProducesNone guards the
-// OPF/finalize rewrite: if the re-redacted transcript no longer yields a compact
+// finalize rewrite: if the rewritten transcript no longer yields a compact
 // transcript, the stale transcript.jsonl from the initial write must be removed
-// (not shipped as a less-redacted artifact) and its marker cleared, rather than
-// left pointing at content that no longer matches the re-redacted full.jsonl.
+// and its marker cleared, rather than left pointing at content that no longer
+// matches the full transcript.
 func TestUpdateCommitted_DropsStaleCompactWhenRegenerationProducesNone(t *testing.T) {
 	t.Parallel()
 	repo := setupTestRepo(t)

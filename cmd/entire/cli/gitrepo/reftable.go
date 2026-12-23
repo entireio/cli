@@ -228,13 +228,11 @@ func (s *reftableStorer) SetReference(ref *plumbing.Reference) error {
 // the update is conditioned on the current value, mirroring go-git's atomic
 // semantics; a genuine mismatch is reported as storage.ErrReferenceHasChanged.
 //
-// Only a real compare-and-swap conflict maps to that sentinel. Callers such as
-// strategy.atomicSetV1Ref treat ErrReferenceHasChanged as "another worktree
-// advanced the ref" and abort the push as a concurrency event, while wrapping
-// every other error as a genuine failure. Mapping an unrelated failure (bad
-// object, invalid ref name, lock contention, timeout, git spawn failure) to the
-// conflict sentinel would misreport a storage error as a benign race, so those
-// are surfaced as themselves.
+// Only a real compare-and-swap conflict maps to that sentinel, which is
+// go-git's storer contract for "another writer advanced the ref". Mapping an
+// unrelated failure (bad object, invalid ref name, lock contention, timeout,
+// git spawn failure) to the conflict sentinel would misreport a storage error
+// as a benign race, so those are surfaced as themselves.
 func (s *reftableStorer) CheckAndSetReference(newRef, old *plumbing.Reference) error {
 	if newRef == nil {
 		return nil

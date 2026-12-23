@@ -20,7 +20,7 @@ import (
 // because they are what makes the two eras behave differently after an upgrade:
 // every `go run` hook carried `|| true`, while the launcher-era pre-push did not
 // (a repo-relative prefix got no availability guard, and pre-push deliberately
-// propagates exit codes for OPF). So the launcher era fails a push outright,
+// propagates exit codes). So the launcher era fails a push outright,
 // where the `go run` era merely keeps working slowly.
 var legacyGitHookEras = []struct {
 	name    string

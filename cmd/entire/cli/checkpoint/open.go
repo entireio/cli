@@ -187,7 +187,7 @@ func primaryConfig(cfg *settings.CheckpointsConfig) json.RawMessage {
 }
 
 // buildPrimary constructs the primary persistent store. The primary must be a
-// git-backed backend: attach, resume, push, doctor, cleanup, and OPF all drive
+// git-backed backend: attach, resume, push, doctor and cleanup all drive
 // the primary's record through the repo and its refs, so a non-git-backed
 // primary is rejected rather than silently half-supported.
 func buildPrimary(ctx context.Context, env OpenEnv, typ string, raw json.RawMessage) (PersistentStore, error) {

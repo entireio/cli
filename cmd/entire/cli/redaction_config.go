@@ -130,8 +130,8 @@ func buildRedactionConfigOutput(ctx context.Context) (*redactionConfigOutput, er
 	if reason := res.Settings.LocalLayerRejection(); reason != "" {
 		warnings = append(warnings, fmt.Sprintf("ignoring .entire/settings.local.json (%s); fix with: git rm --cached .entire/settings.local.json", reason))
 	}
-	if res.Settings.Redaction != nil && res.Settings.Redaction.OpenAIPrivacyFilter != nil && res.Settings.Redaction.OpenAIPrivacyFilter.Enabled { //nolint:staticcheck // OPF is deprecated but still surfaced as a warning
-		warnings = append(warnings, "redaction.openai_privacy_filter is enabled in repository settings, but live streaming does not run the external OPF subprocess")
+	if res.Settings.RemovedPrivacyFilterEnabled() {
+		warnings = append(warnings, settings.RemovedPrivacyFilterSetting+" is enabled in repository settings, but the OpenAI Privacy Filter has been removed and does not run")
 	}
 
 	piiOut, err := convertPIIConfig(res)

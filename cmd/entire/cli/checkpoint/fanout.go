@@ -11,10 +11,10 @@ import (
 // primary plus zero or more mirror backends. The primary is the source of
 // truth: a write fails only if the primary write fails. Mirror writes are
 // best-effort — a mirror failure is logged and swallowed so it can never break
-// a checkpoint operation. Mirrors are therefore write-only and may legitimately
-// lag the primary (they never receive ref-level mutations such as cleanup
-// deletes or pre-push OPF re-redaction); they must not be promoted to a read or
-// sync source without separate reconciliation.
+// a checkpoint operation. Mirrors are therefore write-only and may
+// legitimately lag the primary (they never receive ref-level mutations such as
+// cleanup deletes); they must not be promoted to a read or sync source without
+// separate reconciliation.
 type fanoutStore struct {
 	primary PersistentStore
 	mirrors []Writer

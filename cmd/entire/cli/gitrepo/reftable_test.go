@@ -88,12 +88,12 @@ func reftableCommit(t *testing.T, repoDir, name, content string) string {
 }
 
 // TestCheckAndSetReference_ConflictVsError verifies that CheckAndSetReference
-// maps only a genuine compare-and-swap conflict to storage.ErrReferenceHasChanged
-// and surfaces unrelated failures (a new value pointing at a nonexistent object)
-// as themselves. Callers such as strategy.atomicSetV1Ref branch on that sentinel
-// to decide whether a privacy-critical push aborts because of concurrency or a
-// real storage error, so misclassifying an I/O/object failure as a conflict is a
-// correctness bug. Regression for the coarse error mapping in #547.
+// maps only a genuine compare-and-swap conflict to
+// storage.ErrReferenceHasChanged and surfaces unrelated failures (a new value
+// pointing at a nonexistent object) as themselves. The sentinel is go-git's
+// storer contract for a concurrent update, so misclassifying an I/O/object
+// failure as a conflict is a correctness bug. Regression for the coarse error
+// mapping in #547.
 func TestCheckAndSetReference_ConflictVsError(t *testing.T) {
 	t.Parallel()
 	repoDir, headHash := initReftableRepo(t, "file.txt", "hello\n")

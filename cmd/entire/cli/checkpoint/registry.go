@@ -52,7 +52,7 @@ type registeredBackend struct {
 	// gitBacked reports whether the backend stores the committed record in this
 	// repo's git object store. Only git-backed backends may be the primary,
 	// because the checkpoint lifecycle (resume bootstrap, doctor reconcile,
-	// explain tree-read, push, cleanup, pre-push OPF) drives the primary's record
+	// explain tree-read, push, cleanup) drives the primary's record
 	// through the repo and its refs — see buildPrimary. A backend that is not
 	// git-backed has no such ref for those paths to operate on, so it is
 	// mirror-only (write fan-out) until that lifecycle moves behind the store.

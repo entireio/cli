@@ -150,7 +150,7 @@ func TestCASPersistentRef_DoesNotClassifyRefNamespaceConflictAsContention(t *tes
 
 func TestRetryPersistentRefLockContention_RetriesOnlyLockErrors(t *testing.T) {
 	t.Parallel()
-	refName := plumbing.ReferenceName("refs/entire/test-opf-lock-retry")
+	refName := plumbing.ReferenceName("refs/entire/test-lock-retry")
 
 	t.Run("lock contention is retried", func(t *testing.T) {
 		t.Parallel()

@@ -13,10 +13,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 )
-
-const opfDeprecationNotice = "OPF is deprecated and will be removed. To upload only the checkpoints you choose, run `entire configure --checkpoint-push-policy manual`."
 
 // gitPushAsTerminal pushes HEAD through the real pre-push hook with
 // ENTIRE_TEST_TTY set to tty ("1" is a person at a terminal). Under the test
@@ -116,32 +115,54 @@ func TestCheckpointPushQuestion_BackoffOverAsksAgain(t *testing.T) {
 	require.Equal(t, 1, checkpointPushQuestionsAsked(t, env))
 }
 
-// OPF can ask its own question on a push, so OPF users get a one-time
-// deprecation line instead of the policy question.
-func TestCheckpointPushQuestion_OPFUsersGetDeprecationLineOnce(t *testing.T) {
+// Settings that still enable the removed OpenAI Privacy Filter asked for
+// checkpoints to be scrubbed as they are pushed. The code push goes through,
+// the checkpoints stay local, and the push says which setting to change.
+func TestGitPush_RemovedPrivacyFilterHoldsCheckpoints(t *testing.T) {
 	t.Parallel()
 	env := newOutgoingEnv(t)
 	bareDir := env.SetupBareRemote()
 	local, err := jsonutil.MarshalIndentWithNewline(map[string]any{
 		"redaction": map[string]any{
-			"openai_privacy_filter": map[string]any{
-				"enabled":        true,
-				"prompt_default": "never",
-				"categories":     map[string]any{"private_person": true},
-			},
+			"openai_privacy_filter": map[string]any{"enabled": true},
 		},
 	}, "", "  ")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "settings.local.json"), local, 0o644))
+	localPath := filepath.Join(env.RepoDir, ".entire", "settings.local.json")
+	require.NoError(t, os.WriteFile(localPath, local, 0o644))
 
-	first := createCheckpointedCommit(t, env, "First", "first.go", "package first", "First")
-	output := gitPushAsTerminal(t, env, "1")
-	require.Contains(t, output, opfDeprecationNotice)
-	require.Zero(t, checkpointPushQuestionsAsked(t, env))
-	require.Equal(t, []string{first}, remoteCheckpointIDs(t, bareDir), "the line changes nothing about the upload")
+	work := createCheckpointedCommit(t, env, "First", "first.go", "package first", "First")
+	output := gitPushAsTerminal(t, env, "0")
+	require.Contains(t, output, settings.RemovedPrivacyFilterSetting)
+	require.Empty(t, remoteCheckpointIDs(t, bareDir), "no checkpoint may be pushed while the setting is on")
 
-	createCheckpointedCommit(t, env, "Second", "second.go", "package second", "Second")
-	output = gitPushAsTerminal(t, env, "1")
-	require.NotContains(t, output, "OPF is deprecated")
-	require.Zero(t, checkpointPushQuestionsAsked(t, env))
+	// With the setting gone, the held checkpoint goes out with the next push.
+	require.NoError(t, os.Remove(localPath))
+	env.WriteFile("second.go", "package second")
+	env.GitAdd("second.go")
+	env.GitCommit("Plain commit")
+	gitPushAsTerminal(t, env, "0")
+	require.Equal(t, []string{work}, remoteCheckpointIDs(t, bareDir))
+}
+
+// A local override can release the hold, but only the developer's own: a
+// settings.local.json that is tracked in git arrives with the repository, so
+// the whole layer is ignored and the checkpoints stay held. This also runs the
+// real binary through a hook while the settings loader records that rejection.
+func TestGitPush_TrackedLocalSettingsCannotReleaseHeldCheckpoints(t *testing.T) {
+	t.Parallel()
+	env := newOutgoingEnv(t)
+	bareDir := env.SetupBareRemote()
+	env.PatchSettings(map[string]any{"redaction": map[string]any{
+		"openai_privacy_filter": map[string]any{"enabled": true},
+	}})
+	env.WriteFile(".entire/settings.local.json", `{"redaction":{"openai_privacy_filter":{"enabled":false}}}`)
+	// Force-add past .entire/.gitignore, as a pull request carrying it would.
+	testutil.GitAddForce(t, env.RepoDir, ".entire/settings.json", ".entire/settings.local.json")
+	env.GitCommit("Add settings")
+
+	createCheckpointedCommit(t, env, "First", "first.go", "package first", "First")
+	output := gitPushAsTerminal(t, env, "0")
+	require.Contains(t, output, settings.RemovedPrivacyFilterSetting)
+	require.Empty(t, remoteCheckpointIDs(t, bareDir), "a tracked local file must not release the hold")
 }

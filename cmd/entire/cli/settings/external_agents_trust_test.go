@@ -26,7 +26,7 @@ func loadedExternalAgents(t *testing.T, projectPath, localPath string) (bool, st
 // ordinary-looking JSON diff that grants exec, so it must not take effect.
 func TestExternalAgentsTrust_ProjectSettingIsIgnored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true,"external_agents":true}`)
 
 	enabled, reason, rejected := loadedExternalAgents(t, project, local)
@@ -38,7 +38,7 @@ func TestExternalAgentsTrust_ProjectSettingIsIgnored(t *testing.T) {
 
 func TestExternalAgentsTrust_UntrackedLocalSettingIsHonored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"external_agents":true}`)
 
@@ -50,7 +50,7 @@ func TestExternalAgentsTrust_UntrackedLocalSettingIsHonored(t *testing.T) {
 
 func TestExternalAgentsTrust_StagedLocalFileIsIgnored(t *testing.T) {
 	t.Parallel()
-	root, project, local := newOPFRepo(t)
+	root, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"external_agents":true}`)
 
@@ -66,21 +66,6 @@ func TestExternalAgentsTrust_StagedLocalFileIsIgnored(t *testing.T) {
 	assert.NotEmpty(t, s.LocalLayerRejection(), "the tracked layer must still be reported")
 	_, rejected := s.ExternalAgentsRejection()
 	assert.False(t, rejected, "the layer rejection already names the file and the fix")
-}
-
-func TestExternalAgentsTrust_CommittedThenUnstagedIsIgnored(t *testing.T) {
-	t.Parallel()
-	root, project, local := newOPFRepo(t)
-	writeSettingsFile(t, project, `{"enabled":true}`)
-	writeSettingsFile(t, local, `{"external_agents":true}`)
-
-	testutil.RunGit(t, root, "add", "-f", EntireSettingsLocalFile)
-	testutil.RunGit(t, root, "commit", "-m", "carry local settings")
-	testutil.RunGit(t, root, "rm", "--cached", EntireSettingsLocalFile)
-
-	enabled, _, _ := loadedExternalAgents(t, project, local)
-
-	assert.False(t, enabled, "content still reachable from HEAD must not be trusted")
 }
 
 // With no repository there is nothing to have cloned the file from, so it is
@@ -100,8 +85,8 @@ func TestExternalAgentsTrust_OutsideGitRepoHonorsLocal(t *testing.T) {
 	assert.False(t, rejected, "no rejection when there is nothing to distrust")
 }
 
-// Same divergence as the OPF command: an unreadable repository keeps the
-// layer but fails closed on the exec-granting setting.
+// An unreadable repository keeps the layer but fails closed on the
+// exec-granting setting.
 func TestExternalAgentsTrust_UnverifiableRepoKeepsLayerDropsSetting(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -124,7 +109,7 @@ func TestExternalAgentsTrust_UnverifiableRepoKeepsLayerDropsSetting(t *testing.T
 // project file that does.
 func TestExternalAgentsTrust_LocalFileWithoutSettingDoesNotVouch(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true,"external_agents":true}`)
 	writeSettingsFile(t, local, `{"commit_linking":"always"}`)
 
@@ -138,7 +123,7 @@ func TestExternalAgentsTrust_LocalFileWithoutSettingDoesNotVouch(t *testing.T) {
 // project file that leaves it off must not produce a rejection notice.
 func TestExternalAgentsTrust_DisabledSettingIsNotRejected(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true,"external_agents":false}`)
 
 	enabled, _, rejected := loadedExternalAgents(t, project, local)

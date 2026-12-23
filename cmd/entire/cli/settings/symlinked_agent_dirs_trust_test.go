@@ -31,7 +31,7 @@ func loadedSymlinkedAgentDirs(t *testing.T, projectPath, localPath string) ([]st
 // .claude AND vouch for it in the committed settings file would have `entire
 // enable` write through it on every developer who cloned.
 func TestSymlinkedAgentDirsTrust_ProjectSettingIsIgnored(t *testing.T) {
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true,"allow_symlinked_agent_dirs":[".claude"]}`)
 
 	dirs, reason, rejected := loadedSymlinkedAgentDirs(t, project, local)
@@ -43,7 +43,7 @@ func TestSymlinkedAgentDirsTrust_ProjectSettingIsIgnored(t *testing.T) {
 }
 
 func TestSymlinkedAgentDirsTrust_UntrackedLocalSettingIsHonored(t *testing.T) {
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"allow_symlinked_agent_dirs":[".claude"]}`)
 
@@ -56,7 +56,7 @@ func TestSymlinkedAgentDirsTrust_UntrackedLocalSettingIsHonored(t *testing.T) {
 }
 
 func TestSymlinkedAgentDirsTrust_StagedLocalFileIsIgnored(t *testing.T) {
-	root, project, local := newOPFRepo(t)
+	root, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"allow_symlinked_agent_dirs":[".claude"]}`)
 
@@ -72,7 +72,7 @@ func TestSymlinkedAgentDirsTrust_StagedLocalFileIsIgnored(t *testing.T) {
 // grant, and the name check says whether the PATH is one an agent config lives
 // in. A developer's own verified local file still cannot vouch for .entire.
 func TestSymlinkedAgentDirsTrust_LocalFileStillCannotVouchForEntireDir(t *testing.T) {
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"allow_symlinked_agent_dirs":[".entire",".git/hooks",".claude"]}`)
 
@@ -88,7 +88,7 @@ func TestSymlinkedAgentDirsTrust_LocalFileStillCannotVouchForEntireDir(t *testin
 // An empty or absent list grants nothing, so it must not produce a warning
 // about a privilege nobody asked for.
 func TestSymlinkedAgentDirsTrust_AbsentSettingIsSilent(t *testing.T) {
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 
 	dirs, reason, rejected := loadedSymlinkedAgentDirs(t, project, local)
@@ -103,7 +103,7 @@ func TestSymlinkedAgentDirsTrust_AbsentSettingIsSilent(t *testing.T) {
 func TestSymlinkedAgentDirsTrust_LoadClearsAPreviousGrant(t *testing.T) {
 	t.Cleanup(func() { agent.SetVouchedSymlinkedDirs("", nil) })
 
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	root := filepath.Dir(filepath.Dir(project))
 
 	agent.SetVouchedSymlinkedDirs(root, []string{".claude"})
@@ -123,7 +123,7 @@ func TestSymlinkedAgentDirsTrust_LoadClearsAPreviousGrant(t *testing.T) {
 func TestSymlinkedAgentDirsTrust_PolicyIsScopedToItsWorktree(t *testing.T) {
 	t.Cleanup(func() { agent.SetVouchedSymlinkedDirs("", nil) })
 
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	root := filepath.Dir(filepath.Dir(project))
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"allow_symlinked_agent_dirs":[".claude"]}`)

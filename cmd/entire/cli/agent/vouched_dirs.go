@@ -25,10 +25,10 @@ import (
 //
 // What tells them apart is not the link. It is who said the link is fine, and
 // where they said it: settings.AllowSymlinkedAgentDirs is honored only from an
-// untracked, index-and-HEAD-verified .entire/settings.local.json, the same gate
-// that guards the OPF command and external_agents. A repository cannot put a
-// path in that list, so following one is always this developer's own decision
-// about their own machine.
+// untracked, index-and-HEAD-verified .entire/settings.local.json, the same
+// gate that guards external_agents. A repository cannot put a path in that
+// list, so following one is always this developer's own decision about their
+// own machine.
 //
 // It exists because the setup is ordinary rather than exotic: dotfile managers
 // (chezmoi, stow, yadm) symlink `.claude` into a repository, and the people

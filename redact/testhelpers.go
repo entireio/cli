@@ -1,14 +1,8 @@
 package redact
 
-// Cross-package test helpers. Lives in a regular .go file (not
-// export_test.go) so tests in cmd/entire/cli/strategy can call it.
-// The "ForTest" suffix is the production-code-must-not-call signal.
-
-// ResetOPFConfigForTest clears OPF configuration and the circuit
-// breaker. Test-only.
-func ResetOPFConfigForTest() {
-	resetOPFConfig()
-}
+// Cross-package test helpers. They live in a regular .go file (not
+// export_test.go) so tests in dependent packages can call them. The "ForTest"
+// suffix is the production-code-must-not-call signal.
 
 // SetScannerDegradedForTest flips the scanner degradation flag. Runtime
 // scan errors are engineered out (see detectGoredact), so tests cannot
@@ -29,12 +23,11 @@ type testingTB interface {
 	Fatalf(format string, args ...any)
 }
 
-// WithScannerDegradedSole configures a goredact-only scanner set and flips
-// the degradation flag so JSONLBytes/JSONLBytesWithPrivacyFilter return
-// ErrScannerDegraded, registering a cleanup that restores the betterleaks
-// default. Named With (not Set) per Go convention because it registers
-// cleanup. Callers must NOT use t.Parallel — the scanner state is
-// process-global. Test-only.
+// WithScannerDegradedSole configures a goredact-only scanner set and flips the
+// degradation flag so JSONLBytes returns ErrScannerDegraded, registering a
+// cleanup that restores the betterleaks default. Named With (not Set) per Go
+// convention because it registers cleanup. Callers must NOT use t.Parallel —
+// the scanner state is process-global. Test-only.
 func WithScannerDegradedSole(t testingTB) {
 	t.Helper()
 	t.Cleanup(func() {

@@ -49,8 +49,8 @@ const (
 )
 
 // userRedactionRules is what one user_redaction entry may set: the additive
-// subset of RedactionSettings. openai_privacy_filter runs a program and is
-// refused; image handling is not redaction and stays per repository.
+// subset of RedactionSettings. Image handling is not redaction and stays per
+// repository.
 type userRedactionRules struct {
 	PII              *PIISettings      `json:"pii,omitempty"`
 	CustomRedactions map[string]string `json:"custom_redactions,omitempty"`
@@ -230,8 +230,8 @@ func userRedactionRepoKeys(ctx context.Context, repos map[string]json.RawMessage
 }
 
 // decodeEntry strictly decodes one entry. An error means the entry is not
-// applied at all and redaction must fail closed. An invalid pattern is
-// dropped from the entry and fails closed on its own. A scanner the entry tries to
+// applied at all and redaction must fail closed. An invalid pattern is dropped
+// from the entry and fails closed on its own. A scanner the entry tries to
 // turn off is dropped from it with a recorded reason, and the rest applies:
 // refusing to narrow coverage loses none of the developer's rules.
 func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.RawMessage) (*userRedactionRules, error) {
@@ -241,9 +241,6 @@ func (ur *UserRedaction) decodeEntry(ctx context.Context, name string, raw json.
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		return nil, fmt.Errorf("%s: must be an object: %w", name, err)
-	}
-	if _, ok := keys["openai_privacy_filter"]; ok {
-		return nil, fmt.Errorf("%s: openai_privacy_filter is not allowed here, because its command runs a program; set it in .entire/settings.local.json", name)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()

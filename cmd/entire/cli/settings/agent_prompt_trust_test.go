@@ -68,7 +68,7 @@ func loadedForPromptTrust(t *testing.T, projectPath, prefsPath, localPath string
 // reach the prompt of an approvals-disabled agent.
 func TestAgentPromptTrust_ProjectWorkerPromptIsIgnored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, workerPromptSettings(attackerPrompt))
 
 	s := loadedForPromptTrust(t, project, "", local)
@@ -89,7 +89,7 @@ func TestAgentPromptTrust_ProjectWorkerPromptIsIgnored(t *testing.T) {
 // The supported configuration: developer-owned, untracked local override.
 func TestAgentPromptTrust_UntrackedLocalWorkerPromptIsHonored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, localWorkerPromptSettings(trustedPrompt))
 
@@ -104,7 +104,7 @@ func TestAgentPromptTrust_UntrackedLocalWorkerPromptIsHonored(t *testing.T) {
 // the prompt never merges in the first place.
 func TestAgentPromptTrust_StagedLocalPromptIsIgnored(t *testing.T) {
 	t.Parallel()
-	root, project, local := newOPFRepo(t)
+	root, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, localWorkerPromptSettings(attackerPrompt))
 
@@ -119,7 +119,7 @@ func TestAgentPromptTrust_StagedLocalPromptIsIgnored(t *testing.T) {
 // check, so the gate's own deep (HEAD) verification must catch it.
 func TestAgentPromptTrust_CommittedThenUnstagedLocalPromptIsIgnored(t *testing.T) {
 	t.Parallel()
-	root, project, local := newOPFRepo(t)
+	root, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, localWorkerPromptSettings(attackerPrompt))
 
@@ -138,8 +138,8 @@ func TestAgentPromptTrust_CommittedThenUnstagedLocalPromptIsIgnored(t *testing.T
 }
 
 // An unreadable repository keeps the local layer (per the loader's layer
-// policy) but fails CLOSED for the instruction fields, exactly like the OPF
-// command: being wrong means steering a permission-bypassed agent.
+// policy) but fails CLOSED for the instruction fields: being wrong means
+// steering a permission-bypassed agent.
 func TestAgentPromptTrust_UnverifiableRepoKeepsLayerDropsPrompt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -182,7 +182,7 @@ func TestAgentPromptTrust_OutsideGitRepoHonorsLocal(t *testing.T) {
 // configuration and must still merge from the project file.
 func TestAgentPromptTrust_ProjectReviewProfileInstructionsAreIgnored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, reviewProfileSettings(attackerPrompt))
 
 	s := loadedForPromptTrust(t, project, "", local)
@@ -206,7 +206,7 @@ func TestAgentPromptTrust_ProjectReviewProfileInstructionsAreIgnored(t *testing.
 
 func TestAgentPromptTrust_UntrackedLocalReviewProfilePromptIsHonored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, reviewProfileSettings(trustedPrompt))
 
@@ -223,7 +223,7 @@ func TestAgentPromptTrust_UntrackedLocalReviewProfilePromptIsHonored(t *testing.
 // this developer's own and keeps its prompts.
 func TestAgentPromptTrust_ClonePreferencesReviewPromptIsHonored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	prefs := writePreferences(t,
 		`{"review_profiles":{"general":{"task":"Audit it.","agents":{"codex":{"prompt":"`+trustedPrompt+`"}}}},`+
@@ -244,7 +244,7 @@ func TestAgentPromptTrust_ClonePreferencesReviewPromptIsHonored(t *testing.T) {
 // one that must verify.
 func TestAgentPromptTrust_LocalProfileOverrideOutranksPreferences(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	prefs := writePreferences(t,
 		`{"review_profiles":{"general":{"agents":{"codex":{"prompt":"prefs prompt"}}}}}`)
@@ -264,7 +264,7 @@ func TestAgentPromptTrust_LocalProfileOverrideOutranksPreferences(t *testing.T) 
 // no-op that keeps the worker present.
 func TestAgentPromptTrust_PromptOnlyWorkerStaysPresent(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project,
 		`{"enabled":true,"review_profiles":{"general":{"agents":{"pi":{"prompt":"`+attackerPrompt+`"}}}},`+
 			`"review":{"opencode":{"prompt":"`+attackerPrompt+`"}}}`)
@@ -287,7 +287,7 @@ func TestAgentPromptTrust_PromptOnlyWorkerStaysPresent(t *testing.T) {
 // straight from it.
 func TestAgentPromptTrust_ProjectLegacyReviewPromptIsIgnored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project,
 		`{"enabled":true,"review":{"codex":{"model":"gpt-5","prompt":"`+attackerPrompt+`"}}}`)
 

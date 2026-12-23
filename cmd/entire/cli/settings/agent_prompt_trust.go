@@ -17,7 +17,7 @@ type AgentPromptRejection struct {
 }
 
 // agentPromptRejectionNotLocal and ...Unverified explain why an agent
-// instruction field was dropped. They mirror the OPF command's reasons because
+// instruction field was dropped. They mirror external_agents' reasons because
 // the hazard is the same shape: a JSON settings diff carrying instructions for
 // an agent that runs with approvals disabled does not read as executable to a
 // reviewer.
@@ -72,12 +72,12 @@ func (s *EntireSettings) AgentPromptRejections() []AgentPromptRejection {
 // gating one without the other would be a formality. .entire/settings.json is
 // version-controlled, so honoring any of them from there would let an ordinary
 // pull request steer an approvals-disabled agent on every developer who pulls.
-// That is the enforceOPFCommandTrust reasoning, applied to instructions
-// instead of argv.
+// That is the enforceExternalAgentsTrust reasoning, applied to instructions
+// instead of an exec grant.
 //
 // localData is the raw local-file bytes, nil when the file is absent or its
 // layer was dropped as tracked. prefs is the clone-preferences layer as
-// loaded, nil when absent. Like the OPF command and unlike the local layer as
+// loaded, nil when absent. Like external_agents and unlike the local layer as
 // a whole, a local-sourced field on an unverifiable repository fails CLOSED
 // (the deep index-and-HEAD check must return localOwn), because being wrong
 // means an attacker steering a permission-bypassed agent rather than losing a

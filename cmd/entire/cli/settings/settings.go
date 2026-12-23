@@ -30,7 +30,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
-	"github.com/entireio/cli/redact"
 )
 
 const (
@@ -387,10 +386,6 @@ type ClonePreferences struct {
 	// off.
 	CheckpointPushQuestionBackoffUntil string `json:"checkpoint_push_question_backoff_until,omitempty"`
 
-	// OPFDeprecationNoticeShown records that pre-push told this clone OPF is
-	// deprecated, in place of the policy question.
-	OPFDeprecationNoticeShown bool `json:"opf_deprecation_notice_shown,omitempty"`
-
 	// unknown holds keys this binary does not model, written back unchanged so
 	// a rewrite by one version does not delete another version's preferences.
 	unknown map[string]json.RawMessage
@@ -454,12 +449,12 @@ type RedactionSettings struct {
 	// or can match the empty string is logged via slog.Warn and skipped.
 	CustomRedactions map[string]string `json:"custom_redactions,omitempty"`
 
-	// OpenAIPrivacyFilter is the optional 8th redaction layer (opt-in).
-	//
-	// Deprecated: the OpenAI Privacy Filter will be removed in a future
-	// release. Existing configurations keep working until then; do not build
-	// new behavior on it.
-	OpenAIPrivacyFilter *OPFSettings `json:"openai_privacy_filter,omitempty"`
+	// OpenAIPrivacyFilter is the settings block of the removed OpenAI Privacy
+	// Filter. Nothing runs the filter any more. The block is still parsed so
+	// settings that carry it keep loading, and so a filter left enabled holds
+	// checkpoints back instead of letting them leave unfiltered: see
+	// RemovedPrivacyFilterEnabled.
+	OpenAIPrivacyFilter *RemovedPrivacyFilterSettings `json:"openai_privacy_filter,omitempty"`
 
 	// Images selects how stored transcripts handle images: inline (the
 	// default), externalize into the checkpoint's assets/ store, or drop
@@ -513,58 +508,30 @@ func (p *PIISettings) Categories() (email, phone, address, ip bool) {
 		p.IP == nil || *p.IP
 }
 
-// OPFSettings configures the optional OpenAI Privacy Filter detection layer.
-// Disabled by default. Runs only at condensation/export boundaries — see
-// docs/security-and-privacy.md.
-//
-// There is intentionally no "on_failure" field: warn-only is the only mode
-// the runtime currently supports, and DisallowUnknownFields will reject any
-// future user who tries to set it. Adding the field again should land in
-// lockstep with the runtime enforcement.
-type OPFSettings struct {
-	Enabled    bool            `json:"enabled,omitempty"`
-	Categories map[string]bool `json:"categories,omitempty"`
-
-	// Command is executed, so Load() honors it only when it is
-	// developer-owned — set in an untracked .entire/settings.local.json — and
-	// resets it to "" otherwise. See enforceOPFCommandTrust. Readers that
-	// obtain settings by any route other than Load() (LoadFromFile,
-	// LoadFromBytes) get the ungated value and must not pass it to exec.
-	Command        string `json:"command,omitempty"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
-
-	// rejectedCommand/rejectionReason record a Command dropped by the trust
-	// gate, for the consumer to report on stderr. Unexported so they never
-	// serialize — a rejected command must not be written back to disk as if
-	// the user had unset it. See enforceOPFCommandTrust.
-	rejectedCommand string
-	rejectionReason string
-
-	// PromptDefault controls whether the pre-push hook asks the user
-	// before running OPF. "" (default) and "ask" both surface the
-	// interactive prompt; "never" skips OPF and pushes regex-only content;
-	// "always" runs without asking. ENTIRE_OPF=yes|no on the push
-	// invocation overrides this setting per-push.
-	PromptDefault string `json:"prompt_default,omitempty"`
+// RemovedPrivacyFilterSettings is what redaction.openai_privacy_filter held
+// while the OpenAI Privacy Filter existed. The fields are kept so settings
+// that still carry them load and are written back unchanged; only Enabled is
+// read, by RemovedPrivacyFilterEnabled. Command is never executed.
+type RemovedPrivacyFilterSettings struct {
+	Enabled        bool            `json:"enabled,omitempty"`
+	Categories     map[string]bool `json:"categories,omitempty"`
+	Command        string          `json:"command,omitempty"`
+	TimeoutSeconds int             `json:"timeout_seconds,omitempty"`
+	PromptDefault  string          `json:"prompt_default,omitempty"`
 }
 
-// CommandRejection reports a Command that Load dropped as untrusted: the
-// original value, why it was rejected, and whether a rejection happened.
-// Callers that configure the OPF runtime should surface this — it is the only
-// signal the user's configured binary is being ignored.
-func (o *OPFSettings) CommandRejection() (command, reason string, rejected bool) {
-	if o == nil || o.rejectionReason == "" {
-		return "", "", false
-	}
-	return o.rejectedCommand, o.rejectionReason, true
-}
+// RemovedPrivacyFilterSetting names the setting RemovedPrivacyFilterEnabled
+// reads, for messages that tell the user what to remove.
+const RemovedPrivacyFilterSetting = "redaction.openai_privacy_filter"
 
-// Valid PromptDefault values. Empty == OPFPromptAsk.
-const (
-	OPFPromptAsk    = "ask"
-	OPFPromptNever  = "never"
-	OPFPromptAlways = "always"
-)
+// RemovedPrivacyFilterEnabled reports whether these settings still turn on
+// the OpenAI Privacy Filter, which no longer exists. Whoever set it expected
+// that filter to scrub what leaves the machine, so nothing that it used to
+// scrub may be sent while this is true: checkpoints stay queued and session
+// intents stay unsent until the setting is removed.
+func (s *EntireSettings) RemovedPrivacyFilterEnabled() bool {
+	return s != nil && s.Redaction != nil && s.Redaction.OpenAIPrivacyFilter != nil && s.Redaction.OpenAIPrivacyFilter.Enabled
+}
 
 // GetCommitLinking returns the effective commit linking mode.
 // Returns the explicit value if set, otherwise defaults to "prompt"
@@ -893,7 +860,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		// Dropped only on PROOF that the file is tracked. Discarding every
 		// local setting because a repository could not be read would be a
 		// worse failure than the one being guarded against — the exec-bearing
-		// OPF command applies the stricter policy for itself.
+		// settings apply the stricter policy for themselves.
 		settings.localLayerRejection = localLayerTrackedReason
 		localData = nil
 	}
@@ -970,17 +937,16 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 		settings.notRecordedReason = fmt.Sprintf("turned off by %q in your user settings", DisplayKey(rule.Key))
 	}
 
-	// openai_privacy_filter.command is executed, so it is honored only from a
-	// local file positively verified as this developer's own. external_agents
-	// grants execution of every entire-agent-* binary on $PATH, so it gets the
-	// same gate. Agent instruction fields (review prompts and profile tasks)
-	// are appended verbatim to prompts of agents spawned with approval checks
-	// disabled, so they get the same provenance requirement, with clone-local
-	// preferences as an additional trusted layer. `investigate.always_prompt`
-	// was gated here too until investigate moved to the entire-investigate
-	// plugin; the plugin applies the equivalent check to its own config file,
-	// and the deprecated `investigate` key left in settings is not read.
-	enforceOPFCommandTrust(ctx, settings, localSettingsFileAbs, localData)
+	// external_agents grants execution of every entire-agent-* binary on
+	// $PATH, so it is honored only from a local file positively verified as
+	// this developer's own. Agent instruction fields (review prompts and
+	// profile tasks) are appended verbatim to prompts of agents spawned with
+	// approval checks disabled, so they get the same provenance requirement,
+	// with clone-local preferences as an additional trusted layer.
+	// `investigate.always_prompt` was gated here too until investigate moved
+	// to the entire-investigate plugin; the plugin applies the equivalent
+	// check to its own config file, and the deprecated `investigate` key left
+	// in settings is not read.
 	enforceExternalAgentsTrust(ctx, settings, localSettingsFileAbs, localData)
 	applyClonePreferenceAgentConfigs(settings, preferences, localData)
 	enforceAgentPromptTrust(ctx, settings, localSettingsFileAbs, localData, preferences)
@@ -1140,11 +1106,6 @@ func LoadFromBytes(data []byte) (*EntireSettings, error) {
 	if err := decodeSettingsStrict(data, s); err != nil {
 		return nil, fmt.Errorf("parsing settings: %w", err)
 	}
-	if s.Redaction != nil {
-		if err := validateOPFSettings(s.Redaction.OpenAIPrivacyFilter); err != nil {
-			return nil, err
-		}
-	}
 	return s, nil
 }
 
@@ -1183,8 +1144,8 @@ func decodeSettingsStrict(data []byte, dst *EntireSettings) error {
 //
 //   - A RELATIVE link whose target stays inside the directory is followed
 //     without complaint. `.entire/settings.local.json -> planted.json` is the
-//     case that matters: that file names the command Entire executes at
-//     pre-push, so following it hands the far end a say in what runs.
+//     case that matters: that file grants external_agents execution, so
+//     following it hands the far end a say in what runs.
 //   - A DANGLING link surfaces as ENOENT, which every caller here reads as
 //     "absent" and answers with default settings. A planted
 //     `.entire/settings.json -> missing.json` therefore made Entire silently
@@ -1367,12 +1328,6 @@ func loadFromFile(filePath string) (*EntireSettings, error) {
 	// SummaryGeneration is NOT validated here — individual files may
 	// legitimately contain only a model (provider comes from another file).
 	// Validation happens after merge in Load().
-
-	if settings.Redaction != nil {
-		if err := validateOPFSettings(settings.Redaction.OpenAIPrivacyFilter); err != nil {
-			return nil, err
-		}
-	}
 
 	return settings, nil
 }
@@ -1903,12 +1858,15 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 			return err
 		}
 	}
-	if opfRaw, ok := raw["openai_privacy_filter"]; ok {
+	if filterRaw, ok := raw["openai_privacy_filter"]; ok {
+		// Only the fields present in the override are applied, and a
+		// categories map is merged key by key, as json.Unmarshal does into an
+		// existing value.
 		if dst.OpenAIPrivacyFilter == nil {
-			dst.OpenAIPrivacyFilter = &OPFSettings{}
+			dst.OpenAIPrivacyFilter = &RemovedPrivacyFilterSettings{}
 		}
-		if err := mergeOPFSettings(dst.OpenAIPrivacyFilter, opfRaw); err != nil {
-			return err
+		if err := json.Unmarshal(filterRaw, dst.OpenAIPrivacyFilter); err != nil {
+			return fmt.Errorf("parsing openai_privacy_filter: %w", err)
 		}
 	}
 	localImages, declared, err := imageModeFromRaw(raw)
@@ -1935,74 +1893,6 @@ func mergeRedaction(dst *RedactionSettings, data json.RawMessage) error {
 	}
 
 	return nil
-}
-
-// validateOPFSettings rejects unknown category names so typos surface at
-// parse time. Silent zero-detection of a privacy category is effectively
-// a correctness bug — the user thinks they're protected but they're not.
-func validateOPFSettings(opf *OPFSettings) error {
-	if opf == nil {
-		return nil
-	}
-	for name := range opf.Categories {
-		if !redact.IsKnownOPFCategory(name) {
-			return fmt.Errorf("openai_privacy_filter.categories has unknown key %q (see docs/security-and-privacy.md for the supported set)", name)
-		}
-	}
-	if opf.TimeoutSeconds < 0 {
-		return fmt.Errorf("openai_privacy_filter.timeout_seconds must be greater than or equal to 0 (got %d)", opf.TimeoutSeconds)
-	}
-	switch opf.PromptDefault {
-	case "", OPFPromptAsk, OPFPromptNever, OPFPromptAlways:
-		// ok
-	default:
-		return fmt.Errorf("openai_privacy_filter.prompt_default must be one of %q, %q, %q (got %q)",
-			OPFPromptAsk, OPFPromptNever, OPFPromptAlways, opf.PromptDefault)
-	}
-	return nil
-}
-
-// mergeOPFSettings merges OPF overrides into existing OPFSettings. Only
-// fields present in the override JSON are applied; missing fields preserve
-// the base value.
-func mergeOPFSettings(dst *OPFSettings, data json.RawMessage) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("parsing openai_privacy_filter: %w", err)
-	}
-	if v, ok := raw["enabled"]; ok {
-		if err := json.Unmarshal(v, &dst.Enabled); err != nil {
-			return fmt.Errorf("parsing openai_privacy_filter.enabled: %w", err)
-		}
-	}
-	if v, ok := raw["categories"]; ok {
-		var cats map[string]bool
-		if err := json.Unmarshal(v, &cats); err != nil {
-			return fmt.Errorf("parsing openai_privacy_filter.categories: %w", err)
-		}
-		if dst.Categories == nil {
-			dst.Categories = make(map[string]bool, len(cats))
-		}
-		for k, b := range cats {
-			dst.Categories[k] = b
-		}
-	}
-	if v, ok := raw["command"]; ok {
-		if err := json.Unmarshal(v, &dst.Command); err != nil {
-			return fmt.Errorf("parsing openai_privacy_filter.command: %w", err)
-		}
-	}
-	if v, ok := raw["timeout_seconds"]; ok {
-		if err := json.Unmarshal(v, &dst.TimeoutSeconds); err != nil {
-			return fmt.Errorf("parsing openai_privacy_filter.timeout_seconds: %w", err)
-		}
-	}
-	if v, ok := raw["prompt_default"]; ok {
-		if err := json.Unmarshal(v, &dst.PromptDefault); err != nil {
-			return fmt.Errorf("parsing openai_privacy_filter.prompt_default: %w", err)
-		}
-	}
-	return validateOPFSettings(dst)
 }
 
 // mergePIISettings merges PII overrides into existing PIISettings.
@@ -2466,12 +2356,12 @@ func (s *EntireSettings) HasCheckpointRemoteKey() bool {
 // without it, the ownership signal this gates could be inherited from the very
 // upstream it is meant to distinguish.
 //
-// The DEEP (index AND HEAD) check, like the OPF command and unlike the layer
-// as a whole: this predicate overrides the checkpoint-remote ownership check
-// on both directions of checkpoint traffic, so being wrong means routing
-// session transcripts to a repository we cannot confirm is ours, not losing a
-// preference. The cost falls only on repos that actually have a local file
-// with the key, and the probe is memoized per process.
+// The DEEP (index AND HEAD) check, unlike the layer as a whole: this predicate
+// overrides the checkpoint-remote ownership check on both directions of
+// checkpoint traffic, so being wrong means routing session transcripts to a
+// repository we cannot confirm is ours, not losing a preference. The cost
+// falls only on repos that actually have a local file with the key, and the
+// probe is memoized per process.
 //
 // Best-effort: an unreadable, malformed, or unverifiable local file reports
 // false, which is the conservative answer (callers then fall back to weaker

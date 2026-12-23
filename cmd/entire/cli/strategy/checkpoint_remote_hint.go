@@ -12,24 +12,26 @@ import (
 )
 
 // skipsCheckpointPush reports whether pre-push sends no checkpoints at all:
-// push_sessions is off, or the checkpoint_remote is withheld, which it warns
-// about here so every push repeats it until the setting is fixed.
+// push_sessions is off, or the push is withheld (see pushSettings.withheld),
+// which it warns about here so every push repeats it until the setting is
+// fixed.
 func skipsCheckpointPush(ps pushSettings) bool {
 	if ps.pushDisabled {
 		return true
 	}
 	if ps.withheld != nil {
-		warnWithheldCheckpointRemote(ps)
+		warnWithheldCheckpoints(ps)
 		return true
 	}
 	return false
 }
 
-// warnWithheldCheckpointRemote tells the user that this push carried no
-// checkpoints because their checkpoint_remote cannot be routed. Unlike an
-// ignored (inherited) store, nothing falls back to the push remote here, so
-// the checkpoints stay queued locally and go out once the setting is fixed.
-func warnWithheldCheckpointRemote(ps pushSettings) {
+// warnWithheldCheckpoints tells the user that this push carried no checkpoints
+// and why: their checkpoint_remote cannot be routed, or settings still enable
+// the removed privacy filter. Unlike an ignored (inherited) store, nothing
+// falls back to the push remote here, so the checkpoints stay queued locally
+// and go out once the setting is fixed.
+func warnWithheldCheckpoints(ps pushSettings) {
 	fmt.Fprintf(stderrWriter,
 		"[entire] Checkpoints were not pushed and stay local: %s.\n",
 		tuiutil.SanitizeDisplayText(ps.withheld.Error()))

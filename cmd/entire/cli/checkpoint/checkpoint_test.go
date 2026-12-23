@@ -73,7 +73,7 @@ func TestCopyMetadataDir_RefusesSymlinks(t *testing.T) {
 	store := NewGitStore(repo, DefaultV1Refs())
 	entries := make(map[string]object.TreeEntry)
 
-	err = store.copyMetadataDir(context.Background(), mustWalkRoot(t, metadataDir), "metadata", "checkpoint/", entries)
+	err = store.copyMetadataDir(mustWalkRoot(t, metadataDir), "metadata", "checkpoint/", entries)
 	// The walk refuses rather than skipping: .entire/metadata is gitignored, so
 	// a link here cannot arrive with a checkout, and quietly dropping it would
 	// write a checkpoint missing session content with nobody told.
@@ -2354,7 +2354,7 @@ func TestCopyMetadataDir_RedactsSecrets(t *testing.T) {
 	store := NewGitStore(repo, DefaultV1Refs())
 	entries := make(map[string]object.TreeEntry)
 
-	if err := store.copyMetadataDir(context.Background(), mustWalkRoot(t, metadataDir), "metadata", "cp/", entries); err != nil {
+	if err := store.copyMetadataDir(mustWalkRoot(t, metadataDir), "metadata", "cp/", entries); err != nil {
 		t.Fatalf("copyMetadataDir() error = %v", err)
 	}
 
@@ -3054,8 +3054,7 @@ func TestWriteCommitted_TaskPayload_UnavailableTranscript_RecordsReasonWithoutJS
 // the agent's free text for the Task call and is pushed with the checkpoint,
 // so the writer must redact it like the summary fields — the transcript beside
 // it is pre-redacted by condensation, but the description used to be copied
-// verbatim. A low-entropy AWS-key shaped secret keeps this deterministic on
-// the regex-only pipeline.
+// verbatim. A low-entropy AWS-key shaped secret keeps this deterministic.
 //
 // Table-driven across both persistent backends. They share one writer
 // (treeWriter.writeTaskRecordEntry, embedded by GitStore and gitRefsStore), so
@@ -3228,7 +3227,7 @@ func TestMetadataDirectoryWalkerSkipsInterruptedAtomicWrites(t *testing.T) {
 
 	entries := map[string]object.TreeEntry{}
 	writer := &treeWriter{repo: repo}
-	if err := writer.copyMetadataDir(context.Background(), mustWalkRoot(t, metadataDir), "metadata", "session", entries); err != nil {
+	if err := writer.copyMetadataDir(mustWalkRoot(t, metadataDir), "metadata", "session", entries); err != nil {
 		t.Fatalf("copyMetadataDir failed: %v", err)
 	}
 	for path := range entries {
@@ -3262,7 +3261,7 @@ func TestMetadataDirectoryWalkerAllowsDotDotPrefixedNames(t *testing.T) {
 
 	committedEntries := make(map[string]object.TreeEntry)
 	store := NewGitStore(repo, DefaultV1Refs())
-	if err := store.copyMetadataDir(context.Background(), mustWalkRoot(t, metadataDir), "metadata", "checkpoint/", committedEntries); err != nil {
+	if err := store.copyMetadataDir(mustWalkRoot(t, metadataDir), "metadata", "checkpoint/", committedEntries); err != nil {
 		t.Fatalf("copyMetadataDir failed: %v", err)
 	}
 	if _, ok := committedEntries[expectedPath]; !ok {
@@ -3389,8 +3388,8 @@ func TestCheckpointSummary_HasReview(t *testing.T) {
 // checkpoint metadata files (metadata.json) carry free-form fields like
 // Summary.Intent and ReviewPrompt that previously bypassed redaction because
 // the dispatcher only matched .jsonl. The PR 1236 fix extended the JSON-aware
-// branch to .json. We assert via a low-entropy AWS-key shaped secret (catches
-// the regex-only pipeline) so the test stays deterministic without the OPF binary.
+// branch to .json. We assert via a low-entropy AWS-key shaped secret so
+// the test stays deterministic.
 func TestRedactBlobBytes_JSONMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -3406,7 +3405,7 @@ func TestRedactBlobBytes_JSONMetadata(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 
-	got, err := RedactBlobBytes(context.Background(), b, "metadata.json", false)
+	got, err := RedactBlobBytes(b, "metadata.json")
 	if err != nil {
 		t.Fatalf("RedactBlobBytes() error = %v", err)
 	}
@@ -3435,7 +3434,7 @@ func TestRedactBlobBytes_ScannerDegraded(t *testing.T) {
 	redact.WithScannerDegradedSole(t)
 
 	content := []byte(`{"msg":"hello"}` + "\n")
-	got, err := RedactBlobBytes(context.Background(), content, "full.jsonl", false)
+	got, err := RedactBlobBytes(content, "full.jsonl")
 	if !errors.Is(err, redact.ErrScannerDegraded) {
 		t.Fatalf("RedactBlobBytes(.jsonl) error = %v, want ErrScannerDegraded", err)
 	}
@@ -3448,7 +3447,7 @@ func TestRedactBlobBytes_ScannerDegraded(t *testing.T) {
 	// blobs whose only scanner produced no coverage. The AWS-key shaped secret
 	// is caught by the always-on regex layers, independent of scanner selection.
 	secretContent := []byte("credential leak: key=" + awsKeyFixture)
-	got, err = RedactBlobBytes(context.Background(), secretContent, "prompt.txt", false)
+	got, err = RedactBlobBytes(secretContent, "prompt.txt")
 	if err != nil {
 		t.Fatalf("RedactBlobBytes(.txt) error = %v, want nil", err)
 	}

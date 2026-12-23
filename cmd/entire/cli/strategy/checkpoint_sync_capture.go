@@ -91,7 +91,7 @@ func saveCapturedSyncRemote(ctx context.Context, name string) error {
 // commitCapturedSyncRemote persists it only once those checkpoints arrived.
 //
 // Splitting the two matters because everything between them can stop delivery —
-// the policy gate, the OPF decision, the empty-remote defer, a rejected transfer.
+// the policy gate, the empty-remote defer, a rejected transfer.
 // Persisting on intent meant a push that carried nothing still moved the election
 // permanently, and the queued checkpoints could then only drain to the remote that
 // had just failed to take them.

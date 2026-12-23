@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -998,16 +997,20 @@ func TestLoadFromBytes_CustomRedactions(t *testing.T) {
 	}
 }
 
-func TestLoadFromBytes_OPFSettings_RoundTrip(t *testing.T) {
+// The OpenAI Privacy Filter is gone, but settings written for it must keep
+// loading: a strict decode that rejected the block would turn Entire off in
+// every repository that still carries it.
+func TestLoadFromBytes_RemovedPrivacyFilter_StillParses(t *testing.T) {
 	t.Parallel()
 
 	data := []byte(`{
   "redaction": {
     "openai_privacy_filter": {
       "enabled": true,
-      "categories": {"private_person": true, "secret": false},
-      "command": "/usr/local/bin/opf",
-      "timeout_seconds": 45
+      "categories": {"private_person": true, "no_longer_checked": false},
+      "command": "/usr/local/bin/filter",
+      "timeout_seconds": 45,
+      "prompt_default": "always"
     }
   }
 }`)
@@ -1015,165 +1018,67 @@ func TestLoadFromBytes_OPFSettings_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromBytes: %v", err)
 	}
-	opf := got.Redaction.OpenAIPrivacyFilter
-	if opf == nil {
+	block := got.Redaction.OpenAIPrivacyFilter
+	if block == nil {
 		t.Fatal("OpenAIPrivacyFilter is nil")
 	}
-	if !opf.Enabled {
-		t.Error("Enabled: want true")
-	}
-	if !opf.Categories["private_person"] {
-		t.Error("Categories[private_person]: want true")
-	}
-	if opf.Categories["secret"] {
-		t.Error("Categories[secret]: want false")
-	}
-	if opf.Command != "/usr/local/bin/opf" {
-		t.Errorf("Command: want /usr/local/bin/opf, got %q", opf.Command)
-	}
-	if opf.TimeoutSeconds != 45 {
-		t.Errorf("TimeoutSeconds: want 45, got %d", opf.TimeoutSeconds)
+	if !block.Enabled || !block.Categories["private_person"] || block.Command != "/usr/local/bin/filter" || block.TimeoutSeconds != 45 || block.PromptDefault != "always" {
+		t.Errorf("block did not round-trip: %+v", block)
 	}
 }
 
-// TestLoadFromBytes_OPFSettings_RejectsUnknownCategory pins down that
-// category-name typos fail at parse time. Silent zero-detection of a
-// privacy category is effectively a correctness bug — the user thinks
-// they're protected but they're not. Runs on both load paths.
-func TestLoadFromBytes_OPFSettings_RejectsUnknownCategory(t *testing.T) {
+// RemovedPrivacyFilterEnabled is what holds checkpoints back, so it follows
+// the merged value: a local override can turn the committed setting off.
+func TestRemovedPrivacyFilterEnabled(t *testing.T) {
 	t.Parallel()
-
 	cases := []struct {
-		name    string
-		key     string
-		wantErr bool
+		name     string
+		base     string
+		override string
+		want     bool
 	}{
-		{"known_person", "private_person", false},
-		{"known_email", "private_email", false},
-		{"known_secret", "secret", false},
-		{"typo_peerson", "private_peerson", true},
-		{"unknown", "social_security_number", true},
+		{name: "no redaction block", base: `{"enabled":true}`},
+		{name: "block without enabled", base: `{"redaction":{"openai_privacy_filter":{"categories":{"private_person":true}}}}`},
+		{name: "disabled", base: `{"redaction":{"openai_privacy_filter":{"enabled":false}}}`},
+		{name: "enabled", base: `{"redaction":{"openai_privacy_filter":{"enabled":true}}}`, want: true},
+		{
+			name:     "enabled, turned off locally",
+			base:     `{"redaction":{"openai_privacy_filter":{"enabled":true}}}`,
+			override: `{"redaction":{"openai_privacy_filter":{"enabled":false}}}`,
+		},
+		{
+			name:     "enabled, local override leaves enabled out",
+			base:     `{"redaction":{"openai_privacy_filter":{"enabled":true}}}`,
+			override: `{"redaction":{"openai_privacy_filter":{"categories":{"secret":true}}}}`,
+			want:     true,
+		},
+		{
+			name:     "turned on locally",
+			base:     `{"enabled":true}`,
+			override: `{"redaction":{"openai_privacy_filter":{"enabled":true}}}`,
+			want:     true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body := `{"redaction":{"openai_privacy_filter":{"categories":{"` + tc.key + `":true}}}}`
-			_, err := LoadFromBytes([]byte(body))
-			if tc.wantErr && err == nil {
-				t.Errorf("LoadFromBytes(%q): want error, got nil", tc.key)
-			}
-			if !tc.wantErr && err != nil {
-				t.Errorf("LoadFromBytes(%q): want nil, got %v", tc.key, err)
-			}
-		})
-	}
-}
-
-// TestLoadFromBytes_OPFSettings_RejectsOnFailureField pins down that the
-// dropped on_failure field is rejected by DisallowUnknownFields — there is
-// no warn-only fallback masquerading as fail-closed.
-func TestLoadFromBytes_OPFSettings_RejectsOnFailureField(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"redaction":{"openai_privacy_filter":{"enabled":true,"on_failure":"block"}}}`)
-	if _, err := LoadFromBytes(body); err == nil {
-		t.Error("LoadFromBytes with on_failure: want error from DisallowUnknownFields, got nil")
-	}
-}
-
-// TestLoadFromBytes_OPFSettings_PromptDefault covers parsing + validation
-// of the prompt_default field added for the pre-push prompt UX. Empty is
-// allowed (treated as "ask"); ask/never/always are the only valid values.
-func TestLoadFromBytes_OPFSettings_PromptDefault(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name    string
-		value   string
-		wantErr bool
-		wantVal string
-	}{
-		{name: "ask", value: `"ask"`, wantVal: "ask"},
-		{name: "never", value: `"never"`, wantVal: "never"},
-		{name: "always", value: `"always"`, wantVal: "always"},
-		{name: "empty_string_allowed_as_ask", value: `""`, wantVal: ""},
-		{name: "bogus_value_rejected", value: `"sometimes"`, wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			body := []byte(`{"redaction":{"openai_privacy_filter":{"prompt_default":` + tc.value + `}}}`)
-			s, err := LoadFromBytes(body)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("expected error for %q, got nil", tc.value)
-				}
-				return
-			}
+			s, err := LoadFromBytes([]byte(tc.base))
 			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
+				t.Fatalf("base load: %v", err)
 			}
-			if s.Redaction == nil || s.Redaction.OpenAIPrivacyFilter == nil {
-				t.Fatal("OPF settings not parsed")
+			if tc.override != "" {
+				if err := mergeJSON(s, []byte(tc.override)); err != nil {
+					t.Fatalf("merge: %v", err)
+				}
 			}
-			if got := s.Redaction.OpenAIPrivacyFilter.PromptDefault; got != tc.wantVal {
-				t.Errorf("PromptDefault = %q, want %q", got, tc.wantVal)
-			}
-		})
-	}
-}
-
-func TestLoadFromBytes_OPFSettings_TimeoutValidation(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name    string
-		value   int
-		wantErr bool
-	}{
-		{name: "positive_allowed", value: 45},
-		{name: "zero_allowed_as_default", value: 0},
-		{name: "negative_rejected", value: -1, wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			body := []byte(`{"redaction":{"openai_privacy_filter":{"timeout_seconds":` + strconv.Itoa(tc.value) + `}}}`)
-			_, err := LoadFromBytes(body)
-			if tc.wantErr && err == nil {
-				t.Fatalf("expected error for timeout_seconds=%d, got nil", tc.value)
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("unexpected error for timeout_seconds=%d: %v", tc.value, err)
+			if got := s.RemovedPrivacyFilterEnabled(); got != tc.want {
+				t.Errorf("RemovedPrivacyFilterEnabled() = %v, want %v", got, tc.want)
 			}
 		})
 	}
-}
-
-// TestLoadFromBytes_OPFSettings_Merge verifies override semantics for the
-// merge path (settings.local.json on top of settings.json): present fields
-// override, omitted fields preserve, categories merge per-key.
-func TestLoadFromBytes_OPFSettings_Merge(t *testing.T) {
-	t.Parallel()
-	base := []byte(`{"redaction":{"openai_privacy_filter":{"enabled":true,"categories":{"private_person":true,"secret":false}}}}`)
-	override := []byte(`{"redaction":{"openai_privacy_filter":{"categories":{"secret":true},"command":"/opt/opf"}}}`)
-
-	s, err := LoadFromBytes(base)
-	if err != nil {
-		t.Fatalf("base load: %v", err)
-	}
-	if err := mergeJSON(s, override); err != nil {
-		t.Fatalf("merge: %v", err)
-	}
-	opf := s.Redaction.OpenAIPrivacyFilter
-	if !opf.Enabled {
-		t.Error("Enabled: want preserved=true")
-	}
-	if !opf.Categories["private_person"] {
-		t.Error("Categories[private_person]: want preserved=true")
-	}
-	if !opf.Categories["secret"] {
-		t.Error("Categories[secret]: want override=true")
-	}
-	if opf.Command != "/opt/opf" {
-		t.Errorf("Command: want override /opt/opf, got %q", opf.Command)
+	var none *EntireSettings
+	if none.RemovedPrivacyFilterEnabled() {
+		t.Error("nil settings must not report the filter as enabled")
 	}
 }
 

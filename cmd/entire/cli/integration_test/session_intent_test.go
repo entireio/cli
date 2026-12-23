@@ -320,65 +320,41 @@ func TestSessionIntent_ClaudeEchoRecordsRedactedIntent(t *testing.T) {
 	require.Equal(t, "rotate the deploy key and the CI secret", sessionIntentState(t, env, sessionID).Text)
 }
 
-// The privacy filter shells out and can take seconds, and Codex waits for its
-// tool hook, so the hook redacts with the in-process rules only and the
-// detached sender applies the privacy filter's spans before sending. The stub
-// is slower than the sender's network deadline, which must not cover it.
-func TestSessionIntent_PrivacyFilterRunsInSenderNotHook(t *testing.T) {
+// removedPrivacyFilterSettings still enables the OpenAI Privacy Filter, which
+// used to scrub an intent before it was sent and no longer exists.
+const removedPrivacyFilterSettings = `{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",` +
+	`"categories":{"private_person":true}}}}`
+
+// Settings that still enable the removed privacy filter asked for intents to
+// be scrubbed by it, so no intent is stored or sent until they are changed.
+func TestSessionIntent_RemovedPrivacyFilterHoldsIntent(t *testing.T) {
 	t.Parallel()
-	env, server := newSessionIntentEnv(t)
-	marker := filepath.Join(t.TempDir(), "opf-ran")
-	// "Alice" is characters 10 to 15 of the intent below; no regex rule
-	// catches it, so only the filter's span can redact it.
-	stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\nsleep 16\n" +
-		`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
-	env.WriteFile(".entire/settings.local.json",
-		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
-			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
-	sessionID := startClaudeSession(t, env)
 
-	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
-	require.NoFileExists(t, marker, "the hook must not run the privacy filter")
-	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).Text)
+	t.Run("the hook stores nothing", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		env.WriteFile(".entire/settings.local.json", removedPrivacyFilterSettings)
+		sessionID := startClaudeSession(t, env)
 
-	runSender(t, env, sessionID)
-	require.FileExists(t, marker, "the sender must run the privacy filter")
-	posts := server.recordedPosts()
-	require.Len(t, posts, 1)
-	sent := bodyString(t, posts[0].Body, "intent")
-	require.NotContains(t, sent, "Alice", "the filter's span must be redacted from what is sent")
-	require.Contains(t, sent, "pair with")
-	require.Equal(t, "pair with Alice on the deploy key", sessionIntentState(t, env, sessionID).SentText)
-}
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+		require.Nil(t, sessionIntentState(t, env, sessionID), "no intent may be stored")
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts())
+	})
 
-// When the privacy filter fails, the sender posts nothing and keeps the
-// intent pending, rather than sending text only the regex rules redacted.
-func TestSessionIntent_PrivacyFilterFailureHoldsIntent(t *testing.T) {
-	t.Parallel()
-	env, server := newSessionIntentEnv(t)
-	opf := filepath.Join(env.RepoDir, ".entire", "opf")
-	require.NoError(t, os.WriteFile(opf, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755))
-	env.WriteFile(".entire/settings.local.json",
-		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
-			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
-	sessionID := startClaudeSession(t, env)
-	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+	t.Run("the sender holds a stored intent back", func(t *testing.T) {
+		t.Parallel()
+		env, server := newSessionIntentEnv(t)
+		sessionID := startClaudeSession(t, env)
+		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
+		env.WriteFile(".entire/settings.local.json", removedPrivacyFilterSettings)
 
-	out, err := env.RunCLIWithError("__send_session_intent", sessionID, "--insecure-http-auth")
-	require.Error(t, err, "a failed privacy filter must fail the send, output: %s", out)
-	require.Empty(t, server.recordedPosts(), "nothing may be sent without the privacy filter")
-	si := sessionIntentState(t, env, sessionID)
-	require.Equal(t, "pair with Alice on the deploy key", si.Text)
-	require.True(t, si.Pending(), "the intent must stay pending for the next sender")
-
-	stub := "#!/bin/sh\ncat >/dev/null\n" +
-		`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
-	require.NoError(t, os.WriteFile(opf, []byte(stub), 0o755))
-	runSender(t, env, sessionID)
-	posts := server.recordedPosts()
-	require.Len(t, posts, 1)
-	require.NotContains(t, bodyString(t, posts[0].Body, "intent"), "Alice")
+		runSender(t, env, sessionID)
+		require.Empty(t, server.recordedPosts(), "nothing may be sent while the setting is on")
+		si := sessionIntentState(t, env, sessionID)
+		require.Equal(t, "pair with Alice on the deploy key", si.Text)
+		require.True(t, si.Pending(), "the intent must stay pending")
+	})
 }
 
 // Nothing is recorded when the setting is off, in a review session, for a
@@ -1008,9 +984,9 @@ func TestSessionIntent_OtherWorktreeSendsOnlyTheEnd(t *testing.T) {
 	require.True(t, sessionIntentState(t, env, sessionID).EndedSent)
 }
 
-// An opt-out that lands while a sender waits its turn, or while it runs the
-// privacy filter, holds back what that sender was about to send: a new intent
-// or a "still here". The end of an intent entire-api may hold still goes out.
+// An opt-out that lands while a sender waits its turn holds back what that
+// sender was about to send: a new intent or a "still here". The end of an
+// intent entire-api may hold still goes out.
 func TestSessionIntent_OptOutDuringSendIsHonored(t *testing.T) {
 	t.Parallel()
 
@@ -1044,37 +1020,6 @@ func TestSessionIntent_OptOutDuringSendIsHonored(t *testing.T) {
 		require.True(t, si.EndedSent)
 		require.Equal(t, "ship B", si.SentText)
 	})
-
-	t.Run("during the privacy filter", func(t *testing.T) {
-		t.Parallel()
-		env, server := newSessionIntentEnv(t)
-		marker := filepath.Join(t.TempDir(), "opf-ran")
-		stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\nsleep 5\n" +
-			`printf '{"detected_spans":[{"label":"private_person","start":10,"end":15}]}'` + "\n"
-		require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
-		env.WriteFile(".entire/settings.local.json",
-			`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
-				`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
-		sessionID := startClaudeSession(t, env)
-		runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("pair with Alice on the deploy key"))
-
-		errs := make(chan error, 1)
-		go func() { errs <- runSenderErr(env, sessionID) }()
-		waitUntil(t, "the sender never ran the privacy filter", fileExists(marker))
-		optOutOfSessionIntent(t, env)
-		requirePrivacyFilterKept(t, env)
-		select {
-		case err := <-errs:
-			require.NoError(t, err)
-		case <-time.After(time.Minute):
-			t.Fatal("the sender never finished")
-		}
-
-		require.Empty(t, server.recordedPosts(), "nothing may be sent after the opt-out")
-		si := sessionIntentState(t, env, sessionID)
-		require.Equal(t, "pair with Alice on the deploy key", si.Text)
-		require.True(t, si.Pending(), "the held back intent stays pending")
-	})
 }
 
 // A sender settles its body under the session's state lock, which a
@@ -1086,9 +1031,6 @@ func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
 	sessionID := startClaudeSession(t, env)
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
 	runSender(t, env, sessionID)
-	// The sender runs the privacy filter after it read the setting and before
-	// it waits for the state lock, so the filter's marker shows it saw intent on.
-	marker := usePrivacyFilterMarker(t, env)
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it and the docs"))
 
 	release, err := flock.Acquire(filepath.Join(env.RepoDir, ".git", strategy.SessionLockDirName, sessionID+".lock"))
@@ -1100,10 +1042,11 @@ func TestSessionIntent_OptOutWhileWaitingForStateLockIsHonored(t *testing.T) {
 		}
 	}()
 	errs := make(chan error, 1)
-	go func() { errs <- runSenderErr(env, sessionID) }()
-	waitUntil(t, "the sender never ran the privacy filter", fileExists(marker))
+	// Only this sender logs at debug. It reads the setting before it waits
+	// for the state lock, so its line shows it saw intent on.
+	go func() { errs <- runSenderErr(env, sessionID, logging.LogLevelEnvVar+"=debug") }()
+	waitForSenderAtStateLock(t, env)
 	optOutOfSessionIntent(t, env)
-	requirePrivacyFilterKept(t, env)
 	release()
 	released = true
 	select {
@@ -1128,7 +1071,6 @@ func TestSessionIntent_SenderOutwaitsAHeldStateLock(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
 	sessionID := startClaudeSession(t, env)
-	marker := usePrivacyFilterMarker(t, env)
 	runClaudeSessionIntentHook(t, env, sessionID, intentEchoCommand("ship it"))
 
 	release, err := flock.Acquire(filepath.Join(env.RepoDir, ".git", strategy.SessionLockDirName, sessionID+".lock"))
@@ -1140,9 +1082,8 @@ func TestSessionIntent_SenderOutwaitsAHeldStateLock(t *testing.T) {
 		}
 	}()
 	errs := make(chan error, 1)
-	go func() { errs <- runSenderErr(env, sessionID) }()
-	// The filter runs before the sender waits for the state lock.
-	waitUntil(t, "the sender never ran the privacy filter", fileExists(marker))
+	go func() { errs <- runSenderErr(env, sessionID, logging.LogLevelEnvVar+"=debug") }()
+	waitForSenderAtStateLock(t, env)
 	// Held past the sender's 15 second network deadline, as a condensation holds it.
 	time.Sleep(20 * time.Second)
 	release()
@@ -1162,26 +1103,15 @@ func TestSessionIntent_SenderOutwaitsAHeldStateLock(t *testing.T) {
 	require.Nil(t, si.Attempt, "the sent attempt is settled")
 }
 
-// usePrivacyFilterMarker configures a privacy filter stub that redacts nothing
-// and touches the returned marker each time a sender runs it.
-func usePrivacyFilterMarker(t *testing.T, env *TestEnv) string {
+// waitForSenderAtStateLock waits for a sender running at debug to log that it
+// is about to wait for the session's state lock.
+func waitForSenderAtStateLock(t *testing.T, env *TestEnv) {
 	t.Helper()
-	marker := filepath.Join(t.TempDir(), "opf-ran")
-	stub := "#!/bin/sh\ntouch " + marker + "\ncat >/dev/null\n" + `printf '{"detected_spans":[]}'` + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(env.RepoDir, ".entire", "opf"), []byte(stub), 0o755))
-	env.WriteFile(".entire/settings.local.json",
-		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
-			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
-	return marker
-}
-
-// requirePrivacyFilterKept checks that a local opt-out kept the privacy
-// filter's settings beside it.
-func requirePrivacyFilterKept(t *testing.T, env *TestEnv) {
-	t.Helper()
-	local, err := os.ReadFile(filepath.Join(env.RepoDir, ".entire", "settings.local.json"))
-	require.NoError(t, err)
-	require.Contains(t, string(local), "openai_privacy_filter", "the opt-out must keep the filter's settings")
+	logPath := filepath.Join(env.RepoDir, ".entire", "logs", "entire.log")
+	waitUntil(t, "the sender never reached the state lock", func() bool {
+		data, err := os.ReadFile(logPath)
+		return err == nil && strings.Contains(string(data), "session intent sender waiting for the session state")
+	})
 }
 
 // waitUntil polls done until it reports true, failing after 30 seconds.
@@ -1191,13 +1121,6 @@ func waitUntil(t *testing.T, failure string, done func() bool) {
 	for !done() {
 		require.True(t, time.Now().Before(deadline), failure)
 		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-func fileExists(path string) func() bool {
-	return func() bool {
-		_, err := os.Stat(path)
-		return err == nil
 	}
 }
 
@@ -1502,8 +1425,8 @@ func TestSessionIntent_ResumeRightAfterEndStartsSender(t *testing.T) {
 }
 
 // State written before Entire kept the accepted intent_at has only the sent
-// text. That intent is settled: an end goes out alone, without waiting on the
-// privacy filter the intent would need.
+// text. That intent is settled: an end goes out alone, even while settings
+// hold new intents back.
 func TestSessionIntent_EndAfterUpgradeIsSentAlone(t *testing.T) {
 	t.Parallel()
 	env, server := newSessionIntentEnv(t)
@@ -1515,11 +1438,7 @@ func TestSessionIntent_EndAfterUpgradeIsSentAlone(t *testing.T) {
 	require.NoError(t, err)
 	state.SessionIntent.SentSetAt = nil
 	require.NoError(t, env.WriteSessionState(sessionID, state))
-	opf := filepath.Join(env.RepoDir, ".entire", "opf")
-	require.NoError(t, os.WriteFile(opf, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755))
-	env.WriteFile(".entire/settings.local.json",
-		`{"redaction":{"openai_privacy_filter":{"enabled":true,"prompt_default":"always",`+
-			`"categories":{"private_person":true},"command":"./.entire/opf"}}}`)
+	env.WriteFile(".entire/settings.local.json", removedPrivacyFilterSettings)
 
 	require.NoError(t, env.SimulateSessionEnd(sessionID))
 	runSender(t, env, sessionID)

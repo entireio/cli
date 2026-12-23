@@ -718,35 +718,28 @@ func TestExecuteCheckpointDelete_UnrecordsWhenEveryRemoteFailed(t *testing.T) {
 	assert.False(t, deleted.Contains(cid))
 }
 
-// With OPF enabled, the pre-push rewrite refuses a local v1 that diverged from
-// the remote. After a delete that reached the remote (with an unpushed local
-// checkpoint in between), the rewrite must still go through.
-func TestCheckpointDelete_OPFRewriteAfterRemoteV1Delete(t *testing.T) {
-	f := newDeleteFixture(t, "git-branch")
-	cid := id.MustCheckpointID("a1b2c3d4e5f6")
-	f.writeCheckpoint(t, cid, "sess-1")
-	testutil.RunGit(t, f.workDir, "push", "--no-verify", "origin", "entire/checkpoints/v1")
-	f.writeCheckpoint(t, id.MustCheckpointID("b2c3d4e5f6a1"), "sess-2") // unpushed
-
-	plan, err := PlanCheckpointDelete(t.Context(), cid, CheckpointDeletePlanOptions{})
-	require.NoError(t, err)
-	result, err := ExecuteCheckpointDelete(t.Context(), plan, CheckpointDeleteOptions{Targets: plan.HolderTargets()})
-	require.NoError(t, err)
-	require.False(t, result.Failed())
-
-	configureFakeOPF(t, &fakeOPFForRewrite{})
-	repo, err := gitrepo.OpenPath(f.workDir)
-	require.NoError(t, err)
-	defer repo.Close()
-	_, err = RewriteUnpushedV1WithOPF(t.Context(), repo, "origin")
-	var diverged *V1DivergedError
-	require.NotErrorAs(t, err, &diverged, "local v1 must not diverge from the remote after a delete")
+// localV1ContainsRemoteV1 reports whether the remote's v1 tip is in the local
+// v1 branch's history, which is what not having diverged means.
+func localV1ContainsRemoteV1(t *testing.T, f deleteFixture) bool {
+	t.Helper()
+	remoteTip := strings.TrimSpace(testutil.RunGit(t, f.bareDir, "rev-parse", "refs/heads/entire/checkpoints/v1"))
+	cmd := exec.CommandContext(t.Context(), "git", "merge-base", "--is-ancestor", remoteTip, "refs/heads/entire/checkpoints/v1")
+	cmd.Dir = f.workDir
+	cmd.Env = testutil.GitIsolatedEnv()
+	err := cmd.Run()
+	if err == nil {
+		return true
+	}
+	// Exit 1 is "not an ancestor"; anything else is a failed lookup.
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 1, exitErr.ExitCode(), "merge-base --is-ancestor failed")
+	return false
 }
 
 // A remote whose v1 was force-rewritten has diverged from this clone before
-// the delete. Rebuilding local v1 on the pushed removal would hide that from
-// OPF's pre-push check, so the delete leaves local v1 alone and the check still
-// refuses.
+// the delete. That divergence is not the delete's to settle, so it leaves
+// local v1 alone rather than replaying local commits onto the rewritten tip.
 func TestCheckpointDelete_ForceRewrittenRemoteV1StaysDiverged(t *testing.T) {
 	f := newDeleteFixture(t, "git-branch")
 	cid := id.MustCheckpointID("a1b2c3d4e5f6")
@@ -766,13 +759,7 @@ func TestCheckpointDelete_ForceRewrittenRemoteV1StaysDiverged(t *testing.T) {
 	require.False(t, result.Failed(), "%+v", result.Targets)
 	require.Equal(t, DeleteOutcomeDeleted, result.Targets[0].V1)
 
-	configureFakeOPF(t, &fakeOPFForRewrite{})
-	repo, err := gitrepo.OpenPath(f.workDir)
-	require.NoError(t, err)
-	defer repo.Close()
-	_, err = RewriteUnpushedV1WithOPF(t.Context(), repo, "origin")
-	var diverged *V1DivergedError
-	require.ErrorAs(t, err, &diverged, "a divergence the delete did not cause must still be refused")
+	require.False(t, localV1ContainsRemoteV1(t, f), "local v1 must not be rebuilt on a remote that diverged before the delete")
 }
 
 // Losing the compare-and-swap leaves local v1 where a concurrent writer put it

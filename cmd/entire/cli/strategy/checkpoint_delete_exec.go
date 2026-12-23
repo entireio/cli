@@ -188,7 +188,7 @@ func ExecuteCheckpointDelete(ctx context.Context, plan *CheckpointDeletePlan, op
 		if !adopted && !pushedV1.IsZero() && !localRemoval.IsZero() && slices.Contains(plan.V1PushURLs, target.URL) {
 			adopted = true
 			if err := adoptRemoteV1Removal(ctx, repo, cid, refTip(repo, v1BranchRef), localRemoval, pushedV1); err != nil {
-				logging.Warn(ctx, "checkpoint delete: local v1 left as is; the next push reconciles it (with OPF on, it refuses until v1 is recovered)",
+				logging.Warn(ctx, "checkpoint delete: local v1 left as is; the next push reconciles it",
 					slog.String("checkpoint_id", cid.String()), slog.String("reason", err.Error()))
 			}
 		}
@@ -228,29 +228,29 @@ func (r *CheckpointDeleteResult) anyRemoteDeleted() bool {
 }
 
 // errNotThisDeletesDivergence: local and remote v1 differ by more than this
-// delete's two removal commits, so rebuilding local v1 would hide a divergence
-// (a force-rewritten remote, say) that OPF's pre-push check exists to refuse.
+// delete's two removal commits. That divergence (a force-rewritten remote,
+// say) is not this delete's to settle, so local v1 is left for the next
+// pre-push to reconcile.
 var errNotThisDeletesDivergence = errors.New("local and remote v1 diverged before this delete")
 
 // adoptRemoteV1Removal rebuilds the local v1 branch on pushed, the removal
 // commit just pushed to a v1 push destination. The local removal
 // (localRemoval) and the remote one are separate commits, so without this the
-// branches diverge, and with OPF enabled a diverged v1 aborts the next push
-// (V1DivergedError). It acts only when that pair is the whole divergence: the
+// branches diverge and the next push is a reconcile rather than a
+// fast-forward. It acts only when that pair is the whole divergence: the
 // remote tip the removal was pushed on must already be in the local removal's
 // history. Local commits after that tip are replayed onto pushed, except the
 // local removal itself, whose change pushed already carries.
 //
 // Only the first v1 push destination the removal reached is adopted. With
 // several pushurls the others received their own removal commits, so local v1
-// can still diverge from them; the next pre-push reconciles those without
-// OPF, and with OPF its divergence check refuses them as before.
+// can still diverge from them; the next pre-push reconciles those.
 //
 // local is the v1 tip the rebuild starts from; the ref moves only if it still
 // points there (one compare-and-swap, no retry). A lost race leaves local v1
 // alone and never deletes an object: pushed already exists (the remote-tracking
 // ref may point at it), and replayed commits left unreferenced are garbage git
-// collects. Without OPF the next pre-push reconciles a diverged branch itself.
+// collects. The next pre-push reconciles a diverged branch itself.
 func adoptRemoteV1Removal(ctx context.Context, repo *git.Repository, cid id.CheckpointID, local, localRemoval, pushed plumbing.Hash) error {
 	if local.IsZero() || local.Equal(pushed) {
 		return nil
@@ -545,7 +545,7 @@ func isStaleLease(output string) bool {
 // deleteFromRemoteV1 removes cid's subtree from target's v1 branch: it fetches
 // the target's tip into a temporary ref, commits the removal on that tip, and
 // pushes with a lease on the fetched tip. Local v1 commits are never pushed, so
-// unpushed (for example not yet OPF-redacted) checkpoint data stays local.
+// unpushed checkpoint data stays local.
 func deleteFromRemoteV1(ctx context.Context, root string, cid id.CheckpointID, target CheckpointDeleteTarget) (DeleteOutcome, string, plumbing.Hash) {
 	tmpRef := plumbing.ReferenceName(FetchTmpRefPrefix + "checkpoint-delete/" + cid.String())
 	// The tmp ref is this delete's own, so the lock need only cover the transfer.

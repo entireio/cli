@@ -110,34 +110,29 @@ func TestRecordCheckpointPushQuestionAnswer(t *testing.T) {
 	}
 }
 
-func TestFirstPushPromptFor(t *testing.T) {
+func TestFirstPushQuestionDue(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
 		stored bool
 		prefs  settings.ClonePreferences
-		opf    bool
-		want   firstPushPrompt
+		want   bool
 	}{
-		{name: "policy unset", want: firstPushPromptQuestion},
-		{name: "policy chosen", stored: true, want: firstPushPromptNone},
-		{name: "backing off", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(time.Hour).Format(time.RFC3339)}, want: firstPushPromptNone},
-		{name: "back-off over", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(-time.Second).Format(time.RFC3339)}, want: firstPushPromptQuestion},
+		{name: "policy unset", want: true},
+		{name: "policy chosen", stored: true, want: false},
+		{name: "backing off", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(time.Hour).Format(time.RFC3339)}, want: false},
+		{name: "back-off over", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(-time.Second).Format(time.RFC3339)}, want: true},
 		// A bad value may only bring the question back, never hide it for good.
-		{name: "malformed back-off", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: "next tuesday"}, want: firstPushPromptQuestion},
+		{name: "malformed back-off", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: "next tuesday"}, want: true},
 		// A back-off further out than one back-off period was written by a
 		// clock that was ahead, or by hand, and must not hide the question.
-		{name: "back-off beyond one period", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(5 * 365 * 24 * time.Hour).Format(time.RFC3339)}, want: firstPushPromptQuestion},
-		{name: "OPF user", opf: true, want: firstPushPromptOPFNotice},
-		{name: "OPF user while backing off", opf: true, prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(time.Hour).Format(time.RFC3339)}, want: firstPushPromptOPFNotice},
-		{name: "OPF notice already shown", opf: true, prefs: settings.ClonePreferences{OPFDeprecationNoticeShown: true}, want: firstPushPromptNone},
-		{name: "OPF user with a policy", opf: true, stored: true, want: firstPushPromptNone},
+		{name: "back-off beyond one period", prefs: settings.ClonePreferences{CheckpointPushQuestionBackoffUntil: now.Add(5 * 365 * 24 * time.Hour).Format(time.RFC3339)}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := firstPushPromptFor(tc.stored, &tc.prefs, now, tc.opf); got != tc.want {
-				t.Fatalf("firstPushPromptFor = %v, want %v", got, tc.want)
+			if got := firstPushQuestionDue(tc.stored, &tc.prefs, now); got != tc.want {
+				t.Fatalf("firstPushQuestionDue = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -151,10 +146,10 @@ func TestCheckpointPushQuestionBackoffAfterTimeout(t *testing.T) {
 	prefs := &settings.ClonePreferences{}
 	recordCheckpointPushQuestionAnswer(prefs, checkpointPushAnswerTimedOut, answeredAt)
 
-	if got := firstPushPromptFor(false, prefs, answeredAt.Add(7*24*time.Hour-time.Minute), false); got != firstPushPromptNone {
-		t.Fatalf("within 7 days: %v, want no question", got)
+	if firstPushQuestionDue(false, prefs, answeredAt.Add(7*24*time.Hour-time.Minute)) {
+		t.Fatal("within 7 days: want no question")
 	}
-	if got := firstPushPromptFor(false, prefs, answeredAt.Add(7*24*time.Hour+time.Minute), false); got != firstPushPromptQuestion {
-		t.Fatalf("after 7 days: %v, want the question", got)
+	if !firstPushQuestionDue(false, prefs, answeredAt.Add(7*24*time.Hour+time.Minute)) {
+		t.Fatal("after 7 days: want the question")
 	}
 }

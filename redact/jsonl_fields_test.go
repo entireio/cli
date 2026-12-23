@@ -1,7 +1,6 @@
 package redact
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -205,19 +204,4 @@ func TestJSONLContent_FieldRulesApplyOnEveryJSONPath(t *testing.T) {
 		assert.NotContains(t, got, lowEntropyAPIKey)
 		assert.NotContains(t, got, githubPATFixture)
 	})
-}
-
-func TestJSONLContentWithPrivacyFilter_ScansValueWithItsKey(t *testing.T) {
-	// Not parallel: the privacy filter config is process-global.
-	resetOPFConfig()
-	t.Cleanup(resetOPFConfig)
-	ConfigurePrivacyFilterWithRuntime(OPFConfig{
-		Enabled:    true,
-		Categories: map[string]bool{"private_person": true},
-	}, &fakeRuntime{})
-
-	line := `{"note":"Alice met Bob","input":{"api_key":"` + lowEntropyAPIKey + `"}}`
-	got, err := JSONLContentWithPrivacyFilter(context.Background(), line)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"note":"Alice met Bob","input":{"api_key":"REDACTED"}}`, got)
 }

@@ -13,11 +13,11 @@ import (
 	goredact "github.com/lastpersonlabs/goredact"
 )
 
-// ErrScannerDegraded is returned by JSONLBytes/JSONLBytesWithPrivacyFilter
-// when the goredact engine failed at runtime and betterleaks is disabled:
-// the sole scanner produced no coverage, so transcript writes must fail
-// rather than persist under-scanned content. Callers distinguish it from
-// JSON-parse errors with errors.Is and must NOT fall back to redact.Bytes.
+// ErrScannerDegraded is returned by JSONLBytes when the goredact engine failed
+// at runtime and betterleaks is disabled: the sole scanner produced no
+// coverage, so transcript writes must fail rather than persist under-scanned
+// content. Callers distinguish it from JSON-parse errors with errors.Is and
+// must NOT fall back to redact.Bytes.
 var ErrScannerDegraded = errors.New("redaction scanner degraded: goredact scan failed with betterleaks disabled")
 
 // ScannersConfig selects which scanner engines run in detectAllLayers.

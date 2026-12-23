@@ -1095,11 +1095,11 @@ func attachLinkRepo(ctx context.Context, remote string) string {
 
 // pushAttachedCheckpoint pushes the checkpoint metadata now and confirms it
 // arrived. For a pushed commit the checkpoint is the only record of the link,
-// and no later git push of that commit will carry it, so an undelivered push is
-// an error rather than a note. Uses the pre-push path, which honors
-// push_sessions, checkpoint_remote and the privacy filter; that path is
-// fail-soft, so delivery is checked against the remote afterwards. Under the
-// manual checkpoint push policy the checkpoint waits like any other.
+// and no later git push of that commit will carry it, so an undelivered push
+// is an error rather than a note. Uses the pre-push path, which honors
+// push_sessions and checkpoint_remote; that path is fail-soft, so delivery is
+// checked against the remote afterwards. Under the manual checkpoint push
+// policy the checkpoint waits like any other.
 func pushAttachedCheckpoint(ctx context.Context, w io.Writer, plan attachLinkPlan, checkpointID id.CheckpointID) error {
 	remote := plan.remote
 	target, disabled, err := strategy.CheckpointPushTarget(ctx, remote)
@@ -1114,13 +1114,6 @@ func pushAttachedCheckpoint(ctx context.Context, w io.Writer, plan attachLinkPla
 	}
 	if plan.heldForManualPush {
 		return reportHeldAttachedCheckpoint(ctx, w, checkpointID)
-	}
-	// A rerun that only retries the push gets here without the fresh-attach
-	// path having configured redaction, and the push's privacy-filter gate
-	// reads an unconfigured process as "filter off". Configured here, not
-	// earlier, so a push that is disabled or held never fails on it.
-	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
-		return fmt.Errorf("checkpoint %s was written locally but not pushed: configuring redaction: %w", checkpointID, err)
 	}
 	if err := strategy.NewManualCommitStrategy().PrePush(ctx, remote); err != nil {
 		return fmt.Errorf("checkpoint %s was written locally but could not be pushed to %s: %w", checkpointID, remote, err)

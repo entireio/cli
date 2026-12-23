@@ -12,7 +12,7 @@
 // .entire/settings.local.json sits in the working tree, which is what a clone
 // materializes. Proving that a value in those files is the developer's own
 // therefore has to be done at load time, by probing git — the apparatus in
-// settings/opf_command_trust.go, which has been defeated four separate ways.
+// settings/local_settings_trust.go, which has been defeated four separate ways.
 // A path under the user's config directory cannot be delivered by cloning at
 // all, so the same property holds structurally and needs no probe.
 package usersettings

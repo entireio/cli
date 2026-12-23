@@ -80,7 +80,7 @@ def command(suffix):
             return c
     raise KeyError(f"no cobra root matching {suffix!r} in reach.json")
 
-REV, PREPUSH = command("review.NewCommand"), command("newHooksGitPrePushCmd")
+REV = command("review.NewCommand")
 
 unreached = [u for u in reach["unreached"] if u["ranked"]]
 un_by_file = collections.defaultdict(lambda: {"n": 0, "loc": 0, "cog": 0, "names": []})
@@ -406,8 +406,7 @@ a{{color:var(--accent-ink)}}
 <h2 id="reading">Reading the numbers</h2>
 <p class="note">This section is interpretation, written after looking at the code behind the outliers of the {esc(commit)} snapshot. Its inline figures are frozen to that snapshot; everything above regenerates.</p>
 <ol class="reading">
- <li><b>The capture pipeline is the load-bearing core and it is in decent shape.</b> <span class="mono">capture:strategy</span> + <span class="mono">checkpoint-store</span> + <span class="mono">hooks-lifecycle</span> is ~38k prod LOC with a 1.5–1.75 test ratio and 77–80% coverage. Its complexity is real but concentrated in a handful of known-hard places — <span class="mono">handleLifecycleTurnEnd</span> (374 lines, cognitive 83), the two OPF rewrites, <span class="mono">EnsurePrimaryRef</span>. These are candidates for splitting, not cutting.</li>
- <li><b>The pre-push OPF re-redaction is a {num(PREPUSH["excl_loc"])}-LOC feature reachable from exactly one hook.</b> <span class="mono">newHooksGitPrePushCmd</span> exclusively owns {num(PREPUSH["excl_loc"])} LOC / {num(PREPUSH["excl_cognit"])} cognitive — <span class="mono">manual_commit_opf_rewrite.go</span> and <span class="mono">manual_commit_opf_refs.go</span> (two backends, one policy). It is well tested; the question is whether both backends still need to exist.</li>
+ <li><b>The capture pipeline is the load-bearing core and it is in decent shape.</b> <span class="mono">capture:strategy</span> + <span class="mono">checkpoint-store</span> + <span class="mono">hooks-lifecycle</span> is ~38k prod LOC with a 1.5–1.75 test ratio and 77–80% coverage. Its complexity is real but concentrated in a handful of known-hard places — <span class="mono">handleLifecycleTurnEnd</span> (374 lines, cognitive 83) and <span class="mono">EnsurePrimaryRef</span>. These are candidates for splitting, not cutting.</li>
  <li><b><span class="mono">entire review</span> is the single most expensive command surface</b>: {num(REV["excl_loc"])} exclusive LOC, {num(REV["excl_cognit"])} exclusive cognitive, coverage 70% — and <span class="mono">review/picker.go</span> (1,347 lines of <span class="mono">huh</span> forms) is 32% covered. It is experimental, and the capture core never needs it.</li>
  <li><b><span class="mono">cmd:trail</span> carries the most complexity with the least test backing among shipped features</b>: 8.2k prod LOC at a 0.88 test ratio, 65% coverage, 468 points of cognitive complexity in under-covered functions — the highest of any feature — and the highest density of the large features (20.6/100). Much of it is 30 near-identical cobra leaf constructors; the shape suggests a table-driven verb registry would remove a few hundred lines outright.</li>
  <li><b>The control-plane commands duplicate their own list/paging shape per noun.</b> <span class="mono">newProjectListCmd</span> is cognitive 52 at 14.6% coverage; <span class="mono">newRepoListCmd</span> 56; <span class="mono">org.go:85</span> and <span class="mono">project.go:163</span> are a 37-line verbatim duplicate; 16 dupl findings — the most of any feature. The org × name-filter × pagination branching belongs in one generic helper next to <span class="mono">runCoreList</span>. Also the least-covered shipped area (65%): it talks to a live control plane and has no fake.</li>

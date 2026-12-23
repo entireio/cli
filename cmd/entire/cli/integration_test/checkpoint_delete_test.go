@@ -395,8 +395,7 @@ func TestCheckpointDelete_MigrateAfterDeleteWithOnlyTrackingV1(t *testing.T) {
 // After a git-branch delete reaches the remote, the next push still delivers
 // new checkpoints: the delete commits the removal on the local v1 branch and on
 // the remote's tip separately, so local v1 must end up descending from the tip
-// the delete pushed. Otherwise the branches diverge, and with OPF enabled a
-// diverged v1 aborts the user's push (V1DivergedError).
+// the delete pushed. Otherwise the branches diverge.
 func TestCheckpointDelete_BranchBackendNextPushAfterRemoteDelete(t *testing.T) {
 	t.Parallel()
 	for _, unpushedFirst := range []bool{false, true} {

@@ -6,8 +6,7 @@ import (
 )
 
 // externalAgentsRejectionNotLocal and ...NotVerified explain why an
-// external_agents grant was dropped. They mirror the OPF command's reasons
-// because the hazard is the same one: a JSON settings diff that grants
+// external_agents grant was dropped. A JSON settings diff that grants
 // execution does not read as executable to a reviewer.
 const (
 	externalAgentsRejectionNotLocal   = "it did not come from .entire/settings.local.json"
@@ -23,15 +22,14 @@ const (
 // version-controlled .entire/settings.json would let an ordinary pull request
 // pair `{"external_agents": true}` with a binary committed next to it (or
 // merely present on a shared machine's $PATH) and get it executed on every
-// developer who pulls. The reasoning in enforceOPFCommandTrust applies
-// unchanged: one line of JSON is a poor place to hide an exec grant, and there
-// is no prompt in front of this one at all.
+// developer who pulls. One line of JSON is a poor place to hide an exec grant,
+// and no prompt stands in front of it.
 //
 // localData is the raw local-file bytes, nil when the file is absent or its
 // layer was dropped as tracked. The deep (index AND HEAD) check is used and
-// localOwn is required: like the OPF command and unlike the layer as a whole,
-// an unverifiable repository fails CLOSED, because being wrong means running
-// someone else's binary rather than losing a preference.
+// localOwn is required: unlike the layer as a whole, an unverifiable
+// repository fails CLOSED, because being wrong means running someone else's
+// binary rather than losing a preference.
 //
 // Rejection is a downgrade, never an error. Discovery simply does not run, and
 // the user's own agents are unaffected — the interactive setup flows call
@@ -55,9 +53,9 @@ func enforceExternalAgentsTrust(ctx context.Context, s *EntireSettings, localSet
 		return
 	}
 
-	// Recorded rather than logged, for the reasons in enforceOPFCommandTrust:
-	// the loader runs while the log level is still being resolved, and a line
-	// in .entire/logs is not a signal the user sees.
+	// Recorded rather than logged: the loader runs while the log level is
+	// still being resolved, and a line in .entire/logs is not a signal the
+	// user sees, while the consumer can put this on stderr.
 	s.externalAgentsRejection = reason
 	s.ExternalAgents = false
 }

@@ -9,9 +9,9 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
-// Why allow_symlinked_agent_dirs is dropped. The first two mirror the OPF
-// command's and external_agents' reasons, because the hazard is the same shape:
-// a JSON diff that changes WHERE Entire writes does not read as dangerous.
+// Why allow_symlinked_agent_dirs is dropped. The first two mirror
+// external_agents' reasons, because the hazard is the same shape: a JSON diff
+// that changes WHERE Entire writes does not read as dangerous.
 const (
 	symlinkedAgentDirsRejectionNotLocal   = "it did not come from .entire/settings.local.json"
 	symlinkedAgentDirsRejectionUnverified = "the local settings file could not be verified as untracked"
@@ -29,10 +29,10 @@ const (
 // cannot reach.
 //
 // localData is the raw local-file bytes, nil when the file is absent or its
-// layer was dropped as tracked. Like the OPF command and external_agents, the
-// deep (index AND HEAD) check is used and localOwn is required: an unverifiable
-// repository fails CLOSED, because being wrong means writing through someone
-// else's link rather than losing a preference.
+// layer was dropped as tracked. Like external_agents, the deep (index AND
+// HEAD) check is used and localOwn is required: an unverifiable repository
+// fails CLOSED, because being wrong means writing through someone else's link
+// rather than losing a preference.
 //
 // Rejection is a downgrade, never an error. The link is refused, which is
 // exactly what happens with no setting at all, and the recorded reason is what
@@ -54,7 +54,7 @@ func enforceSymlinkedAgentDirsTrust(ctx context.Context, s *EntireSettings, loca
 		return
 	}
 
-	// Recorded rather than logged, for the reason enforceOPFCommandTrust gives:
+	// Recorded rather than logged, as enforceExternalAgentsTrust does:
 	// the loader runs while the log level is still being resolved, and a line in
 	// .entire/logs is not a signal the user sees.
 	s.symlinkedAgentDirsRejection = reason

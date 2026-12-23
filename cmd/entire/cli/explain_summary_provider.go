@@ -163,8 +163,8 @@ func resolveCheckpointSummaryProvider(ctx context.Context, w io.Writer) (*checkp
 // registered agent, so a committed `"provider": "claude-code"` keeps working
 // with external agents off, as it must.
 //
-// The lighter gate rather than a third trust gate beside enforceOPFCommandTrust
-// and enforceExternalAgentsTrust. An enforceSummaryProviderTrust would let a
+// The lighter gate rather than another trust gate beside
+// enforceExternalAgentsTrust. An enforceSummaryProviderTrust would let a
 // developer name an external provider in their own untracked
 // settings.local.json without granting the $PATH sweep, which is a real if
 // narrow want; it costs another settings-layer classification, another

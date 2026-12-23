@@ -67,8 +67,8 @@ func TestCheckpointPushOutcomes(t *testing.T) {
 	}
 }
 
-// The OPF decision is made from the refs waiting when the command looked. A
-// named ref queued after that must not be sent, or it would skip OPF.
+// The upload is decided from the refs waiting when the command looked. A
+// named ref queued after that must not be sent.
 func TestWaitingTargetSelection_LeavesOutRefsNotWaiting(t *testing.T) {
 	t.Parallel()
 	const (

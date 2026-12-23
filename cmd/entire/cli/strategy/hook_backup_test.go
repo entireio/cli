@@ -546,9 +546,9 @@ func runReclaimedChain(t *testing.T, wrapper string, reinstall bool) {
 	}
 }
 
-// A failed `entire hooks git pre-push` (an OPF decline) must abort the push
-// even when a chained hook follows and succeeds: the script's exit status was
-// the chained hook's, so the decline was lost.
+// A failed `entire hooks git pre-push` must abort the push even when a chained
+// hook follows and succeeds: the script's exit status was the chained hook's,
+// so the failure was lost.
 func TestChainedPrePush_EntireFailureAbortsPush(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -560,7 +560,7 @@ func TestChainedPrePush_EntireFailureAbortsPush(t *testing.T) {
 		wantCode   int
 		wantLog    string
 	}{
-		"entire declines":      {"1", "0", 1, "entire"},
+		"entire fails":         {"1", "0", 1, "entire"},
 		"entire ok, chain ok":  {"0", "0", 0, "entire,user"},
 		"entire ok, chain bad": {"0", "3", 3, "entire,user"},
 	} {

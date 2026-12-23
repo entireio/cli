@@ -162,12 +162,13 @@ func outerPushHeldError(name, why string) error {
 	return fmt.Errorf("%w: this push includes %s, and %s. %s", ErrOuterPushCarriesHeldCheckpoints, name, why, outerPushHowTo)
 }
 
-// checkOuterPushOfHeldCommits refuses the push when any line sends the
-// current version of a waiting checkpoint under another name: a commit or an
+// checkOuterPushOfHeldCommits refuses the push when any line sends the current
+// version of a waiting checkpoint under another name: a commit or an
 // expression (`git push origin <commit>:refs/heads/copy`), or a branch or tag,
 // annotated or not, created at that commit. A commit built on top of it is not
-// caught: that would need an ancestry check per pushed line. When the repository or the queue cannot be read
-// there is nothing to compare against, and the push is not blocked over it.
+// caught: that would need an ancestry check per pushed line. When the
+// repository or the queue cannot be read there is nothing to compare against,
+// and the push is not blocked over it.
 func checkOuterPushOfHeldCommits(ctx context.Context, lines []PrePushRef, why string) error {
 	repo, err := OpenRepository(ctx)
 	if err != nil {
@@ -445,11 +446,6 @@ func PushCheckpoints(ctx context.Context, targets []CheckpointPushRequest) (Chec
 	if ps.withheld != nil {
 		return CheckpointPushReport{}, fmt.Errorf("checkpoint refs stay queued: %w", ps.withheld)
 	}
-	// OPF reads redaction config that only this sets; see opfGateForCheckpointRefs.
-	if err := EnsureRedactionConfigured(ctx); err != nil {
-		return CheckpointPushReport{}, fmt.Errorf("configure redaction before pushing: %w", err)
-	}
-
 	repo, err := OpenRepository(ctx)
 	if err != nil {
 		return CheckpointPushReport{}, fmt.Errorf("open repository: %w", err)
@@ -470,9 +466,6 @@ func PushCheckpoints(ctx context.Context, targets []CheckpointPushRequest) (Chec
 	if len(selection.refs) == 0 {
 		report.Outcomes = checkpointPushOutcomes(targets, waiting, missing, checkpointFlushResult{}, nil)
 		return report, nil
-	}
-	if opfErr := opfGateForCheckpointRefs(ctx, repo); opfErr != nil {
-		return report, fmt.Errorf("checkpoint refs stay queued: %w", opfErr)
 	}
 	result, flushErr := flushCheckpointRefs(ctx, repo, ps, selection)
 	report.Outcomes = checkpointPushOutcomes(targets, waiting, missing, result, flushErr)
@@ -505,8 +498,8 @@ func waitingCheckpointRefs(
 }
 
 // waitingTargetSelection selects the named refs that were waiting when the
-// queue was read. The OPF gate runs only for those, so a named ref queued
-// after that read is left for the next upload rather than sent unscanned.
+// queue was read, so a named ref queued after that read is left for the next
+// upload.
 func waitingTargetSelection(targets []CheckpointPushRequest, waiting map[plumbing.ReferenceName]struct{}) (checkpointRefSelection, error) {
 	named := make(map[plumbing.ReferenceName]plumbing.Hash, len(targets))
 	for _, target := range targets {

@@ -16,7 +16,7 @@ an allowlist, not a list of known-bad types: Entire only ever creates files and
 directories under `.entire`, so anything else arrived some other way and a mode
 bit nobody has considered yet is refused by default. A symlinked
 `.entire/metadata` redirects transcripts; a symlinked `.entire/settings.local.json`
-redirects the file that names the command Entire executes at pre-push; a FIFO in
+redirects the file that grants `external_agents` execution; a FIFO in
 either place hangs the read instead. The scan is one level deep, and
 `fs.ModeIrregular` is its one deliberate exception — see the entry-scan
 mechanics below.

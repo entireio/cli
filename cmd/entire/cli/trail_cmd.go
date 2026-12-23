@@ -1508,36 +1508,23 @@ func fetchBranchFromRemote(ctx context.Context, remote, branchName string) error
 // trailBranchPushTimeout bounds the trail branch delivery, which now covers the
 // pre-push hook as well as the network push.
 //
-// The hook's compute cost is smaller than it looks: OPF makes exactly one
-// shell-out per push (see manual_commit_opf_rewrite.go and
-// manual_commit_opf_refs.go), bounded by
-// redaction.openai_privacy_filter.timeout_seconds — 30s by default — and an
-// oversized first run is rejected outright by BootstrapTooLargeError or
-// OPFRawBytesTooLargeError rather than allowed to run long. What is genuinely
-// unbounded is the OPF prompt, which waits on a person. Ten minutes is sized to
-// leave room for someone to answer it, not to cover a slow scan; two minutes
-// was not enough for either.
-//
-// Known limitation: timeout_seconds is validated only as >= 0, so a value
-// configured above this bound is truncated and the push is cut short. Deriving
-// the bound from that setting is the fix if anyone hits it.
+// The hook pushes checkpoint refs over the network before the branch push
+// starts, and can first wait up to a minute on a person (the first-push policy
+// question), so the bound is generous: ten minutes.
 //
 // What expiry kills is git, and only git: exec.CommandContext's default Cancel
 // is Process.Kill() on the child's PID, no Setpgid is set, and no group signal
-// is sent. The OPF re-redaction and the checkpoint ref CAS-updates do not run
-// there — they run in the pre-push hook, a grandchild (.git/hooks/pre-push,
-// which execs `entire hooks pre-push`). So the hook is orphaned, not
-// interrupted: expiry cannot leave a half-rewritten ref or a stale lock the way
-// StatusWalkBudget's SIGKILL can, because that one kills the process holding
-// the lock and this one does not. Nor is expiry likely to land on a local write
-// at all — the reason it fires is the OPF prompt, and pre-push runs before any
-// transfer or ref update, so git is parked holding nothing.
+// is sent. The checkpoint ref updates do not run there — they run in the
+// pre-push hook, a grandchild (.git/hooks/pre-push, which execs
+// `entire hooks pre-push`). So the hook is orphaned, not interrupted: expiry
+// cannot leave a stale lock the way StatusWalkBudget's SIGKILL can, because
+// that one kills the process holding the lock and this one does not.
 //
 // The orphan is the real cost, and it is deliberately accepted: the hook keeps
 // the inherited terminal and can go on publishing checkpoint refs and printing
 // after trail create has failed and begun retracting the branch. Killing the
-// process group instead would trade that for the mid-rewrite kill this note
-// used to describe, which is the worse of the two.
+// process group instead would kill the hook mid-update, which is the worse of
+// the two.
 //
 // A bound exists at all only because trail create is a multi-step command and a
 // wedged push must not hang it forever. A plain `git push` has none — the hook
@@ -1552,22 +1539,13 @@ const trailBranchPushTimeout = 10 * time.Minute
 // Because the hook runs, this has to be a real push rather than an internal
 // subprocess whose output nobody reads, so stdout and stderr stream to the
 // caller's writers instead of into a CombinedOutput() buffer read only on
-// failure. Two things went wrong while that buffer swallowed them:
+// failure. Entire's hook reports on stderr both when it pushes checkpoint refs
+// and when it withholds them, and on the git-refs backend it withholds them
+// while still exiting zero. So trail create could print "Pushed branch" for a
+// push that published nothing — the failure this path exists to prevent, with
+// its only diagnostic discarded.
 //
-//   - Entire's hook reports on stderr both when it pushes checkpoint refs and
-//     when it withholds them, and on the git-refs backend it withholds them
-//     while still exiting zero. So trail create could print "Pushed branch" for
-//     a push that published nothing — the failure this path exists to prevent,
-//     with its only diagnostic discarded.
-//   - The OPF prompt became unanswerable-in-practice rather than skipped.
-//     interactive.CanPromptInteractively() decides from a /dev/tty probe and
-//     never consults stdio, so it still said yes; bubbletea then falls back to
-//     /dev/tty for prompt INPUT when stdin is not a terminal but has no such
-//     fallback for OUTPUT, which is unconditionally os.Stdout. The form
-//     therefore rendered into the buffer while reading real keystrokes: a push
-//     that blocks on a prompt the user cannot see.
-//
-// Both fixes rest on the writers arriving here being real *os.File values:
+// This rests on the writers arriving here being real *os.File values:
 // os/exec hands an *os.File's descriptor straight to the child, so the hook
 // inherits the terminal, whereas any other io.Writer gets an os.Pipe and the
 // child's stdout stops being a tty. Today they are — cobra's OutOrStdout and
@@ -1585,11 +1563,11 @@ const trailBranchPushTimeout = 10 * time.Minute
 // because nothing downstream reads it and /dev/null is what makes a
 // non-interactive trail create fail fast rather than block to the timeout. The
 // justification this note used to give — git prompting for credentials — does
-// not hold: git push has no --stdin mode, git's credential prompt uses /dev/tty
-// or askpass, the OPF prompt reads /dev/tty per bubbletea's fallback above, and
-// the hook never receives ours anyway, since git hands it a pipe carrying the
-// ref list. Inheriting it only converted an immediate EOF into a real blocking
-// read for an agent whose stdin is a long-lived pipe.
+// not hold: git push has no --stdin mode, git's credential prompt uses
+// /dev/tty or askpass, and the hook never receives ours anyway, since git
+// hands it a pipe carrying the ref list. Inheriting it only converted an
+// immediate EOF into a real blocking read for an agent whose stdin is a
+// long-lived pipe.
 func pushBranchToRemote(ctx context.Context, out, errOut io.Writer, remote, branchName string) error {
 	ctx, cancel := context.WithTimeout(ctx, trailBranchPushTimeout)
 	defer cancel()

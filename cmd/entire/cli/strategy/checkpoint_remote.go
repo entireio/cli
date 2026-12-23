@@ -119,9 +119,11 @@ type pushSettings struct {
 	// rejected (settings.MalformedCheckpointRemote), so checkpoints go to the
 	// push remote as if none were configured. Empty when absent or usable.
 	malformedCheckpointRemote string
-	// withheld is set when the configured checkpoint_remote is this
-	// developer's but no URL can be built for it. Checkpoints must then stay
-	// local: the push remote is not where they asked for them to go.
+	// withheld is set when checkpoints must stay local whatever the push
+	// policy says: the configured checkpoint_remote is this developer's but no
+	// URL can be built for it, so the push remote is not where they asked for
+	// them to go, or settings still enable the removed OpenAI Privacy Filter
+	// (ErrPrivacyFilterRemoved).
 	withheld error
 	// primaryIsRefs records whether the git-refs backend is the configured
 	// primary, resolved once here so the pre-push path does not re-read the
@@ -151,6 +153,16 @@ func (ps *pushSettings) hasCheckpointURL() bool {
 	return ps.checkpointURL != ""
 }
 
+// ErrPrivacyFilterRemoved withholds every checkpoint push Entire makes while
+// settings still enable the OpenAI Privacy Filter. That filter ran on
+// checkpoints as they were pushed and has been removed; whoever enabled it
+// expected it to scrub what leaves the machine, so pushing without it would
+// send what they asked to have removed. The checkpoints stay queued until the
+// setting is turned off.
+var ErrPrivacyFilterRemoved = errors.New(settings.RemovedPrivacyFilterSetting +
+	" is enabled, but the OpenAI Privacy Filter has been removed and no longer scrubs checkpoints; " +
+	"turn that setting off or remove it, then push again")
+
 // resolvePushSettings loads settings once and returns the resolved push config.
 // If a structured checkpoint_remote is configured (e.g., {"provider": "github", "repo": "org/repo"}):
 //   - Derives the checkpoint URL from the push remote's protocol (SSH vs HTTPS)
@@ -176,6 +188,13 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		primaryIsRefs:     primaryErr == nil && primaryIsRefs,
 		claudeCloudBranch: primaryErr == nil && source == settings.CheckpointsSourceClaudeCloud,
 		globalOnly:        s.UnclaimedByDeveloper(),
+	}
+
+	// Every path that sends checkpoints resolves its settings here, so this is
+	// the one place that has to know the filter is gone.
+	if s.RemovedPrivacyFilterEnabled() {
+		ps.withheld = ErrPrivacyFilterRemoved
+		return ps
 	}
 
 	config := s.GetCheckpointRemote()
@@ -772,9 +791,9 @@ func urlTargetsCheckpointRepo(url string, config *settings.CheckpointRemoteConfi
 // pushRemoteName — the checkpoint_remote URL when one is configured, otherwise
 // the remote itself — and whether push_sessions turns pushing off. Callers use
 // it to confirm delivery after a push, since PrePush is deliberately fail-soft.
-// It errors when PrePush withholds checkpoints because the configured
-// checkpoint_remote has no URL: there is no target to confirm against, and the
-// push remote may hold a stale copy from before the store was configured.
+// It errors when PrePush withholds checkpoints (pushSettings.withheld): there
+// is no target to confirm against, and the push remote may hold a stale copy
+// from before the store was configured.
 func CheckpointPushTarget(ctx context.Context, pushRemoteName string) (target string, disabled bool, err error) {
 	ps := resolvePushSettings(ctx, pushRemoteName)
 	if ps.withheld != nil {

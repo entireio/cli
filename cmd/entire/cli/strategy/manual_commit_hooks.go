@@ -4359,9 +4359,6 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 	// (files touched, prompts). Hooks run without user interaction
 	// so there is no retry path — preserving partial metadata is better than
 	// losing everything. Persisting an unredacted transcript would be worse.
-	// Run the regex-only pipeline over the transcript — OPF runs later in
-	// the pre-push rewrite path, which re-redacts these regex-only blobs
-	// and produces OPF-applied (9-layer) commits before the push goes out.
 	fullTranscript, finalizeAssets, preserveAssets := prepareFinalizeImages(ctx, logCtx, ag, state, fullTranscript)
 
 	redactedTranscript, redactOK := redactFinalizedTranscript(logCtx, repo, state.SessionID, fullTranscript)
@@ -4370,9 +4367,8 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		return 1
 	}
 
-	// Post-commit emits regex-only blobs; the writer joins + redacts
-	// via checkpoint.redactedJoinedPrompts. OPF runs later, once per
-	// push, in the pre-push rewrite path.
+	// The writer joins + redacts the prompts via
+	// checkpoint.RedactedJoinedPrompts.
 	// The hook store envelope (see hookCheckpointStoreOptions): the transcript
 	// finalize targets existing checkpoints whose refs — and, on a partial
 	// clone, whose blobs — may live only on the remote (resumed/adopted

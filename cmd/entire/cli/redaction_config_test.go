@@ -128,7 +128,7 @@ func TestRedactionConfig_MergesRepoPacksPIIAndUserRedaction(t *testing.T) {
 }
 
 func TestRedactionConfig_Warnings(t *testing.T) {
-	t.Run("narrowed scanners, tracked local settings, and OPF", func(t *testing.T) {
+	t.Run("narrowed scanners, tracked local settings, and the removed privacy filter", func(t *testing.T) {
 		repoDir, _ := setupRedactionConfigRepo(t)
 		writeRepoFile(t, repoDir, ".entire/settings.json", `{
 			"redaction": {

@@ -14,7 +14,7 @@ const configWithHook = `{"settings":{"hooks":{"Stop":[{"hooks":[{"type":"command
 // secrets).
 func TestAgentConfigTrust_ProjectConfigIsDropped(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true,"review_profiles":{"general":{"agents":{"claude-code":{"config":`+configWithHook+`}}}}}`)
 
 	s := loadedForPromptTrust(t, project, "", local)
@@ -32,7 +32,7 @@ func TestAgentConfigTrust_ProjectConfigIsDropped(t *testing.T) {
 // keeps supplying the profile's other fields.
 func TestAgentConfigTrust_ClonePreferencesConfigIsHonored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true,"review_profiles":{"general":{"agents":{"claude-code":{"model":"sonnet"}}}}}`)
 	prefs := writePreferences(t, `{"review_agent_configs":{"general":{"claude-code":`+configWithHook+`}}}`)
 
@@ -46,7 +46,7 @@ func TestAgentConfigTrust_ClonePreferencesConfigIsHonored(t *testing.T) {
 
 func TestAgentConfigTrust_UntrackedLocalConfigIsHonored(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"review_profiles":{"general":{"agents":{"pi":{"config":{"extensions":["/opt/ext.ts"]}}}}}}`)
 
@@ -60,7 +60,7 @@ func TestAgentConfigTrust_UntrackedLocalConfigIsHonored(t *testing.T) {
 // config in either is reported, never silently used.
 func TestAgentConfigTrust_JudgeAndLegacyConfigAreRejected(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	prefs := writePreferences(t, `{"review_profiles":{"general":{"agents":{"codex":{"model":"x"}},`+
 		`"judge":{"agent":"claude-code","config":{}}}},"review":{"pi":{"config":{}}}}`)
@@ -81,7 +81,7 @@ func TestAgentConfigTrust_JudgeAndLegacyConfigAreRejected(t *testing.T) {
 // config still applies on top unless the local file sets its own.
 func TestAgentConfigTrust_ClonePreferencesConfigSurvivesLocalProfile(t *testing.T) {
 	t.Parallel()
-	_, project, local := newOPFRepo(t)
+	_, project, local := newLocalSettingsRepo(t)
 	writeSettingsFile(t, project, `{"enabled":true}`)
 	writeSettingsFile(t, local, `{"review_profiles":{"general":{"agents":{"claude-code":{"model":"sonnet"}}}}}`)
 	prefs := writePreferences(t, `{"review_agent_configs":{"general":{"claude-code":`+configWithHook+`}}}`)

@@ -2,7 +2,6 @@ package redact
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -3042,25 +3041,6 @@ func TestJSONLBytes_ScannerDegradedSentinel(t *testing.T) {
 	SetScannerDegradedForTest(true)
 	if _, err := JSONLBytes([]byte(`{"message":"hello"}`)); err != nil {
 		t.Fatalf("JSONLBytes with betterleaks covering = %v, want nil", err)
-	}
-}
-
-func TestJSONLBytesWithPrivacyFilter_ScannerDegradedSentinel(t *testing.T) {
-	t.Cleanup(func() {
-		SetScannerDegradedForTest(false)
-		if err := ConfigureScanners(ScannersConfig{Betterleaks: true}); err != nil {
-			t.Fatalf("restore: %v", err)
-		}
-	})
-	if err := ConfigureScanners(ScannersConfig{Goredact: true}); err != nil {
-		t.Fatalf("ConfigureScanners: %v", err)
-	}
-	SetScannerDegradedForTest(true)
-
-	// OPF is unconfigured, so this falls back to the plain JSONLContent flow;
-	// the sentinel must still surface from that path.
-	if _, err := JSONLBytesWithPrivacyFilter(context.Background(), []byte(`{"message":"hello"}`)); !errors.Is(err, ErrScannerDegraded) {
-		t.Fatalf("JSONLBytesWithPrivacyFilter error = %v, want ErrScannerDegraded", err)
 	}
 }
 

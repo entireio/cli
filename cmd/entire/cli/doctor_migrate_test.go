@@ -15,7 +15,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
-	"github.com/entireio/cli/redact"
 )
 
 // Not parallel: uses t.Chdir()
@@ -119,28 +118,16 @@ func TestDoctorMigrateCheckpoints_RefusesWhenRefsPrimary(t *testing.T) {
 		"must refuse to migrate when git-refs is already the primary store")
 }
 
-// The OPF gate inside the push reads process-global config that only
-// EnsureRedactionConfigured sets, so the push path must configure it before
-// gating — otherwise the gate reads "OPF off" and flushes unscanned content.
-//
-// Asserted on the push path itself rather than through cobra: the guarantee
-// must not depend on whether a parent command configures redaction, since
-// PreRunE is not inherited and doctor's lives on its own.
-func TestPushMigratedRefs_ConfiguresRedactionBeforeGating(t *testing.T) {
+// Settings that still enable the removed OpenAI Privacy Filter hold every
+// checkpoint push back, and migration's push-now must fail with that reason
+// rather than swallow it the way it does a manual policy.
+func TestPushMigratedRefs_RemovedPrivacyFilterHoldsRefs(t *testing.T) {
 	repo, bareDir := setupMigratePushRepo(t,
-		`{"enabled": true, "redaction": {"openai_privacy_filter": {"enabled": true, "categories": {"private_person": true}}}}`)
-
-	strategy.ResetRedactionConfiguredForTest()
-	t.Cleanup(strategy.ResetRedactionConfiguredForTest)
-	redact.ResetOPFConfigForTest()
-	t.Cleanup(redact.ResetOPFConfigForTest)
-	require.False(t, redact.OPFEnabled(), "precondition: OPF unconfigured before the push")
+		`{"enabled": true, "redaction": {"openai_privacy_filter": {"enabled": true}}}`)
 
 	var out bytes.Buffer
-	require.NoError(t, pushMigratedRefs(context.Background(), &out, repo, bareDir))
-
-	assert.True(t, redact.OPFEnabled(),
-		"the push must configure redaction, or its OPF gate is a no-op and ships unscanned content")
+	err := pushMigratedRefs(context.Background(), &out, repo, bareDir)
+	require.ErrorIs(t, err, strategy.ErrPrivacyFilterRemoved)
 }
 
 // Under manual, migration's push-now must say the refs are held by the policy,
@@ -191,15 +178,8 @@ func TestDoctorMigrateCheckpoints_ReadOnlyPathsIgnoreScannerConfig(t *testing.T)
 // setupMigratePushRepo builds a repo with the given .entire/settings.json and a
 // bare remote, and returns the open repo plus the remote path.
 //
-// It queues no checkpoint refs, deliberately. The caller asserts that the push
-// path configures redaction before it gates, which happens before the flush and
-// so does not depend on the queue holding anything. Queuing one would tie the
-// test to whether the fixture's content reaches the OPF runtime at all:
-// redact.BatchBytesWithPrivacyFilter only shells out for leaves containing a
-// space, so this fixture ("init") sends none and passes without `opf` installed
-// — until someone puts a space in it, at which point the test needs a real OPF
-// binary. Real queued refs scanned by a fake runtime are covered by
-// TestPushQueuedCheckpointRefs_OPFAppliedBeforePush.
+// It queues no checkpoint refs: the callers assert on what the push decides
+// before the flush, which does not depend on the queue holding anything.
 func setupMigratePushRepo(t *testing.T, settingsJSON string) (*git.Repository, string) {
 	t.Helper()
 	tmpDir := t.TempDir()

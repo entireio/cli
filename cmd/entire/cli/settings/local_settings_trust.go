@@ -27,84 +27,13 @@ import (
 // .entire/settings.local.json` commits it and a fresh clone materializes it
 // with whatever the committer put there. It then silently overrides project
 // settings for everyone who clones, which is both a correctness surprise and,
-// for settings naming a binary to execute, a way to run code on other people's
-// machines through an ordinary pull request.
+// for settings that grant execution or steer an agent, a way to run code on
+// other people's machines through an ordinary pull request.
 //
 // Rejection ignores the layer rather than failing the load. Erroring would let
 // one committed file brick every Entire command in the repo — including
 // `status` and `doctor`, the tools needed to diagnose it.
 const localLayerTrackedReason = "it is tracked in git, so it is not local to this clone — it arrives with the repository and overrides project settings for everyone"
-
-// enforceOPFCommandTrust drops redaction.openai_privacy_filter.command unless
-// it came from a local file positively verified as this developer's own.
-//
-// The command becomes argv[0] of an exec in the pre-push OPF rewrite (see
-// redact.ConfigurePrivacyFilter -> newShellOut), so whoever controls the string
-// controls what Entire runs on the developer's machine. .entire/settings.json
-// is version-controlled, so honoring it from there would let an ordinary pull
-// request carry a command pointing at a payload committed alongside it — and a
-// JSON settings diff does not read as executable to a reviewer. The pre-push
-// prompt is no defense: it never names the command, prompt_default "always"
-// skips it, and non-TTY pushes auto-run.
-//
-// localData is the raw local-file bytes, nil when the file is absent or its
-// layer was dropped as tracked. When the command does come from there, this
-// re-verifies with the deep (index AND HEAD) check and requires localOwn:
-// unlike the layer as a whole, an unverifiable repository fails CLOSED here,
-// because the cost of being wrong is executing an attacker's binary rather
-// than losing a preference.
-//
-// Rejection is a downgrade, never an error: Command resets to "" and
-// ConfigurePrivacyFilter falls back to resolving "opf" on $PATH, which Go's
-// exec.ErrDot protects against "." entries. If that binary is missing, the
-// pre-push rewrite fails closed rather than pushing content the user believed
-// OPF had scanned.
-func enforceOPFCommandTrust(ctx context.Context, s *EntireSettings, localSettingsPath string, localData []byte) {
-	if s == nil || s.Redaction == nil || s.Redaction.OpenAIPrivacyFilter == nil {
-		return
-	}
-	opf := s.Redaction.OpenAIPrivacyFilter
-	if opf.Command == "" {
-		return
-	}
-
-	var reason string
-	switch {
-	case !localSetsOPFCommand(localData):
-		reason = "it did not come from .entire/settings.local.json"
-	case classifyLocalSettingsDeep(ctx, localSettingsPath) != localOwn:
-		reason = "the local settings file could not be verified as untracked"
-	default:
-		return
-	}
-
-	// Record rather than log, for two reasons. A log line in
-	// .entire/logs/entire.log is not a signal the user will see, and the
-	// consumer can put this on stderr where it belongs. And the loader is
-	// reached while the cli package resolves the log level, so keeping it
-	// log-free keeps it off any future re-entrancy path into the logger
-	// (Init no longer calls out under its lock, but the loader should not
-	// depend on that).
-	opf.rejectedCommand = opf.Command
-	opf.rejectionReason = reason
-	opf.Command = ""
-}
-
-// localSetsOPFCommand reports whether the local override file explicitly sets
-// redaction.openai_privacy_filter.command.
-//
-// Presence of the key is what matters, not the merged value: the project file
-// and the local file may set the same string, and comparing effective values
-// after the merge would misattribute that to the project layer. A malformed
-// local file yields false, which is the safe direction — the merge itself
-// fails separately with a parse error.
-func localSetsOPFCommand(data []byte) bool {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return false
-	}
-	return rawHasKey(raw, "redaction", "openai_privacy_filter", "command")
-}
 
 // rawHasKey reports whether a nested key is present in a decoded JSON object,
 // walking objects along the way. A missing or non-object link yields false.
@@ -148,8 +77,8 @@ func rawObject(parent map[string]json.RawMessage, key string) map[string]json.Ra
 // safe direction. The two consumers use it with deliberately opposite
 // policies: the layer as a whole is dropped only on localTracked (proof
 // required, because losing every local setting over an unreadable repository
-// is the worse failure), while the exec-bearing OPF command requires localOwn
-// and treats localUnverifiable as hostile.
+// is the worse failure), while the settings that grant execution or steer an
+// agent require localOwn and treat localUnverifiable as hostile.
 type localTrust int
 
 const (
@@ -177,9 +106,9 @@ func classifyLocalSettings(ctx context.Context, path string) localTrust {
 }
 
 // classifyLocalSettingsDeep also checks HEAD, catching content that is
-// committed but no longer staged. Reserved for the OPF command, where being
-// wrong means executing someone else's binary and the extra cost is paid only
-// by the few users who set that field locally.
+// committed but no longer staged. Reserved for the settings where being
+// wrong means executing someone else's binary or steering an agent, and the
+// extra cost is paid only by the few users who set those fields locally.
 func classifyLocalSettingsDeep(ctx context.Context, path string) localTrust {
 	return classify(ctx, path, true)
 }
@@ -197,7 +126,7 @@ func classify(ctx context.Context, path string, deep bool) localTrust {
 
 // probeKey memoizes the shallow and deep answers separately: the deep probe
 // subsumes the shallow one, but they are asked by different callers and only
-// the rare OPF path pays for HEAD.
+// the rare deep path pays for HEAD.
 type probeKey struct {
 	path string
 	deep bool
@@ -259,8 +188,9 @@ func localSettingsIsVersioned(ctx context.Context, path string, deep bool) (bool
 // probeLocalSettingsIsVersioned answers through go-git rather than the git CLI.
 // Beyond avoiding a subprocess, this removes a dependency on `git` being on
 // $PATH for ordinary repositories — the population running GUI git clients,
-// whose hooks do not inherit a shell profile, is precisely the one that needs
-// an explicit OPF command and would otherwise fail verification and lose it.
+// whose hooks do not inherit a shell profile, would otherwise fail
+// verification and lose the settings that need it (external_agents, agent
+// instructions).
 // (Reftable repositories are the exception: gitrepo routes reference reads
 // through the git CLI, so the deep check still needs the binary there.)
 //

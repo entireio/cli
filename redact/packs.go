@@ -30,8 +30,7 @@ const maxIdentifierLen = 64
 //
 // That "user owns repo" assumption is scoped to inert content and does NOT
 // generalize to committed .entire/ data that reaches an exec: see
-// settings.enforceOPFCommandTrust and the "Why command is local-only" section
-// of docs/security-and-privacy.md.
+// settings.enforceExternalAgentsTrust.
 const maxPackFileBytes = 1 << 20 // 1 MiB
 
 // maxPackFiles caps how many pack files LoadPacks will accept under one

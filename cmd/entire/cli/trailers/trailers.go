@@ -32,19 +32,6 @@ const (
 	// AgentTrailerKey identifies the agent that created a checkpoint.
 	// Format: human-readable agent name e.g. "Claude Code", "Cursor"
 	AgentTrailerKey = "Entire-Agent"
-
-	// OPFAppliedTrailerKey marks an entire/checkpoints/v1 commit whose blobs
-	// have been redacted by the OpenAI Privacy Filter (the opt-in 9th,
-	// network-backed layer, applied on top of the 8 regex layers).
-	// Format: literal "true"; the trailer is omitted entirely when OPF was
-	// not applied. The pre-push rewrite path treats commits lacking this
-	// trailer as candidates to OPF-redact before they reach the remote.
-	OPFAppliedTrailerKey = "Entire-OPF-Applied"
-
-	// OPFAppliedTrailerValue is the only value that means "OPF ran." Any
-	// other value (or trailer absence) is treated as "not applied" so a
-	// future "false" / "skipped" value never accidentally enables OPF.
-	OPFAppliedTrailerValue = "true"
 )
 
 // Pre-compiled regexes for trailer parsing.
@@ -512,39 +499,10 @@ func AppendCheckpointTrailer(message, checkpointID string) string {
 	return appendTrailerLine(message, trailer)
 }
 
-// HasOPFApplied reports whether the commit message carries an
-// `Entire-OPF-Applied: true` trailer. Any other value (or absence) is
-// treated as "OPF not applied" so the pre-push rewrite considers the
-// commit a candidate for OPF redaction. Pinning the value to literal
-// "true" — rather than just trailer presence — prevents a future
-// "Entire-OPF-Applied: false" or "skipped" from accidentally meaning
-// "yes, applied."
-//
-// The trailer marks commits Entire rewrites, not user commits, so a message
-// that is only a trailer block counts too.
-func HasOPFApplied(commitMessage string) bool {
-	for _, line := range lastTrailerBlock(commitMessage, "", true) {
-		key, value, ok := strings.Cut(line, ":")
-		if !ok || key != OPFAppliedTrailerKey {
-			continue
-		}
-		if strings.TrimSpace(value) == OPFAppliedTrailerValue {
-			return true
-		}
-	}
-	return false
-}
-
 // finalTrailerBlock returns the trailer and continuation lines of message's
 // final trailer block, skipping lines that start with commentPrefix as git's
 // trailer grammar does, or nil when the final paragraph is not a trailer block.
 func finalTrailerBlock(message, commentPrefix string) []string {
-	return lastTrailerBlock(message, commentPrefix, false)
-}
-
-// lastTrailerBlock is finalTrailerBlock that, with subjectMayBeTrailers, also
-// reads a message of one paragraph as a trailer block.
-func lastTrailerBlock(message, commentPrefix string, subjectMayBeTrailers bool) []string {
 	lines := strings.Split(message, "\n")
 	// Git ignores the blank and comment lines that end a message.
 	end := len(lines)
@@ -556,7 +514,7 @@ func lastTrailerBlock(message, commentPrefix string, subjectMayBeTrailers bool) 
 		start--
 	}
 	// Git reads the first paragraph as the subject, never as trailers.
-	if start == 0 && !subjectMayBeTrailers || !isTrailerBlock(lines[start:end], commentPrefix) {
+	if start == 0 || !isTrailerBlock(lines[start:end], commentPrefix) {
 		return nil
 	}
 	return slices.DeleteFunc(lines[start:end], func(line string) bool { return isCommentLine(line, commentPrefix) })
@@ -599,17 +557,4 @@ func isTrailerBlock(lines []string, commentPrefix string) bool {
 
 func isCommentLine(line, commentPrefix string) bool {
 	return commentPrefix != "" && strings.HasPrefix(line, commentPrefix)
-}
-
-// AppendOPFAppliedTrailer appends `Entire-OPF-Applied: true` in
-// trailer-aware format. Idempotent: if the message already carries
-// the trailer with value "true", the original message is returned
-// unchanged so re-parenting an already-applied commit doesn't
-// duplicate the trailer.
-func AppendOPFAppliedTrailer(message string) string {
-	if HasOPFApplied(message) {
-		return message
-	}
-	trailer := fmt.Sprintf("%s: %s", OPFAppliedTrailerKey, OPFAppliedTrailerValue)
-	return appendTrailerLine(message, trailer)
 }

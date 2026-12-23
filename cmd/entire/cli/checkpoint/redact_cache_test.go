@@ -104,7 +104,7 @@ func TestIncrementalRedaction_MatchesFullRedaction(t *testing.T) {
 		content += transcriptLines(round*10_000, 50)
 		got := writeAndRedact(t, cache, "full.jsonl", content)
 
-		want, wantErr := RedactBlobBytes(context.Background(), []byte(content), "full.jsonl", false)
+		want, wantErr := RedactBlobBytes([]byte(content), "full.jsonl")
 		require.NoError(t, wantErr)
 		require.Equal(t, string(want), string(got),
 			"round %d: incremental output must equal a full redaction", round)
@@ -131,7 +131,7 @@ func TestIncrementalRedaction_RewrittenPrefixFallsBack(t *testing.T) {
 	rewritten = append(rewritten, []byte(transcriptLines(9_999, 5))...)
 
 	got := writeAndRedact(t, cache, "full.jsonl", string(rewritten))
-	want, wantErr := RedactBlobBytes(context.Background(), rewritten, "full.jsonl", false)
+	want, wantErr := RedactBlobBytes(rewritten, "full.jsonl")
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(got),
 		"a rewritten prefix must fall back to full redaction")
@@ -155,7 +155,7 @@ func TestIncrementalRedaction_FingerprintMismatchFallsBack(t *testing.T) {
 
 	content += transcriptLines(500, 20)
 	got := writeAndRedact(t, cache, "full.jsonl", content)
-	want, wantErr := RedactBlobBytes(context.Background(), []byte(content), "full.jsonl", false)
+	want, wantErr := RedactBlobBytes([]byte(content), "full.jsonl")
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(got))
 }
@@ -172,7 +172,7 @@ func TestIncrementalRedaction_PartialTrailingLineNotCached(t *testing.T) {
 	partial := content + `{"i":999,"text":"half written sk-live-999abcdefghij`
 
 	got := writeAndRedact(t, cache, "full.jsonl", partial)
-	want, wantErr := RedactBlobBytes(context.Background(), []byte(partial), "full.jsonl", false)
+	want, wantErr := RedactBlobBytes([]byte(partial), "full.jsonl")
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(got))
 	require.Nil(t, cache.load("full.jsonl"),
@@ -221,7 +221,7 @@ func TestIncrementalRedaction_SkippedUnlessLargeSessionTranscript(t *testing.T) 
 	noCacheResult, noCacheErr := redactIncrementally(ctx, nil, []byte(big), "full.jsonl", jsonlRedactor)
 	require.NoError(t, noCacheErr)
 	require.False(t, noCacheResult.StorePrefix, "a nil cache must not record a prefix")
-	want, wantErr := RedactBlobBytes(ctx, []byte(big), "full.jsonl", false)
+	want, wantErr := RedactBlobBytes([]byte(big), "full.jsonl")
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(noCacheResult.Redacted),
 		"a nil cache must still redact the whole content")
@@ -242,7 +242,7 @@ func TestRedactCache_IgnoresCorruptEntry(t *testing.T) {
 
 	content += transcriptLines(700, 10)
 	got := writeAndRedact(t, cache, "full.jsonl", content)
-	want, wantErr := RedactBlobBytes(context.Background(), []byte(content), "full.jsonl", false)
+	want, wantErr := RedactBlobBytes([]byte(content), "full.jsonl")
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(got))
 }
@@ -265,7 +265,7 @@ func TestRedactCache_MissingPrefixFileFallsBack(t *testing.T) {
 
 	content += transcriptLines(800, 10)
 	got := writeAndRedact(t, cache, "full.jsonl", content)
-	want, wantErr := RedactBlobBytes(context.Background(), []byte(content), "full.jsonl", false)
+	want, wantErr := RedactBlobBytes([]byte(content), "full.jsonl")
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(got))
 }
@@ -321,7 +321,7 @@ func requireReusesIntactPrefix(t *testing.T, cache *redactCache, key, content st
 		return jsonlRedactor(ctx, b)
 	})
 	require.NoError(t, err)
-	want, err := RedactBlobBytes(ctx, []byte(content), key, false)
+	want, err := RedactBlobBytes([]byte(content), key)
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(res.Redacted),
 		"a store that stopped before its entry must not pair the previous entry with a newer payload")
@@ -381,7 +381,7 @@ func TestRedactCache_ShortPayloadFallsBack(t *testing.T) {
 	require.NoError(t, err)
 
 	grown := content + transcriptLines(30_000, 20)
-	want, err := RedactBlobBytes(ctx, []byte(grown), key, false)
+	want, err := RedactBlobBytes([]byte(grown), key)
 	require.NoError(t, err)
 
 	// A cut at a line boundary passes the newline check on its own.

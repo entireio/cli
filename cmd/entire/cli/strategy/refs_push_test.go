@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
-	"github.com/entireio/cli/cmd/entire/cli/trailers"
 )
 
 // mustRefName builds a checkpoint ref for a known-valid ID in tests.
@@ -1275,6 +1275,96 @@ func TestPushQueuedCheckpointRefs_PushDisabled(t *testing.T) {
 	assert.ElementsMatch(t, refs, remaining, "disabled push leaves refs queued")
 }
 
+// writeRemovedPrivacyFilterSettings writes project settings that still enable
+// the removed OpenAI Privacy Filter, and optional local overrides.
+func writeRemovedPrivacyFilterSettings(t *testing.T, workDir, local string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(workDir, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(workDir, ".entire", "settings.json"),
+		[]byte(`{"enabled": true, "redaction": {"openai_privacy_filter": {"enabled": true}}}`),
+		0o600,
+	))
+	if local != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, ".entire", "settings.local.json"), []byte(local), 0o600))
+	}
+}
+
+// The OpenAI Privacy Filter scrubbed checkpoints as they were pushed and no
+// longer exists. Settings that still enable it asked for that scrubbing, so
+// the push must hold the refs back rather than send them without it.
+func TestPushQueuedCheckpointRefs_RemovedPrivacyFilterHoldsRefs(t *testing.T) {
+	workDir, bareDir, refs := setupRepoWithCheckpointRefs(t)
+	t.Chdir(workDir)
+	paths.ClearWorktreeRootCache()
+	writeRemovedPrivacyFilterSettings(t, workDir, "")
+
+	repo, err := git.PlainOpen(workDir)
+	require.NoError(t, err)
+	enqueueRefs(t, repo, refs)
+
+	pushed, pushDisabled, err := PushQueuedCheckpointRefs(context.Background(), repo, bareDir)
+	require.ErrorIs(t, err, ErrPrivacyFilterRemoved)
+	assert.False(t, pushDisabled)
+	assert.Equal(t, 0, pushed)
+
+	assert.Empty(t, strings.TrimSpace(testutil.RunGit(t, bareDir, "for-each-ref", "refs/entire/")), "nothing may reach the remote")
+	assert.ElementsMatch(t, refs, queuedRefs(t, repo), "held refs stay queued")
+}
+
+// Naming checkpoints bypasses the push policy, not the hold.
+//
+// Not parallel: t.Chdir, t.Setenv.
+func TestPushCheckpoints_RemovedPrivacyFilterHoldsRefs(t *testing.T) {
+	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
+	workDir, bareDir, refs := setupRepoWithCheckpointRefs(t)
+	t.Chdir(workDir)
+	paths.ClearWorktreeRootCache()
+	writeRemovedPrivacyFilterSettings(t, workDir, "")
+	testutil.RunGit(t, workDir, "remote", "add", "origin", bareDir)
+	repo, err := git.PlainOpen(workDir)
+	require.NoError(t, err)
+	enqueueRefs(t, repo, refs)
+
+	report, err := PushCheckpoints(context.Background(), []CheckpointPushRequest{{Ref: refs[0]}})
+	require.ErrorIs(t, err, ErrPrivacyFilterRemoved)
+	assert.Empty(t, report.Outcomes, "no upload may be attempted")
+	assertRefsAbsentFromRemote(t, bareDir, refs, "a named checkpoint must not be pushed while the setting is on")
+}
+
+// Every push path reads its settings through resolvePushSettings and sends
+// nothing while withheld is set, so this is where the removed filter stops all
+// of them. Turning the setting off locally releases the push.
+func TestResolvePushSettings_RemovedPrivacyFilterWithholds(t *testing.T) {
+	workDir, _, _ := setupRepoWithCheckpointRefs(t)
+	t.Chdir(workDir)
+	paths.ClearWorktreeRootCache()
+
+	writeRemovedPrivacyFilterSettings(t, workDir, "")
+	ps := resolvePushSettings(context.Background(), "origin")
+	require.ErrorIs(t, ps.withheld, ErrPrivacyFilterRemoved)
+	var warning bytes.Buffer
+	restore := stderrWriter
+	stderrWriter = &warning
+	t.Cleanup(func() { stderrWriter = restore })
+	assert.True(t, skipsCheckpointPush(ps), "a git push must send no checkpoints")
+	assert.Contains(t, warning.String(), settings.RemovedPrivacyFilterSetting, "the warning names the setting to change")
+
+	writeRemovedPrivacyFilterSettings(t, workDir, `{"redaction": {"openai_privacy_filter": {"enabled": false}}}`)
+	ps = resolvePushSettings(context.Background(), "origin")
+	require.NoError(t, ps.withheld, "turned off locally, the push goes ahead")
+}
+
+// queuedRefs returns the refs waiting in repo's push queue.
+func queuedRefs(t *testing.T, repo *git.Repository) []plumbing.ReferenceName {
+	t.Helper()
+	queue, err := checkpoint.PushQueueForRepo(t.Context(), repo)
+	require.NoError(t, err)
+	got, err := queue.Peek()
+	require.NoError(t, err)
+	return got
+}
+
 // Under manual, the queue is held, not empty: the caller must be able to tell
 // the two apart to report why nothing was pushed.
 func TestPushQueuedCheckpointRefs_ManualPolicyHoldsRefs(t *testing.T) {
@@ -1372,50 +1462,6 @@ func remoteRefHash(t *testing.T, bareDir string, ref plumbing.ReferenceName) str
 	fields := strings.Fields(strings.TrimSpace(string(out)))
 	require.NotEmpty(t, fields, "ref %s not found on remote", ref)
 	return fields[0]
-}
-
-// TestPushQueuedCheckpointRefs_OPFAppliedBeforePush pins the gate this path was
-// missing: with OPF enabled, the migration command's opt-in push must re-redact
-// the queued refs before they leave the machine, so what lands on the remote is
-// the rewritten, OPF-applied commit rather than the 8-layer one.
-func TestPushQueuedCheckpointRefs_OPFAppliedBeforePush(t *testing.T) {
-	configureFakeOPF(t, &fakeOPFForRewrite{})
-	bareDir, repo, refs := setupGitRefsOPFRepo(t, "a1b2c3d4e5f6", "b2c3d4e5f6a1")
-	before := refHashes(t, repo, refs)
-
-	pushed, pushDisabled, err := PushQueuedCheckpointRefs(t.Context(), repo, bareDir)
-	require.NoError(t, err)
-	assert.False(t, pushDisabled)
-	assert.Equal(t, len(refs), pushed)
-
-	after := refHashes(t, repo, refs)
-	for i, ref := range refs {
-		require.NotEqual(t, before[i], after[i], "ref %s must be rewritten before it is pushed", ref)
-		commit, commitErr := repo.CommitObject(after[i])
-		require.NoError(t, commitErr)
-		assert.True(t, trailers.HasOPFApplied(commit.Message), "pushed commit must carry the OPF trailer")
-		assert.NotContains(t, treeContents(t, repo, after[i]), "PERSONABC", "the sentinel must be scrubbed")
-		assert.Equal(t, after[i].String(), remoteRefHash(t, bareDir, ref),
-			"the rewritten commit is what reached the remote, not the 8-layer one")
-	}
-	assert.Empty(t, queuedRefs(t, repo), "pushed refs leave the queue")
-}
-
-// TestPushQueuedCheckpointRefs_OPFFailureWithholdsPush is the fail-closed half:
-// when OPF is enabled but the rewrite cannot run, nothing may reach the remote.
-func TestPushQueuedCheckpointRefs_OPFFailureWithholdsPush(t *testing.T) {
-	configureFakeOPF(t, &fakeRuntimeAlwaysFails{})
-	bareDir, repo, refs := setupGitRefsOPFRepo(t, "a1b2c3d4e5f6", "b2c3d4e5f6a1")
-	before := refHashes(t, repo, refs)
-
-	pushed, pushDisabled, err := PushQueuedCheckpointRefs(t.Context(), repo, bareDir)
-	require.Error(t, err)
-	assert.False(t, pushDisabled)
-	assert.Equal(t, 0, pushed)
-
-	assert.Equal(t, before, refHashes(t, repo, refs), "a withheld push must leave every ref unmoved")
-	assert.ElementsMatch(t, refs, queuedRefs(t, repo), "withheld refs stay queued")
-	assertRefsAbsentFromRemote(t, bareDir, refs, "withheld push must not reach the remote")
 }
 
 // A push of named refs must not read, warn about or fail on refs it was not

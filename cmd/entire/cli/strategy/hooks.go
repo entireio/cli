@@ -764,24 +764,17 @@ func buildHookSpecs(cmdPrefix string) []hookSpec {
 	commitMsgCmd := gitHookCommand(cmdPrefix, `commit-msg "$1" || true`, true)
 	postCommitCmd := gitHookCommand(cmdPrefix, `post-commit 2>/dev/null || true`, false)
 	postRewriteCmd := gitHookCommand(cmdPrefix, `post-rewrite "$1" 2>/dev/null || true`, false)
-	// pre-push intentionally does NOT swallow exit codes — the OPF
-	// rewrite returns errors when it detects a privacy-critical
-	// condition (diverged remote, oversized bootstrap, CAS conflict,
-	// OPF runtime failure) and the user's git push must abort.
-	// Transient checkpoint-push failures (e.g. the
-	// entire/checkpoints/v1 push itself failing) are NOT returned
-	// from PrePush — they're logged and swallowed at the CLI level
-	// so they never reach this point as non-zero exits.
+	// pre-push intentionally does NOT swallow exit codes — PrePush returns
+	// an error when the user's own push would send checkpoints the manual
+	// push policy holds back, and that git push must abort. Transient
+	// checkpoint-push failures (e.g. the entire/checkpoints/v1 push itself
+	// failing) are NOT returned from PrePush — they're logged and swallowed
+	// at the CLI level so they never reach this point as non-zero exits.
 	//
-	// Trade-off: an unrelated `entire` crash (segfault, panic in
-	// non-OPF code) ALSO aborts the user's push. This is the safer
-	// failure mode — we cannot distinguish from the shell's point of
-	// view whether a non-zero exit means "OPF declined to redact" or
-	// "entire crashed mid-rewrite", and silently letting potentially-
-	// unredacted content reach the remote would violate the contract
-	// the user opted into by enabling OPF. Users hit by unrelated
-	// bugs can `ENTIRE_OPF=no git push` for a one-off bypass while
-	// the bug is fixed.
+	// Trade-off: an unrelated `entire` crash (segfault, panic) ALSO aborts
+	// the user's push. This is the safer failure mode — the shell cannot
+	// tell a refusal from a crash, and letting held checkpoints reach the
+	// remote would break what the user chose.
 	prePushCmd := prePushHookLine(cmdPrefix)
 
 	return []hookSpec{
@@ -1223,8 +1216,8 @@ func generateChainedContent(baseContent, hookName string) string {
 		return generatePostRewriteChainedContent(baseContent)
 	}
 	if hookName == prePushHook {
-		// pre-push is the one hook whose failure must stop git (an OPF decline;
-		// see buildHookSpecs). The script's exit status is its last command's,
+		// pre-push is the one hook whose failure must stop git (see
+		// buildHookSpecs). The script's exit status is its last command's,
 		// so without this a succeeding chained hook would let the push through.
 		baseContent += "_entire_status=$?\nif [ \"$_entire_status\" -ne 0 ]; then exit \"$_entire_status\"; fi\n"
 	}

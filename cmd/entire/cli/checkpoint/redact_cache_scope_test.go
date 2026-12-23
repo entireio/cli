@@ -271,7 +271,7 @@ func TestRedactCache_EntryWithNoPayloadFallsBack(t *testing.T) {
 
 	got, err := redactIncrementally(ctx, cache, []byte(content), treePath, jsonlRedactor)
 	require.NoError(t, err)
-	want, wantErr := RedactBlobBytes(ctx, []byte(content), treePath, false)
+	want, wantErr := RedactBlobBytes([]byte(content), treePath)
 	require.NoError(t, wantErr)
 	require.Equal(t, string(want), string(got.Redacted),
 		"a payload-less entry must degrade to a full redaction")

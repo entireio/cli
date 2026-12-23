@@ -422,7 +422,7 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 		}
 	}
 
-	// Replace prompts with regex-only-redacted content.
+	// Replace prompts with redacted content.
 	if len(opts.Prompts) > 0 {
 		promptContent := RedactedJoinedPrompts(opts.Prompts)
 		blobHash, err := CreateBlobFromContent(s.repo, []byte(promptContent))
@@ -713,8 +713,6 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 	}
 	filePaths.AssetsManifest = manifestPath
 
-	// Write prompts via the regex-only pipeline. OPF runs only in the
-	// pre-push rewrite path (manual_commit_opf_rewrite.go).
 	if len(opts.Prompts) > 0 {
 		promptContent := RedactedJoinedPrompts(opts.Prompts)
 		blobHash, err := CreateBlobFromContent(s.repo, []byte(promptContent))
@@ -2025,8 +2023,6 @@ func (s *treeWriter) replaceSkillEvents(skillEvents []agent.SkillEvent, sessionP
 
 // setCompactTranscriptStart records CompactTranscriptStart in the session
 // metadata, or clears it when start is nil (no compact transcript present).
-// Used by the OPF rewrite path so the finalized session metadata reflects the
-// regenerated compact transcript.
 func (s *treeWriter) setCompactTranscriptStart(sessionPath string, start *int, entries map[string]object.TreeEntry) error {
 	return s.updateSessionMetadata(sessionPath, entries, func(metadata *Metadata) {
 		metadata.CompactTranscriptStart = start
@@ -2253,11 +2249,10 @@ func (s *treeWriter) replaceTranscript(ctx context.Context, transcript redact.Re
 
 	// If regeneration produced no compact transcript (failure, empty, or
 	// oversized), drop any stale transcript.jsonl carried over from the prior
-	// write rather than shipping it. In the OPF rewrite path the stale file is a
-	// less-redacted compact (it predates the 8th-layer re-redaction), and its
-	// CompactTranscriptStart would point at content that no longer matches the
-	// re-redacted full transcript. The caller re-derives the root summary's
-	// compact_transcript pointer from the (now absent) tree entry.
+	// write rather than shipping it: its CompactTranscriptStart would point at
+	// content that no longer matches the full transcript. The caller re-derives
+	// the root summary's compact_transcript pointer from the (now absent) tree
+	// entry.
 	if compactStart == nil {
 		delete(entries, checkpointSubtreePath(sessionDir, paths.CompactTranscriptFileName))
 	}
@@ -2773,13 +2768,13 @@ func (s *treeWriter) copyEntireMetadataDir(ctx context.Context, metadataDir, ses
 	if err != nil {
 		return fmt.Errorf("failed to resolve metadata directory: %w", err)
 	}
-	return s.copyMetadataDir(ctx, root, dirName, sessionDir, entries)
+	return s.copyMetadataDir(root, dirName, sessionDir, entries)
 }
 
 // copyMetadataDir copies all files from dirName within root to the checkpoint
 // path. Used to include additional metadata files like task checkpoints,
 // subagent transcripts, etc.
-func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName, sessionDir string, entries map[string]object.TreeEntry) error {
+func (s *treeWriter) copyMetadataDir(root *os.Root, dirName, sessionDir string, entries map[string]object.TreeEntry) error {
 	// WalkDirNoSymlinks, not fs.WalkDir: it refuses a symlink at the walk root
 	// as well as beneath it. fs.WalkDir stats its root (following a link) and
 	// only lstats what is below, so a callback symlink guard never covers
@@ -2812,17 +2807,11 @@ func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName
 			return fmt.Errorf("path traversal detected: %s", relPath)
 		}
 
-		// Create blob from file with regex-only secrets redaction (the
-		// eight always-on/opt-in layers).
-		// Post-commit emits regex-only blobs; the pre-push rewrite
-		// (strategy/manual_commit_opf_rewrite.go) walks the resulting
-		// tree, re-redacts these blobs with OPF when enabled, and
-		// rewrites entire/checkpoints/v1 into OPF-applied (9-layer)
-		// commits before they leave the local machine.
+		// Create blob from file with secrets redaction.
 		// No prefix cache here: this path is unreachable in production (no
 		// production WriteOptions sets MetadataDir) and relPath is not
 		// session-scoped, so it would key every session to one slot.
-		blobHash, mode, err := createRedactedBlobFromFile(ctx, s.repo, root, name, relPath)
+		blobHash, mode, err := createRedactedBlobFromFile(s.repo, root, name, relPath)
 		if err != nil {
 			return fmt.Errorf("failed to create blob for %s: %w", name, err)
 		}
@@ -2843,15 +2832,11 @@ func (s *treeWriter) copyMetadataDir(ctx context.Context, root *os.Root, dirName
 	return nil
 }
 
-// createRedactedBlobFromFile reads a file, applies the regex-only redaction
-// pipeline (the eight always-on/opt-in layers), and creates a git blob. Used
-// by committed-checkpoint writes at post-commit time. The OpenAI Privacy
-// Filter is intentionally NOT run here — OPF lives in the pre-push rewrite
-// path (strategy/manual_commit_opf_rewrite.go), which re-redacts the
-// regex-only blobs into OPF-applied (9-layer) commits before they leave the
-// local machine.
+// createRedactedBlobFromFile reads a file, applies the redaction pipeline,
+// and creates a git blob. Used by committed-checkpoint writes at post-commit
+// time.
 // JSONL files get JSONL-aware redaction; all other files get plain byte redaction.
-func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, root *os.Root, name, treePath string) (plumbing.Hash, filemode.FileMode, error) {
+func createRedactedBlobFromFile(repo *git.Repository, root *os.Root, name, treePath string) (plumbing.Hash, filemode.FileMode, error) {
 	info, err := osroot.LstatNoSymlinks(root, name)
 	if err != nil {
 		return plumbing.ZeroHash, 0, fmt.Errorf("failed to stat file: %w", err)
@@ -2870,7 +2855,7 @@ func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, root 
 	// Skip redaction for binary files — they can't contain text secrets and
 	// running string replacement on them would corrupt the data.
 	if isBin, binErr := binary.IsBinary(bytes.NewReader(content)); binErr == nil && !isBin {
-		content, err = RedactBlobBytes(ctx, content, treePath, false)
+		content, err = RedactBlobBytes(content, treePath)
 		if err != nil {
 			return plumbing.ZeroHash, 0, err
 		}
@@ -2886,9 +2871,7 @@ func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, root 
 // RedactBlobBytes redacts a single blob's content given its tree path.
 // JSON-shaped files (.jsonl or .json) get JSON-aware redaction (falling
 // back to plain bytes on parse failure so regex/credential layers
-// still apply); other files get plain byte redaction. When
-// usePrivacyFilter is true the full 9-layer pipeline (the eight regex
-// layers plus OPF) runs; otherwise just the eight regex layers.
+// still apply); other files get plain byte redaction.
 //
 // Returns an error wrapping redact.ErrScannerDegraded (content nil) when
 // the sole configured scanner degraded on a JSON-shaped blob — callers
@@ -2898,27 +2881,11 @@ func createRedactedBlobFromFile(ctx context.Context, repo *git.Repository, root 
 // .json is handled alongside .jsonl because checkpoint metadata files
 // (metadata.json, per-session metadata.json) carry free-form fields
 // like Summary.Intent / Summary.Outcome / ReviewPrompt that can
-// contain PII the regex layers miss. The JSON-aware redactor extracts
-// string leaves and applies OPF only to those, preserving the JSON
-// structure.
-//
-// Post-commit condensation uses false (fast path). The pre-push
-// rewrite does NOT come through here — it batches all blobs through
-// redact.BatchBytesWithPrivacyFilter, which fails closed on an
-// enabled-but-no-categories OPF config; the true path below silently
-// falls back to regex-only in that state, so it must not be wired
-// into any flow that stamps the Entire-OPF-Applied trailer.
-func RedactBlobBytes(ctx context.Context, content []byte, treePath string, usePrivacyFilter bool) ([]byte, error) {
+// contain secrets. The JSON-aware redactor extracts string leaves and
+// redacts only those, preserving the JSON structure.
+func RedactBlobBytes(content []byte, treePath string) ([]byte, error) {
 	if strings.HasSuffix(treePath, ".jsonl") || strings.HasSuffix(treePath, ".json") {
-		var (
-			redacted redact.RedactedBytes
-			err      error
-		)
-		if usePrivacyFilter {
-			redacted, err = redact.JSONLBytesWithPrivacyFilter(ctx, content)
-		} else {
-			redacted, err = redact.JSONLBytes(content)
-		}
+		redacted, err := redact.JSONLBytes(content)
 		if err == nil {
 			return redacted.Bytes(), nil
 		}
@@ -2929,9 +2896,6 @@ func RedactBlobBytes(ctx context.Context, content []byte, treePath string, usePr
 			return nil, fmt.Errorf("redact %s: %w", treePath, err)
 		}
 		// JSONL parse failed — fall through to plain bytes.
-	}
-	if usePrivacyFilter {
-		return redact.BytesWithPrivacyFilter(ctx, content), nil
 	}
 	return redact.Bytes(content), nil
 }

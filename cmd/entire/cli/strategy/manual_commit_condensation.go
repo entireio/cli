@@ -117,17 +117,12 @@ type condenseOpts struct {
 	agentCommitFiles map[string]struct{}
 }
 
-// redactSessionJSONLBytes runs the regex-only redaction pipeline (the
-// eight always-on/opt-in layers) over a session transcript at
-// post-commit condensation. OPF is intentionally NOT included here —
-// it runs exclusively in the pre-push rewrite path
-// (strategy/manual_commit_opf_rewrite.go), which re-redacts the
-// regex-only blobs and produces OPF-applied (9-layer) commits before
-// the push.
+// redactSessionJSONLBytes runs the redaction pipeline over a session
+// transcript at post-commit condensation.
 //
 // Exposed as a var so tests can inject deterministic success/error
-// returns. The signature still takes a context so the var can be
-// re-wired to JSONLBytesWithPrivacyFilter from tests that need OPF.
+// returns. The context is part of the redactor signature
+// checkpoint.RedactTranscriptCached takes.
 var redactSessionJSONLBytes = func(_ context.Context, b []byte) (redact.RedactedBytes, error) {
 	return redact.JSONLBytes(b)
 }
@@ -999,8 +994,6 @@ func buildCondensationWriteOptions(
 		summary = generateSummary(ctx, transcript, sessionData.FilesTouched, state)
 	}
 
-	// Post-commit emits regex-only blobs. OPF runs later in the
-	// pre-push rewrite path, never here.
 	newSkillEvents, skillEvents := persistNewSkillEvents(state, sessionData.SkillEvents)
 	return cpkg.WriteOptions{
 		CheckpointID:                checkpointID,
