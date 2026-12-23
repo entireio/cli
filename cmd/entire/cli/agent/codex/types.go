@@ -1,6 +1,13 @@
 package codex
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+)
 
 // HooksFile represents the .codex/hooks.json structure.
 type HooksFile struct {
@@ -29,7 +36,97 @@ type MatcherGroup struct {
 type HookEntry struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
-	Timeout int    `json:"timeout,omitempty"`
+	// CommandWindows is Codex's native Windows form. It is written only when
+	// this host cannot run the sh wrapper at all (see agent.UseWindowsProductionHooks),
+	// so Codex has a field it runs on Windows even where `command` does not.
+	CommandWindows string `json:"commandWindows,omitempty"`
+	Timeout        int    `json:"timeout,omitempty"`
+
+	// read is the handler exactly as hooks.json held it. Entire models only
+	// the fields it writes, so re-encoding a handler would drop async,
+	// statusMessage, a "timeout": 0 and anything Codex adds later whenever
+	// Entire rewrites the file. A handler whose modeled fields still match
+	// read is written back as read; one whose modeled fields Entire changed
+	// keeps the fields of read that Entire does not model.
+	read json.RawMessage
+}
+
+// hookEntryJSON is HookEntry without its JSON methods.
+type hookEntryJSON HookEntry
+
+// commandWindowsAlias is the other spelling Codex accepts for commandWindows
+// (codexCommandHandler reads both). Codex rejects a handler that has both.
+const commandWindowsAlias = "command_windows"
+
+// decodeHookEntry decodes a handler's modeled fields. A handler that sets
+// commandWindows only through its alias gets it from the alias, so Entire
+// compares and updates the field the handler already has instead of adding
+// the canonical spelling beside it.
+func decodeHookEntry(data []byte) (hookEntryJSON, error) {
+	var fields hookEntryJSON
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return hookEntryJSON{}, err //nolint:wrapcheck // returned to encoding/json, which adds the context
+	}
+	if fields.CommandWindows == "" {
+		var alias struct {
+			CommandWindows string `json:"command_windows"`
+		}
+		if json.Unmarshal(data, &alias) == nil {
+			fields.CommandWindows = alias.CommandWindows
+		}
+	}
+	return fields, nil
+}
+
+func (e *HookEntry) UnmarshalJSON(data []byte) error {
+	fields, err := decodeHookEntry(data)
+	if err != nil {
+		return err
+	}
+	*e = HookEntry(fields)
+	e.read = slices.Clone(data)
+	return nil
+}
+
+func (e HookEntry) MarshalJSON() ([]byte, error) {
+	modeled, err := jsonutil.MarshalWithNoHTMLEscape(hookEntryJSON(e))
+	if err != nil || e.read == nil {
+		return modeled, err //nolint:wrapcheck // returned to encoding/json, which adds the context
+	}
+	if read, err := decodeHookEntry(e.read); err == nil && read.Type == e.Type && read.Command == e.Command &&
+		read.CommandWindows == e.CommandWindows && read.Timeout == e.Timeout {
+		return slices.Clone(e.read), nil
+	}
+	return withUnmodeledFields(e.read, modeled)
+}
+
+// hookEntryKeys are the keys HookEntry models, commandWindows under both of
+// its spellings.
+var hookEntryKeys = []string{"type", "command", "commandWindows", commandWindowsAlias, "timeout"}
+
+// withUnmodeledFields returns the modeled fields with every other field of
+// read beside them. encoding/json matches keys without regard to case, so a
+// read key that folds to a modeled one is a modeled field too and is replaced.
+// So is the alias of commandWindows: the modeled field carries its value.
+func withUnmodeledFields(read, modeled []byte) ([]byte, error) {
+	fields, readIsObject := decodeObject(read)
+	modeledFields, modeledIsObject := decodeObject(modeled)
+	if !readIsObject || !modeledIsObject {
+		return modeled, nil
+	}
+	maps.DeleteFunc(fields, func(key string, _ json.RawMessage) bool {
+		return slices.ContainsFunc(hookEntryKeys, func(modeledKey string) bool { return strings.EqualFold(key, modeledKey) })
+	})
+	maps.Copy(fields, modeledFields)
+	return jsonutil.MarshalWithNoHTMLEscape(fields) //nolint:wrapcheck // returned to encoding/json, which adds the context
+}
+
+// decodeObject decodes a JSON object, reporting false for anything else,
+// including null.
+func decodeObject(data []byte) (map[string]json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	err := json.Unmarshal(data, &fields)
+	return fields, err == nil && fields != nil
 }
 
 // sessionInfoRaw is the JSON structure shared by the session-scoped hooks,
