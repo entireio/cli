@@ -21,9 +21,8 @@ import (
 // session shares a checkpoint store (see strategy.ResolveCallerSession).
 //
 // Not every agent publishes one, and callers must degrade rather than assume.
-// OpenCode 1's shell tool sets nothing. OpenCode 2 sets OPENCODE_SESSION_ID,
-// which plugins receive (pluginEnvAllowed) but caller resolution doesn't use
-// yet: OpenCode isn't a CallerSessionIdentifier.
+// OpenCode 1's shell tool sets nothing; OpenCode 2's sets OPENCODE_SESSION_ID,
+// but to a subagent's own child session, which Entire does not track.
 //
 // Deliberately built-in only, so it has no DeclaredCaps entry: the external
 // agent protocol has no field for it, and an external plugin already receives
@@ -103,6 +102,7 @@ var callerSessionEnvVars = []string{
 	"CODEX_SESSION_ID",
 	"COPILOT_AGENT_SESSION_ID",
 	"CURSOR_CONVERSATION_ID",
+	"OPENCODE_SESSION_ID",
 	"PI_SESSION_ID",
 }
 

@@ -37,7 +37,8 @@ var defaultHomelessHookEnv = homelessHookEnv{
 // Only global enable records anything there, and the cheap checks run first
 // so a developer without it pays no file I/O beyond its own settings file:
 // nothing on Windows (no process introspection), nothing without global
-// enable, nothing when the agent does not publish its session ID. The hook's
+// enable, nothing when the agent does not publish its session ID, nothing for
+// OpenCode (its homeless session ref write is unverified). The hook's
 // stdin is parsed next (with the homeless logger installed, so the agent's
 // parse warnings never reach the hook's stderr), and only session start, turn
 // start, turn end and session end go on to the costlier steps (the folder
@@ -65,6 +66,12 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 		return
 	}
 	if _, publishes := agent.AsCallerSessionIdentifier(ag); !publishes {
+		return
+	}
+	// OpenCode publishes its session ID only from OpenCode 2's shell tool, and
+	// nobody has run its session ref write outside a repository: its
+	// transcript is the plugin's handoff file, which the write may never see.
+	if agentName == agent.AgentNameOpenCode {
 		return
 	}
 	// Before parsing: an agent's parse warnings (no worktree root here) go to

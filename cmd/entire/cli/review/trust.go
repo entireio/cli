@@ -313,6 +313,7 @@ var agentCallerNames = map[string]string{
 	"PI_CODING_AGENT":           "Pi",
 	"GEMINI_CLI":                "Gemini CLI",
 	"OPENCODE":                  "OpenCode",
+	"OPENCODE_SESSION_ID":       "OpenCode",
 	"ANTIGRAVITY_AGENT":         "Antigravity",
 	"ANTIGRAVITY_TRAJECTORY_ID": "Antigravity",
 	"FACTORY_ENV":               "Factory Droid",
