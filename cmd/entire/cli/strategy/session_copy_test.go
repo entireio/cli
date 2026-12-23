@@ -667,3 +667,18 @@ func TestSessionCopy_NonForgeRemoteURLChangeIsANewDestination(t *testing.T) {
 	assert.False(t, wrote)
 	assert.Equal(t, copyDestChanged, readTargets(t).Targets[0].State)
 }
+
+// With safe.bareRepository=explicit in the user's Git config, the copy still
+// reads the session from the bare personal store, which it names with
+// --git-dir.
+func TestSessionCopy_ReadsTheStoreUnderExplicitBareRepository(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	writePersonal(t, numberedLines(2), copyT0)
+	linkCopy(t, b)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	wrote, err := WriteSessionRefCopy(context.Background(), copyRequest(t))
+	require.NoError(t, err)
+	assert.True(t, wrote)
+}
