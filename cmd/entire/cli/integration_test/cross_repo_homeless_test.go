@@ -294,3 +294,34 @@ func TestHomeless_LocalAndHomelessShareOneCheckpoint(t *testing.T) {
 		t.Errorf("B's session does not list checkpoint %s: %+v, %v", cpID, state, err)
 	}
 }
+
+// When B's own named session is idle with nothing new to condense, the
+// normal path stamps no trailer; the homeless session named beside it still gets one,
+// with its marker as the checkpoint's only session.
+func TestHomeless_LocalSessionWithoutContentLeavesTheMarkerAlone(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	own := h.b.NewSession()
+	if err := h.b.SimulateUserPromptSubmitWithPromptAndTranscriptPath(own.ID, "just look around", own.TranscriptPath); err != nil {
+		t.Fatalf("user-prompt-submit in B: %v", err)
+	}
+	own.CreateTranscript("just look around", nil)
+	if err := h.b.SimulateStop(own.ID, own.TranscriptPath); err != nil { // idle, nothing pending
+		t.Fatalf("stop in B: %v", err)
+	}
+	h.writeRef(t, "codex", "codex-homeless")
+
+	sha, cpID := commitAs(t, h.b, "outside.txt", "CLAUDE_CODE_SESSION_ID="+own.ID, "CODEX_SESSION_ID=codex-homeless")
+	if cpID == "" {
+		t.Fatalf("commit not linked:\n%s", h.b.GetCommitMessage(sha))
+	}
+	sessions := exportSessions(t, h.b, cpID)
+	if len(sessions) != 1 {
+		t.Fatalf("checkpoint %s holds %d sessions, want the marker only: %+v", cpID, len(sessions), sessions)
+	}
+	assertHomelessMarker(t, sessions[0], sha, "codex-homeless")
+	state, err := h.b.GetSessionState(own.ID)
+	if err != nil || state == nil || len(state.CheckpointIDs) != 0 {
+		t.Fatalf("B's idle session after the commit: %+v, %v; want it in no checkpoint", state, err)
+	}
+}

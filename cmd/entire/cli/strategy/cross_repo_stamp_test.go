@@ -15,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
@@ -176,4 +177,73 @@ func TestCrossRepoCommitSources_UnknownClaimsFallBackToAncestry(t *testing.T) {
 	got, claimed = crossRepoCommitSources(ctx)
 	assert.Empty(t, got, "a named session live here: the normal path's")
 	assert.True(t, claimed)
+}
+
+// finishCrossRepoCommitMsg stamps a trailer for the pending sessions from
+// outside this repository, recorded as the commit's only sessions, when the
+// normal path stamped none for them; it stamps nothing when the normal path
+// already recorded them, or when the user declined the link at the prompt.
+func TestFinishCrossRepoCommitMsg(t *testing.T) {
+	// Not parallel: t.Chdir.
+	sources := []crossRepoSource{{SessionID: "free", Agent: agent.AgentTypeCodex, AgentName: "codex"}}
+	tests := map[string]struct {
+		pending   *crossRepoPending
+		decline   bool
+		wantStamp bool
+	}{
+		"nothing stamped for them":   {pending: &crossRepoPending{sources: sources}, wantStamp: true},
+		"normal path recorded them":  {pending: &crossRepoPending{sources: sources, recorded: true}},
+		"user declined the link":     {pending: &crossRepoPending{sources: sources}, decline: true},
+		"no sessions from outside":   {pending: &crossRepoPending{}},
+		"not under PrepareCommitMsg": {decline: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			chdirRepo(t, newEnabledRepo(t))
+			msgFile := filepath.Join(t.TempDir(), "COMMIT_EDITMSG")
+			require.NoError(t, os.WriteFile(msgFile, []byte("agent commit\n"), 0o600))
+			ctx := context.Background()
+			if tc.pending != nil {
+				ctx = context.WithValue(ctx, crossRepoPendingKey{}, tc.pending)
+			}
+			if tc.decline {
+				markCommitLinkDeclined(ctx) // the prompt's "no"
+			}
+			finishCrossRepoCommitMsg(ctx, msgFile)
+
+			msg, err := os.ReadFile(msgFile)
+			require.NoError(t, err)
+			_, _, stamps := takeStampRecords(ctx)
+			if !tc.wantStamp {
+				assert.Equal(t, "agent commit\n", string(msg))
+				assert.Empty(t, stamps)
+				return
+			}
+			require.Len(t, stamps, 1)
+			for cpID, stamp := range stamps {
+				assert.Contains(t, string(msg), "Entire-Checkpoint: "+cpID.String())
+				assert.True(t, stamp.only, "the outside sessions are the commit's only ones")
+				assert.Equal(t, sources, stamp.sources)
+			}
+		})
+	}
+}
+
+// A trailer the normal path stamps for this repository's sessions records
+// the pending sessions from outside it too, as sharing the commit, and marks
+// them recorded so finishCrossRepoCommitMsg stamps nothing more.
+func TestRecordStampedTrailer_RecordsPendingCrossRepoSources(t *testing.T) {
+	// Not parallel: t.Chdir.
+	chdirRepo(t, newEnabledRepo(t))
+	sources := []crossRepoSource{{SessionID: "free", Agent: agent.AgentTypeCodex, AgentName: "codex"}}
+	pending := &crossRepoPending{sources: sources}
+	ctx := withLinkedSessions(context.WithValue(context.Background(), crossRepoPendingKey{}, pending), []string{"own"})
+	cpID, err := id.Generate()
+	require.NoError(t, err)
+	require.True(t, recordStampedTrailer(ctx, cpID))
+	assert.True(t, pending.recorded)
+
+	linked, _, stamps := takeStampRecords(ctx)
+	assert.Equal(t, []string{"own"}, linked[cpID])
+	assert.Equal(t, crossRepoStamp{sources: sources, only: false}, stamps[cpID])
 }
