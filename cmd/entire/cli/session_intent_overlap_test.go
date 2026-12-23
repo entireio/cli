@@ -53,9 +53,9 @@ func overlapIntents(rows []overlapCheckRow) []string {
 	return out
 }
 
-// The check shows what other sessions are doing right now: never the
-// starting session itself, nothing without an intent, nothing not seen in the
-// last hour, newest first, ten at most.
+// The check shows what other recent sessions are doing: never the starting
+// session itself, nothing without an intent, nothing not seen in the last
+// day, newest first, ten at most.
 func TestOverlapRows_Filter(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -66,10 +66,11 @@ func TestOverlapRows_Filter(t *testing.T) {
 		{name: "own row dropped", rows: []sessionIntentRow{
 			overlapRow("me", "mine", time.Minute), overlapRow("other", "theirs", time.Minute),
 		}, want: []string{"theirs"}},
-		{name: "older than an hour dropped", rows: []sessionIntentRow{
-			overlapRow("a", "stale", time.Hour+time.Second), overlapRow("b", "fresh", 59*time.Minute),
+		{name: "older than a day dropped", rows: []sessionIntentRow{
+			overlapRow("a", "stale", 24*time.Hour+time.Second), overlapRow("b", "fresh", 23*time.Hour),
 		}, want: []string{"fresh"}},
-		{name: "exactly one hour kept", rows: []sessionIntentRow{overlapRow("a", "edge", time.Hour)}, want: []string{"edge"}},
+		{name: "exactly one day kept", rows: []sessionIntentRow{overlapRow("a", "edge", 24*time.Hour)}, want: []string{"edge"}},
+		{name: "idle for hours kept", rows: []sessionIntentRow{overlapRow("a", "earlier today", 2*time.Hour)}, want: []string{"earlier today"}},
 		{name: "zero last seen dropped", rows: []sessionIntentRow{{Agent: "codex", SessionID: "a", Intent: "never seen"}}, want: []string{}},
 		{name: "future within the skew bound kept", rows: []sessionIntentRow{overlapRow("a", "skewed", -overlapCheckMaxClockSkew)}, want: []string{"skewed"}},
 		{name: "future beyond the skew bound dropped", rows: []sessionIntentRow{overlapRow("a", "from the future", -overlapCheckMaxClockSkew-time.Second)}, want: []string{}},
@@ -84,9 +85,55 @@ func TestOverlapRows_Filter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, overlapIntents(overlapRows(tt.rows, "me", overlapNow, overlapCheckMaxRows)))
+			require.Equal(t, tt.want, overlapIntents(overlapRows(tt.rows, "me", "", overlapNow, overlapCheckMaxRows)))
 		})
 	}
+}
+
+func ownedOverlapRow(sessionID, intent, accountID string, seenAgo time.Duration) sessionIntentRow {
+	row := overlapRow(sessionID, intent, seenAgo)
+	row.Owner = &sessionIntentOwner{AccountID: accountID, Username: "user-" + accountID}
+	return row
+}
+
+// The caller's own other sessions are dropped by account, and only when both
+// accounts are known.
+func TestOverlapRows_DropsTheCallersOwnSessions(t *testing.T) {
+	t.Parallel()
+	rows := []sessionIntentRow{
+		ownedOverlapRow("mine-1", "my other tab", "01ME", time.Minute),
+		ownedOverlapRow("theirs", "teammate work", "01THEM", 2*time.Minute),
+		overlapRow("no-owner", "owner not named", 3*time.Minute),
+		ownedOverlapRow("no-account", "owner without account", "", 4*time.Minute),
+		ownedOverlapRow("mine-2", "my older tab", "01ME", 5*time.Minute),
+	}
+	tests := []struct {
+		name string
+		self string
+		want []string
+	}{
+		{name: "own sessions dropped", self: "01ME", want: []string{"teammate work", "owner not named", "owner without account"}},
+		{name: "unknown caller keeps every row", self: "", want: []string{"my other tab", "teammate work", "owner not named", "owner without account", "my older tab"}},
+		{name: "match is exact", self: "01me", want: []string{"my other tab", "teammate work", "owner not named", "owner without account", "my older tab"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, overlapIntents(overlapRows(rows, "me", tt.self, overlapNow, overlapCheckMaxRows)))
+		})
+	}
+}
+
+// Own sessions are dropped before the row limit, so they never take a
+// teammate's place.
+func TestOverlapRows_OwnSessionsTakeNoSlot(t *testing.T) {
+	t.Parallel()
+	rows := make([]sessionIntentRow, 0, 4)
+	for i := range 3 {
+		rows = append(rows, ownedOverlapRow(fmt.Sprintf("mine-%d", i), fmt.Sprintf("mine %d", i), "01ME", time.Duration(i)*time.Minute))
+	}
+	rows = append(rows, ownedOverlapRow("theirs", "teammate work", "01THEM", time.Hour))
+	require.Equal(t, []string{"teammate work"}, overlapIntents(overlapRows(rows, "me", "01ME", overlapNow, 1)))
 }
 
 func TestOverlapRows_KeepsTheTenNewest(t *testing.T) {
@@ -95,7 +142,7 @@ func TestOverlapRows_KeepsTheTenNewest(t *testing.T) {
 	for i := range 14 {
 		rows = append(rows, overlapRow(fmt.Sprintf("s%d", i), fmt.Sprintf("intent %d", i), time.Duration(14-i)*time.Minute))
 	}
-	got := overlapRows(rows, "me", overlapNow, overlapCheckMaxRows)
+	got := overlapRows(rows, "me", "", overlapNow, overlapCheckMaxRows)
 	require.Len(t, got, overlapCheckMaxRows)
 	require.Equal(t, "intent 13", got[0].Intent)
 	require.Equal(t, "intent 4", got[9].Intent)
@@ -109,8 +156,8 @@ func TestOverlapRows_ConfiguredCount(t *testing.T) {
 	for i := range 60 {
 		rows = append(rows, overlapRow(fmt.Sprintf("s%d", i), fmt.Sprintf("intent %d", i), time.Duration(i)*time.Second))
 	}
-	require.Len(t, overlapRows(rows, "me", overlapNow, 3), 3)
-	require.Len(t, overlapRows(rows, "me", overlapNow, settings.MaxOverlapCheckMaxSessions), settings.MaxOverlapCheckMaxSessions)
+	require.Len(t, overlapRows(rows, "me", "", overlapNow, 3), 3)
+	require.Len(t, overlapRows(rows, "me", "", overlapNow, settings.MaxOverlapCheckMaxSessions), settings.MaxOverlapCheckMaxSessions)
 
 	// Every field long and made of a rune JSON escapes as \u0001.
 	worst := strings.Repeat("\u0001", 1000)
@@ -119,7 +166,7 @@ func TestOverlapRows_ConfiguredCount(t *testing.T) {
 		rows[i].Intent = "i" + worst
 		rows[i].Owner = &sessionIntentOwner{DisplayName: worst}
 	}
-	kept := overlapRows(rows, "me", overlapNow, settings.MaxOverlapCheckMaxSessions)
+	kept := overlapRows(rows, "me", "", overlapNow, settings.MaxOverlapCheckMaxSessions)
 	require.Len(t, kept, settings.MaxOverlapCheckMaxSessions)
 	data, err := json.Marshal(overlapCheckCache{FetchedAt: overlapNow, Rows: kept})
 	require.NoError(t, err)
@@ -138,7 +185,7 @@ func TestOverlapRows_InvisibleIntentsTakeNoSlot(t *testing.T) {
 	}
 	rows = append(rows, overlapRow("real", "rotate the deploy key", 30*time.Minute))
 
-	got := overlapRows(rows, "me", overlapNow, overlapCheckMaxRows)
+	got := overlapRows(rows, "me", "", overlapNow, overlapCheckMaxRows)
 
 	require.Equal(t, []string{"rotate the deploy key"}, overlapIntents(got))
 	text := overlapCheckInjectionText(got, overlapNow, overlapCheckMaxRows)
@@ -152,7 +199,7 @@ func TestOverlapRows_RowContents(t *testing.T) {
 	row := overlapRow("other", "ship it", time.Minute)
 	row.IntentAt = overlapNow.Add(-time.Hour)
 	row.Owner = &sessionIntentOwner{Username: "octodev"}
-	got := overlapRows([]sessionIntentRow{row}, "me", overlapNow, overlapCheckMaxRows)
+	got := overlapRows([]sessionIntentRow{row}, "me", "", overlapNow, overlapCheckMaxRows)
 	require.Equal(t, []overlapCheckRow{{
 		Agent: "claude-code", Owner: "octodev", Branch: "feat/other", Intent: "ship it", LastSeenAt: row.LastSeenAt,
 	}}, got)
@@ -402,7 +449,7 @@ func TestRunFetchSessionIntentOverlap_Success(t *testing.T) {
 		{"agent": "codex", "session_id": "other-1", "intent": "rotate the deploy key", "branch": "ops/keys",
 			"last_seen_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
 			"owner":        map[string]any{"username": "samkeys", "handles": []any{map[string]any{"provider": "github", "handle": "sam-keys", "is_primary": true}}}},
-		{"agent": "pi", "session_id": "other-2", "intent": "long gone", "last_seen_at": now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		{"agent": "pi", "session_id": "other-2", "intent": "long gone", "last_seen_at": now.Add(-25 * time.Hour).Format(time.RFC3339)},
 	})
 	stubOverlapClient(t, clientFor(server))
 	before := time.Now()
@@ -418,6 +465,43 @@ func TestRunFetchSessionIntentOverlap_Success(t *testing.T) {
 	require.Equal(t, "sam-keys", cache.Rows[0].Owner)
 	require.Equal(t, "ops/keys", cache.Rows[0].Branch)
 	require.Equal(t, "rotate the deploy key", cache.Rows[0].Intent)
+}
+
+// The caller's own other sessions are recognised by the sub claim of the
+// bearer the list was read with, which entire-api returns as the owner's
+// account_id. A bearer whose claims cannot be read drops nothing.
+func TestRunFetchSessionIntentOverlap_OwnSessions(t *testing.T) {
+	// Cannot use t.Parallel() on subtests: t.Chdir, t.Setenv and the client seam.
+	now := time.Now().UTC()
+	rows := []map[string]any{
+		{"agent": "claude-code", "session_id": "my-other-tab", "intent": "my other tab", "last_seen_at": now.Format(time.RFC3339),
+			"owner": map[string]any{"account_id": "01MYACCOUNT", "username": "me"}},
+		{"agent": "codex", "session_id": "teammate", "intent": "teammate work", "last_seen_at": now.Add(-time.Minute).Format(time.RFC3339),
+			"owner": map[string]any{"account_id": "01TEAMMATE", "username": "sam"}},
+	}
+	tests := []struct {
+		name   string
+		bearer string
+		want   []string
+	}{
+		{name: "own account dropped", bearer: makeJWT(t, `{"alg":"RS256"}`, `{"sub":"01MYACCOUNT"}`), want: []string{"teammate work"}},
+		{name: "unreadable bearer keeps all", bearer: "opaque-token", want: []string{"my other tab", "teammate work"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			overlapFetchRepo(t)
+			server := overlapListServer(t, http.StatusOK, rows)
+			stubOverlapClient(t, func() (*api.Client, string, error) {
+				return api.NewClientWithBaseURL(tt.bearer, server.URL), "repo-1", nil
+			})
+
+			require.NoError(t, runFetchSessionIntentOverlap(context.Background(), overlapFetchSession, true))
+
+			cache := readOverlapCache(t)
+			require.False(t, cache.Failed)
+			require.Equal(t, tt.want, overlapIntents(cache.Rows))
+		})
+	}
 }
 
 func TestRunFetchSessionIntentOverlap_NoRows(t *testing.T) {
