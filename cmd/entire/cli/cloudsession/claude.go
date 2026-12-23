@@ -78,6 +78,12 @@ func ValidSessionID(id string) bool {
 	return sessionIDPattern.MatchString(id)
 }
 
+// IsClaudeCloud reports whether this process runs in Claude Code's cloud
+// environment.
+func IsClaudeCloud() bool {
+	return isClaudeCloud(os.Getenv)
+}
+
 func isClaudeCloud(getenv func(string) string) bool {
 	return getenv(EnvRemote) == "true"
 }

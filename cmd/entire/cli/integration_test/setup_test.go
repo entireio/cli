@@ -64,6 +64,9 @@ func TestMain(m *testing.M) {
 		// security allowlist should not be widened for test convenience.
 		// testing.Testing() is false in the spawned binary, so it is told here.
 		"ENTIRE_TEST_ALLOW_FILE_REMOTES": "1",
+		// Run inside a Claude Code cloud session, a git-refs settings block
+		// would resolve to the v1 branch. Tests opt in through ExtraEnv.
+		"CLAUDE_CODE_REMOTE": "",
 	}
 	for k, v := range isolation {
 		if err := os.Setenv(k, v); err != nil {

@@ -402,6 +402,22 @@ func TestManualCommit_ListAllSessionStates_CleansUpStaleSessions(t *testing.T) {
 	}
 }
 
+// An ended state whose LastCheckpointID was cleared (by a new prompt that
+// changed nothing, or `checkpoint delete`) but which lists checkpoints was
+// condensed: deleting it would make the next checkpoint record "" as if it
+// were the session's first.
+func TestIsOrphanedSessionState_KeepsCheckpointHistory(t *testing.T) {
+	t.Parallel()
+	state := &SessionState{SessionID: "s", BaseCommit: "abc1234", Phase: "ended"}
+	if !isOrphanedSessionState(state) {
+		t.Fatal("fixture: an ended state with nothing in it should be orphaned")
+	}
+	state.CheckpointIDs = []id.CheckpointID{id.MustCheckpointID("0123456789ab")}
+	if isOrphanedSessionState(state) {
+		t.Error("an ended state with a checkpoint history was treated as orphaned")
+	}
+}
+
 // TestIsOrphanedSessionState_SessionIntentEnd pins that an ended state with
 // nothing to condense is kept while entire-api may hold its intent and has not
 // heard the end, and is deleted once the end is sent or was never needed.

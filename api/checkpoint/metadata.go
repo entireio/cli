@@ -250,6 +250,12 @@ type WriteOptions struct {
 	// TurnID correlates checkpoints from the same agent turn.
 	TurnID string
 
+	// PreviousCheckpointID is this session's checkpoint before this one, or a
+	// pointer to EmptyCheckpointID for the session's first; nil writes no
+	// value. A rewrite of an existing session slot keeps the value already
+	// stored there. See Metadata.PreviousCheckpointID.
+	PreviousCheckpointID *id.CheckpointID
+
 	// Transcript position at checkpoint start - tracks what was added during this checkpoint
 	TranscriptIdentifierAtStart string // Last identifier when checkpoint started (UUID for Claude, message ID for Gemini)
 	CheckpointTranscriptStart   int    // Transcript line offset at start of this checkpoint's data
@@ -493,6 +499,32 @@ type Metadata struct {
 	// but they share the same TurnID for future aggregation/deduplication.
 	TurnID string `json:"turn_id,omitempty"`
 
+	// PreviousCheckpointID is the checkpoint this session contributed to
+	// before this one: the last entry of the session's checkpoint list
+	// (session.State.CheckpointIDs) when this checkpoint was added to it.
+	// Readers take this checkpoint's part of the session log as everything
+	// after the previous checkpoint's last turn, up to this checkpoint's last
+	// turn (turn_id, located by the turn anchors in the log). A previous
+	// checkpoint the reader has not received yet, for example from an
+	// unpushed branch, means that part is not complete yet.
+	//
+	// Three states, which is why it is a pointer:
+	//   - absent: not recorded: written by an older CLI, or a
+	//     cross-repository marker (CrossRepo set). This CLI never writes it on
+	//     a marker; a later one may record the session's previous checkpoint
+	//     there, so readers should not treat it as invalid on a marker.
+	//   - "": this is the session's first checkpoint, as far as its list
+	//     knows. A session already running when the CLI was upgraded, or
+	//     whose state was recreated mid-session (resumed on another machine,
+	//     or after its state file was lost or expired a week after the
+	//     session ended), also records "" for its first checkpoint after
+	//     that, so readers should check for earlier turns of the session.
+	//   - an ID: the previous checkpoint.
+	//
+	// A rewrite of an existing session slot (turn-end finalize, a second
+	// commit into the same checkpoint, an amend restoring the trailer) keeps
+	// the stored value; only an absent one is filled in.
+	PreviousCheckpointID *id.CheckpointID `json:"previous_checkpoint_id,omitempty"`
 	// CrossRepo is set on a marker checkpoint (see CrossRepoMarker).
 	CrossRepo *CrossRepoMarker `json:"cross_repo,omitempty"`
 

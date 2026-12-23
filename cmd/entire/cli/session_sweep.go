@@ -85,8 +85,15 @@ func isSweepableZombie(st *session.State, now time.Time) bool {
 // resume's first TurnStart re-establishes state — owner capture happens at
 // TurnStart, not SessionStart. Everything is best-effort: a failed session is
 // logged and retried by the next sweep.
+//
+// It first reaps interrupted-write temps from every session directory in this
+// worktree (runSessionTempSweep), which touches no session state and so needs
+// none of the contract above. With sweepTempsOnlyFlag the command runs only
+// that pass.
 func runSessionSweep(ctx context.Context) error {
 	logCtx := logging.WithComponent(ctx, "session-sweep")
+
+	runSessionTempSweep(ctx)
 
 	// Both passes below write checkpoints. finalizeExitedSessions configures
 	// redaction only when it has a candidate, and an ENDED zombie never is one.
@@ -192,10 +199,20 @@ var sweepGitCommonDir = session.GetGitCommonDir
 // detached child so the sweep's repo work can't add latency to the
 // session-start hook that spawned it. The child runs from the worktree root
 // because the sweep resolves the repo and session-state directory from its
-// working directory.
-func spawnDetachedSessionSweepProcess(worktreeRoot string) {
-	execx.SpawnDetached(worktreeRoot, "__sweep_sessions")
+// working directory. tempsOnly passes sweepTempsOnlyFlag.
+func spawnDetachedSessionSweepProcess(worktreeRoot string, tempsOnly bool) {
+	args := []string{"__sweep_sessions"}
+	if tempsOnly {
+		args = append(args, "--"+sweepTempsOnlyFlag)
+	}
+	execx.SpawnDetached(worktreeRoot, args...)
 }
+
+// sweepTempsOnlyFlag limits __sweep_sessions to runSessionTempSweep. A spawn
+// whose only reason is the daily temp sweep passes it, so the child neither
+// configures redaction, lists session states nor opens the repo for zombie
+// passes the zombie throttle did not ask for.
+const sweepTempsOnlyFlag = "temps-only"
 
 // sessionSweepSpawnThrottle bounds how often the session-start hook forks a
 // detached sweep child for a given repo. A zombie that persistently fails to
@@ -215,17 +232,22 @@ func sweepRecentlySpawned(commonDir string, now time.Time) bool {
 }
 
 // maybeSpawnSessionSweep fires one detached __sweep_sessions child when the
-// session states nominate a zombie. Called from the session-start hook with
-// the states it listed (a small shared-directory read); the sweep itself runs
-// detached, so the hook's latency budget is untouched. Best-effort
-// throughout — a failure here must never fail the hook.
+// session states nominate a zombie, or when this worktree's daily temp sweep
+// is due. Called from the session-start hook with the states it listed (a
+// small shared-directory read); the sweep itself runs detached, so the hook's
+// latency budget is untouched. Best-effort throughout — a failure here must
+// never fail the hook.
 //
-// Spawns are throttled through a flock-serialized marker in the shared
-// git-common-dir (sweepRecentlySpawned), so a burst of concurrent or rapid
-// session starts collapses to one child per sessionSweepSpawnThrottle window.
-// Redundant sweeps re-check under the per-session lock and no-op once one has
-// succeeded; a zombie that persistently fails to condense is retried — and
-// fails — once per throttle window, which we accept.
+// Each reason has its own flock-serialized, check-and-record marker in the
+// shared git common dir. Zombie spawns are throttled by sweepRecentlySpawned,
+// so a burst of concurrent or rapid session starts collapses to one zombie
+// sweep per sessionSweepSpawnThrottle window. Redundant sweeps re-check under
+// the per-session lock and no-op once one has succeeded; a zombie that
+// persistently fails to condense is retried — and fails — once per throttle
+// window, which we accept. The temp sweep is throttled by sessionTempSweepDue
+// to once a day per worktree, and when it is the only reason the child runs
+// with sweepTempsOnlyFlag, so it never adds a zombie pass the zombie throttle
+// held back.
 func maybeSpawnSessionSweep(ctx context.Context, states []*strategy.SessionState) {
 	logCtx := logging.WithComponent(ctx, "session-sweep")
 	root, err := paths.WorktreeRoot(ctx)
@@ -240,19 +262,24 @@ func maybeSpawnSessionSweep(ctx context.Context, states []*strategy.SessionState
 			slog.String("error", err.Error()))
 		return
 	}
-	// Zombie discovery deliberately precedes the throttle check. The shared
+	// Zombie discovery deliberately precedes the zombie throttle check. That
 	// marker is check-and-record, so consulting it before discovery would burn
 	// the whole throttle window on the overwhelmingly common no-zombie case. A
 	// read-only marker check would permit reordering if this scan becomes a
 	// measurable hook-latency cost.
-	n := countSweepableZombies(states, time.Now())
-	if n == 0 {
+	now := time.Now()
+	n := countSweepableZombies(states, now)
+	zombiesDue := n > 0 && !sweepRecentlySpawned(commonDir, now)
+	// The daily temp sweep is a reason of its own to spawn: it must reach a
+	// worktree that has no zombies, which is the common case. So unlike the
+	// zombie marker, its marker is consulted on every session start: one
+	// small lock and read in the git common dir.
+	tempsDue := sessionTempSweepDue(root, commonDir, now)
+	if !zombiesDue && !tempsDue {
 		return
 	}
-	if sweepRecentlySpawned(commonDir, time.Now()) {
-		return
-	}
-	sweepSpawn(root)
-	logging.Info(logCtx, "zombie sessions detected, spawned detached sweep",
-		slog.Int("count", n))
+	sweepSpawn(root, !zombiesDue)
+	logging.Info(logCtx, "spawned detached sweep",
+		slog.Int("zombies", n),
+		slog.Bool("temp_sweep_due", tempsDue))
 }
