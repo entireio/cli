@@ -151,6 +151,43 @@ func TestPersonalRepoReset_Force(t *testing.T) {
 	}
 }
 
+// With safe.bareRepository=explicit in the user's global Git config, the
+// store, a bare repository Entire names by path, still takes writes and is
+// still reported by doctor and removed by reset.
+func TestPersonalStore_SafeBareRepositoryExplicit(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	data := personalStoreWithSession(t)
+
+	var out bytes.Buffer
+	doctor := &cobra.Command{}
+	doctor.SetContext(context.Background())
+	doctor.SetOut(&out)
+	reportPersonalStore(doctor)
+	if !strings.Contains(out.String(), "1 session started outside a repository") {
+		t.Fatalf("doctor output = %q", out.String())
+	}
+
+	out.Reset()
+	reset := newPersonalRepoResetCmd()
+	reset.SetContext(context.Background())
+	reset.SetOut(&out)
+	reset.SetArgs([]string{"--force"})
+	if err := reset.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "1 session") {
+		t.Fatalf("reset output = %q, want what the store held", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(data, "personal")); !os.IsNotExist(err) {
+		t.Fatalf("store still there: %v", err)
+	}
+}
+
 // clean --all is repository-scoped and leaves the per-user personal store
 // alone.
 func TestCleanCmd_All_KeepsPersonalStore(t *testing.T) {
