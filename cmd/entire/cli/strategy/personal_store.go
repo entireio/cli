@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -252,7 +253,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("agent: %w", err)
 	}
-	raw, err := readSessionTranscript(ag, req)
+	raw, err := readSessionTranscript(ctx, ag, req)
 	if err != nil {
 		return false, err
 	}
@@ -294,8 +295,10 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 // readSessionTranscript reads req's transcript through ag's session store
 // for the start directory, never following a symlink, and keeps whole lines
 // only: the agent may be writing the last one. A transcript with no newline
-// at all is one document, read whole.
-func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error) {
+// at all is one document, read whole. An agent that writes its transcript
+// asynchronously (agent.TranscriptPreparer, such as Cursor) is waited for
+// first, on the path inside the store, as turn end does in a repository.
+func readSessionTranscript(ctx context.Context, ag agent.Agent, req SessionRefRequest) ([]byte, error) {
 	store, err := agent.OpenSessionStore(ag, req.StartDir)
 	if err != nil {
 		return nil, fmt.Errorf("open the agent's session store: %w", err)
@@ -303,6 +306,11 @@ func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error
 	name, err := sessionTranscriptName(store, req)
 	if err != nil {
 		return nil, fmt.Errorf("read the transcript: %w", err)
+	}
+	if preparer, ok := agent.AsTranscriptPreparer(ag); ok {
+		if err := preparer.PrepareTranscript(ctx, filepath.Join(store.Dir(), filepath.FromSlash(name))); err != nil {
+			logging.Debug(ctx, "could not prepare the transcript for a session ref", slog.String("error", err.Error()))
+		}
 	}
 	raw, err := store.ReadFile(name)
 	if err != nil {
@@ -320,7 +328,9 @@ func readSessionTranscript(ag agent.Agent, req SessionRefRequest) ([]byte, error
 // sessionTranscriptName returns req's transcript as a name in store: the
 // hook's path, or, when the hook named none (Pi's turn end outside a
 // repository, Copilot's session end), the first of the agent's candidate
-// files for the session that is a regular file, no symlink at any component.
+// files for the session that is a regular file, no symlink at any component;
+// with none yet, the session's own file name, for the agent's preparer to
+// wait on.
 func sessionTranscriptName(store *agent.SessionStore, req SessionRefRequest) (string, error) {
 	if req.TranscriptPath != "" {
 		return store.Name(req.TranscriptPath) //nolint:wrapcheck // the caller names the step
@@ -338,17 +348,27 @@ func sessionTranscriptName(store *agent.SessionStore, req SessionRefRequest) (st
 			return name, nil
 		}
 	}
-	return "", errors.New("no transcript for the session in the agent's session store")
+	name, _, err := store.SessionFile(req.SessionID)
+	return name, err //nolint:wrapcheck // the caller names the step
 }
 
 // sessionPrompts extracts the user's prompts from content, unredacted; none
-// when the agent cannot.
+// when the agent cannot. An agent that extracts prompts only from a file (Pi,
+// Codex, Copilot, Cursor) reads content from a temporary file in the
+// personal store's private directory, never the agent's own file again.
 func sessionPrompts(ctx context.Context, ag agent.Agent, content []byte) []string {
-	extractor, ok := agent.AsTranscriptPromptExtractor(ag)
-	if !ok {
+	var prompts []string
+	var err error
+	if extractor, ok := agent.AsTranscriptPromptExtractor(ag); ok {
+		prompts, err = extractor.ExtractPromptsFromTranscript(content, 0)
+	} else if extractor, ok := agent.AsPromptExtractor(ag); ok {
+		var dir string
+		if dir, err = PersonalStoreDir(); err == nil {
+			prompts, err = extractPromptsFromTranscriptBytes(extractor, dir, content)
+		}
+	} else {
 		return nil
 	}
-	prompts, err := extractor.ExtractPromptsFromTranscript(content, 0)
 	if err != nil {
 		logging.Debug(ctx, "could not extract prompts for a session ref", slog.String("error", err.Error()))
 		return nil
@@ -418,15 +438,22 @@ func openPersonalStore(ctx context.Context) (*git.Repository, string, error) {
 // and renames it into place, so concurrent children never run git init on
 // the same directory. Losing the rename to another child is success.
 // --shared=0600 keeps the files git creates owner-only; the 0700 directories
-// above it keep everything else private.
+// above it keep everything else private. The files ref backend is explicit:
+// the store opens through go-git as a bare repository, which cannot read a
+// reftable one, and init.defaultRefFormat=reftable (or GIT_DEFAULT_REF_FORMAT,
+// which git applies ahead of it, so it is dropped) would otherwise make every
+// write fail.
 func createPersonalStore(ctx context.Context, root *os.Root) error {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return fmt.Errorf("name a temporary personal store: %w", err)
 	}
 	tmp := "." + personalStoreRepo + ".tmp-" + hex.EncodeToString(suffix[:])
-	cmd := exec.CommandContext(ctx, "git", "init", "--bare", "--quiet", "--shared=0600", filepath.Join(root.Name(), tmp))
-	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
+	cmd := exec.CommandContext(ctx, "git", "-c", "init.defaultRefFormat=files",
+		"init", "--bare", "--quiet", "--shared=0600", filepath.Join(root.Name(), tmp))
+	cmd.Env = slices.DeleteFunc(gitrepo.EnvWithoutRepoOverrides(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_DEFAULT_REF_FORMAT=")
+	})
 	if out, err := cmd.CombinedOutput(); err != nil {
 		removeTempPersonalStore(ctx, root, tmp)
 		return fmt.Errorf("create the personal store: %w: %s", err, strings.TrimSpace(string(out)))
