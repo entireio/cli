@@ -779,7 +779,14 @@ marker-only checkpoints.
     messages: `paths.NoRepositoryFound` on `gitdir.CommonDirForPath`'s
     `paths.ErrNotARepository`; a `.git` file pointing nowhere is not that
     verdict), are left out; work reached in another repository from a
-    different `cwd`, by path, is not attributed to it), drops the location
+    different `cwd`, by path, is not attributed to it; the result for the
+    session's complete lines is kept per copy in `personal/foreign/`, so a
+    later write sends each other repository only its new lines and a child
+    that fails later leaves written lines as they are; the kept result stops
+    before a failed line, which is tried again, and each write asks every
+    other repository for its rule set's fingerprint, the child's first output
+    line, redoing the whole session when one changed or the session's
+    earlier bytes did), drops the location
     fields of lines whose `lineCwd` is outside the target's worktrees
     (top-level `cwd`/`gitBranch`, or Codex's `payload.cwd`/`payload.git`
     via `codex.StripRolloutLineLocation`),

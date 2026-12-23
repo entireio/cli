@@ -288,6 +288,7 @@ func gcSessionCopyTargets(ctx context.Context, now time.Time) {
 		_ = updateSessionCopyTargets(ctx, keySHA, func(cur *sessionCopyTargets) (bool, error) { //nolint:errcheck // best effort
 			if now.Sub(cur.UpdatedAt) >= sessionCopyTargetsMaxAge {
 				_ = osroot.RemoveNoSymlinks(root, name) //nolint:errcheck // best effort
+				removeForeignCaches(keySHA)
 			}
 			return false, nil
 		})

@@ -344,7 +344,7 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	}
 	// Turns run in other repositories get their rules first; then the
 	// session's paths outside this repository are dropped.
-	body = redactForeignTurns(ctx, body, t.Worktrees, commonDir)
+	body = redactForeignTurns(ctx, body, t.Worktrees, commonDir, foreignCache{keySHA: keySHA, commonDir: commonDir})
 	body = stripOutsidePaths(body, t.Worktrees)
 	if err := EnsureRedactionConfigured(ctx); err != nil {
 		return false, fmt.Errorf("redaction: %w", err)

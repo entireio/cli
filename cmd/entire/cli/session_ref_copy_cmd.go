@@ -90,7 +90,8 @@ const maxSessionRedactInput = 512 << 20
 // repository's turns with the rules of the repository it runs in
 // (strategy.RedactWithThisRepository), for the copy child of a different
 // repository. It reads JSONL on stdin and writes it redacted on stdout, or
-// fails and writes nothing.
+// fails and writes nothing. Its first line is the fingerprint of the rules
+// it applied.
 func newSessionRefRedactCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:    strategy.SessionCopyRedactCmdName,
@@ -106,11 +107,12 @@ func newSessionRefRedactCmd() *cobra.Command {
 			if len(data) > maxSessionRedactInput {
 				return errors.New("too much input to redact")
 			}
-			out, err := strategy.RedactWithThisRepository(ctx, data)
+			out, ruleset, err := strategy.RedactWithThisRepository(ctx, data)
 			if err != nil {
 				return err //nolint:wrapcheck // strategy names the step
 			}
-			_, err = cmd.OutOrStdout().Write(out)
+			// The rule set's fingerprint comes first, on a line of its own.
+			_, err = cmd.OutOrStdout().Write(append([]byte(ruleset+"\n"), out...))
 			return err //nolint:wrapcheck // stdout of a child
 		},
 	}
