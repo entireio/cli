@@ -3,6 +3,11 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -622,4 +627,145 @@ func TestApplyTransition_ClearEndedAtRunsDespiteHandlerError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Nil(t, state.EndedAt, "ClearEndedAt must run despite earlier handler error")
+}
+
+// transitions the doc deliberately leaves out: they change nothing, so drawing
+// them would only add noise to the scenario document.
+var undocumentedNoOps = []string{
+	"idle --> idle : TurnEnd",
+	"idle --> idle : SessionStart",
+	"ended --> ended : TurnEnd",
+	"ended --> ended : SessionStop",
+	"ended --> ended : Compaction",
+}
+
+// undocumentedActions are run on nearly every edge and would only add noise to
+// the diagram, so the doc leaves them out. Every other action must be shown:
+// whether an edge condenses, discards or does nothing is what the scenarios
+// document is about.
+var undocumentedActions = map[string]bool{
+	ActionUpdateLastInteraction.String(): true,
+}
+
+// TestCheckpointScenariosDiagramMatchesCode keeps the hand-written diagram in
+// checkpoint-scenarios.md in step with the state machine: the doc must show
+// every transition except the listed no-ops, no transition the machine lacks,
+// and each transition's actions except the listed bookkeeping ones.
+func TestCheckpointScenariosDiagramMatchesCode(t *testing.T) {
+	t.Parallel()
+
+	docPath := filepath.Join("..", "..", "..", "..", "docs", "architecture", "checkpoint-scenarios.md")
+	content, err := os.ReadFile(docPath)
+	require.NoError(t, err)
+
+	// A CRLF checkout (core.autocrlf) must not hide the diagram from the parser.
+	block, ok := firstMermaidStateDiagram(strings.ReplaceAll(string(content), "\r\n", "\n"))
+	require.True(t, ok, "checkpoint-scenarios.md has no state diagram")
+
+	docEdges, docDuplicates := mermaidEdges(block)
+	codeEdges, codeDuplicates := mermaidEdges(MermaidDiagram())
+	require.NotEmpty(t, codeEdges, "no transitions parsed from MermaidDiagram(); the parser no longer matches its format")
+	require.Empty(t, codeDuplicates, "MermaidDiagram() draws these transitions more than once")
+	// A second line for the same transition would overwrite the first in the
+	// map, so a stale duplicate with the wrong actions could hide behind it.
+	assert.Empty(t, docDuplicates, "transitions the doc draws more than once")
+
+	// An allowlisted no-op stays exempt only while it is one: once the machine
+	// gives it an action, or drops it, the allowlist entry is wrong.
+	omitted := make(map[string]bool, len(undocumentedNoOps))
+	for _, edge := range undocumentedNoOps {
+		omitted[edge] = true
+		actions, exists := codeEdges[edge]
+		if assert.True(t, exists, "undocumentedNoOps lists %q, which the state machine no longer has", edge) {
+			assert.Empty(t, actions, "undocumentedNoOps lists %q, which now runs %s: draw it in the doc and drop it from the list", edge, actions)
+		}
+	}
+
+	var missing, extra, wrongActions []string
+	for edge, actions := range codeEdges {
+		docActions, shown := docEdges[edge]
+		switch {
+		case !shown && !omitted[edge]:
+			missing = append(missing, edge)
+		case shown && docActions != actions:
+			wrongActions = append(wrongActions, fmt.Sprintf("%s: doc shows %q, code runs %q", edge, docActions, actions))
+		}
+	}
+	for edge := range docEdges {
+		if _, ok := codeEdges[edge]; !ok {
+			extra = append(extra, edge)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	sort.Strings(wrongActions)
+
+	assert.Empty(t, missing, "transitions of the state machine that the doc neither shows nor lists as an omitted no-op")
+	assert.Empty(t, extra, "transitions in the doc that the state machine does not have")
+	assert.Empty(t, wrongActions, "transitions whose actions in the doc differ from the code (UpdateLastInteraction is left out on purpose)")
+}
+
+// firstMermaidStateDiagram returns the body of the first mermaid block that
+// holds a state diagram.
+func firstMermaidStateDiagram(doc string) (string, bool) {
+	const fence = "```mermaid\n"
+	rest := doc
+	for {
+		start := strings.Index(rest, fence)
+		if start < 0 {
+			return "", false
+		}
+		rest = rest[start+len(fence):]
+		end := strings.Index(rest, "```")
+		if end < 0 {
+			return "", false
+		}
+		if block := rest[:end]; strings.Contains(block, "stateDiagram") {
+			return block, true
+		}
+		rest = rest[end:]
+	}
+}
+
+// mermaidEdges maps each "from --> to : event [condition]" edge of a state
+// diagram to its actions, sorted and comma-joined, without the ones in
+// undocumentedActions, and lists the edges drawn more than once. State
+// declarations, the start marker and parenthetical annotations are dropped, so
+// the doc can keep its hook names next to the events.
+func mermaidEdges(diagram string) (map[string]string, []string) {
+	edges := make(map[string]string)
+	var duplicates []string
+	for _, line := range strings.Split(diagram, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "stateDiagram") || strings.HasPrefix(line, "state ") {
+			continue
+		}
+		from, rest, found := strings.Cut(line, "-->")
+		if !found {
+			continue
+		}
+		from = strings.TrimSpace(from)
+		if from == "[*]" {
+			continue
+		}
+		to, label, _ := strings.Cut(rest, ":")
+		label, actionList, _ := strings.Cut(label, "/")
+		label = strings.TrimSpace(label)
+		if i := strings.Index(label, "("); i >= 0 {
+			label = strings.TrimSpace(label[:i])
+		}
+		var actions []string
+		for action := range strings.SplitSeq(actionList, ",") {
+			if action = strings.TrimSpace(action); action != "" && !undocumentedActions[action] {
+				actions = append(actions, action)
+			}
+		}
+		sort.Strings(actions)
+		key := fmt.Sprintf("%s --> %s : %s", strings.ToLower(from), strings.ToLower(strings.TrimSpace(to)), label)
+		if _, seen := edges[key]; seen {
+			duplicates = append(duplicates, key)
+		}
+		edges[key] = strings.Join(actions, ", ")
+	}
+	return edges, duplicates
 }

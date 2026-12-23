@@ -13,18 +13,39 @@ The system uses:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> IDLE : SessionStart
+    direction LR
+    [*] --> IDLE
 
     IDLE --> ACTIVE : TurnStart (UserPromptSubmit)
     ACTIVE --> IDLE : TurnEnd (Stop hook)
-    ACTIVE --> ACTIVE : GitCommit / Condense
+    ACTIVE --> ACTIVE : TurnStart (interrupted)
+    ACTIVE --> ACTIVE : SessionStart (stale) / WarnStaleSession
+
     IDLE --> IDLE : GitCommit / Condense
+    ACTIVE --> ACTIVE : GitCommit / Condense
+    IDLE --> IDLE : GitCommit [rebase]
+    ACTIVE --> ACTIVE : GitCommit [rebase]
+
+    IDLE --> IDLE : Compaction / CondenseIfFilesTouched
+    ACTIVE --> ACTIVE : Compaction / CondenseIfFilesTouched
 
     IDLE --> ENDED : SessionStop
     ACTIVE --> ENDED : SessionStop
-    ENDED --> ACTIVE : TurnStart (session resume)
-    ENDED --> ENDED : GitCommit / CondenseIfFilesTouched
+
+    ENDED --> ACTIVE : TurnStart (session resume) / ClearEndedAt
+    ENDED --> IDLE : SessionStart / ClearEndedAt
+    ENDED --> ENDED : GitCommit [files] / CondenseIfFilesTouched
+    ENDED --> ENDED : GitCommit [no files] / DiscardIfNoFiles
+    ENDED --> ENDED : GitCommit [rebase]
 ```
+
+For Claude Code, TurnStart comes from the UserPromptSubmit hook, TurnEnd from Stop (or StopFailure, when a turn ends on an API error) and SessionStop from SessionEnd. GitCommit comes from the post-commit hook. Compaction comes from Cursor's `preCompact` and Factory AI Droid's `PreCompact` hooks, which fire before the context is compacted, and from OpenCode's `compaction` hook, which fires after; Claude Code sends none.
+
+On a commit, the post-commit hook condenses a session into the commit's checkpoint only when the session is eligible: it has new content, and either it is active and interacted recently (or idle with a running subagent), or its tracked files overlap the commit. An ended session must also have touched files. An ended session that touched none is skipped: despite its name, `DiscardIfNoFiles` deletes nothing and only moves the session's base commit. A commit made while a rebase is in progress takes a transition with no actions, which is why no checkpoint is written for it.
+
+The diagram shows two kinds of action. `ClearEndedAt` (like the omitted `UpdateLastInteraction`) is applied by the state machine itself on every transition that declares it, so TurnStart or SessionStart reopens an ended session. The others are handler actions, and only the post-commit hook has a handler that carries them out. The SessionStart and Compaction hooks apply their transitions with `session.NoOpActionHandler`, so `WarnStaleSession` and the compaction `CondenseIfFilesTouched` do nothing: a compaction writes no checkpoint, and no stale-session warning is shown.
+
+The diagram leaves out the transitions that change neither the phase nor the state (a TurnEnd or SessionStart while idle, and a TurnEnd, SessionStop or Compaction once ended) and `UpdateLastInteraction`, which nearly every transition runs. `TestCheckpointScenariosDiagramMatchesCode` fails when the diagram and the state machine disagree.
 
 ---
 
