@@ -23,6 +23,10 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(fmt.Errorf("failed to register config storers: %w", err))
 	}
+	// The plugin above covers go-git's in-process reads only. Git
+	// subprocesses, the tests' own and any the code under test starts,
+	// need the process isolated as well.
+	gitenv.IsolateMain()
 
 	// A Claude Code cloud session moves a git-refs settings block to the v1
 	// branch; these tests pick their backend through settings.
