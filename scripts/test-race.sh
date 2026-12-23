@@ -9,6 +9,8 @@
 #
 # usage: scripts/test-race.sh <package>...
 #   GO_TEST_SHARDS    processes per split package (default 4)
+#   GO_TEST_PART      run only part of the work, to spread it over CI jobs: `rest`
+#                     for the unsplit packages, or `k/n` for every n-th shard
 #   GO_TEST_PARALLEL  -parallel for every process (default: Go's)
 set -eu
 
@@ -22,6 +24,24 @@ shards="${GO_TEST_SHARDS:-4}"
 case "$shards" in
   '' | *[!0-9]* | 0*)
     echo "error: GO_TEST_SHARDS must be a positive integer" >&2
+    exit 1
+    ;;
+esac
+part="${GO_TEST_PART:-}"
+part_index=0
+part_count=1
+case "$part" in
+  '' | rest) ;;
+  [1-9]/[1-9])
+    part_index=$((${part%/*} - 1))
+    part_count="${part#*/}"
+    if [ "$part_index" -ge "$part_count" ] || [ "$part_count" -gt "$shards" ]; then
+      echo "error: GO_TEST_PART=$part needs k <= n <= $shards shards" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "error: GO_TEST_PART must be \`rest\` or k/n, not $part" >&2
     exit 1
     ;;
 esac
@@ -42,6 +62,7 @@ for pkg in $sharded; do
   grep -qxF "$pkg" "$tmp/rest" || continue
   grep -vxF "$pkg" "$tmp/rest" >"$tmp/rest.next" || true
   mv "$tmp/rest.next" "$tmp/rest"
+  [ "$part" != rest ] || continue
 
   name="${pkg##*/}"
   # Listing with the shards' build flags also compiles the package once, before
@@ -57,7 +78,7 @@ for pkg in $sharded; do
   shard=1
   while [ "$shard" -le "$shards" ]; do
     awk -v s="$shard" -v n="$shards" '(NR - 1) % n == s - 1' "$tmp/$name.all" >"$tmp/$name.$shard.tests"
-    if [ -s "$tmp/$name.$shard.tests" ]; then
+    if [ -s "$tmp/$name.$shard.tests" ] && [ $(((shard - 1) % part_count)) -eq "$part_index" ]; then
       echo "$name.$shard" >>"$tmp/jobs"
       echo "$pkg" >"$tmp/$name.$shard.pkg"
     fi
@@ -70,8 +91,16 @@ for pkg in $sharded; do
   fi
 done
 
-if [ -s "$tmp/rest" ]; then
-  echo rest >>"$tmp/jobs"
+case "$part" in
+  '' | rest)
+    if [ -s "$tmp/rest" ]; then
+      echo rest >>"$tmp/jobs"
+    fi
+    ;;
+esac
+if [ ! -s "$tmp/jobs" ]; then
+  echo "error: nothing to run" >&2
+  exit 1
 fi
 
 cat >"$tmp/run" <<'EOF'

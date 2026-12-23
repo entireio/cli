@@ -12,9 +12,15 @@ permissions:
   contents: read
 
 jobs:
+  # `rest` runs every package that scripts/test-race.sh does not split; the
+  # numbered parts share the shards of those it does.
   test-core:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rest, 1/2, 2/2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +40,7 @@ jobs:
       - name: Core Tests
         env:
           GO_TEST_PARALLEL: "16"
+          GO_TEST_PART: ${{ matrix.part }}
           ENTIRE_TEST_REQUIRE_COMMIT_SIGNERS: "1"
         run: mise run test:ci:core
 

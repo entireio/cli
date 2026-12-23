@@ -57,7 +57,7 @@ mise run test:ci
 
 This runs unit tests, integration tests, and the E2E canary (Vogon agent) in sequence. Integration tests use the `//go:build integration` build tag and are located in `cmd/entire/cli/integration_test/`.
 
-`test:ci` and CI's `test:ci:core` run Go tests through `scripts/test-race.sh`, which splits `cmd/entire/cli` and `cmd/entire/cli/strategy` over four processes each (`GO_TEST_SHARDS`). Most tests there use `t.Chdir` or `t.Setenv`, so they run one at a time within a process. A test in those packages must therefore not depend on another test having run in the same process.
+`test:ci` and CI's `test:ci:core` run Go tests through `scripts/test-race.sh`, which splits `cmd/entire/cli` and `cmd/entire/cli/strategy` over four processes each (`GO_TEST_SHARDS`). Most tests there use `t.Chdir` or `t.Setenv`, so they run one at a time within a process. A test in those packages must therefore not depend on another test having run in the same process. CI spreads that over three `test-core` jobs with `GO_TEST_PART`: `1/2` and `2/2` run half the shards each, and `rest` runs every other package.
 
 ### Running E2E Canary Tests (Vogon Agent)
 
