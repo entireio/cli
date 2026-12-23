@@ -655,7 +655,34 @@ store; nothing links its commits yet.
   resume reopens it, and a pointer collected since counts as ended.
   The child then runs `git gc --auto` on the store. No repository-scoped
   command touches the store (`clean --all` included); `entire doctor` reports
-  it and `entire personal-repo reset` removes it. Nothing pushes it yet.
+  it and `entire personal-repo reset` removes it.
+- **Upload** (`strategy/personal_store_upload.go`, `entire personal-repo`):
+  each write queues its ref in the store's own push queue, retrying a failed
+  enqueue twice (a ref missing from the queue is not uploaded until its
+  session is written again). With the
+  user-level `personal_store` setting naming an Entire repository
+  (`personal-repo set`), the child then starts a detached
+  `entire personal-repo push --background` in the data directory, without
+  repository selectors or environment tokens. The upload holds the store's one
+  `.push.lock` (shared with `set` and `disable`; one more upload may wait on
+  `.push.wait`, others exit; the wait and the upload each get 10 min, so
+  waiting never shortens the push), pushes each queued ref's local tip
+  non-force from the store's directory and removes the exact queued
+  generation once delivered. A queued ref that no longer exists is dropped;
+  one that cannot be read stays queued and is reported. Each ref has one writer, so a non-fast-forward rejection means
+  the store went back in time (restored from an older backup): the ref stays
+  queued and the rejection is reported, never overwriting the remote. A reset
+  store writes the session under a new logID, beside the old copy, which the
+  remote keeps. Nothing is fetched into the store. Other rejections leave the
+  ref queued too. `set` refuses, and every push holds back from, a
+  repository whose object format (`sha1`/`sha256`) is not the store's, since
+  git cannot push between them; `set` creates the store first so its format
+  is known. Before every push the repository is
+  checked again to have no reader but its owner (see
+  [Security and privacy](../security-and-privacy.md)); otherwise nothing is
+  pushed, the refs stay queued and the reason is kept for `doctor` and
+  `personal-repo status`. `set` queues the refs already written unless
+  `--no-backfill`.
 
 ### Turn-End State
 

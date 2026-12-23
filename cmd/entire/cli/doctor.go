@@ -2151,5 +2151,33 @@ func reportPersonalStore(cmd *cobra.Command) {
 	fmt.Fprintf(w, "Personal store: %d %s started outside a repository, %s on disk\n", sessions, pluralize("session", sessions), humanizeBytes(int(size)))
 	fmt.Fprintf(w, "  Location: %s\n", path)
 	fmt.Fprintln(w, "  Kept until you remove it with `entire personal-repo reset`.")
+	reportPersonalStoreUpload(ctx, w)
 	fmt.Fprintln(w)
+}
+
+// reportPersonalStoreUpload says where the personal store uploads, how many
+// sessions wait and why the last upload was held back. It reads only local
+// state: doctor does not reach the network.
+func reportPersonalStoreUpload(ctx context.Context, w io.Writer) {
+	ps, err := settings.LoadPersonalStore(ctx)
+	switch {
+	case err != nil:
+		fmt.Fprintf(w, "  Not uploaded: %v\n", err)
+		return
+	case ps == nil:
+		fmt.Fprintln(w, "  Not uploaded; to upload them to a private Entire repository only you can read: entire personal-repo set et/<project>/<repo>")
+		return
+	}
+	unpushed, err := strategy.PersonalStoreUnpushed(ctx)
+	if err != nil {
+		fmt.Fprintf(w, "  Uploading to et/%s; could not read the upload queue (%v)\n", ps.Repo, err)
+		return
+	}
+	fmt.Fprintf(w, "  Uploading to et/%s; %d waiting\n", ps.Repo, unpushed)
+	if held, err := strategy.PersonalStoreUploadBlocked(); err == nil && held != "" {
+		fmt.Fprintf(w, "  Last upload held back: %s\n", held)
+	}
+	if unpushed > 0 {
+		fmt.Fprintf(w, "  Upload them now: %s\n", personalRepoPushRemedy)
+	}
 }

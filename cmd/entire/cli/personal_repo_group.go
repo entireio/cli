@@ -12,11 +12,23 @@ const personalRepoCmdName = "personal-repo"
 func newPersonalRepoGroupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   personalRepoCmdName,
-		Short: "Manage the local store of sessions started outside a repository",
+		Short: "Manage the store of sessions started outside a repository",
 		Long: "Sessions started outside any repository (with global enable) are kept, redacted with the " +
 			"built-in rules and your user_redaction rules, in a local personal store under the Entire " +
-			"data directory. `entire doctor` reports where it is.",
+			"data directory. `entire doctor` reports where it is. Set a private Entire repository that " +
+			"only you can read and they are uploaded there. These commands act as your `entire login`; " +
+			"ENTIRE_TOKEN and ENTIRE_CHECKPOINT_TOKEN are ignored.\n\n" +
+			"Create the repository first, for example:\n" +
+			"  entire repo create sessions --project <your-project>\n" +
+			"  entire personal-repo set et/<your-project>/sessions",
 	}
+	// --insecure-http-auth reaches set, status and push, which call the
+	// control plane (insecureHTTPRequested).
+	addControlPlaneFlags(cmd)
+	cmd.AddCommand(newPersonalRepoSetCmd())
+	cmd.AddCommand(newPersonalRepoStatusCmd())
+	cmd.AddCommand(newPersonalRepoDisableCmd())
+	cmd.AddCommand(newPersonalRepoPushCmd())
 	cmd.AddCommand(newPersonalRepoResetCmd())
 	return requireSubcommand(cmd)
 }
