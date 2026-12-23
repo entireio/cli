@@ -15,7 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// sessionCopyTimeout bounds a copy child's or push worker's work.
+// sessionCopyTimeout bounds the push worker and the redact child (the copy
+// child has strategy.SessionCopyChildTimeout).
 const sessionCopyTimeout = 5 * time.Minute
 
 // newSessionRefCopyCmd is the detached child that writes a homeless session's
