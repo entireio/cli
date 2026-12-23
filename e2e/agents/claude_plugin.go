@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // ClaudePluginAgentName is the runner that records Claude Code through the
@@ -149,6 +150,80 @@ func useClaudePluginInProject(path string) error {
 	}
 	if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// claudeProjectSettingsFiles are the project settings files Claude Code loads
+// hooks from, relative to the repository root.
+var claudeProjectSettingsFiles = []string{
+	filepath.Join(".claude", "settings.json"),
+	filepath.Join(".claude", "settings.local.json"),
+}
+
+// ProjectClaudeHooks returns the Entire Claude Code hooks in repoDir's project
+// settings files (.claude/settings.json and .claude/settings.local.json), each
+// as "<file>: <command>". A hook is Entire's when its command runs
+// `entire hooks claude-code`, however it is wrapped. A missing file has none;
+// one that is not JSON is an error.
+func ProjectClaudeHooks(repoDir string) ([]string, error) {
+	var found []string
+	for _, rel := range claudeProjectSettingsFiles {
+		data, err := os.ReadFile(filepath.Join(repoDir, rel))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		var settings map[string]any
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", rel, err)
+		}
+		for _, command := range hookCommands(settings["hooks"]) {
+			if strings.Contains(command, "hooks claude-code") {
+				found = append(found, rel+": "+command)
+			}
+		}
+	}
+	return found, nil
+}
+
+// hookCommands returns every "command" string under v, a settings file's
+// hooks value, whatever its nesting.
+func hookCommands(v any) []string {
+	var out []string
+	switch v := v.(type) {
+	case map[string]any:
+		for key, value := range v {
+			if command, ok := value.(string); ok && key == "command" {
+				out = append(out, command)
+				continue
+			}
+			out = append(out, hookCommands(value)...)
+		}
+	case []any:
+		for _, value := range v {
+			out = append(out, hookCommands(value)...)
+		}
+	}
+	return out
+}
+
+// VerifyRepo fails a plugin-runner test whose repository ends with Entire
+// Claude Code hooks in its project settings. While such a hook can run, the
+// plugin's copy steps aside, so the test would have passed on the committed
+// hooks rather than the plugin; and nothing on the plugin path may write them.
+func (c *Claude) VerifyRepo(repoDir string) error {
+	if c.pluginDir == "" {
+		return nil
+	}
+	hooks, err := ProjectClaudeHooks(repoDir)
+	if err != nil {
+		return fmt.Errorf("check the project's Claude Code settings: %w", err)
+	}
+	if len(hooks) > 0 {
+		return fmt.Errorf("the repository ended with Entire Claude Code hooks in its project settings, so the plugin's capture stepped aside:\n  %s", strings.Join(hooks, "\n  "))
 	}
 	return nil
 }

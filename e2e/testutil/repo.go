@@ -169,6 +169,13 @@ func SetupRepo(t *testing.T, agent agents.Agent) *RepoState {
 	// tool call; off here, so tests see the agent's work alone.
 	PatchSettings(t, dir, map[string]any{"log_level": "debug", "disable_session_intent": true})
 	t.Cleanup(func() { failIfPrompted(t, dir) })
+	if verifier, ok := agent.(agents.RepoVerifier); ok {
+		t.Cleanup(func() {
+			if err := verifier.VerifyRepo(dir); err != nil {
+				t.Errorf("%s: %v", agent.Name(), err)
+			}
+		})
+	}
 
 	// Agents that need files planted before their first run in a repo get them
 	// here — after `entire enable` has written the agent's own config, so a
