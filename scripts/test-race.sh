@@ -105,7 +105,7 @@ fi
 
 cat >"$tmp/run" <<'EOF'
 set -eu
-tmp="$1" job="$2"
+tmp="$1" job="$2" shards="$3"
 set -- -tags=integration -race -timeout=20m
 if [ -n "${GO_TEST_PARALLEL:-}" ]; then
   set -- "$@" "-parallel=$GO_TEST_PARALLEL"
@@ -115,14 +115,24 @@ if [ "$job" = rest ]; then
   # shellcheck disable=SC2046
   exec go test "$@" $(cat "$tmp/rest")
 fi
+pkg="$(cat "$tmp/$job.pkg")"
+if [ "$shards" -gt 1 ]; then
+  run="^($(paste -sd'|' - <"$tmp/$job.tests"))\$"
+  # Linux rejects a single argument over 128 KiB.
+  if [ "${#run}" -ge 131072 ]; then
+    echo "error: shard $job has too many test names for one -run argument; raise GO_TEST_SHARDS (now $shards)" >&2
+    exit 1
+  fi
+  set -- "$@" -run "$run"
+fi
 # Print each shard's output in one piece once it is done.
 status=0
 echo "== shard $job: $(wc -l <"$tmp/$job.tests" | tr -d ' ') tests" >"$tmp/$job.log"
-go test "$@" -run "^($(paste -sd'|' - <"$tmp/$job.tests"))\$" "$(cat "$tmp/$job.pkg")" >>"$tmp/$job.log" 2>&1 || status=$?
+go test "$@" "$pkg" >>"$tmp/$job.log" 2>&1 || status=$?
 cat "$tmp/$job.log"
 exit "$status"
 EOF
 
 # xargs rather than `&`: a background job in sh ignores SIGINT, its children
 # inherit that, and the tests that interrupt themselves then fail.
-xargs -P "$(wc -l <"$tmp/jobs" | tr -d ' ')" -I '{}' sh "$tmp/run" "$tmp" '{}' <"$tmp/jobs"
+xargs -P "$(wc -l <"$tmp/jobs" | tr -d ' ')" -I '{}' sh "$tmp/run" "$tmp" '{}' "$shards" <"$tmp/jobs"
