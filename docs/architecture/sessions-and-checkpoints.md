@@ -628,7 +628,9 @@ marker-only checkpoints.
   the hook gate still applies a turn end or session end the same way
   (`syncHomelessEndFromSkippedRepo`) and writes nothing in the repository,
   so the session's later commits elsewhere do not link to a turn that
-  ended. Those hooks write no session
+  ended. Only agents whose hook parser writes nothing (Claude Code, Codex,
+  Copilot, Cursor, Antigravity) are parsed there; Pi, OpenCode, Factory AI
+  Droid and external agents stage files, so their hooks there are ignored. Those hooks write no session
   ref: that needs the start directory, which the pointer does not keep, so
   the personal store gets a turn that ends inside a repository only when a
   later turn ends outside one, and a session end inside one never.
