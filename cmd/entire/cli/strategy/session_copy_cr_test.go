@@ -217,3 +217,44 @@ func TestLinkSessionCopy_CheckpointRemoteAndSyncRemoteShareADestination(t *testi
 	assert.Equal(t, "repo:gh/"+copyStoreSlug, f.Targets[1].Dest)
 	assert.Equal(t, copySharedDestination, f.Targets[1].State)
 }
+
+// The same in the other order: the sync remote linked first, the
+// checkpoint_remote second.
+func TestLinkSessionCopy_SyncRemoteThenCheckpointRemoteShareADestination(t *testing.T) {
+	b, remoteDir, _ := copyEnv(t, "")
+	other := newCopyRepo(t, "", "git@github.com:"+copyStoreSlug+".git")
+	t.Chdir(other)
+	paths.ClearWorktreeRootCache()
+	linkCopy(t, other)
+	t.Chdir(b)
+	paths.ClearWorktreeRootCache()
+	useCheckpointRemote(t, b, remoteDir, `{"provider":"github","repo":"`+copyStoreSlug+`"}`)
+	linkCopy(t, b)
+	f := readTargets(t)
+	require.Len(t, f.Targets, 2)
+	assert.Equal(t, copyActive, f.Targets[0].State)
+	assert.Equal(t, "cr:gh/"+copyStoreSlug, f.Targets[1].Dest)
+	assert.Equal(t, copySharedDestination, f.Targets[1].State)
+}
+
+// A target linked with no remote does not move to a forge repository that
+// another repository already writes through its checkpoint_remote.
+func TestSessionCopyDestStill_NoMoveOntoACheckpointRemoteWriter(t *testing.T) {
+	b, remoteDir, _ := copyEnv(t, "")
+	ctx := context.Background()
+	useCheckpointRemote(t, b, remoteDir, `{"provider":"github","repo":"`+copyStoreSlug+`"}`)
+	linkCopy(t, b)
+	bare := newCopyRepo(t, "", remoteDir)
+	testutil.RunGit(t, bare, "remote", "remove", "origin")
+	t.Chdir(bare)
+	paths.ClearWorktreeRootCache()
+	linkCopy(t, bare)
+	f := readTargets(t)
+	require.Len(t, f.Targets, 2)
+	commonDir := f.Targets[1].CommonDir
+	require.Equal(t, "dir:"+commonDir, f.Targets[1].Dest)
+	same, err := sessionCopyDestStill(ctx, copyKeySHA(), commonDir, f.Targets[1].Dest, "repo:gh/"+copyStoreSlug)
+	require.NoError(t, err)
+	assert.False(t, same, "another repository already writes there")
+	assert.Equal(t, "dir:"+commonDir, readTargets(t).Targets[1].Dest)
+}
