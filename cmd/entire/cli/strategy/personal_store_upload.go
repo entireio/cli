@@ -273,7 +273,7 @@ func (u *sessionRefUpload) push(ctx context.Context, entries []cpkg.PushQueueEnt
 	for _, e := range entries {
 		specs = append(specs, tips[e.Ref].String()+":"+e.Ref.String())
 	}
-	out, err := remote.PushWithOptions(ctx, remote.PushOptions{Remote: u.target, RefSpecs: specs, Dir: u.dir})
+	out, err := remote.PushWithOptions(ctx, remote.PushOptions{Remote: u.target, RefSpecs: specs, Dir: u.dir, GitDir: u.dir})
 	if err != nil {
 		err = fmt.Errorf("push %d session refs: %w", len(specs), err)
 	}
@@ -336,7 +336,7 @@ func (l *PersonalStoreLock) DropQueued(ctx context.Context) (int, error) {
 func (l *PersonalStoreLock) QueueAll(ctx context.Context) (int, error) {
 	queued := 0
 	err := withPersonalStore(ctx, func(repo *git.Repository, dir string, queue *cpkg.PushQueue) error {
-		refs, err := gitrepo.ListRefs(ctx, dir, cpkg.SessionRefPrefix)
+		refs, err := gitrepo.ListRefs(gitrepo.WithExplicitGitDir(ctx, dir), dir, cpkg.SessionRefPrefix)
 		if err != nil {
 			return fmt.Errorf("list the personal store's sessions: %w", err)
 		}

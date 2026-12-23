@@ -379,3 +379,30 @@ func TestParsePorcelainPush(t *testing.T) {
 		t.Errorf("parsed %d refs, want 6", len(got))
 	}
 }
+
+// With safe.bareRepository=explicit in the user's Git config, git refuses to
+// discover the bare store from its directory: queueing and uploading name it
+// with --git-dir.
+func TestPersonalStore_QueueAndPushUnderExplicitBareRepository(t *testing.T) {
+	writeQueuedSession(t)
+	remoteDir := newSessionRemote(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	lock, err := LockPersonalStore(context.Background(), PersonalStoreLockWait, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lock.DropQueued(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := lock.QueueAll(context.Background()); err != nil || n != 1 {
+		t.Fatalf("queue all: %d, %v", n, err)
+	}
+	lock.Release()
+	if res, err := uploadStore(t, remoteDir, nil); err != nil || res.Pushed != 1 {
+		t.Fatalf("push: %+v, %v", res, err)
+	}
+}
