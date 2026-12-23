@@ -288,3 +288,16 @@ func TestRedactForeignTurns_ChangedRulesOrHistoryRedoesAll(t *testing.T) {
 	e.run(t, cwdLine(e.c, "SECRET rewritten"))
 	assert.Equal(t, []string{cwdLine(e.c, "SECRET rewritten")}, e.sent)
 }
+
+// A folder that cannot be checked now (an unmounted volume) may be checkable
+// later: its lines are left out but not kept as left out, so a later write
+// checks them again.
+func TestRedactForeignTurns_UncheckedFolderIsCheckedAgain(t *testing.T) {
+	e := cachedForeignEnv(t)
+	later := filepath.Join(filepath.Dir(e.c), "later")
+	in := cwdLine(e.b, "in b") + cwdLine(later, "SECRET later") + cwdLine(e.b, "b again")
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(e.b, "b again"), e.run(t, in))
+	require.NoError(t, os.MkdirAll(later, 0o755))
+	testutil.InitRepo(t, later)
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(later, "C-REDACTED later")+cwdLine(e.b, "b again"), e.run(t, in))
+}
