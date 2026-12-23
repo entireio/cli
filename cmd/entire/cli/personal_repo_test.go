@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
@@ -65,6 +66,41 @@ func TestDoctor_ReportsPersonalStore(t *testing.T) {
 	}
 }
 
+// Outside a repository, doctor still reports the personal store: the
+// sessions it keeps are the ones started outside any repository.
+func TestDoctor_ReportsPersonalStoreOutsideRepository(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	data := personalStoreWithSession(t)
+	isolateAgentUserHomes(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	strategy.ResetRedactionConfiguredForTest()
+	t.Cleanup(strategy.ResetRedactionConfiguredForTest)
+
+	cmd := newDoctorCmd()
+	cmd.SilenceErrors = true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetContext(context.Background())
+	if err := cmd.Execute(); err == nil || err.Error() != "not a git repository" {
+		t.Fatalf("err = %v, want \"not a git repository\"", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "1 session started outside a repository") ||
+		!strings.Contains(got, filepath.Join(data, "personal", "sessions.git")) {
+		t.Fatalf("doctor output missing the personal store:\n%s", got)
+	}
+}
+
+// The bare group only prints help, without the root's hooks (config check,
+// telemetry, version check), like the other help-only groups.
+func TestPersonalRepoGroup_IsHelpOnly(t *testing.T) {
+	t.Parallel()
+	if !isBareHelpOnlyGroup(newPersonalRepoGroupCmd()) {
+		t.Fatal("personal-repo is not built with requireSubcommand")
+	}
+}
+
 // Without a terminal, reset refuses unless --force is passed, and removes
 // nothing.
 func TestPersonalRepoReset_RequiresForceWithoutTerminal(t *testing.T) {
@@ -112,6 +148,43 @@ func TestPersonalRepoReset_Force(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "No personal store") {
 		t.Fatalf("second reset output = %q", out.String())
+	}
+}
+
+// With safe.bareRepository=explicit in the user's global Git config, the
+// store, a bare repository Entire names by path, still takes writes and is
+// still reported by doctor and removed by reset.
+func TestPersonalStore_SafeBareRepositoryExplicit(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[safe]\n\tbareRepository = explicit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	data := personalStoreWithSession(t)
+
+	var out bytes.Buffer
+	doctor := &cobra.Command{}
+	doctor.SetContext(context.Background())
+	doctor.SetOut(&out)
+	reportPersonalStore(doctor)
+	if !strings.Contains(out.String(), "1 session started outside a repository") {
+		t.Fatalf("doctor output = %q", out.String())
+	}
+
+	out.Reset()
+	reset := newPersonalRepoResetCmd()
+	reset.SetContext(context.Background())
+	reset.SetOut(&out)
+	reset.SetArgs([]string{"--force"})
+	if err := reset.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "1 session") {
+		t.Fatalf("reset output = %q, want what the store held", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(data, "personal")); !os.IsNotExist(err) {
+		t.Fatalf("store still there: %v", err)
 	}
 }
 

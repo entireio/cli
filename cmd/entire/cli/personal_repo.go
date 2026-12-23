@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -305,6 +306,25 @@ func personalRepoURLFor(repo *coreapi.Repo) (string, error) {
 	return url, nil
 }
 
+// checkPersonalRepoObjectFormat refuses repo, named name, when its object
+// format is not the personal store's: git cannot push between formats. With
+// create, a missing store is created first (set: the store is about to be
+// used); without it, a missing store has nothing to upload and passes. A
+// repository whose format the server does not report passes: its push says
+// why it fails.
+func checkPersonalRepoObjectFormat(ctx context.Context, repo *coreapi.Repo, name string, create bool) error {
+	local, err := strategy.PersonalStoreObjectFormat(ctx, create)
+	if err != nil {
+		return err //nolint:wrapcheck // strategy names the store
+	}
+	remote := strings.ToLower(strings.TrimSpace(repo.ObjectFormat.Or("")))
+	if local == "" || remote == "" || remote == local {
+		return nil
+	}
+	return fmt.Errorf("et/%s stores %s objects but the personal store uses %s, and git cannot push between them; choose a %s repository",
+		name, remote, local, local)
+}
+
 // errPersonalRepoShared marks an upload held back because someone other than
 // its owner can now read the personal repository.
 var errPersonalRepoShared = errors.New("personal repository is shared")
@@ -321,6 +341,9 @@ func personalRepoTarget(ctx context.Context, c *coreapi.Client, ps *settings.Per
 	repo := &out.Response
 	url, err := personalRepoUploadURL(repo)
 	if err != nil {
+		return "", err
+	}
+	if err := checkPersonalRepoObjectFormat(ctx, repo, ps.Repo, false); err != nil {
 		return "", err
 	}
 	shared, err := personalRepoSharing(ctx, c, repo)

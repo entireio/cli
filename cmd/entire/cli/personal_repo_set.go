@@ -64,6 +64,9 @@ func runPersonalRepoSet(ctx context.Context, w io.Writer, c *coreapi.Client, pro
 		return fmt.Errorf("et/%s can be read by others (%s); choose a private repository in a project only you own",
 			ref, strings.Join(check.Shared, "; "))
 	}
+	if err := checkPersonalRepoObjectFormat(ctx, check.Repo, ref, true); err != nil {
+		return err
+	}
 	ps := settings.PersonalStore{Provider: settings.PersonalStoreProviderEntire, Repo: ref, RepoID: check.Repo.ID}
 	dropped, queued, err := savePersonalRepoSetting(ctx, w, ps, noBackfill)
 	if err != nil {

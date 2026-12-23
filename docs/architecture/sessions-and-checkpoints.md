@@ -628,7 +628,9 @@ marker-only checkpoints.
   the hook gate still applies a turn end or session end the same way
   (`syncHomelessEndFromSkippedRepo`) and writes nothing in the repository,
   so the session's later commits elsewhere do not link to a turn that
-  ended. Those hooks write no session
+  ended. Only agents whose hook parser writes nothing (Claude Code, Codex,
+  Copilot, Cursor, Antigravity) are parsed there; Pi, OpenCode, Factory AI
+  Droid and external agents stage files, so their hooks there are ignored. Those hooks write no session
   ref: that needs the start directory, which the pointer does not keep, so
   the personal store gets a turn that ends inside a repository only when a
   later turn ends outside one, and a session end inside one never.
@@ -721,7 +723,10 @@ marker-only checkpoints.
   queued and the rejection is reported, never overwriting the remote. A reset
   store writes the session under a new logID, beside the old copy, which the
   remote keeps. Nothing is fetched into the store. Other rejections leave the
-  ref queued too. Before every push the repository is
+  ref queued too. `set` refuses, and every push holds back from, a
+  repository whose object format (`sha1`/`sha256`) is not the store's, since
+  git cannot push between them; `set` creates the store first so its format
+  is known. Before every push the repository is
   checked again to have no reader but its owner (see
   [Security and privacy](../security-and-privacy.md)); otherwise nothing is
   pushed, the refs stay queued and the reason is kept for `doctor` and
