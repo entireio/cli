@@ -211,10 +211,20 @@ func hookCommands(v any) []string {
 }
 
 // VerifyRepo fails a plugin-runner test whose repository ends with Entire
-// Claude Code hooks in its project settings. While such a hook can run, the
-// plugin's copy steps aside, so the test would have passed on the committed
-// hooks rather than the plugin; and nothing on the plugin path may write them.
+// Claude Code hooks in its project settings, or whose run's shared Entire
+// config ($ENTIRE_CONFIG_DIR, set by TestMain) ends with global enable's
+// state. While a project hook can run, the plugin's copy steps aside, so the
+// test would have passed on the committed hooks rather than the plugin; and
+// global enable in the shared config would give every test user-level hooks
+// and a pinned binary it never asked for. Only TestClaudePluginGlobalCapture
+// enables globally, and it does so in a config directory of its own.
 func (c *Claude) VerifyRepo(repoDir string) error {
+	return c.verifyRepo(repoDir, os.Getenv("ENTIRE_CONFIG_DIR"))
+}
+
+// verifyRepo is VerifyRepo with the run's Entire config directory given, ""
+// for none.
+func (c *Claude) verifyRepo(repoDir, configDir string) error {
 	if c.pluginDir == "" {
 		return nil
 	}
@@ -225,7 +235,73 @@ func (c *Claude) VerifyRepo(repoDir string) error {
 	if len(hooks) > 0 {
 		return fmt.Errorf("the repository ended with Entire Claude Code hooks in its project settings, so the plugin's capture stepped aside:\n  %s", strings.Join(hooks, "\n  "))
 	}
+	if configDir != "" {
+		leftovers, err := GlobalEnableState(configDir)
+		if err != nil {
+			return fmt.Errorf("check the run's Entire config: %w", err)
+		}
+		if len(leftovers) > 0 {
+			return fmt.Errorf("the run's shared Entire config %s has global enable's state, which no test may write there:\n  %s", configDir, strings.Join(leftovers, "\n  "))
+		}
+	}
 	return nil
+}
+
+// GlobalEnableState returns what of `entire enable --global` the Entire config
+// directory configDir holds: a user settings file that records repositories
+// (global_enable, or a repos rule that enables one), the user-level hook records and the pinned
+// hook binary, and a Claude profile's claude_capture choice. Missing files
+// hold nothing; a file that is not JSON is an error.
+func GlobalEnableState(configDir string) ([]string, error) {
+	var found []string
+	for _, name := range []string{"user-hooks.json", "user-hooks-binary.json", "user-hooks-binary.path"} {
+		if _, err := os.Lstat(filepath.Join(configDir, name)); err == nil {
+			found = append(found, name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat %s: %w", name, err)
+		}
+	}
+	settings, err := readJSONFile(filepath.Join(configDir, "settings.json"))
+	if err != nil {
+		return nil, err
+	}
+	if settings["global_enable"] == true {
+		found = append(found, "settings.json: global_enable")
+	}
+	repos, _ := settings["repos"].(map[string]any)
+	for key, value := range repos {
+		if rule, ok := value.(map[string]any); ok && rule["enabled"] == true {
+			found = append(found, "settings.json: repos rule enabling "+key)
+		}
+	}
+	record, err := readJSONFile(filepath.Join(configDir, "claude-plugin.json"))
+	if err != nil {
+		return nil, err
+	}
+	profiles, _ := record["profiles"].(map[string]any)
+	for key, value := range profiles {
+		if profile, ok := value.(map[string]any); ok && profile["claude_capture"] != nil {
+			found = append(found, fmt.Sprintf("claude-plugin.json: claude_capture %v for %s", profile["claude_capture"], key))
+		}
+	}
+	return found, nil
+}
+
+// readJSONFile decodes the JSON object at path; a missing file is an empty
+// object.
+func readJSONFile(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	obj := map[string]any{}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return obj, nil
 }
 
 // ExtraArtifacts keeps the project settings the plugin runner rewrote, so a
