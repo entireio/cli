@@ -3,8 +3,10 @@ package tokenstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -65,6 +67,29 @@ func exitedNonZero(err error) bool {
 func checkNotFound(val string, err error, reachable func() bool) (string, error) {
 	if errors.Is(err, ErrNotFound) && !reachable() {
 		return "", ErrKeyringUnavailable
+	}
+	return val, err
+}
+
+// ErrNoKeyringService is returned when the keyring backend itself is absent:
+// on Linux, no process provides the org.freedesktop.secrets name, so every
+// keyring call fails before any credential is even looked up, and go-keyring
+// surfaces only the raw D-Bus error. The text names the remedy because it is
+// what the user reads: the file token store needs no keyring service.
+var ErrNoKeyringService = errors.New("no OS keyring service is available on this machine, so the saved login cannot be read or stored; set ENTIRE_TOKEN_STORE=file to use the file token store instead")
+
+// noKeyringService reports whether err is the D-Bus failure go-keyring
+// returns when no Secret Service provider owns the secrets name.
+func noKeyringService(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "org.freedesktop.secrets was not provided by any .service files")
+}
+
+// checkBackend turns the absent-backend failure into ErrNoKeyringService,
+// keeping the original error as the cause; every other result passes
+// through.
+func checkBackend(val string, err error) (string, error) {
+	if noKeyringService(err) {
+		return "", fmt.Errorf("%w: %w", ErrNoKeyringService, err)
 	}
 	return val, err
 }
