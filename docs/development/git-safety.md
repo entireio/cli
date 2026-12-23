@@ -408,6 +408,15 @@ avoid-the-shell side) and `cmd/entire/cli/agent/hook_command.go`
 (`escapeWindowsCMD`, the third-party-exec side). Each doc comment points at the
 other.
 
+#### Tracked Git Hooks
+
+When installing into a worktree's `core.hooksPath`, Entire checks the Git index
+for each managed hook. Tracked shell hooks get a marked block after their shebang,
+with their file mode and line endings preserved. Reinstall refreshes the block,
+and disable removes it while retaining project edits. Tracked symlinks and
+non-shell hooks are skipped. Untracked hooks still use the `.pre-entire` backup
+and chain.
+
 #### Hook Commands Resolve Programs from PATH, Not the Working Directory
 
 cmd.exe looks for a bare program name in its current directory before PATH unless the environment variable `NoDefaultCurrentDirectoryInExePath` is set (see `NeedCurrentDirectoryForExePathW`). Agents run Entire's hooks with the repository root as the working directory, so without that variable an `entire.cmd`, `entire.bat`, `entire.exe` or `where.exe` committed at a repository root would run in place of the installed CLI on every hook.
