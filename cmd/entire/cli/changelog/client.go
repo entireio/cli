@@ -218,7 +218,7 @@ func (c *Client) selectEntries(ctx context.Context, entries []Entry, limit int, 
 			return nil, result.err
 		}
 		e := result.entry
-		if query == "" || strings.Contains(strings.ToLower(e.Title), query) || strings.Contains(strings.ToLower(e.Description), query) || strings.Contains(strings.ToLower(e.Content), query) {
+		if entryMatchesQuery(e, query, true) {
 			results = append(results, e)
 			if len(results) == limit {
 				break
@@ -233,4 +233,55 @@ func (c *Client) selectEntries(ctx context.Context, entries []Entry, limit int, 
 		return nil, fmt.Errorf("read changelog: %w", err)
 	}
 	return results, nil
+}
+
+// entryMatchesQuery checks whether the given changelog entry matches the given
+// search query. It returns true if the entry matches the query, and false if
+// the entry does not match the query.
+//
+// This helper function was extracted to improve readability, maintainability,
+// and testability. It is important to note that the query is expected to be
+// lowercase, but we lowercase it again here just to be safe.
+//
+// Parameters:
+//   - e: the changelog entry to check
+//   - query: the search query to match against
+//   - caseInsensitive: whether the match should be case-insensitive
+//
+// Returns:
+//   - bool: true if the entry matches, false otherwise
+func entryMatchesQuery(e Entry, query string, caseInsensitive bool) bool {
+	// Check if the query is empty
+	if query == "" {
+		// An empty query matches everything
+		return true
+	}
+
+	// Lowercase the query to be safe
+	query = strings.ToLower(query)
+
+	// Build the list of fields to search
+	fields := []string{}
+	fields = append(fields, e.Title)
+	fields = append(fields, e.Description)
+	fields = append(fields, e.Content)
+
+	// Loop over each field and check for a match
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		// Skip empty fields
+		if len(field) == 0 {
+			continue
+		}
+		// Lowercase the field for case-insensitive comparison
+		field = strings.ToLower(field)
+		// Check if the field contains the query
+		if strings.Contains(field, query) {
+			// We found a match, return true
+			return true
+		}
+	}
+
+	// No match was found, return false
+	return false
 }
