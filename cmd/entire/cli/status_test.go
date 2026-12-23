@@ -3247,7 +3247,7 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
 	setupTestRepo(t)
 	writeSettings(t, `{"enabled": true}`)
-	writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "entire", "repo": "org/checkpoints"}}}`)
+	writeLocalSettings(t, `{"strategy_options": {"checkpoint_remote": {"provider": "bitbucket", "repo": "org/checkpoints"}}}`)
 	testutil.AddRemote(t, ".", originRemoteName, "https://github.com/org/repo.git")
 
 	var stdout bytes.Buffer
@@ -3256,7 +3256,7 @@ func TestRunStatus_CheckpointSyncUnroutableStore(t *testing.T) {
 	}
 
 	out := stdout.String()
-	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, `provider "entire"`) {
+	if !strings.Contains(out, "Checkpoints NOT syncing:") || !strings.Contains(out, `provider "bitbucket"`) {
 		t.Errorf("expected not-syncing line naming the provider, got:\n%s", out)
 	}
 	if strings.Contains(out, "Checkpoints sync to:") {

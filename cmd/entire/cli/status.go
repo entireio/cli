@@ -632,6 +632,9 @@ type checkpointSyncInfo struct {
 	// one. Carried rather than rebuilt at render time so the text and the
 	// JSON cannot offer different fixes.
 	IgnoredRemedy string
+	// IgnoredUnclaimable marks a store no claim can put in use, so no fix is
+	// named (ignoredCheckpointRemoteReport.Unclaimable).
+	IgnoredUnclaimable bool
 	// Malformed describes a checkpoint_remote entry that is present but
 	// unusable (settings.MalformedCheckpointRemote), so checkpoints use the
 	// elected remote as if none were configured. Empty when the entry is
@@ -822,6 +825,7 @@ func computeCheckpointSyncInfoCounting(ctx context.Context, s *EntireSettings, c
 		info.IgnoredDisproved = r.Verdict == checkpointremote.OwnershipDisproved
 		info.IgnoredReasonIsReadSide = r.ReadSide
 		info.IgnoredRemedy = r.Remedy
+		info.IgnoredUnclaimable = r.Unclaimable
 	}
 	return info
 }
@@ -926,8 +930,10 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		// The repo comes from the committed settings file, so it is stripped
 		// of escape sequences before it reaches the terminal.
 		repo := tuiutil.SanitizeDisplayText(info.IgnoredRemote)
-		line := ignoredCheckpointRemoteSentence(repo, info.IgnoredReason, info.Remote) + " " +
-			ignoredCheckpointRemoteFix(repo, info.IgnoredRemedy)
+		line := ignoredCheckpointRemoteSentence(repo, info.IgnoredReason, info.Remote)
+		if !info.IgnoredUnclaimable {
+			line += " " + ignoredCheckpointRemoteFix(repo, info.IgnoredRemedy)
+		}
 		b.WriteString("\n")
 		if info.IgnoredDisproved {
 			// Another owner's store: checkpoints on the elected remote is the

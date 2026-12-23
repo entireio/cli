@@ -1154,7 +1154,7 @@ func TestPushURL_EntireOriginDerivesMirrorURL(t *testing.T) {
 //
 // Not parallel: t.Chdir.
 func TestPushURL_WithholdsWhenProviderHasNoURL(t *testing.T) {
-	const localEntire = `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
+	const localUnknown = `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`
 	tests := []struct {
 		name      string
 		originURL string
@@ -1175,7 +1175,7 @@ func TestPushURL_WithholdsWhenProviderHasNoURL(t *testing.T) {
 			testutil.InitRepo(t, repoDir)
 			runGit(t, repoDir, "remote", "add", "origin", tt.originURL)
 			writeSettings(t, repoDir, `{"enabled":true}`)
-			writeLocalSettings(t, repoDir, localEntire)
+			writeLocalSettings(t, repoDir, localUnknown)
 			pushRemote := "origin"
 			if tt.pushPath != "" {
 				pushRemote = "local"
@@ -1210,7 +1210,7 @@ func TestPushURL_UnknownProviderOnSelfHostedOriginStillDerives(t *testing.T) {
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "https://git.corp.example/acme/app.git")
 	writeSettings(t, repoDir, `{"enabled":true}`)
-	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
@@ -1263,7 +1263,7 @@ func TestPushURL_UnroutableErrorQuotesNoRemoteURL(t *testing.T) {
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "host:\x1b]0;PWNED\x07")
 	writeSettings(t, repoDir, `{"enabled":true}`)
-	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+	writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"bitbucket","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	_, _, err := PushURL(context.Background(), "origin")
@@ -1276,11 +1276,26 @@ func TestPushURL_UnroutableErrorQuotesNoRemoteURL(t *testing.T) {
 // A raw-URL push never syncs checkpoints, so PushURL must not log a fallback
 // destination for it: users read that line as checkpoints going to origin. The
 // target can carry credentials, so no line may contain them either.
+//
+// An Entire store on a non-native origin withholds checkpoints for a push to
+// a configured remote (TestPushURL_EntireProvider), but a raw-URL push has
+// none to withhold, so it must not report ErrCheckpointRemoteUnroutable.
+//
+// Not parallel: t.Chdir.
 func TestPushURL_RawURLTargetLogsNoFallback(t *testing.T) {
+	for _, provider := range []string{"github", "entire"} {
+		t.Run(provider, func(t *testing.T) {
+			testPushURLRawURLTargetLogsNoFallback(t, provider)
+		})
+	}
+}
+
+func testPushURLRawURLTargetLogsNoFallback(t *testing.T, provider string) {
+	t.Helper()
 	repoDir := t.TempDir()
 	testutil.InitRepo(t, repoDir)
 	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/acme/app.git")
-	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`)
+	writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"`+provider+`","repo":"acme/checkpoints"}}}`)
 	t.Chdir(repoDir)
 
 	l, err := logging.New(logging.Config{Root: entiredir.OpenerAt(repoDir), Dir: logging.LogsName, Level: slog.LevelDebug})
@@ -1303,6 +1318,15 @@ func TestPushURL_RawURLTargetLogsNoFallback(t *testing.T) {
 	require.NotContains(t, string(content), "s3cret")
 	require.NotContains(t, string(content), "fallback_url")
 	require.Equal(t, 1, strings.Count(string(content), `"level":"WARN"`), "only the sentinel may warn:\n%s", content)
+
+	if provider == "entire" {
+		// The same setup still withholds a push to a configured remote.
+		gotURL, gotEnabled, err = PushURL(context.Background(), "origin")
+		require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+		require.ErrorIs(t, err, ErrEntireStoreNeedsNativeOrigin)
+		require.True(t, gotEnabled)
+		require.Empty(t, gotURL)
+	}
 }
 
 func TestPushURL_ErrorsWhenNoCheckpointRemoteAndOriginMissing(t *testing.T) {
@@ -1583,6 +1607,12 @@ func TestCheckpointRemoteIsInherited_CrossForgeOwnerProvesNothing(t *testing.T) 
 		// A self-managed host is the user's own installation and is trusted to
 		// serve whatever provider they configured.
 		{"self-managed host", "gitlab", "https://git.acme.io/alice/app.git", OwnershipOurs},
+		// An Entire checkpoint repository: only an Entire-native identity
+		// votes, by project. A matching name elsewhere proves nothing.
+		{"entire store, native origin, same project", "entire", "entire://aws-us-east-2.entire.io/et/alice/app", OwnershipOurs},
+		{"entire store, native origin, other project", "entire", "entire://aws-us-east-2.entire.io/et/bob/app", OwnershipDisproved},
+		{"entire store, github origin, same owner", "entire", "https://github.com/alice/app.git", OwnershipUnprovable},
+		{"entire store, github mirror origin", "entire", "entire://aws-us-east-2.entire.io/gh/alice/app", OwnershipUnprovable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := &settings.CheckpointRemoteConfig{Provider: tc.provider, Repo: "alice/checkpoints"}
@@ -1873,6 +1903,192 @@ func TestPushURL_GlobalEnableUnclaimedCommittedRemote(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.wantURL, gotURL)
 			require.Equal(t, tc.wantEnabled, gotEnabled)
+		})
+	}
+}
+
+func TestPushURL_EntireProvider(t *testing.T) {
+	const store = `{"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`
+	tests := []struct {
+		name        string
+		originURL   string
+		extraRemote string // added as remote "store" when set
+		local       bool   // checkpoint_remote in settings.local.json
+		token       string
+		wantURL     string
+		wantEnabled bool
+		wantErr     error
+	}{
+		{
+			name:        "native origin derives on its cluster",
+			originURL:   "entire://aws-us-east-2.entire.io/et/acme/app",
+			wantURL:     "entire://aws-us-east-2.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "checkpoint token never rewrites a native store to https",
+			originURL:   "entire://aws-us-east-2.entire.io/et/acme/app",
+			token:       "ci-token",
+			wantURL:     "entire://aws-us-east-2.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "a native remote on another cluster doesn't move the store",
+			originURL:   "entire://aws-us-east-2.entire.io/et/acme/app",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantURL:     "entire://aws-us-east-2.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+		},
+		{
+			name:        "committed native store of another project is refused",
+			originURL:   "entire://aws-us-east-2.entire.io/et/other/app",
+			wantURL:     "entire://aws-us-east-2.entire.io/et/other/app",
+			wantEnabled: false,
+		},
+		// Entire stores are supported only for Entire-native code
+		// repositories: any other origin withholds checkpoints, even with a
+		// remote naming the store, whether the setting is local or committed.
+		{
+			name:        "github origin is withheld",
+			originURL:   "https://github.com/acme/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			wantEnabled: true,
+			wantErr:     ErrEntireStoreNeedsNativeOrigin,
+		},
+		{
+			name:        "claimed store on a github origin is withheld",
+			originURL:   "git@github.com:acme/app.git",
+			extraRemote: "entire://aws-eu-central-1.entire.io/et/acme/checkpoints",
+			local:       true,
+			wantEnabled: true,
+			wantErr:     ErrEntireStoreNeedsNativeOrigin,
+		},
+		{
+			name:        "github mirror origin is withheld",
+			originURL:   "entire://aws-us-east-2.entire.io/gh/acme/app",
+			local:       true,
+			wantEnabled: true,
+			wantErr:     ErrEntireStoreNeedsNativeOrigin,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", tt.originURL)
+			if tt.extraRemote != "" {
+				runGit(t, repoDir, "remote", "add", "store", tt.extraRemote)
+			}
+			if tt.local {
+				writeSettings(t, repoDir, `{"enabled":true}`)
+				writeLocalSettings(t, repoDir, store)
+			} else {
+				writeSettings(t, repoDir, `{"enabled":true,`+store[1:])
+			}
+			t.Chdir(repoDir)
+			t.Setenv(CheckpointTokenEnvVar, tt.token)
+
+			gotURL, gotEnabled, err := PushURL(context.Background(), "origin")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable, "a withheld store, not a fallback")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantEnabled, gotEnabled)
+			require.Equal(t, tt.wantURL, gotURL)
+		})
+	}
+}
+
+// TestFetchURL_EntireProvider is the read-side counterpart: an Entire
+// checkpoint repository is read on a native origin's cluster, and never for
+// any other origin.
+//
+// Not parallel: t.Chdir.
+func TestFetchURL_EntireProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, want string
+	}{
+		{"native origin", "entire://aws-us-east-2.entire.io/et/acme/app", "entire://aws-us-east-2.entire.io/et/acme/checkpoints"},
+		{"github origin reads origin", "https://github.com/acme/app.git", "https://github.com/acme/app.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", tc.origin)
+			writeSettings(t, repoDir, `{"enabled":true}`)
+			writeLocalSettings(t, repoDir, `{"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+			t.Chdir(repoDir)
+
+			gotURL, err := FetchURL(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, gotURL)
+		})
+	}
+}
+
+// Not parallel: t.Chdir.
+func TestEntireStoreOriginError(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	t.Chdir(repoDir)
+	require.ErrorIs(t, EntireStoreOriginError(context.Background()), ErrEntireStoreNeedsNativeOrigin)
+	runGit(t, repoDir, "remote", "add", "origin", "https://github.com/acme/app.git")
+	require.ErrorIs(t, EntireStoreOriginError(context.Background()), ErrEntireStoreNeedsNativeOrigin)
+	runGit(t, repoDir, "remote", "set-url", "origin", "entire://aws-us-east-2.entire.io/gh/acme/app")
+	require.ErrorIs(t, EntireStoreOriginError(context.Background()), ErrEntireStoreNeedsNativeOrigin, "a GitHub mirror is not Entire-native")
+	runGit(t, repoDir, "remote", "set-url", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
+	require.NoError(t, EntireStoreOriginError(context.Background()))
+}
+
+func TestValidEntireStoreRepo(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"proj/checkpoints", "proj/my.repo_1-x"} {
+		require.True(t, validEntireStoreRepo(ok), ok)
+	}
+	for _, bad := range []string{"proj", "proj/a/b", "proj/x/../../other/repo", "proj/..", "proj/.", "proj/a..b", "/repo", "proj/", "proj/a b"} {
+		require.False(t, validEntireStoreRepo(bad), bad)
+	}
+}
+
+// A repo settings.ValidCheckpointRepo accepts but that is not exactly
+// <project>/<repo> (a dot segment is already rejected there, and a committed
+// entry it rejects falls back to origin) is withheld.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_EntireStoreWithholdsMalformedRepo(t *testing.T) {
+	repoDir := t.TempDir()
+	testutil.InitRepo(t, repoDir)
+	runGit(t, repoDir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/proj/app")
+	writeSettings(t, repoDir, `{"enabled":true,"checkpoints":{"primary":{"type":"git-refs"}},"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"proj/a/b"}}}`)
+	t.Chdir(repoDir)
+
+	gotURL, _, err := PushURL(context.Background(), "origin")
+	require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+	require.Empty(t, gotURL)
+}
+
+// An Entire store takes only git-refs refs, so PushURL withholds it on the
+// git-branch backend: pre-push, `entire status` and `entire enable` all ask
+// PushURL, and must agree that nothing goes out.
+//
+// Not parallel: t.Chdir.
+func TestPushURL_EntireStoreWithheldOnGitBranch(t *testing.T) {
+	for _, backend := range []string{`"checkpoints":{"primary":{"type":"git-branch"}},`, ""} {
+		t.Run(backend, func(t *testing.T) {
+			repoDir := t.TempDir()
+			testutil.InitRepo(t, repoDir)
+			runGit(t, repoDir, "remote", "add", "origin", "entire://aws-us-east-2.entire.io/et/acme/app")
+			writeSettings(t, repoDir, `{"enabled":true,`+backend+`"strategy_options":{"checkpoint_remote":{"provider":"entire","repo":"acme/checkpoints"}}}`)
+			t.Chdir(repoDir)
+
+			gotURL, enabled, err := PushURL(context.Background(), "origin")
+			require.ErrorIs(t, err, ErrCheckpointRemoteUnroutable)
+			require.ErrorIs(t, err, ErrEntireStoreNeedsGitRefs)
+			require.ErrorContains(t, err, "entire doctor migrate-checkpoints")
+			require.True(t, enabled)
+			require.Empty(t, gotURL)
 		})
 	}
 }

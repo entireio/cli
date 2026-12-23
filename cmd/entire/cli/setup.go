@@ -65,13 +65,14 @@ const (
 	flagImportHistory        = "import-history"
 	checkpointProviderGitHub = "github"
 	checkpointProviderGitLab = "gitlab"
+	checkpointProviderEntire = "entire"
 )
 
 // checkpointRemoteFlagUsage is the shared --checkpoint-remote help text. Both
 // `enable` and `configure` register the flag, so it lives here rather than being
 // spelled twice, for the same reason as checkpointBackendFlagUsage.
 const checkpointRemoteFlagUsage = "Checkpoint remote in provider:owner/repo format; providers: " +
-	checkpointProviderGitHub + ", " + checkpointProviderGitLab + " (e.g., github:org/checkpoints-repo)"
+	checkpointProviderGitHub + ", " + checkpointProviderGitLab + ", " + checkpointProviderEntire + " (e.g., github:org/checkpoints-repo, entire:project/checkpoints-repo)"
 
 // externalAgentsAutoEnabledNotice is printed when picking an external summary
 // provider implicitly turns the external_agents setting on. It tells the user
@@ -117,6 +118,9 @@ type EnableOptions struct {
 	// configCleanBefore is the shared config files that had no uncommitted
 	// changes before setup wrote anything; see snapshotCleanConfig.
 	configCleanBefore map[string]struct{}
+	// checkpointRemoteChecked records that checkEntireCheckpointRemote
+	// already ran for this invocation.
+	checkpointRemoteChecked bool
 }
 
 // promptErrOut is the error stream prompts render on: the command's, when the
@@ -221,6 +225,9 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 			return fmt.Errorf("cannot confirm checkpoint destination: %s", rejection)
 		}
 	}
+	if err := opts.checkEntireCheckpointRemote(ctx, opts.promptErrOut(), opts.CheckpointBackend); err != nil {
+		return err
+	}
 
 	targetFileAbs, err := paths.AbsPath(ctx, targetFile)
 	if err != nil {
@@ -239,6 +246,7 @@ func updateStrategyOptions(ctx context.Context, w io.Writer, opts EnableOptions)
 	}
 
 	fmt.Fprintf(w, "✓ Settings updated (%s)\n", configDisplay)
+	noteEntireStoreSavedLocally(w, opts.CheckpointRemote, targetFile)
 	return nil
 }
 
@@ -685,8 +693,14 @@ func parseCheckpointRemoteFlag(value string) (provider, repo string, err error) 
 	switch provider {
 	case checkpointProviderGitHub, checkpointProviderGitLab:
 		// valid
+	case checkpointProviderEntire:
+		project, name, err := parseNativeCloneRef(nativeCloneForge + "/" + repo)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid entire checkpoint repo %q: %w", repo, err)
+		}
+		return provider, project + "/" + name, nil
 	default:
-		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab)
+		return "", "", fmt.Errorf("unsupported provider %q (supported: %s, %s, %s)", provider, checkpointProviderGitHub, checkpointProviderGitLab, checkpointProviderEntire)
 	}
 
 	if !settings.ValidCheckpointRepo(repo) {
@@ -1793,18 +1807,32 @@ func scopeExplicitlyDisabled(ctx context.Context, useProject bool) bool {
 	return !enabled
 }
 
+// selectAndCheckCheckpointRemote runs the checkpoint remote selection, then
+// checks an Entire checkpoint_remote before anything is written, and reports
+// whether this is the first setup. firstRun is captured before any settings
+// are written: setupEntireDirectory and saveSettings make IsSetUpAny report
+// true, and maybeOfferSessionImport uses it so the import offer only fires on
+// the very first enable.
+func (opts *EnableOptions) selectAndCheckCheckpointRemote(ctx context.Context) (bool, error) {
+	if err := opts.checkpointRemoteChoice.selectAfterAgents(ctx, *opts, nil); err != nil {
+		return false, err
+	}
+	firstRun := !settings.IsSetUpAny(ctx)
+	if err := opts.checkEntireCheckpointRemote(ctx, opts.promptErrOut(), enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+		return false, err
+	}
+	return firstRun, nil
+}
+
 // runEnableInteractive runs the interactive enable flow.
 // agents must be provided by the caller (via detectOrSelectAgent).
 func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent, opts EnableOptions) error {
 	// Agents have been chosen, but no setup settings or hooks have been changed.
 	opts.snapshotCleanConfig(ctx)
-	if err := opts.checkpointRemoteChoice.selectAfterAgents(ctx, opts, nil); err != nil {
+	firstRun, err := opts.selectAndCheckCheckpointRemote(ctx)
+	if err != nil {
 		return err
 	}
-	// Capture first-run status before we write any settings: setupEntireDirectory
-	// and saveSettings below make IsSetUpAny report true. maybeOfferSessionImport
-	// uses this so the import offer only fires on the very first enable.
-	firstRun := !settings.IsSetUpAny(ctx)
 
 	// Determine which settings file to write to
 	// First run always creates settings.json (no prompt)
@@ -2677,6 +2705,9 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	// IsSetUpAny report true, so the import offer fires only on first enable.
 	firstRun := !settings.IsSetUpAny(ctx)
 	opts.snapshotCleanConfig(ctx)
+	if err := opts.checkEntireCheckpointRemote(ctx, opts.promptErrOut(), enableCheckpointBackend(ctx, opts.CheckpointBackend, firstRun)); err != nil {
+		return err
+	}
 
 	agentName := ag.Name()
 	// Check if agent supports hooks
