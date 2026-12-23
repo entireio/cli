@@ -113,7 +113,10 @@ func (h *homelessEnv) writeRef(t *testing.T, agentName, sessionID string) {
 	git := func(args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", append([]string{"--git-dir", h.store()}, args...)...)
-		cmd.Env = testutil.GitIsolatedEnv()
+		cmd.Env = append(testutil.GitIsolatedEnv(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("git %v: %v", args, err)
