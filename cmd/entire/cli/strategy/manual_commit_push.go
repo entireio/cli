@@ -130,6 +130,9 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	// branch — the empty-remote guard below is unnecessary for this backend.
 	// (A configured git-branch mirror's v1 ref is not pushed here yet — mirror
 	// push for downgrade safety is a later step.)
+	// A session from outside the repository that got no copy here says so
+	// once; the commit hook that recorded it cannot print.
+	warnSkippedSessionCopies(ctx)
 	if ps.primaryIsRefs {
 		return s.prePushCheckpointRefs(ctx, ps, pendingCapture, protectFirstUserBranch)
 	}
@@ -500,6 +503,7 @@ func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pus
 		}
 		warnIgnoredCheckpointRemote(ctx, ps)
 	}
+	prePushSessionCopies(ctx, repo, ps, fromGitHook)
 	return nil
 }
 

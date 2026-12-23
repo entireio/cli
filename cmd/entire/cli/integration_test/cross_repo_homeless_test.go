@@ -29,7 +29,7 @@ import (
 // transcript. No turn needs to be in progress, and no process ancestry is
 // checked.
 
-const homelessNote = "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)"
+const homelessNote = "session started outside a repository; this checkpoint stores no log (it is in its owner's personal store, and in this repository's copy of the session if one was made)"
 
 type homelessEnv struct {
 	claudeDir, dataDir, startDir string
@@ -55,6 +55,7 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 	// The hooks' detached children write under the data directory: wait for
 	// them before it is removed.
 	trackDetachedChildren(t, h.a)
+	h.extra = h.a.ExtraEnv
 	return h
 }
 
@@ -62,8 +63,15 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 // any repository.
 func (h *homelessEnv) hook(t *testing.T, name, sessionID, transcript string) {
 	t.Helper()
-	r := NewHookRunner(h.startDir, h.claudeDir, t)
-	r.ExtraEnv = h.a.ExtraEnv
+	h.hookIn(t, h.startDir, name, sessionID, transcript)
+}
+
+// hookIn runs a Claude Code hook for sessionID in dir, as when the agent has
+// moved there.
+func (h *homelessEnv) hookIn(t *testing.T, dir, name, sessionID, transcript string) {
+	t.Helper()
+	r := NewHookRunner(dir, h.claudeDir, t)
+	r.ExtraEnv = h.extra
 	input, err := json.Marshal(map[string]string{"session_id": sessionID, "transcript_path": transcript, "prompt": "commit in b"})
 	if err != nil {
 		t.Fatal(err)
@@ -327,4 +335,25 @@ func TestHomeless_LocalSessionWithoutContentLeavesTheMarkerAlone(t *testing.T) {
 	if err != nil || state == nil || len(state.CheckpointIDs) != 0 {
 		t.Fatalf("B's idle session after the commit: %+v, %v; want it in no checkpoint", state, err)
 	}
+}
+
+// commitAsSession commits file in env as the Claude Code agent of sessionID.
+func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, cpID string) {
+	t.Helper()
+	return commitAs(t, env, file, "CLAUDE_CODE_SESSION_ID="+sessionID)
+}
+
+// retrackChildren records the detached children every later hook, commit or
+// push starts in a fresh directory, waited for by a cleanup registered now:
+// cleanups run in reverse, so a directory a test creates before calling it
+// (a bare remote a push worker writes to) is removed only after those
+// children exit.
+func (h *homelessEnv) retrackChildren(t *testing.T) {
+	t.Helper()
+	tracked := &TestEnv{T: t}
+	trackDetachedChildren(t, tracked)
+	kv := tracked.ExtraEnv[len(tracked.ExtraEnv)-1]
+	h.extra = append(slices.Clone(h.extra), kv)
+	h.a.ExtraEnv = append(slices.Clone(h.a.ExtraEnv), kv)
+	h.b.ExtraEnv = append(slices.Clone(h.b.ExtraEnv), kv)
 }

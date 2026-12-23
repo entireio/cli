@@ -29,6 +29,12 @@ const (
 	// pushChunkSizeFileName remembers how many refs one batch push can carry
 	// within the flush budget on this machine's link (see ChunkSizeHint).
 	pushChunkSizeFileName = "entire-checkpoint-push-chunk-size"
+	// sessionRefPushQueueFileName and sessionRefPushQueueLockName are the
+	// session ref copies' own queue (SessionRefPushQueueForRepo): a session
+	// copy is never a checkpoint, so it must not be listed, counted, replayed
+	// or deleted as one.
+	sessionRefPushQueueFileName = "entire-session-ref-push-queue.jsonl"
+	sessionRefPushQueueLockName = "entire-session-ref-push-queue.lock"
 )
 
 // lock opens the common dir's root and takes the queue lock inside it,
@@ -38,7 +44,7 @@ func (q *PushQueue) lock() (*os.Root, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("open git common dir: %w", err)
 	}
-	release, err := flock.AcquireIn(root, pushQueueLockName)
+	release, err := flock.AcquireIn(root, q.lockName())
 	if err != nil {
 		return nil, nil, fmt.Errorf("lock push queue: %w", err)
 	}
@@ -64,6 +70,22 @@ type PushQueueEntry struct {
 // Duplicates are tolerated on disk and collapsed by Drain.
 type PushQueue struct {
 	dir string
+	// sessionRefs selects the session ref copies' queue files.
+	sessionRefs bool
+}
+
+func (q *PushQueue) fileName() string {
+	if q.sessionRefs {
+		return sessionRefPushQueueFileName
+	}
+	return pushQueueFileName
+}
+
+func (q *PushQueue) lockName() string {
+	if q.sessionRefs {
+		return sessionRefPushQueueLockName
+	}
+	return pushQueueLockName
 }
 
 // root returns the shared *os.Root over the git common dir the queue lives in.
@@ -75,6 +97,17 @@ func (q *PushQueue) root() (*os.Root, error) {
 // NewPushQueue returns the push queue rooted at gitCommonDir.
 func NewPushQueue(gitCommonDir string) *PushQueue {
 	return &PushQueue{dir: gitCommonDir}
+}
+
+// SessionRefPushQueueForRepo returns repo's queue of session ref copies
+// waiting to push: the same format and locking as the checkpoint queue, in
+// files of its own.
+func SessionRefPushQueueForRepo(_ context.Context, repo *git.Repository) (*PushQueue, error) {
+	_, dir, err := repositoryDirs(repo)
+	if err != nil {
+		return nil, fmt.Errorf("resolve git common dir for the session ref push queue: %w", err)
+	}
+	return &PushQueue{dir: dir, sessionRefs: true}, nil
 }
 
 // PushQueueForRepo resolves the git common dir for repo and returns its queue.
@@ -162,7 +195,7 @@ func (q *PushQueue) appendEntryLocked(root *os.Root, entry PushQueueEntry) error
 	if err != nil {
 		return fmt.Errorf("encode push queue entry: %w", err)
 	}
-	f, err := root.OpenFile(pushQueueFileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := root.OpenFile(q.fileName(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open push queue: %w", err)
 	}
@@ -346,7 +379,7 @@ func (q *PushQueue) Rotate(entries []PushQueueEntry) error {
 // rename) so a concurrent reader never sees a half-written queue.
 func (q *PushQueue) rewriteEntriesLocked(root *os.Root, entries []PushQueueEntry) error {
 	if len(entries) == 0 {
-		if err := root.Remove(pushQueueFileName); err != nil && !os.IsNotExist(err) {
+		if err := root.Remove(q.fileName()); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove empty push queue: %w", err)
 		}
 		return nil
@@ -364,7 +397,7 @@ func (q *PushQueue) rewriteEntriesLocked(root *os.Root, entries []PushQueueEntry
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
-	if err := writeQueueAtomic(root, buf.Bytes()); err != nil {
+	if err := writeQueueAtomic(root, q.fileName(), buf.Bytes()); err != nil {
 		return fmt.Errorf("rewrite push queue: %w", err)
 	}
 	return nil
@@ -379,7 +412,7 @@ func (q *PushQueue) rewriteEntriesLocked(root *os.Root, entries []PushQueueEntry
 // de-duplicated set and is worth compacting: rawLines > len(refs) exactly when
 // there were redundant lines.
 func (q *PushQueue) readEntriesLocked(root *os.Root) (entries []PushQueueEntry, rawLines int, err error) {
-	f, err := root.Open(pushQueueFileName)
+	f, err := root.Open(q.fileName())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, 0, nil
@@ -430,8 +463,8 @@ func pushQueueRefs(entries []PushQueueEntry) []plumbing.ReferenceName {
 
 // writeQueueAtomic writes data to a temp file inside root and renames it over
 // the queue file, so a reader (under the lock) never sees a half-written queue.
-func writeQueueAtomic(root *os.Root, data []byte) error {
-	tmp, tmpName, err := jsonutil.CreateTempIn(root, pushQueueFileName)
+func writeQueueAtomic(root *os.Root, name string, data []byte) error {
+	tmp, tmpName, err := jsonutil.CreateTempIn(root, name)
 	if err != nil {
 		return fmt.Errorf("create temp push queue: %w", err)
 	}
@@ -443,7 +476,7 @@ func writeQueueAtomic(root *os.Root, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp push queue: %w", err)
 	}
-	if err := root.Rename(tmpName, pushQueueFileName); err != nil {
+	if err := root.Rename(tmpName, name); err != nil {
 		return fmt.Errorf("rename temp push queue: %w", err)
 	}
 	return nil

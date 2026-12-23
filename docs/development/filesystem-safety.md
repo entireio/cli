@@ -198,6 +198,10 @@ permission failures, both of which happen *inside* a repository. Locale
 variables are pinned to C for that subprocess so the message is recognisable on
 a translated machine. Every other outcome — git missing from `PATH`, a cancelled
 context, a killed child, success with empty output — fails closed.
+`gitdir.CommonDirForPath` gives the same verdict for a directory it is handed
+(`paths.NotARepository`, with the same C locale), so a caller asking about
+another directory tells "in no repository" from "could not find out" the same
+way.
 
 The reason is that "we could not find out" is not the same as "there is nothing
 here", and guessing costs more than a skipped check: `settingsAbsPaths` falls
@@ -325,7 +329,7 @@ to `os.ReadFile`/`os.WriteFile`/`os.MkdirAll`/`os.ReadDir`/`filepath.Walk`.**
 | an agent's hook config | `agent.HookConfigFile` | worktree root (`.claude/`, `.cursor/`, `.github/hooks/`, `.factory/`, `.codex/`, `.opencode/plugin/`, `.pi/extensions/entire/`, `.agents/`; also `.gemini/` for the retired Gemini CLI hook cleanup) |
 | an agent's session store | `agent.SessionStore` | the agent's own `GetSessionDir` |
 | the active git hooks dir | `strategy.hooksRootForInstall` / `ForRemoval` | `git rev-parse --git-path hooks`, absolutized |
-| per-user config / cache / data | `userdirs.ConfigRoot` / `CacheRoot` / `DataRoot` | `$ENTIRE_CONFIG_DIR` else `~/.config/entire`; `$XDG_CACHE_HOME/entire` else `~/.cache/entire`; `$ENTIRE_DATA_DIR` else `$XDG_DATA_HOME/entire` (`%LOCALAPPDATA%\entire` on Windows) else `~/.local/share/entire` (personal session store) |
+| per-user config / cache / data | `userdirs.ConfigRoot` / `CacheRoot` / `DataRoot` | `$ENTIRE_CONFIG_DIR` else `~/.config/entire`; `$XDG_CACHE_HOME/entire` else `~/.cache/entire`; `$ENTIRE_DATA_DIR` else `$XDG_DATA_HOME/entire` (`%LOCALAPPDATA%\entire` on Windows) else `~/.local/share/entire` (personal session store; `personal/targets/` holds each homeless session's copy targets, written only through `openSessionCopyTargetsDir` under `personal/locks/targets.lock`) |
 | managed plugin tree | `pluginRoot` (`plugin_store.go`) | `pluginParentDir()` — `$ENTIRE_PLUGIN_DIR`, `%LOCALAPPDATA%`, or `$XDG_DATA_HOME` |
 
 **An `os.Root`'s base directory must always be a trusted path — one a resolver

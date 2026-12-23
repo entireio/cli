@@ -594,8 +594,9 @@ other repository's own git hooks; nothing scans for it later.
   confirm it, and no command maps the ID back, so it obscures rather than
   hides. `entire checkpoint explain`
   shows the marker: the session ID and the home's `HomeRepoID`, not its name,
-  or, with no home, that the session's log is only in its owner's personal
-  store (`cross_repo_note` in `--json`).
+  or, with no home, that the checkpoint stores no log: it is in the owner's
+  personal store and in this repository's copy of the session if one was
+  made (`cross_repo_note` in `--json`; see session copies under [sessions started outside a repository](#sessions-started-outside-a-repository-global-enable)).
 - **Gap**: a repository that never had Entire's git hooks (no session there and
   no `entire enable`) has nothing to run at commit time, so its commits are not
   linked until it has hooks.
@@ -701,6 +702,100 @@ repositories](#commits-in-other-repositories-global-enable)).
   pushed, the refs stay queued and the reason is kept for `doctor` and
   `personal-repo status`. `set` queues the refs already written unless
   `--no-backfill`.
+- **Session copies** (`strategy/session_copy*.go`): every recorded repository
+  a homeless session commits in gets a copy of its session ref, under the
+  personal ref's name (same `<hash>/<logID>`), starting at the turn of its
+  first linked commit there. On by default; the user-level
+  `session_copies.linked_repos: false` (`entire personal-repo share-copies
+  --off`) turns them off, and a repository refuses them with
+  `strategy_options.accept_session_copies: false`.
+  - *Targets*: post-commit, after the marker, records the repository in the
+    session's targets file (`userdirs.DataRoot()/personal/targets/<sha256 of
+    the key>.json`, under `personal/locks/targets.lock`): common directory,
+    worktrees seen, destination key, state, first checkpoint and this
+    machine's writer ID for it. A linked commit is the only way in
+    (`linkSessionCopy`, called from `postCommitCrossRepo` alone): a
+    repository the session only moves into, reads from, or ends a turn in
+    gets no copy, though those turns are in the copies of the repositories it
+    committed in. At most 16 targets per session; files
+    untouched for 30 days are removed. States: `active`;
+    `skipped_branch_backend` (git-branch repositories get the marker only, and
+    their next push warns once, recommending refs); `skipped_checkpoint_remote`
+    (any configured or malformed `checkpoint_remote`: not supported in this
+    version); `shared_destination` (a second clone pushing to the same forge
+    repository, keyed `repo:<forge>/<owner>/<repo>` from the sync remote's
+    first push URL, else `dir:<common dir>:<hash of that URL>` (so pointing
+    a remote no forge names elsewhere is `dest_changed` too), else, with no
+    push URL, `dir:<common dir>`: one writer per destination, so
+    the copy carries the first clone's redaction rules); `dest_changed`;
+    `rejected`; `dropped`.
+  - *Write*: post-commit and each personal write start the detached
+    `entire __session_ref_copy` child in the target's worktree (argv: agent,
+    session ID, common dir). The child refuses unless its repository is that
+    common dir and an active target, re-checks the repository's settings,
+    takes the copy's run lock for that repository (as for personal writes, a
+    copy that finds another already waiting leaves the work to it, but the
+    waiter outwaits the copy before it, whose work is bounded at 5 min, so
+    the copy that reads the newest tip always runs, even after the session
+    ended), reads the personal tip, keeps the whole transcript (every turn, before
+    and after the link: the copy carries the session's context), redacts the
+    lines of turns run in another
+    repository with that repository's rules too (`redactForeignTurns`: a
+    line's turn is its top-level `cwd`, or for Codex the `payload.cwd` of
+    its `session_meta` and `turn_context` lines, else the previous line's; one
+    `entire __session_ref_redact` child per other repository, at most 8, runs
+    there and fails closed; a `cwd` inside the target's worktree is checked
+    too, so a repository nested there (a submodule, a gitignored clone) is
+    another repository, and only a worktree root or a removed folder of the
+    target is taken as the target's own without git; lines whose repository's
+    rules cannot be applied, whose `cwd` no longer exists, or on whose `cwd`
+    git fails other than with
+    its discovery verdict that no repository is at or above it (read in C
+    messages: `paths.NoRepositoryFound` on `gitdir.CommonDirForPath`'s
+    `paths.ErrNotARepository`; a `.git` file pointing nowhere is not that
+    verdict), are left out; work reached in another repository from a
+    different `cwd`, by path, is not attributed to it; the result for the
+    session's complete lines is kept per copy in `personal/foreign/`, so a
+    later write sends each other repository only its new lines and a child
+    that fails later leaves written lines as they are; the kept result stops
+    before a failed line or one whose folder exists but could not be
+    checked, which is tried again (a folder that no longer exists stays left
+    out), and each write asks every
+    other repository for its rule set's fingerprint, the child's first output
+    line, redoing the whole session when one changed or the session's
+    earlier bytes did), drops the location
+    fields of lines whose `lineCwd` is outside the target's worktrees
+    (top-level `cwd`/`gitBranch`, or Codex's `payload.cwd`/`payload.git`
+    via `codex.StripRolloutLineLocation`),
+    redacts with the repository's own rules (fail closed, like condensation)
+    and writes through
+    `WriteSessionRef` with the rule set and an `Entire-Writer`
+    trailer. A rewrite (new rules, a regenerated transcript) is a parentless
+    commit. No token usage: the personal store keeps it. It then
+    queues the ref in the repository's own session-ref push queue
+    (`entire-session-ref-push-queue.jsonl` in the common dir).
+  - *Push*: the git-refs pre-push, after its checkpoint flush, reconciles
+    (off, dropped or rejected targets lose their local copies and queue
+    entries), then, if copies are queued, asks once (on a terminal; otherwise
+    prints `entire personal-repo share-copies --yes` and holds them) and
+    starts the detached `entire __session_ref_push --remote <name>` worker.
+    The worker pushes through the checkpoint sync remote with non-interactive
+    credentials and no `GIT_CONFIG_*`, one at a time under
+    `entire-session-ref-push.lock` (one waiter). A non-fast-forward rejection
+    fetches the remote tip to a temporary ref: if its `Entire-Writer` is one
+    of this session's writer IDs on this machine, it pushes again with
+    `--force-with-lease` on that tip; otherwise it counts a rejection, and the
+    third stops the target and deletes its local copy. The worker reads the
+    acknowledgement and every push gate (OPF included, read in the worker's
+    own process) after taking its lock; pre-push says why queued copies are
+    held. Pre-push also deletes local copies no active target lists (stopped,
+    or their targets file collected). A target linked before its repository
+    had a remote (`dir:<common dir>` key) moves to the forge key once it has
+    one; any other change of key stops the target (`dest_changed`).
+    The user's own push may not carry `refs/entire/sessions/` before the
+    acknowledgement (`CheckOuterPushHeldCheckpoints`).
+  - *Deleting* a pushed copy is a follow-up (`entire checkpoint delete`);
+    turning copies off stops new writes and deletes local copies only.
 
 ### Turn-End State
 

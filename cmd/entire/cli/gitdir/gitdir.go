@@ -178,9 +178,17 @@ func commonDirForWorktree(ctx context.Context, worktreeRoot string, env []string
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-common-dir")
 	cmd.Dir = worktreeRoot
-	cmd.Env = env // nil inherits the process environment
+	if env == nil {
+		env = os.Environ()
+	}
+	// C messages, so a directory in no repository is reported as
+	// paths.ErrNotARepository on a localized machine too.
+	cmd.Env = paths.EnvWithCMessages(env)
 	output, err := cmd.Output()
 	if err != nil {
+		if notRepo := paths.NotARepository(ctx, err); notRepo != nil {
+			err = notRepo
+		}
 		return "", fmt.Errorf("resolve git common dir for %s: %w", worktreeRoot, err)
 	}
 	// git answers relative to cmd.Dir, so this resolves against worktreeRoot and
