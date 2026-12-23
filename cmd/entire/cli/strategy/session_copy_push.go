@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -65,10 +64,9 @@ var spawnSessionCopyPush = func(worktree, remoteName string) {
 // push must not travel elsewhere), and no prompts.
 func sessionCopyPushEnv() []string {
 	var env []string
-	stores := gitrepo.NativeReadSelectorEnvVars()
-	for _, kv := range gitrepo.EnvWithoutRepoOverrides() {
+	for _, kv := range gitrepo.EnvWithoutRepoOrStoreOverrides() {
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(stores, name) || name == "GIT_CONFIG_PARAMETERS" || name == "GIT_CONFIG_COUNT" ||
+		if name == "GIT_CONFIG_PARAMETERS" || name == "GIT_CONFIG_COUNT" ||
 			strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
 			continue
 		}

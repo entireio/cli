@@ -60,3 +60,23 @@ func TestEnvWithoutRepoOverrides_DoesNotStripPrefixMatches(t *testing.T) {
 		}
 	}
 }
+
+// The store selectors go too, matched without regard to case.
+func TestEnvWithoutRepoOrStoreOverrides(t *testing.T) {
+	t.Setenv("Git_Object_Directory", "/elsewhere/objects")
+	t.Setenv("GIT_NAMESPACE", "other")
+	t.Setenv("Git_Dir", "/elsewhere/.git")
+	t.Setenv("ENTIRE_KEEP_ME", "1")
+	env := EnvWithoutRepoOrStoreOverrides()
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		for _, dropped := range []string{"GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_DIR"} {
+			if strings.EqualFold(name, dropped) {
+				t.Fatalf("%s kept", kv)
+			}
+		}
+	}
+	if !slices.Contains(env, "ENTIRE_KEEP_ME=1") {
+		t.Fatal("an unrelated variable was dropped")
+	}
+}
