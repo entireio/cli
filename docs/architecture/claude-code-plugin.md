@@ -124,7 +124,7 @@ The flag name and its visibility are up for product review.
 
 ### Not in this phase
 
-- Repository "plugin mode": stripping committed hooks, or `--claude-capture` on repository `enable`. Committed hooks stay the team baseline: only they run in never-trusted folders and `-p` runs there, single-repository cloud sessions, and for contributors who never install the plugin.
+- Repository "plugin mode": stripping committed hooks, or `--claude-capture` on repository `enable`. Committed hooks stay the team baseline: only they run in never-trusted folders and `-p` runs there, single-repository cloud sessions, and for contributors who never install the plugin. The E2E `claude-code-plugin` leg strips them by hand to run the whole suite through the plugin, and also covers `entire enable --global --claude-capture=plugin` (see [Claude Code plugin leg](../../e2e/README.md#claude-code-plugin-leg)); it loads the plugin with `--plugin-dir`, whose hooks do run in never-trusted folders.
 - Provenance (plugin, project or user copy) in checkpoint metadata.
 - The first-session banner and doctor's missing session-intent hook warning do not know the plugin catches the session-intent echo where the committed config lacks it.
 
