@@ -400,6 +400,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 	if s.Enabled {
 		writeSecretScannersLine(&b, s, sty)
 		writeSessionIntentLine(ctx, &b, s, sty)
+		writeOverlapCheckLine(&b, s, sty)
 	}
 
 	// Show review status for HEAD's checkpoint, if any.
@@ -488,6 +489,42 @@ func writeSessionIntentLine(ctx context.Context, b *strings.Builder, s *EntireSe
 	b.WriteString("on")
 	if unsent := sessionIntentUnsentAgents(ctx); len(unsent) > 0 {
 		b.WriteString(", not sent live from " + strings.Join(agentDisplayNames(unsent), ", ") + " (hooks out of date)")
+	}
+}
+
+// overlapCheckIntentOff is why a chosen overlap check does not run.
+const overlapCheckIntentOff = "session intent is off"
+
+// writeOverlapCheckLine says whether the overlap check is on, and what turned
+// it off when something did. A check turned on that cannot run because session
+// intent is off says so rather than plain "off".
+func writeOverlapCheckLine(b *strings.Builder, s *EntireSettings, sty statusStyles) {
+	b.WriteString("\n")
+	b.WriteString(sty.render(sty.dim, "  Overlap check · "))
+	switch {
+	case s.IsOverlapCheckEnabled():
+		b.WriteString("on")
+	case s.OverlapCheckChosen():
+		b.WriteString("on, but " + overlapCheckIntentOff)
+	default:
+		b.WriteString("off")
+		if by := s.OverlapCheckBy(); by != "" {
+			b.WriteString(sty.render(sty.dim, " (turned off by "+by+")"))
+		}
+	}
+}
+
+// overlapCheckOffBy is what keeps the overlap check from running: the setting
+// that turned it off, or session intent being off. "" when it runs, and when
+// it is off only by default.
+func overlapCheckOffBy(s *EntireSettings) string {
+	switch {
+	case s.IsOverlapCheckEnabled():
+		return ""
+	case s.OverlapCheckChosen():
+		return overlapCheckIntentOff
+	default:
+		return s.OverlapCheckBy()
 	}
 }
 
@@ -1481,7 +1518,14 @@ type statusJSON struct {
 	SessionIntentUnsentAgents []string `json:"session_intent_unsent_agents,omitempty"`
 	// SessionIntentOffBy names the setting that turned session intent off.
 	SessionIntentOffBy string `json:"session_intent_off_by,omitempty"`
-	Error              string `json:"error,omitempty"`
+	// OverlapCheck is whether agent sessions get the overlap check; set
+	// whenever Entire is enabled.
+	OverlapCheck *bool `json:"overlap_check,omitempty"`
+	// OverlapCheckOffBy names what keeps the overlap check from running: the
+	// setting that turned it off, or "session intent is off". Empty when it
+	// runs, and when it is off only by default.
+	OverlapCheckOffBy string `json:"overlap_check_off_by,omitempty"`
+	Error             string `json:"error,omitempty"`
 }
 
 type codexHooksStatusJSON struct {
@@ -1578,6 +1622,9 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 			}
 		}
 		result.SessionIntentOffBy = s.SessionIntentOffBy()
+		overlapCheck := s.IsOverlapCheckEnabled()
+		result.OverlapCheck = &overlapCheck
+		result.OverlapCheckOffBy = overlapCheckOffBy(s)
 		result.UncoveredAgents = statusUncoveredAgents(ctx, s)
 		if backend, source, ok := checkpointBackendInEffect(ctx); ok {
 			result.CheckpointBackend = backend

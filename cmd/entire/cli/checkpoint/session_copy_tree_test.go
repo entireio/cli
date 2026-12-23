@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/stretchr/testify/assert"
@@ -18,7 +17,7 @@ func TestWriteSessionRef_CopyRewriteIsParentlessAndNamesItsWriter(t *testing.T) 
 	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
 	require.NoError(t, err)
 	c := content(lines(2, 0))
-	c.ParentlessRewrite, c.Writer, c.FirstLine = true, "w1", 7
+	c.ParentlessRewrite, c.Writer = true, "w1"
 	_, err = WriteSessionRef(ctx, repo, ref, c)
 	require.NoError(t, err)
 	c.Transcript = content(lines(3, 0)).Transcript
@@ -26,7 +25,6 @@ func TestWriteSessionRef_CopyRewriteIsParentlessAndNamesItsWriter(t *testing.T) 
 	require.NoError(t, err)
 	appended := readStored(t, repo, ref)
 	assert.Len(t, appended.commit.ParentHashes, 1, "an append keeps its parent")
-	assert.Equal(t, 7, appended.meta.FirstLine)
 	assert.Equal(t, "w1", SessionRefWriter(appended.commit.Message))
 
 	c.Ruleset = "stricter rules"
@@ -77,38 +75,6 @@ func TestReadSessionRefTip_ConcatenatesChunks(t *testing.T) {
 	assert.Equal(t, "hello", snap.Prompt)
 	assert.Equal(t, 5, snap.Meta.Lines)
 	assert.Equal(t, testLogID, snap.Meta.LogID)
-}
-
-func TestSessionRefLinesBefore_TakesTheLastWriteBeforeTheLink(t *testing.T) {
-	t.Parallel()
-	repo, _ := newBareStore(t)
-	ctx := context.Background()
-	ref, err := SessionRefName("claude-code", "sess-1", testLogID)
-	require.NoError(t, err)
-	base := time.Date(2026, time.December, 20, 10, 0, 0, 0, time.UTC)
-	n, err := SessionRefLinesBefore(repo, ref, base)
-	require.NoError(t, err)
-	assert.Zero(t, n, "no ref: the copy starts at the first line")
-
-	for i, at := range []time.Time{base, base.Add(time.Minute), base.Add(2 * time.Minute)} {
-		c := content(lines(3*(i+1), 0))
-		c.Now = at
-		_, err = WriteSessionRef(ctx, repo, ref, c)
-		require.NoError(t, err)
-	}
-	for _, tc := range []struct {
-		link time.Time
-		want int
-	}{
-		{base, 0},
-		{base.Add(30 * time.Second), 3},
-		{base.Add(90 * time.Second), 6},
-		{base.Add(time.Hour), 9},
-	} {
-		n, err := SessionRefLinesBefore(repo, ref, tc.link)
-		require.NoError(t, err)
-		assert.Equal(t, tc.want, n, "link at %s", tc.link)
-	}
 }
 
 func TestSessionRefPushQueue_IsSeparateFromCheckpoints(t *testing.T) {

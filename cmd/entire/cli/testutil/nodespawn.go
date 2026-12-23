@@ -274,6 +274,22 @@ func RunShPathLookupCases(t *testing.T, prefix string, starts int, script, scrip
 // it was given to $ENTIRE_TEST_HOOK_LOG.
 const RecordingEntireScript = "#!/bin/sh\ncat >/dev/null\nprintf '%s pathonly=%s\\n' \"$3\" \"$NoDefaultCurrentDirectoryInExePath\" >> \"$ENTIRE_TEST_HOOK_LOG\"\n"
 
+// NodeExecutable returns the absolute path of the Node binary itself, and
+// skips the test when node is not installed. Start Node by this path whenever
+// its PATH is replaced: a version manager's shim (mise, asdf) found on the
+// test's PATH may need the PATH it is about to lose to find the real binary.
+func NodeExecutable(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	execPath, err := exec.CommandContext(t.Context(), "node", "-e", "process.stdout.write(process.execPath)").Output()
+	if err != nil {
+		t.Fatalf("resolve node executable: %v", err)
+	}
+	return string(execPath)
+}
+
 // RunNodeWithHookLog runs `node --experimental-strip-types driver args...`
 // from dir, with PATH set to a directory holding RecordingEntireScript as
 // `entire` followed by pathDirs, and nothing else; env is appended. It returns
@@ -282,16 +298,7 @@ const RecordingEntireScript = "#!/bin/sh\ncat >/dev/null\nprintf '%s pathonly=%s
 // node is not installed and fails it when Node exits non-zero.
 func RunNodeWithHookLog(t *testing.T, dir, driver string, pathDirs, env []string, args ...string) string {
 	t.Helper()
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
-	// PATH is replaced below, so start Node by its own path: a version
-	// manager's shim may need the PATH it is about to lose.
-	execPath, err := exec.CommandContext(t.Context(), "node", "-e", "process.stdout.write(process.execPath)").Output()
-	if err != nil {
-		t.Fatalf("resolve node executable: %v", err)
-	}
-	node := string(execPath)
+	node := NodeExecutable(t)
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "entire"), []byte(RecordingEntireScript), 0o700); err != nil { //nolint:gosec // test helper must be executable
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	cp "github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -123,7 +126,7 @@ func TestWriteSessionState_CreatesListableImportedState(t *testing.T) {
 		{UUID: "b", Prompt: "latest prompt", Model: "claude-x", CreatedAt: ended, Tokens: &types.TokenUsage{InputTokens: 3, OutputTokens: 2}},
 	}
 
-	if err := writeSessionState(ctx, fakeImporter{}, sf, turns, DeriveCheckpointID(sf.SessionID, "b"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, turns, true, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a"), DeriveCheckpointID(sf.SessionID, "b")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -160,7 +163,7 @@ func TestWriteSessionState_CollapsesAndTruncatesLastPrompt(t *testing.T) {
 
 	longPrompt := "please   fix\n\n\tthe   login   bug " + strings.Repeat("x", 300)
 	sf := SessionFile{Path: "session.jsonl", SessionID: "claude-long-prompt-session"}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: longPrompt, CreatedAt: time.Now()}}, DeriveCheckpointID(sf.SessionID, "a"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: longPrompt, CreatedAt: time.Now()}}, true, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -185,18 +188,162 @@ func TestWriteSessionState_DoesNotClobberLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStateStore: %v", err)
 	}
-	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseActive, StartedAt: time.Now()}); err != nil {
+	live := id.MustCheckpointID("1e1e1e1e1e1e")
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseActive, StartedAt: time.Now(), LastCheckpointID: live, CheckpointIDs: []id.CheckpointID{live}}); err != nil {
 		t.Fatalf("seed live state: %v", err)
 	}
 
 	sf := SessionFile{Path: "session.jsonl", SessionID: sid}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, DeriveCheckpointID(sf.SessionID, "a"), dir); err != nil {
+	merged := []id.CheckpointID{live, DeriveCheckpointID(sf.SessionID, "a")}
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: time.Now()}}, true, merged, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
 	got := loadState(t, sid)
-	if got == nil || got.Kind == session.KindImported || got.Phase != session.PhaseActive {
+	if got == nil || got.Kind == session.KindImported || got.Phase != session.PhaseActive || got.LastCheckpointID != live {
 		t.Fatalf("import clobbered a live session: %+v", got)
+	}
+	// Not even the list: imported turns would follow checkpoints of later
+	// turns.
+	if !slices.Equal(got.CheckpointIDs, []id.CheckpointID{live}) {
+		t.Errorf("live session lists %v, want only its own %v", got.CheckpointIDs, live)
+	}
+}
+
+// A session Entire captured into a checkpoint of its own (its state is not an
+// imported one, and lists one) is left out of the import: its first checkpoint
+// holds its transcript from the start, and imported turns chained after its
+// checkpoints would point back from turn 1 to a checkpoint of a later turn.
+func TestRun_SkipsSessionsCapturedLive(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx := context.Background()
+	const sid = "claude-captured-session"
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	attached := id.MustCheckpointID("a77ac4ed0001")
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseEnded, StartedAt: time.Now(), AttachedManually: true, CheckpointIDs: []id.CheckpointID{attached}}); err != nil {
+		t.Fatalf("seed attached state: %v", err)
+	}
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "one", CreatedAt: time.Now().Add(-2 * time.Hour)}, {UUID: "b", Prompt: "two", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	for _, dryRun := range []bool{true, false} {
+		res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now(), DryRun: dryRun})
+		if err != nil {
+			t.Fatalf("Run (dry run %v): %v", dryRun, err)
+		}
+		if res.SessionsCaptured != 1 || res.TurnsImported != 0 || res.TurnsSkipped != 0 {
+			t.Errorf("dry run %v: result %+v, want the session counted as captured and no turns", dryRun, res)
+		}
+	}
+	stores, err := cp.Open(ctx, repo, cp.OpenOptions{})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if infos, err := stores.Persistent.List(ctx); err != nil || len(infos) != 0 {
+		t.Errorf("checkpoints = %v (err %v), want none written", infos, err)
+	}
+	if st := loadState(t, sid); st == nil || st.Kind.IsImported() || !slices.Equal(st.CheckpointIDs, []id.CheckpointID{attached}) {
+		t.Errorf("state = %+v, want the attached state untouched", st)
+	}
+}
+
+// A live session is left out even before its first checkpoint: imported turns
+// in its list would make its next checkpoint follow an imported copy of the
+// turn it is running, and a stopped import would leave IDs in the list that
+// look like live capture. Its hooks capture it, from the transcript's start.
+func TestRun_SkipsALiveSessionWithoutACheckpoint(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx := context.Background()
+	const sid = "claude-uncaptured-session"
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	if err := store.Save(ctx, &session.State{SessionID: sid, Phase: session.PhaseActive, StartedAt: time.Now()}); err != nil {
+		t.Fatalf("seed live state: %v", err)
+	}
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "one", CreatedAt: time.Now().Add(-2 * time.Hour)}, {UUID: "b", Prompt: "two", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.SessionsCaptured != 1 || res.TurnsImported != 0 {
+		t.Errorf("result %+v, want the session left out", res)
+	}
+	st := loadState(t, sid)
+	if st == nil || st.Kind.IsImported() || st.Phase != session.PhaseActive || len(st.CheckpointIDs) != 0 {
+		t.Errorf("state = %+v, want the live state untouched", st)
+	}
+}
+
+// Import builds a session's checkpoint list from its stored state, writes the
+// turns, and saves the list back: all of it under the session's state lock, or
+// a checkpoint attach records meanwhile is dropped from the list. Probed from
+// inside the import: another writer trying to take the lock then must time
+// out.
+func TestRun_ImportsUnderTheSessionLock(t *testing.T) {
+	dir := importRepo(t)
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	transcript := filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	ctx := context.Background()
+	const sid = "claude-lock-session"
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	if err := store.Save(ctx, &session.State{SessionID: sid, Kind: session.KindImported, Phase: session.PhaseEnded, StartedAt: time.Now()}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	var probed, otherWriterGotLock bool
+	var probeErr error
+	progress := &Progress{TurnWritten: func(int, int, int) {
+		if probed {
+			return
+		}
+		probed = true
+		// A separate goroutine: the in-process gate is reentrant per goroutine.
+		done := make(chan error, 1)
+		go func() {
+			probeCtx := strategy.WithSessionLockWait(context.Background(), 200*time.Millisecond)
+			done <- strategy.MutateSessionState(probeCtx, sid, func(*strategy.SessionState) error {
+				otherWriterGotLock = true
+				return strategy.ErrMutationSkip
+			})
+		}()
+		probeErr = <-done
+	}}
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "hello", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	if _, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now(), Progress: progress}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !probed {
+		t.Fatal("no turn was written, so the probe proves nothing")
+	}
+	if otherWriterGotLock {
+		t.Error("another writer took the session lock while import was writing")
+	}
+	if probeErr == nil || !strings.Contains(probeErr.Error(), "acquire state lock") {
+		t.Errorf("probe error = %v, want a lock timeout", probeErr)
 	}
 }
 
@@ -206,7 +353,7 @@ func TestWriteSessionState_SurvivesListingWhenOld(t *testing.T) {
 
 	old := time.Now().Add(-30 * 24 * time.Hour) // 30 days > 7-day stale threshold
 	sf := SessionFile{Path: "session.jsonl", SessionID: "claude-old-session"}
-	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: old}}, DeriveCheckpointID(sf.SessionID, "a"), dir); err != nil {
+	if err := writeSessionState(ctx, fakeImporter{}, sf, []Turn{{UUID: "a", Prompt: "p", CreatedAt: old}}, true, []id.CheckpointID{DeriveCheckpointID(sf.SessionID, "a")}, dir); err != nil {
 		t.Fatalf("writeSessionState: %v", err)
 	}
 
@@ -228,4 +375,197 @@ func sessionTokenTotal(s *session.State) int {
 	}
 	return s.TokenUsage.InputTokens + s.TokenUsage.OutputTokens +
 		s.TokenUsage.CacheCreationTokens + s.TokenUsage.CacheReadTokens
+}
+
+// Import writes a session's turns in order, so each turn's checkpoint records
+// the turn before it as its previous checkpoint (the first records ""), and
+// the imported state lists them all as a complete history. A re-import that
+// adds a turn chains it to the last existing one.
+func TestRun_RecordsCheckpointHistory(t *testing.T) {
+	dir := importRepo(t)
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	transcript := filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	ctx := context.Background()
+	const sid = "claude-history-session"
+	base := time.Now().Add(-time.Hour)
+	turns := []Turn{
+		{UUID: "a", Prompt: "one", CreatedAt: base},
+		{UUID: "b", Prompt: "two", CreatedAt: base.Add(time.Minute)},
+	}
+	run := func(turns []Turn) {
+		t.Helper()
+		imp := runFakeImporter{files: []SessionFile{{Path: transcript, SessionID: sid}}, turns: turns}
+		if _, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	}
+	previousOf := func(cid id.CheckpointID) *id.CheckpointID {
+		t.Helper()
+		stores, err := cp.Open(ctx, repo, cp.OpenOptions{})
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		meta, err := stores.Persistent.ReadSessionMetadata(ctx, cid, 0)
+		if err != nil {
+			t.Fatalf("read %s: %v", cid, err)
+		}
+		return meta.PreviousCheckpointID
+	}
+
+	run(turns)
+	st := loadState(t, sid)
+	if len(st.CheckpointIDs) != 2 {
+		t.Fatalf("imported state lists %v, want both turns", st.CheckpointIDs)
+	}
+	if st.LastCheckpointID != st.CheckpointIDs[1] {
+		t.Errorf("LastCheckpointID = %s, want the last turn's %s", st.LastCheckpointID, st.CheckpointIDs[1])
+	}
+	if prev := previousOf(st.CheckpointIDs[0]); prev == nil || !prev.IsEmpty() {
+		t.Errorf("first turn's previous checkpoint = %v, want recorded empty", prev)
+	}
+	if prev := previousOf(st.CheckpointIDs[1]); prev == nil || *prev != st.CheckpointIDs[0] {
+		t.Errorf("second turn's previous checkpoint = %v, want %s", prev, st.CheckpointIDs[0])
+	}
+
+	// A checkpoint added to the session since (attach, say) stays listed
+	// across a re-import, and a newly imported turn follows it.
+	attached := id.MustCheckpointID("c0c0c0c0c0c0")
+	store, err := session.NewStateStoreForWorktree(ctx, dir)
+	if err != nil {
+		t.Fatalf("open state store: %v", err)
+	}
+	st.RecordCheckpointID(attached)
+	if err := store.Save(ctx, st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	imported := slices.Clone(st.CheckpointIDs[:2])
+
+	run(append(turns, Turn{UUID: "c", Prompt: "three", CreatedAt: base.Add(2 * time.Minute)}))
+	st = loadState(t, sid)
+	if len(st.CheckpointIDs) != 4 || !slices.Equal(st.CheckpointIDs[:3], append(imported, attached)) {
+		t.Fatalf("re-imported state lists %v, want %v, %s, then the new turn", st.CheckpointIDs, imported, attached)
+	}
+	if prev := previousOf(st.CheckpointIDs[3]); prev == nil || *prev != attached {
+		t.Errorf("added turn's previous checkpoint = %v, want %s", prev, attached)
+	}
+}
+
+// importFixture is a repo with one commit and a transcript file for Run.
+func importFixture(t *testing.T) (dir, transcript string, repo *git.Repository) {
+	t.Helper()
+	dir = importRepo(t)
+	testutil.WriteFile(t, dir, "f.txt", "x")
+	testutil.GitAdd(t, dir, "f.txt")
+	testutil.GitCommit(t, dir, "init")
+	transcript = filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatalf("open repo: %v", err)
+	}
+	return dir, transcript, repo
+}
+
+// An import stopped after some turns were written still lists those turns in
+// the session's state, and not the ones it never wrote.
+func TestRun_StoppedImportListsTheTurnsItWrote(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const sid = "claude-stopped-session"
+	base := time.Now().Add(-time.Hour)
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{
+			{UUID: "a", Prompt: "one", CreatedAt: base},
+			{UUID: "b", Prompt: "two", CreatedAt: base.Add(time.Minute)},
+		},
+	}
+	stopAfterFirst := &Progress{TurnWritten: func(int, int, int) { cancel() }}
+	if _, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now(), Progress: stopAfterFirst}); err == nil {
+		t.Fatal("Run: want the cancellation error")
+	}
+
+	st := loadState(t, sid)
+	if st == nil {
+		t.Fatal("the stopped import wrote no session state")
+	}
+	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a")}; !slices.Equal(st.CheckpointIDs, want) {
+		t.Errorf("state lists %v, want only the written turn %v", st.CheckpointIDs, want)
+	}
+}
+
+// Re-importing an imported session and stopping before its last turn keeps
+// the totals the earlier, complete import recorded: the stopped pass saw only
+// a prefix of the session's turns.
+func TestRun_StoppedReimportKeepsTheSessionTotals(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	const sid = "claude-stopped-reimport-session"
+	base := time.Now().Add(-time.Hour)
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{
+			{UUID: "a", Prompt: "one", CreatedAt: base},
+			{UUID: "b", Prompt: "two", CreatedAt: base.Add(time.Minute)},
+		},
+	}
+	opts := Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()}
+	if _, err := Run(context.Background(), repo, imp, opts); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	before := loadState(t, sid)
+	if before == nil || before.StepCount != 2 {
+		t.Fatalf("first import state = %+v, want both turns", before)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts.Progress = &Progress{TurnSkipped: func(int, int, int) { cancel() }}
+	if _, err := Run(ctx, repo, imp, opts); err == nil {
+		t.Fatal("second Run: want the cancellation error")
+	}
+
+	after := loadState(t, sid)
+	if after == nil {
+		t.Fatal("the stopped re-import removed the session state")
+	}
+	if after.StepCount != 2 || after.LastPrompt != "two" || !after.EndedAt.Equal(*before.EndedAt) {
+		t.Errorf("state after the stopped re-import: steps %d, last prompt %q, ended %v; want 2, %q, %v",
+			after.StepCount, after.LastPrompt, after.EndedAt, "two", before.EndedAt)
+	}
+	if want := []id.CheckpointID{DeriveCheckpointID(sid, "a"), DeriveCheckpointID(sid, "b")}; !slices.Equal(after.CheckpointIDs, want) {
+		t.Errorf("state lists %v, want %v", after.CheckpointIDs, want)
+	}
+}
+
+// Without the session's lock, import could save a list over one a hook saves
+// at the same time, so it fails instead; a re-run skips what was written.
+func TestRun_FailsWhenTheSessionLockCannotBeTaken(t *testing.T) {
+	dir, transcript, repo := importFixture(t)
+	ctx := context.Background()
+	// A file where the lock directory belongs: no lock can be created.
+	testutil.WriteFile(t, dir, filepath.Join(".git", strategy.SessionLockDirName), "not a directory")
+	const sid = "claude-no-lock-session"
+	imp := runFakeImporter{
+		files: []SessionFile{{Path: transcript, SessionID: sid}},
+		turns: []Turn{{UUID: "a", Prompt: "hello", CreatedAt: time.Now().Add(-time.Hour)}},
+	}
+	res, err := Run(ctx, repo, imp, Options{LinkCommitSHA: repoHeadSHA(t, repo), RepoRoot: dir, Now: time.Now()})
+	if err == nil || !strings.Contains(err.Error(), "lock session "+sid) {
+		t.Fatalf("Run error = %v, want the session's lock failure", err)
+	}
+	if res.TurnsImported != 0 {
+		t.Errorf("imported %d turns without the lock, want 0", res.TurnsImported)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -177,7 +178,7 @@ func keyName(treePath string) string {
 
 // entryName renders a tree path's cache entry as a name relative to c.root.
 func (c *redactCache) entryName(treePath string) string {
-	return c.name + "/" + keyName(treePath) + ".json"
+	return c.name + "/" + keyName(treePath) + entrySuffix
 }
 
 func (c *redactCache) load(treePath string) *redactPrefixEntry {
@@ -215,6 +216,8 @@ func (c *redactCache) storePrefixBytes(ctx context.Context, treePath, sourceHash
 		return
 	}
 	logCtx := logging.WithComponent(ctx, "redaction")
+	now := time.Now()
+	c.removeStaleTemps(now)
 	name := keyName(treePath) + "-" + rand.Text() + prefixFileSuffix
 	payload := c.name + "/" + name
 	if err := writeCacheFile(c.root, payload, redacted, 0o600); err != nil {
@@ -237,26 +240,120 @@ func (c *redactCache) storePrefixBytes(ctx context.Context, treePath, sourceHash
 		_ = osroot.RemoveNoSymlinks(c.root, payload) //nolint:errcheck // best-effort: no entry names it, and the next store removes it
 		return
 	}
-	c.removeOtherPayloads(treePath, name)
+	c.prune(treePath, name, now)
 }
 
-// removeOtherPayloads deletes every payload of treePath except keep: the one the
-// previous entry named, any left by a store that stopped before its entry, and
-// the fixed-name payload older CLIs wrote. Best-effort; `entire clean` reclaims
-// whatever survives.
-func (c *redactCache) removeOtherPayloads(treePath, keep string) {
-	files, err := osroot.ReadDirNoSymlinks(c.root, c.name)
+// removeStaleTemps deletes the interrupted-write temps of every key
+// (jsonutil.RemoveStaleTemps) before a store writes its own payload. A store
+// killed mid-write, by an agent's hook timeout on a multi-GiB transcript,
+// leaves a full-size <payload>.<hex>.tmp. This runs ahead of the write, not in
+// prune, because prune runs only after a store succeeds: a session whose
+// every store is killed would otherwise add one such temp per checkpoint and
+// never remove any, and on a full disk the write that would lead to prune is
+// the one that fails.
+func (c *redactCache) removeStaleTemps(now time.Time) {
+	dir, closeDir, err := osroot.OpenDirNoSymlinks(c.root, c.name)
+	if err != nil {
+		return
+	}
+	defer closeDir()
+	_, _, _ = jsonutil.RemoveStaleTemps(dir, now) //nolint:errcheck // best-effort: the next store tries again
+}
+
+// redactCacheIdleExpiry is how long a key's entry may go unwritten before a
+// store for another key evicts it with its payload.
+//
+// Keys are per session, and a payload is that session's whole redacted
+// transcript, so without this every session ever redacted here kept its last
+// payload (tens to hundreds of MB each) until `entire clean --all`. A session
+// is re-stored on every checkpoint it grows, so a week without one means it
+// ended or stalled; if it does resume, the eviction costs one full redaction.
+const redactCacheIdleExpiry = 7 * 24 * time.Hour
+
+// prune runs after a successful store for treePath, whose new payload is keep,
+// and with removeStaleTemps is all that bounds the cache's size. It removes:
+//
+//   - every other payload of treePath: the one the previous entry named, any
+//     left by a store that stopped before its entry, and the fixed-name payload
+//     older CLIs wrote;
+//   - every other key whose entry has gone unwritten for redactCacheIdleExpiry,
+//     entry and payloads together;
+//   - payloads no entry can name any more, once they are older than
+//     jsonutil.StaleTempAge (younger ones may belong to a store in flight,
+//     which writes its payload before its entry).
+//
+// Interrupted-write temps are not prune's: removeStaleTemps removes them
+// before the write, so they go even when no store succeeds.
+//
+// Removing something a concurrent hook is about to read costs that hook a full
+// redaction, never a wrong one: load and readPrefix fall back on a missing or
+// short file. Best-effort throughout; `entire clean --all` reclaims the whole
+// directory.
+func (c *redactCache) prune(treePath, keep string, now time.Time) {
+	dir, closeDir, err := osroot.OpenDirNoSymlinks(c.root, c.name)
+	if err != nil {
+		return
+	}
+	defer closeDir()
+	files, err := osroot.ReadDir(dir, ".")
 	if err != nil {
 		return
 	}
 	key := keyName(treePath)
+	olderThan := func(name string, age time.Duration) bool {
+		info, statErr := dir.Lstat(name)
+		return statErr == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) >= age
+	}
+
+	// Entries first, so the payload pass knows which keys are still live.
+	live := map[string]bool{key: true}
 	for _, f := range files {
-		name := f.Name()
-		if name == keep || !strings.HasPrefix(name, key) || !strings.HasSuffix(name, prefixFileSuffix) {
+		k, ok := strings.CutSuffix(f.Name(), entrySuffix)
+		if !ok || !isKeyName(k) || !f.Type().IsRegular() || k == key {
 			continue
 		}
-		_ = osroot.RemoveNoSymlinks(c.root, c.name+"/"+name) //nolint:errcheck // best-effort: the next store tries again
+		if olderThan(f.Name(), redactCacheIdleExpiry) && osroot.Remove(dir, f.Name()) == nil {
+			continue
+		}
+		live[k] = true
 	}
+
+	for _, f := range files {
+		name := f.Name()
+		if name == keep || !f.Type().IsRegular() {
+			continue
+		}
+		k, ok := payloadKey(name)
+		if ok && (k == key || (!live[k] && olderThan(name, jsonutil.StaleTempAge))) {
+			_ = osroot.Remove(dir, name) //nolint:errcheck // best-effort: the next store tries again
+		}
+	}
+}
+
+// entrySuffix ends every entry file name.
+const entrySuffix = ".json"
+
+// isKeyName reports whether s has the shape keyName produces: a hex SHA-256.
+func isKeyName(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// payloadKey returns the key a payload file belongs to: "<key>-<random>.prefix"
+// as storePrefixBytes names it, or "<key>.prefix" as older CLIs did.
+func payloadKey(name string) (string, bool) {
+	stem, ok := strings.CutSuffix(name, prefixFileSuffix)
+	if !ok || len(stem) < sha256.Size*2 {
+		return "", false
+	}
+	k, rest := stem[:sha256.Size*2], stem[sha256.Size*2:]
+	if (rest != "" && rest[0] != '-') || !isKeyName(k) {
+		return "", false
+	}
+	return k, true
 }
 
 // readPrefix loads the redacted prefix an entry points at. sizeHint pre-sizes

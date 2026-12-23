@@ -98,16 +98,10 @@ type sessionCopyTarget struct {
 	// Reason says why a target that is not active stopped, for status.
 	Reason string `json:"reason,omitempty"`
 	// DestOwner is the target that owns the copy in a shared destination.
-	DestOwner string `json:"dest_owner,omitempty"`
-	// LinkedAt is the first link's time: the copy starts with the session
-	// as it stood before it (FirstLine).
-	LinkedAt     time.Time `json:"linked_at"`
+	DestOwner    string    `json:"dest_owner,omitempty"`
 	LastCommitAt time.Time `json:"last_commit_at"`
 	// FirstCheckpoint is the first marker checkpoint written for the link.
 	FirstCheckpoint string `json:"first_checkpoint,omitempty"`
-	// FirstLine is the transcript line the copy starts at; nil until the
-	// first copy resolves it from the personal store's history.
-	FirstLine *int `json:"first_line,omitempty"`
 	// Writer is this target's writer ID, the Entire-Writer trailer of every
 	// commit of the copy.
 	Writer string `json:"writer"`

@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -9,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -36,7 +38,7 @@ func TestLocalIdentityCacheKey_ActiveContext(t *testing.T) {
 	ctx := &contexts.Context{
 		Name:            "alice@core",
 		CoreURL:         "https://core.example.com/",
-		Handle:          "alice",
+		Sub:             "acct-alice",
 		KeychainService: "entire-core:https://core.example.com",
 	}
 	if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: ctx.Name, Contexts: []*contexts.Context{ctx}}); err != nil {
@@ -47,7 +49,7 @@ func TestLocalIdentityCacheKey_ActiveContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LocalIdentityCacheKey: %v", err)
 	}
-	want := "context|https://core.example.com|alice@core|alice|entire-core:https://core.example.com"
+	want := "context|https://core.example.com|alice@core|acct-alice|entire-core:https://core.example.com"
 	if got != want {
 		t.Fatalf("cache key = %q, want %q", got, want)
 	}
@@ -78,13 +80,13 @@ func TestRecordLoginContext_RefreshFirstOrdering(t *testing.T) {
 	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
 
 	const coreURL = "https://core.example.com"
-	const handle = "alice"
+	const sub = "acct-alice"
 	svc := tokenstore.CoreKeyringService(coreURL)
 	path := filepath.Join(t.TempDir(), "tokens.json")
 
 	// A prior login left a stale refresh token in the slot.
 	seedRestore := tokenstore.UseFileBackendForTesting(path)
-	if err := tokenstore.Set(tokenstore.RefreshService(svc), handle, "entr_stale"); err != nil {
+	if err := tokenstore.Set(tokenstore.RefreshService(svc), sub, "entr_stale"); err != nil {
 		t.Fatalf("seed stale refresh: %v", err)
 	}
 	seedRestore()
@@ -95,17 +97,76 @@ func TestRecordLoginContext_RefreshFirstOrdering(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(2 * time.Hour).Unix()
-	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":%q,"exp":%d}`, coreURL, handle, exp))
-	if _, err := RecordLoginContext(token, "entr_login_new", true); err == nil {
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"alice","exp":%d}`, coreURL, sub, exp))
+	if _, err := RecordLoginContext(token, "entr_login_new", "", true); err == nil {
 		t.Fatal("RecordLoginContext: want error when access write fails")
 	}
 	// The refresh token must already be the new one (written first), and no
 	// access token may sit alongside the stale refresh token.
-	if r, _ := tokenstore.Get(tokenstore.RefreshService(svc), handle); r != "entr_login_new" { //nolint:errcheck // read-back
+	if r, _ := tokenstore.Get(tokenstore.RefreshService(svc), sub); r != "entr_login_new" { //nolint:errcheck // read-back
 		t.Fatalf("refresh slot = %q, want entr_login_new persisted before the access write", r)
 	}
-	if v, err := tokenstore.Get(svc, handle); !errors.Is(err, tokenstore.ErrNotFound) {
+	if v, err := tokenstore.Get(svc, sub); !errors.Is(err, tokenstore.ErrNotFound) {
 		t.Fatalf("access slot = %q (err=%v); a fresh access token must not be committed when its write failed", v, err)
+	}
+}
+
+// RecordLoginContext writes the new tokens under the login server's refresh
+// lock, so a refresh in another process can't overwrite them with the
+// previous login's.
+func TestRecordLoginContext_HoldsTheRefreshLock(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	const coreURL = "https://core.example.com"
+	writes := 0
+	t.Cleanup(tokenstore.UseObservingBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"), func(op, service, _ string) {
+		if op != "set" {
+			return
+		}
+		writes++
+		if !refreshLockHeld(t, coreURL) {
+			t.Errorf("wrote %s without the refresh lock", service)
+		}
+	}))
+
+	exp := time.Now().Add(2 * time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","exp":%d}`, coreURL, exp))
+	if _, err := RecordLoginContext(token, "entr_refresh", "", true); err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	if writes == 0 {
+		t.Fatal("login wrote nothing; the test exercised nothing")
+	}
+	if refreshLockHeld(t, coreURL) {
+		t.Fatal("login kept the refresh lock")
+	}
+}
+
+func refreshLockHeld(t *testing.T, coreURL string) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	release, err := lockLoginServer(ctx, coreURL)
+	if err == nil {
+		release()
+		return false
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("probe refresh lock: %v", err)
+	}
+	return true
+}
+
+func TestLockLoginServer_LocksLoopbackHTTP(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const coreURL = "http://127.0.0.1:18081"
+	release, err := lockLoginServer(t.Context(), coreURL)
+	if err != nil {
+		t.Fatalf("lockLoginServer: %v", err)
+	}
+	held := refreshLockHeld(t, coreURL)
+	release()
+	if !held {
+		t.Fatal("a loopback http login server got no refresh lock")
 	}
 }
 
@@ -118,16 +179,16 @@ func TestRecordLoginContext_WritesContextAndToken(t *testing.T) {
 	t.Cleanup(restore)
 
 	const coreURL = "https://core.example.com"
-	const handle = "alice"
+	const sub = "acct-alice"
 	exp := time.Now().Add(2 * time.Hour).Unix()
-	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":%q,"exp":%d}`, coreURL, handle, exp))
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":"alice","provider":"github","exp":%d}`, coreURL, sub, exp))
 
-	name, err := RecordLoginContext(token, "", true)
+	name, err := RecordLoginContext(token, "", "", true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}
-	if name != "core.example.com" {
-		t.Fatalf("context name = %q, want core.example.com", name)
+	if name != "github:alice@core.example.com" {
+		t.Fatalf("context name = %q, want github:alice@core.example.com", name)
 	}
 
 	// Context recorded and made current.
@@ -142,8 +203,8 @@ func TestRecordLoginContext_WritesContextAndToken(t *testing.T) {
 	if c == nil {
 		t.Fatalf("context %q not found", name)
 	}
-	if c.CoreURL != coreURL || c.Handle != handle {
-		t.Fatalf("context = {CoreURL:%q Handle:%q}, want {%q %q}", c.CoreURL, c.Handle, coreURL, handle)
+	if c.CoreURL != coreURL || c.Sub != sub || c.LegacyHandle != "" {
+		t.Fatalf("context = {CoreURL:%q Sub:%q LegacyHandle:%q}, want {%q %q \"\"}", c.CoreURL, c.Sub, c.LegacyHandle, coreURL, sub)
 	}
 	wantService := tokenstore.CoreKeyringService(coreURL)
 	if c.KeychainService != wantService {
@@ -152,7 +213,7 @@ func TestRecordLoginContext_WritesContextAndToken(t *testing.T) {
 
 	// Token stored at the context's keychain slot, decodable with a
 	// future expiry.
-	encoded, err := tokenstore.Get(wantService, handle)
+	encoded, err := tokenstore.Get(wantService, sub)
 	if err != nil {
 		t.Fatalf("get token: %v", err)
 	}
@@ -170,12 +231,12 @@ func TestLoginTokenForContext(t *testing.T) {
 	t.Cleanup(restore)
 
 	c := &contexts.Context{
-		Name:            "core.example.com",
+		Name:            "carol@core.example.com",
 		CoreURL:         "https://core.example.com",
-		Handle:          "carol",
+		Sub:             "acct-carol",
 		KeychainService: tokenstore.CoreKeyringService("https://core.example.com"),
 	}
-	if err := tokenstore.Set(c.KeychainService, c.Handle, tokenstore.EncodeTokenWithExpiration("the-jwt", 3600)); err != nil {
+	if err := tokenstore.Set(c.KeychainService, c.Sub, tokenstore.EncodeTokenWithExpiration("the-jwt", 3600)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
 
@@ -199,11 +260,11 @@ func TestRemoveContext(t *testing.T) {
 	t.Cleanup(restore)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	first, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","handle":"alice","exp":%d}`, exp)), "entr_a", true)
+	first, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "entr_a", "", true)
 	if err != nil {
 		t.Fatalf("record a: %v", err)
 	}
-	active, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","handle":"alice","exp":%d}`, exp)), "entr_b", true)
+	active, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "entr_b", "", true)
 	if err != nil {
 		t.Fatalf("record b: %v", err)
 	}
@@ -224,10 +285,10 @@ func TestRemoveContext(t *testing.T) {
 		t.Fatalf("current_context = %q, want the untouched active context %q", f.CurrentContext, active)
 	}
 	svcA := tokenstore.CoreKeyringService("https://a.example.com")
-	if v, err := tokenstore.Get(svcA, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+	if v, err := tokenstore.Get(svcA, "acct-alice"); !errors.Is(err, tokenstore.ErrNotFound) {
 		t.Fatalf("access slot survived RemoveContext: value=%q err=%v", v, err)
 	}
-	if v, err := tokenstore.Get(tokenstore.RefreshService(svcA), "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+	if v, err := tokenstore.Get(tokenstore.RefreshService(svcA), "acct-alice"); !errors.Is(err, tokenstore.ErrNotFound) {
 		t.Fatalf("refresh slot survived RemoveContext: value=%q err=%v", v, err)
 	}
 
@@ -245,10 +306,10 @@ func TestSetCurrentContext(t *testing.T) {
 
 	// Two contexts from two cores; the second becomes current on login.
 	exp := time.Now().Add(time.Hour).Unix()
-	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
+	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://a.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "", "alice", true); err != nil {
 		t.Fatalf("record a: %v", err)
 	}
-	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","handle":"alice","exp":%d}`, exp)), "", true); err != nil {
+	if _, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":"https://b.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp)), "", "alice", true); err != nil {
 		t.Fatalf("record b: %v", err)
 	}
 
@@ -259,20 +320,20 @@ func TestSetCurrentContext(t *testing.T) {
 	if len(all) != 2 {
 		t.Fatalf("got %d contexts, want 2", len(all))
 	}
-	if current != "b.example.com" {
-		t.Fatalf("current = %q, want b.example.com (most recent login)", current)
+	if current != "alice@b.example.com" {
+		t.Fatalf("current = %q, want alice@b.example.com (most recent login)", current)
 	}
 
 	// Switch back to the first.
-	if err := SetCurrentContext("a.example.com"); err != nil {
+	if err := SetCurrentContext("alice@a.example.com"); err != nil {
 		t.Fatalf("SetCurrentContext: %v", err)
 	}
 	_, current, err = Contexts()
 	if err != nil {
 		t.Fatalf("Contexts after switch: %v", err)
 	}
-	if current != "a.example.com" {
-		t.Fatalf("after switch, current = %q, want a.example.com", current)
+	if current != "alice@a.example.com" {
+		t.Fatalf("after switch, current = %q, want alice@a.example.com", current)
 	}
 
 	// Unknown context errors.
@@ -281,7 +342,7 @@ func TestSetCurrentContext(t *testing.T) {
 	}
 }
 
-func TestRecordLoginContext_SameCoreDifferentHandlesCoexist(t *testing.T) {
+func TestRecordLoginContext_SameCoreDifferentAccountsCoexist(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
@@ -290,24 +351,19 @@ func TestRecordLoginContext_SameCoreDifferentHandlesCoexist(t *testing.T) {
 	const coreURL = "https://core.example.com"
 	exp := time.Now().Add(time.Hour).Unix()
 
-	aliceName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, coreURL, exp)), "", true)
+	aliceName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","provider":"github","exp":%d}`, coreURL, exp)), "", "", true)
 	if err != nil {
 		t.Fatalf("record alice: %v", err)
 	}
-	bobName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"bob","exp":%d}`, coreURL, exp)), "", true)
+	bobName, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-bob","handle":"google-456","provider":"google","exp":%d}`, coreURL, exp)), "", "google:bob@gmail.com", true)
 	if err != nil {
 		t.Fatalf("record bob: %v", err)
 	}
-
-	// Two distinct contexts for the same core — bob must not clobber alice.
-	if aliceName == bobName {
-		t.Fatalf("both logins got the same context name %q", aliceName)
+	if aliceName != "github:alice@core.example.com" {
+		t.Fatalf("first login name = %q, want github:alice@core.example.com", aliceName)
 	}
-	if aliceName != "core.example.com" {
-		t.Fatalf("first login name = %q, want bare host core.example.com", aliceName)
-	}
-	if bobName != "bob@core.example.com" {
-		t.Fatalf("second login name = %q, want bob@core.example.com", bobName)
+	if bobName != "google:bob@gmail.com@core.example.com" {
+		t.Fatalf("second login name = %q, want google:bob@gmail.com@core.example.com", bobName)
 	}
 
 	f, err := contexts.Load(cfgDir)
@@ -317,12 +373,13 @@ func TestRecordLoginContext_SameCoreDifferentHandlesCoexist(t *testing.T) {
 	if got := f.ContextsForIssuer(coreURL); len(got) != 2 {
 		t.Fatalf("contexts for issuer = %d, want 2", len(got))
 	}
-	if a := f.Find(aliceName); a == nil || a.Handle != "alice" {
-		t.Fatalf("alice context lost or wrong handle: %+v", a)
+	if a := f.Find(aliceName); a == nil || a.Sub != "acct-alice" {
+		t.Fatalf("alice context lost or wrong sub: %+v", a)
 	}
 
-	// Re-login as alice updates her context in place (no third entry).
-	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, coreURL, exp)), "", true)
+	// The same account through another provider, now with a username, keeps
+	// alice's context and its name.
+	again, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"google-123","provider":"google","exp":%d}`, coreURL, exp)), "", "alice", true)
 	if err != nil {
 		t.Fatalf("re-login alice: %v", err)
 	}
@@ -338,12 +395,150 @@ func TestRecordLoginContext_SameCoreDifferentHandlesCoexist(t *testing.T) {
 	}
 }
 
+// A login matching a context saved by an earlier release that the migration
+// couldn't move (its stored token is unreadable) takes over its name, is
+// stored under its sub, and deletes the slots under the old handle.
+func TestRecordLoginContext_ReplacesLegacyContext(t *testing.T) {
+	freshLegacyLoginMigration(t)
+	cfgDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
+	t.Cleanup(restore)
+
+	const coreURL = "https://core.example.com"
+	svc := tokenstore.CoreKeyringService(coreURL)
+	if err := contexts.Save(cfgDir, &contexts.File{
+		CurrentContext: "core.example.com",
+		Contexts: []*contexts.Context{{
+			Name: "core.example.com", CoreURL: coreURL, LegacyHandle: "alice", KeychainService: svc,
+		}},
+	}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	if err := tokenstore.Set(svc, "alice", "old-access"); err != nil {
+		t.Fatalf("seed access: %v", err)
+	}
+	if err := tokenstore.Set(tokenstore.RefreshService(svc), "alice", "old-refresh"); err != nil {
+		t.Fatalf("seed refresh: %v", err)
+	}
+
+	exp := time.Now().Add(time.Hour).Unix()
+	name, err := RecordLoginContext(makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp)), "new-refresh", "", true)
+	if err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	if name != "core.example.com" {
+		t.Fatalf("name = %q, want the legacy context's name", name)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(f.Contexts) != 1 {
+		t.Fatalf("got %d contexts, want 1", len(f.Contexts))
+	}
+	if c := f.Contexts[0]; c.Sub != "acct-alice" || c.LegacyHandle != "" {
+		t.Fatalf("context = %+v, want sub acct-alice and no legacy handle", c)
+	}
+	if r, _ := tokenstore.Get(tokenstore.RefreshService(svc), "acct-alice"); r != "new-refresh" { //nolint:errcheck // read-back
+		t.Fatalf("refresh under sub = %q, want new-refresh", r)
+	}
+	for _, slot := range []string{svc, tokenstore.RefreshService(svc)} {
+		if v, err := tokenstore.Get(slot, "alice"); !errors.Is(err, tokenstore.ErrNotFound) {
+			t.Fatalf("legacy slot %s survived: value=%q err=%v", slot, v, err)
+		}
+	}
+}
+
+// A login whose superseded legacy tokens can't be deleted still succeeds, and
+// tells the user which keychain entry was left behind.
+func TestRecordLoginContext_LegacyDeleteFailureWarns(t *testing.T) {
+	freshLegacyLoginMigration(t)
+	cfgDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	notices := &bytes.Buffer{}
+	prevW := legacyLoginNoticeW
+	legacyLoginNoticeW = notices
+	t.Cleanup(func() { legacyLoginNoticeW = prevW })
+
+	const coreURL = "https://core.example.com"
+	svc := tokenstore.CoreKeyringService(coreURL)
+	if err := contexts.Save(cfgDir, &contexts.File{
+		CurrentContext: "core.example.com",
+		Contexts: []*contexts.Context{{
+			Name: "core.example.com", CoreURL: coreURL, LegacyHandle: "alice", KeychainService: svc,
+		}},
+	}); err != nil {
+		t.Fatalf("seed contexts: %v", err)
+	}
+	failRefreshDelete := func(service, user string) bool {
+		return service == tokenstore.RefreshService(svc) && user == "alice"
+	}
+	t.Cleanup(tokenstore.UseFailingDeleteBackendForTesting(path, failRefreshDelete))
+	if err := tokenstore.Set(svc, "alice", "old-access"); err != nil {
+		t.Fatalf("seed access: %v", err)
+	}
+	if err := tokenstore.Set(tokenstore.RefreshService(svc), "alice", "old-refresh"); err != nil {
+		t.Fatalf("seed refresh: %v", err)
+	}
+
+	exp := time.Now().Add(time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp))
+	if _, err := RecordLoginContext(token, "new-refresh", "", true); err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c := f.Find("core.example.com"); c == nil || c.Sub != "acct-alice" {
+		t.Fatalf("context = %+v, want it saved under sub acct-alice", c)
+	}
+	if got := notices.String(); !strings.Contains(got, `account "alice"`) || !strings.Contains(got, svc) {
+		t.Fatalf("notice = %q, want it to name the leftover keychain entry", got)
+	}
+}
+
+// --insecure-http-auth can log in to a login server the refresh lock refuses.
+func TestRecordLoginContext_InsecureHTTPLoginServer(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+	t.Cleanup(tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json")))
+
+	const coreURL = "http://devbox.example.com:8080"
+	exp := time.Now().Add(time.Hour).Unix()
+	token := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"acct-alice","handle":"alice","exp":%d}`, coreURL, exp))
+	name, err := RecordLoginContext(token, testRefreshToken, "", true)
+	if err != nil {
+		t.Fatalf("RecordLoginContext: %v", err)
+	}
+	f, err := contexts.Load(cfgDir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c := f.Find(name); c == nil || c.CoreURL != coreURL || c.Sub != "acct-alice" {
+		t.Fatalf("context = %+v, want the login saved", c)
+	}
+}
+
+func TestRecordLoginContext_RejectsTokenWithoutSub(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
+	t.Cleanup(restore)
+
+	token := makeJWT(t, `{"iss":"https://core.example.com","handle":"alice"}`)
+	if _, err := RecordLoginContext(token, "", "", true); err == nil {
+		t.Fatal("expected error for token without sub claim, got nil")
+	}
+}
+
 func TestRecordLoginContext_RejectsTokenWithoutIssuer(t *testing.T) {
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	token := makeJWT(t, `{"handle":"alice"}`)
-	if _, err := RecordLoginContext(token, "", true); err == nil {
+	token := makeJWT(t, `{"sub":"alice","handle":"alice"}`)
+	if _, err := RecordLoginContext(token, "", "", true); err == nil {
 		t.Fatal("expected error for token without iss claim, got nil")
 	}
 }
@@ -359,8 +554,8 @@ func TestRemoveContext_KeychainDeleteFailureAbortsLogout(t *testing.T) {
 	seedRestore := tokenstore.UseFileBackendForTesting(path)
 
 	exp := time.Now().Add(time.Hour).Unix()
-	token := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example.com","handle":"alice","exp":%d}`, exp))
-	name, err := RecordLoginContext(token, testRefreshToken, true)
+	token := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example.com","sub":"acct-alice","handle":"alice","exp":%d}`, exp))
+	name, err := RecordLoginContext(token, testRefreshToken, "", true)
 	if err != nil {
 		t.Fatalf("RecordLoginContext: %v", err)
 	}
@@ -380,7 +575,7 @@ func TestRemoveContext_KeychainDeleteFailureAbortsLogout(t *testing.T) {
 	if f.Find(name) == nil {
 		t.Fatal("context entry was removed despite the failed credential delete")
 	}
-	if r, _ := tokenstore.Get(tokenstore.RefreshService(svc), "alice"); r != testRefreshToken { //nolint:errcheck // read-back
+	if r, _ := tokenstore.Get(tokenstore.RefreshService(svc), "acct-alice"); r != testRefreshToken { //nolint:errcheck // read-back
 		t.Fatalf("refresh slot = %q, want it untouched after the aborted logout", r)
 	}
 }

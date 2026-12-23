@@ -15,7 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// sessionCopyTimeout bounds a copy child's or push worker's work.
+// sessionCopyTimeout bounds the push worker and the redact child (the copy
+// child has strategy.SessionCopyChildTimeout).
 const sessionCopyTimeout = 5 * time.Minute
 
 // newSessionRefCopyCmd is the detached child that writes a homeless session's
@@ -30,7 +31,7 @@ func newSessionRefCopyCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-copy"), sessionCopyTimeout)
+			ctx, cancel := context.WithTimeout(logging.WithComponent(cmd.Context(), "session-copy"), strategy.SessionCopyChildTimeout)
 			defer cancel()
 			_, err := strategy.WriteSessionRefCopy(ctx, strategy.SessionCopyRequest{
 				Agent: types.AgentName(agentName), SessionID: sessionID, CommonDir: commonDir,

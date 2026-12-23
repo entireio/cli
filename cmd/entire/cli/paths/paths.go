@@ -224,11 +224,16 @@ func NotARepository(ctx context.Context, err error) error {
 
 // NoRepositoryFound reports whether err is NotARepository's verdict from
 // git's discovery: no repository at or above the directory ("or any of the
-// parent directories"). A .git file pointing at a missing git directory is
-// "not a git repository" too, but names that directory instead, and is not
-// this.
+// parent directories", or "or any parent up to mount point" when discovery
+// stops at a filesystem boundary). A .git file pointing at a missing git
+// directory is "not a git repository" too, but names that directory instead,
+// and is not this.
 func NoRepositoryFound(err error) bool {
-	return errors.Is(err, ErrNotARepository) && strings.Contains(err.Error(), "(or any of the parent directories)")
+	if !errors.Is(err, ErrNotARepository) {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "(or any of the parent directories)") || strings.Contains(msg, "(or any parent up to mount point ")
 }
 
 // IsBareRepository reports whether git, run with env, positively says the

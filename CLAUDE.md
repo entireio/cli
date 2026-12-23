@@ -41,7 +41,7 @@ at session start. Follow its related links when the task crosses those boundarie
 | Security, privacy, scanners | [Security and privacy](docs/security-and-privacy.md), [implementation contracts](docs/development/checkpoint-implementation.md) |
 | Review command | [Review architecture](docs/architecture/review-command.md) |
 | Release artifacts, install scripts, version-check origins | [Release origins](docs/architecture/release-origins.md) |
-| E2E tests | [E2E guide](e2e/README.md) |
+| E2E tests, E2E workflows, agent install versions (never pinned) | [E2E guide](e2e/README.md) |
 | Complexity/coverage measurement and the CI complexity gate | [Complexity tooling](tools/complexity/README.md) |
 
 ## Verification

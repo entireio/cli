@@ -186,6 +186,20 @@ type RepoSeeder interface {
 	SeedRepo(dir string) error
 }
 
+// BackgroundSubagents is implemented by an agent whose subagents run detached
+// from the parent's turn: the parent's turn ends at launch, and the subagent's
+// result arrives in a later turn.
+type BackgroundSubagents interface {
+	RunsSubagentsInBackground() bool
+}
+
+// RunsSubagentsInBackground reports whether a's subagents run detached from
+// the parent's turn.
+func RunsSubagentsInBackground(a Agent) bool {
+	bg, ok := a.(BackgroundSubagents)
+	return ok && bg.RunsSubagentsInBackground()
+}
+
 var registry []Agent
 var gates = map[string]chan struct{}{}
 

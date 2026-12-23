@@ -3,6 +3,8 @@ package strategy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,9 +40,9 @@ import (
 // From then on the session's ref is also written into B, under the same name
 // and logID as the personal store's, and pushed where B's checkpoints go:
 //
-//   - The copy starts at the turn the session first committed in B
-//     (first_line): earlier turns, which may hold work in other repositories,
-//     stay out of it. Later turns go to B wherever they happen.
+//   - The copy holds the whole session, every turn before and after the
+//     commit in B: it carries the session's context. Turns run in other
+//     repositories get those repositories' rules too (redactForeignTurns).
 //   - Its source is the personal store's ref, already sanitized, image-free
 //     and redacted with the built-in rules and user_redaction. The detached
 //     copy child (WriteSessionRefCopy) runs in B and redacts it again with
@@ -55,6 +57,20 @@ import (
 
 // SessionCopyCmdName is the hidden command that writes one session copy.
 const SessionCopyCmdName = "__session_ref_copy"
+
+// SessionCopyWorkTimeout bounds a copy's work once it holds its run lock,
+// so no copy holds the lock longer than that.
+const SessionCopyWorkTimeout = 5 * time.Minute
+
+// sessionCopyLockWait bounds a copy's wait for the run lock: longer than any
+// holder's work, so a waiting copy always runs. It is the one that reads
+// the newest personal tip, and after the session ends nothing starts
+// another.
+const sessionCopyLockWait = SessionCopyWorkTimeout + 30*time.Second
+
+// SessionCopyChildTimeout bounds a whole copy child: the wait, then the
+// work.
+const SessionCopyChildTimeout = sessionCopyLockWait + SessionCopyWorkTimeout
 
 // SessionCopyRequest is the copy child's argv: IDs only. The repository is
 // the child's working directory and must be a target listed for the session.
@@ -126,7 +142,7 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 				return false, err
 			}
 			f.Targets = append(f.Targets, sessionCopyTarget{
-				CommonDir: commonDir, LinkedAt: now, FirstCheckpoint: cpID.String(), Writer: writer,
+				CommonDir: commonDir, FirstCheckpoint: cpID.String(), Writer: writer,
 			})
 			t = &f.Targets[len(f.Targets)-1]
 		}
@@ -209,8 +225,10 @@ func sessionCopyRepoVerdict(ctx context.Context, worktree, commonDir string) (se
 
 // sessionCopyDestKey names where a copy goes, without the network or ssh:
 // the forge repository of the dedicated checkpoint_remote ps pushes
-// checkpoints to, else of remoteName's first push URL, else the repository's
-// own common directory (never shared, so never deduplicated). Two
+// checkpoints to, else of remoteName's first push URL; else the
+// repository's own common directory (never shared, so never deduplicated)
+// with a hash of that URL, so pointing the remote elsewhere is a different
+// destination; with no push URL, the common directory alone. Two
 // repositories with one destination share a key, so only one of them writes
 // the session's copy there.
 func sessionCopyDestKey(ctx context.Context, worktree string, ps pushSettings, remoteName, commonDir string) string {
@@ -231,6 +249,9 @@ func sessionCopyDestKey(ctx context.Context, worktree string, ps pushSettings, r
 			if repo, ok := forgeRepository(urls[0]); ok {
 				return "repo:" + repo
 			}
+			// Hashed: a URL can carry credentials.
+			sum := sha256.Sum256([]byte(urls[0]))
+			return "dir:" + commonDir + ":" + hex.EncodeToString(sum[:8])
 		}
 	}
 	return "dir:" + commonDir
@@ -252,7 +273,7 @@ func forgeRepository(url string) (string, bool) {
 
 // sessionCopyDestStill reports whether a target recorded with destination
 // recorded still pushes to the same place as current. A repository-local key
-// (the target was linked before a forge remote was known) moves to the forge
+// with no push URL (the target was linked before a remote was known) moves to the forge
 // repository it now pushes to, unless another target already writes there;
 // any other change is a different destination. An error (the targets lock
 // busy) decides nothing: the caller retries later.
@@ -319,11 +340,13 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if !ok || t == nil || t.State != copyActive || !slices.Contains(t.Worktrees, worktree) {
 		return false, ErrSessionCopyNotTarget
 	}
-	release, ok, err := lockSessionRef(ctx, key+"\x00"+commonDir, false)
+	release, ok, err := lockSessionCopy(ctx, key+"\x00"+commonDir)
 	if err != nil || !ok {
 		return false, err
 	}
 	defer release()
+	ctx, cancel := context.WithTimeout(ctx, SessionCopyWorkTimeout)
+	defer cancel()
 
 	// A read failure leaves the target as it is: the next write retries.
 	verdict, err := sessionCopyRepoVerdict(ctx, worktree, commonDir)
@@ -344,12 +367,8 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if err != nil || !found {
 		return false, err
 	}
-	first, err := sessionCopyFirstLine(ctx, keySHA, commonDir, t, req)
-	if err != nil {
-		return false, err
-	}
-	body, ok := linesFrom(snap.Transcript, first)
-	if !ok {
+	body := snap.Transcript
+	if len(body) == 0 {
 		return false, nil
 	}
 	// Turns run in other repositories get their rules first; then the
@@ -385,8 +404,8 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
 		// Without the CLI version, unlike the personal store's default: an
 		// upgrade must not rewrite and re-push every copy.
-		Ruleset:   redact.ConfigFingerprint(),
-		FirstLine: first, Writer: t.Writer, ParentlessRewrite: true,
+		Ruleset: redact.ConfigFingerprint(),
+		Writer:  t.Writer, ParentlessRewrite: true,
 	})
 	if err != nil {
 		return false, fmt.Errorf("write the session copy: %w", err)
@@ -424,40 +443,13 @@ func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sess
 	return snap, logID, true, nil
 }
 
-// sessionCopyFirstLine is the target's first_line, resolved on the first
-// copy from the personal store's history (its last write before the link)
-// and kept, so later rewrites of the personal ref do not move it.
-func sessionCopyFirstLine(ctx context.Context, keySHA, commonDir string, t *sessionCopyTarget, req SessionCopyRequest) (int, error) {
-	if t.FirstLine != nil {
-		return *t.FirstLine, nil
-	}
-	root, err := openPersonalStoreDir(false)
-	if err != nil {
-		return 0, fmt.Errorf("open the personal store: %w", err)
-	}
-	defer root.Close()
-	store, err := openExistingPersonalStore(root)
-	if err != nil || store == nil {
-		return 0, fmt.Errorf("open the personal store: %w", err)
-	}
-	defer store.Close()
-	ref, _, _, err := cpkg.FindSessionRef(ctx, filepath.Join(root.Name(), personalStoreRepo), req.Agent, req.SessionID)
-	if err != nil {
-		return 0, err //nolint:wrapcheck // checkpoint names the step
-	}
-	first, err := cpkg.SessionRefLinesBefore(store, ref, t.LinkedAt)
-	if err != nil {
-		return 0, err //nolint:wrapcheck // checkpoint names the ref
-	}
-	err = updateSessionCopyTargets(ctx, keySHA, func(f *sessionCopyTargets) (bool, error) {
-		cur := f.target(commonDir)
-		if cur == nil || cur.FirstLine != nil {
-			return false, nil
-		}
-		cur.FirstLine = &first
-		return true, nil
-	})
-	return first, err
+// lockSessionCopy takes the copy run lock keyed key. ok is false when
+// another copy already waits for it: that one runs after the current one
+// and reads the newest tip. Unlike a personal write at turn end, the waiter
+// does not give up after sessionRefLockTimeout but outwaits the holder
+// (sessionCopyLockWait).
+func lockSessionCopy(ctx context.Context, key string) (release func(), ok bool, err error) {
+	return lockSessionRun(ctx, key, false, sessionCopyLockWait)
 }
 
 // stopSessionCopyTarget records that the repository no longer takes the
@@ -486,23 +478,6 @@ func stopSessionCopyTarget(ctx context.Context, keySHA, commonDir string, verdic
 		deleteSessionCopyRefs(ctx, repo, keySHA)
 		_ = repo.Close()
 	}
-}
-
-// linesFrom returns data from line first (0-based) on; ok is false when data
-// has no line there.
-func linesFrom(data []byte, first int) ([]byte, bool) {
-	start := 0
-	for range first {
-		i := bytes.IndexByte(data[start:], '\n')
-		if i < 0 {
-			return nil, false
-		}
-		start += i + 1
-	}
-	if start >= len(data) {
-		return nil, false
-	}
-	return data[start:], true
 }
 
 // stripOutsidePaths drops the fields that say where a transcript line's turn

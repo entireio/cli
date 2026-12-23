@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -61,12 +62,56 @@ func inGroup(c *cobra.Command, groupID string) *cobra.Command {
 // flag.ErrHelp for any command with no RunE *before* it validates arguments, so
 // the leftover word is never examined. Giving the group a RunE is what gets
 // execution as far as NoArgs. The bare group still prints its help.
+//
+// The RunE has a cost: cobra runs the persistent hooks before it, which it
+// skips on the flag.ErrHelp path. The group is annotated so the root's hooks
+// (config and `.entire` checks, global hooks, telemetry, version check) stay
+// out of a bare group's help, as they did before it had a RunE; see
+// isBareHelpOnlyGroup.
 func requireSubcommand(cmd *cobra.Command) *cobra.Command {
 	cmd.Args = cobra.NoArgs
 	cmd.RunE = func(c *cobra.Command, _ []string) error {
 		return c.Help()
 	}
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[helpOnlyGroupAnnotation] = helpOnlyGroupEnabled
 	return cmd
+}
+
+// helpOnlyGroupAnnotation marks a group whose own RunE only prints help (set by
+// requireSubcommand).
+const (
+	helpOnlyGroupAnnotation = "entire_help_only_group"
+	helpOnlyGroupEnabled    = "true"
+)
+
+// isBareHelpOnlyGroup reports whether cmd, the command being executed, is a
+// help-only group run bare. It deliberately reads cmd alone, not its ancestors:
+// the group's verbs must keep every hook.
+func isBareHelpOnlyGroup(cmd *cobra.Command) bool {
+	return cmd.Annotations[helpOnlyGroupAnnotation] == helpOnlyGroupEnabled
+}
+
+// requireWorktreeBelow returns a PersistentPreRunE for a group whose verbs all
+// need a git repository. The bare group is let through: requireSubcommand gives
+// it a RunE that only prints help, and a RunE makes cobra run the persistent
+// hooks first, so without the exemption `entire checkpoint` outside a
+// repository would answer "not a git repository" instead of its help.
+//
+// An unknown subcommand never gets here: cobra validates arguments before any
+// persistent hook, so it is rejected inside or outside a repository.
+func requireWorktreeBelow(group *cobra.Command) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		if cmd == group {
+			return nil
+		}
+		if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
+			return errors.New("not a git repository")
+		}
+		return nil
+	}
 }
 
 // Run every ancestor's persistent hook, root first, not only the closest one
@@ -126,7 +171,7 @@ func NewRootCmd() *cobra.Command {
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SetContext(gitremote.WithResolutionCache(cmd.Context()))
-			if isShellCompletion(cmd) {
+			if isShellCompletion(cmd) || isBareHelpOnlyGroup(cmd) {
 				return nil
 			}
 			if err := checkConfigBeforeRun(cmd); err != nil {
@@ -227,6 +272,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newSessionRefPushCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSessionRefRedactCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newFetchSessionIntentOverlapCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRedactionConfigCmd()))
 
 	cmd.SetVersionTemplate(versionString())
@@ -288,7 +334,8 @@ func newSendAnalyticsCmd() *cobra.Command {
 // runSessionSweep). Not for direct use; `entire doctor` is the interactive
 // surface for the same repairs.
 func newSweepSessionsCmd() *cobra.Command {
-	return &cobra.Command{
+	var tempsOnly bool
+	cmd := &cobra.Command{
 		Use:    "__sweep_sessions",
 		Hidden: true,
 		Args:   cobra.NoArgs,
@@ -303,6 +350,10 @@ func newSweepSessionsCmd() *cobra.Command {
 			// logger ends up on the context.
 			ensureLogger(cmd)
 			ctx := cmd.Context()
+			if tempsOnly {
+				runSessionTempSweep(ctx)
+				return nil
+			}
 			// Log the top-level error too: main.go prints RunE errors to
 			// stderr, which is io.Discard for a detached child — without this
 			// line a sweep that fails before its loop leaves no trace.
@@ -313,10 +364,17 @@ func newSweepSessionsCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&tempsOnly, sweepTempsOnlyFlag, false, "only reap interrupted-write temps from session metadata")
+	return cmd
 }
 
 // rootPostRun performs optional telemetry and update checks.
 func rootPostRun(cmd *cobra.Command, _ []string) {
+	// A bare help-only group skipped the pre-run, including its `.entire`
+	// check, so it must not read settings here either.
+	if isBareHelpOnlyGroup(cmd) {
+		return
+	}
 	// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
 	for c := cmd; c != nil; c = c.Parent() {
 		if c.Hidden {
