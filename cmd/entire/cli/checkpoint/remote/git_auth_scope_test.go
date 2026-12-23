@@ -298,6 +298,22 @@ func TestTokenScope_URLCredentials(t *testing.T) {
 		assertTokenWins(t, dir, srv, "origin")
 	})
 
+	t.Run("bare repository named by GitDir", func(t *testing.T) {
+		dir, srv, plain, withCredentials := setup(t)
+		store := filepath.Join(t.TempDir(), "store.git")
+		testutil.RunGit(t, "", "clone", "--bare", dir, store)
+		testutil.RunGit(t, "", "--git-dir", store, "config", "url."+withCredentials+".insteadOf", plain)
+		t.Setenv("GIT_CONFIG_COUNT", "1") // git reads safe.* only from outside the repository
+		t.Setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+		t.Setenv("GIT_CONFIG_VALUE_0", "explicit")
+
+		_, err := PushWithOptions(context.Background(), PushOptions{
+			Remote: plain + repo, RefSpecs: []string{"HEAD:refs/heads/main"}, Dir: store, GitDir: store,
+		})
+		require.NoError(t, err)
+		srv.assertGotToken(t)
+	})
+
 	t.Run("not in the arguments", func(t *testing.T) {
 		dir, _, _, withCredentials := setup(t)
 		testutil.RunGit(t, dir, "remote", "add", "origin", withCredentials+repo)

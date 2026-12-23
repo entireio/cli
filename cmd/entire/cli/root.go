@@ -233,6 +233,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromEntireDirCheck(newLabsCmd()))                                               // 'labs' (experimental workflow discovery)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newPluginGroupCmd(), groupSetup)))                   // 'plugin' (managed install/list/remove)
 	experimental.Register(cmd, newImportCmd())                                                           // 'import' (experimental; import pre-existing agent history)
+	experimental.Register(cmd, exemptFromEntireDirCheck(newPersonalRepoGroupCmd()))                      // 'personal-repo' (experimental; the store of sessions started outside a repository)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newClusterCmd(), groupControlPlane)))                // 'cluster' — control-plane cluster catalog
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newOrgCmd(), groupControlPlane)))                    // 'org' — control-plane org management
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newProjectCmd(), groupControlPlane)))                // 'project' — control-plane project management
@@ -266,6 +267,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newCurlBashPostInstallCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRefreshTrailEnablementCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSweepSessionsCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newSessionRefCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newFetchSessionIntentOverlapCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRedactionConfigCmd()))
@@ -329,7 +331,8 @@ func newSendAnalyticsCmd() *cobra.Command {
 // runSessionSweep). Not for direct use; `entire doctor` is the interactive
 // surface for the same repairs.
 func newSweepSessionsCmd() *cobra.Command {
-	return &cobra.Command{
+	var tempsOnly bool
+	cmd := &cobra.Command{
 		Use:    "__sweep_sessions",
 		Hidden: true,
 		Args:   cobra.NoArgs,
@@ -344,6 +347,10 @@ func newSweepSessionsCmd() *cobra.Command {
 			// logger ends up on the context.
 			ensureLogger(cmd)
 			ctx := cmd.Context()
+			if tempsOnly {
+				runSessionTempSweep(ctx)
+				return nil
+			}
 			// Log the top-level error too: main.go prints RunE errors to
 			// stderr, which is io.Discard for a detached child — without this
 			// line a sweep that fails before its loop leaves no trace.
@@ -354,6 +361,8 @@ func newSweepSessionsCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&tempsOnly, sweepTempsOnlyFlag, false, "only reap interrupted-write temps from session metadata")
+	return cmd
 }
 
 // rootPostRun performs optional telemetry and update checks.

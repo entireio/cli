@@ -74,7 +74,7 @@ var refNameUsers = map[string]string{
 	"cmd/entire/cli/checkpoint_push.go:runCheckpointPush":                        "hands the requests to strategy, which keys them by canonicalCheckpointRefKey",
 	"cmd/entire/cli/doctor_checkpoint_refs.go:checkCheckpointRefShardCase":       "compares the refs found on disk against the canonical spelling",
 	"cmd/entire/cli/doctor_checkpoint_refs.go:reportUppercaseShardRefs":          "prints both spellings of a diverged pair",
-	"cmd/entire/cli/explain_export.go:matchCheckpointPrefixWithRemoteFallback":   "fetch source",
+	"cmd/entire/cli/explain_export.go:matchAfterCheckpointRefFetch":              "fetch source",
 	"cmd/entire/cli/resume.go:checkRemoteMetadata":                               "message and printed git fetch hints, not a lookup; a hint's destination is the canonical spelling, which the next pre-push renames",
 	"cmd/entire/cli/checkpoint/migrate.go:ResolveDivergedLegacyCheckpoints":      "fetch source for refusedByWritePath; the local check is LocalRefExists",
 	"cmd/entire/cli/checkpoint/persistent.go:treeWriter.checkpointLsTreeCommand": "StoredRef input",

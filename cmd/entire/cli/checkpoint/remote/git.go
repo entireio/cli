@@ -75,6 +75,19 @@ func nonInteractiveSSHFromContext(ctx context.Context) bool {
 	return ok && v
 }
 
+type gitDirKey struct{}
+
+// withGitDir makes the git commands run under ctx name their repository
+// (PushOptions.GitDir), including the insteadOf lookup for a URL target.
+func withGitDir(ctx context.Context, gitDir string) context.Context {
+	return context.WithValue(ctx, gitDirKey{}, gitDir)
+}
+
+func gitDirFromContext(ctx context.Context) string {
+	gitDir, _ := ctx.Value(gitDirKey{}).(string) //nolint:errcheck // unset means ""
+	return gitDir
+}
+
 // LooksLikeSSHAuthFailure reports whether errText looks like an SSH
 // authentication failure (passphrase/PIN unavailable under BatchMode, missing
 // agent identity, publickey rejection, etc.). Used to print an actionable
@@ -498,6 +511,10 @@ type PushOptions struct {
 	RefSpecs  []string
 	ExtraArgs []string // additional flags before remote
 	Dir       string
+	// GitDir names the repository with --git-dir, for a bare repository the
+	// caller owns, which safe.bareRepository=explicit would refuse to
+	// discover from Dir.
+	GitDir string
 }
 
 // Push runs git push --no-verify --porcelain with token injection.
@@ -522,6 +539,9 @@ func PushWithOptions(ctx context.Context, opts PushOptions) (PushResult, error) 
 	args = append(args, pushTarget)
 	args = append(args, opts.RefSpecs...)
 
+	if opts.GitDir != "" {
+		ctx = withGitDir(ctx, opts.GitDir)
+	}
 	output, err := runCommand(ctx, opts.Dir, (*exec.Cmd).CombinedOutput, args...)
 	if err != nil {
 		return PushResult{Output: string(output)}, fmt.Errorf("git push: %w", formatGitPushError(ctx, err, output, pushTarget))
@@ -788,6 +808,9 @@ func newCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	token := strings.TrimSpace(os.Getenv(CheckpointTokenEnvVar))
 
 	mkCmd := func(finalArgs []string) *exec.Cmd {
+		if gitDir := gitDirFromContext(ctx); gitDir != "" {
+			finalArgs = append([]string{"--git-dir", gitDir}, finalArgs...)
+		}
 		c := exec.CommandContext(ctx, "git", finalArgs...)
 		c.Dir = dir
 		c.Stdin = nil // Disconnect stdin to prevent hanging in hook context
@@ -993,6 +1016,9 @@ func configuredURLs(ctx context.Context, dir, key string) []string {
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	if gitDir := gitDirFromContext(ctx); gitDir != "" {
+		cmd.Env = append(os.Environ(), "GIT_DIR="+gitDir)
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", args[0], err)

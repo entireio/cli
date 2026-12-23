@@ -8,8 +8,13 @@
 //   - Cache: discovery caches (nodes.json, cluster_cores.json,
 //     api_discovery.json). $XDG_CACHE_HOME/entire if set, else
 //     ~/.cache/entire.
+//   - Data: the personal session store, data that is neither
+//     configuration nor evictable. Managed plugins share its parent
+//     (DataHome) under their own override. $ENTIRE_DATA_DIR if set, else
+//     $XDG_DATA_HOME/entire (LOCALAPPDATA\entire on Windows), else
+//     ~/.local/share/entire.
 //
-// Under `go test`, both fall back to a throwaway per-process directory when
+// Under `go test`, all three fall back to a throwaway per-process directory when
 // their env override is unset (see internal/testdirs), so a test that
 // forgets to isolate can never read or pollute the developer's real state.
 package userdirs
@@ -31,7 +36,16 @@ const (
 	EnvConfigDir = "ENTIRE_CONFIG_DIR"
 	// EnvCacheHome overrides the per-user cache directory's parent.
 	EnvCacheHome = "XDG_CACHE_HOME"
+	// EnvDataDir overrides the per-user data directory.
+	EnvDataDir = "ENTIRE_DATA_DIR"
+	// envDataHome is the XDG parent of the data directory, ignored on Windows.
+	envDataHome = "XDG_DATA_HOME"
+	// envLocalAppData is the Windows parent of the data directory.
+	envLocalAppData = "LOCALAPPDATA"
 )
+
+// goosWindows is runtime.GOOS on Windows.
+const goosWindows = "windows"
 
 // RequireAbsoluteOverride rejects a non-absolute directory override.
 //
@@ -180,6 +194,57 @@ func cacheDir() (string, error) {
 	return filepath.Join(home, ".cache", "entire"), nil
 }
 
+// DataDirChecked returns the per-user data directory, reporting a rejected
+// override. Not created.
+func DataDirChecked() (string, error) {
+	return dataDir()
+}
+
+// dataDir resolves the data directory: ENTIRE_DATA_DIR, then DataHome, then
+// the go-test fallback, then DataHomeUnder the home directory.
+func dataDir() (string, error) {
+	if dir := os.Getenv(EnvDataDir); dir != "" {
+		return dir, RequireAbsoluteOverride(EnvDataDir, dir)
+	}
+	if parent, set, err := DataHome(); set {
+		return filepath.Join(parent, "entire"), err
+	}
+	if dir, ok := testdirs.Dir("data"); ok {
+		return filepath.Join(dir, "entire"), nil
+	}
+	home, err := Home()
+	if err != nil {
+		// See configDir: the fallback is usable, so there is nothing to report.
+		return ownFallbackDir(DataHomeUnder(""), "entire"), nil //nolint:nilerr // see ownFallbackDir
+	}
+	return filepath.Join(DataHomeUnder(home), "entire"), nil
+}
+
+// DataHome returns the platform's per-user data parent, which the data
+// directory and managed plugins sit under: $LOCALAPPDATA on Windows,
+// $XDG_DATA_HOME elsewhere (XDG is ignored on Windows, whose users expect
+// Windows conventions). set is false when that variable is unset; a set
+// value that is not absolute is reported.
+func DataHome() (dir string, set bool, err error) {
+	name := envDataHome
+	if runtime.GOOS == goosWindows {
+		name = envLocalAppData
+	}
+	if dir = os.Getenv(name); dir == "" {
+		return "", false, nil
+	}
+	return dir, true, RequireAbsoluteOverride(name, dir)
+}
+
+// DataHomeUnder is DataHome's default under home: home\AppData\Local on
+// Windows, home/.local/share elsewhere.
+func DataHomeUnder(home string) string {
+	if runtime.GOOS == goosWindows {
+		return filepath.Join(home, "AppData", "Local")
+	}
+	return filepath.Join(home, ".local", "share")
+}
+
 // ownFallbackDir builds the home-relative default for a machine where
 // Home fails, resolved to an absolute path.
 //
@@ -278,6 +343,18 @@ func ConfigRootForRead() (*os.Root, error) {
 // creating it.
 func CacheRoot() (*os.Root, error) {
 	return resolveUserRoot(cacheDir, true)
+}
+
+// DataRoot returns the shared *os.Root over the per-user data directory,
+// creating it private (0700). DataRootForRead is the same without creation.
+func DataRoot() (*os.Root, error) {
+	return resolveUserRoot(dataDir, true)
+}
+
+// DataRootForRead is DataRoot without creating the directory. A missing
+// directory is reported unwrapped, so callers classify it with os.IsNotExist.
+func DataRootForRead() (*os.Root, error) {
+	return resolveUserRoot(dataDir, false)
 }
 
 // resolveUserRoot fails on a rejected override before any directory is created:

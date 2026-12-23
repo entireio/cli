@@ -2,6 +2,8 @@ package strategy
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -64,17 +66,19 @@ type HomelessEvent struct {
 // RecordHomelessOwner updates the homeless pointer of sessionID, a session
 // started outside any repository, with ev. Only with global enable on.
 // Session start and end also collect old pointers. Best effort: failures are
-// logged.
-func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) {
+// logged. It returns the session's start time, saved on its first event, or
+// zero when nothing is recorded, and whether the session has ended: the
+// pointer's sticky flag, not this event's kind.
+func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent) (started time.Time, ended bool) {
 	if !crossRepoRecording(ctx, sessionID) {
-		return
+		return time.Time{}, false
 	}
 	logCtx := logging.WithComponent(ctx, "cross-repo")
 	root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
 	if err != nil {
 		logging.Debug(logCtx, "could not open the homeless session pointers",
 			slog.String("error", err.Error()))
-		return
+		return time.Time{}, false
 	}
 	defer root.Close()
 	now := ev.Now
@@ -95,6 +99,9 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p = prev
 	}
 	p.AgentType, p.UpdatedAt = ev.AgentType, now
+	if p.StartedAt.IsZero() {
+		p.StartedAt = now
+	}
 	// Sticky: hooks run in separate processes, so a turn event can land after
 	// the session end. Only a session start (a resume) reopens the session.
 	switch ev.Kind {
@@ -104,14 +111,47 @@ func RecordHomelessOwner(ctx context.Context, sessionID string, ev HomelessEvent
 		p.Ended = false
 	case HomelessTurnStart, HomelessTurnEnd:
 	}
+	started = p.StartedAt
 	if err := writeCrossRepoPointerIn(root, p); err != nil {
 		logging.Debug(logCtx, "could not record a session started outside a repository",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		started = time.Time{}
 	}
 	release()
 	if ev.Kind == HomelessSessionStart || ev.Kind == HomelessSessionEnd {
 		gcHomelessPointers(ctx, root, p, now, proclive.NewChecker())
 	}
+	return started, p.Ended
+}
+
+// homelessSessionEnded reports whether the homeless pointer of sessionID and
+// owner now says the session has ended: the sticky flag a session end sets
+// and only a session start (a resume) clears. A pointer that is gone counts
+// as ended: its hook wrote it before starting the write, and GC removes only
+// an ended session's, a dead owner's or a long-untouched one's (which the
+// hook would have rewritten). ok is false when it cannot tell (no owner, an
+// unreadable pointer): the caller keeps what its hook saw.
+func homelessSessionEnded(sessionID string, owner proclive.Identity) (ended, ok bool) {
+	if owner == (proclive.Identity{}) {
+		return false, false
+	}
+	root, err := openCrossRepoPointers(crossRepoHomelessDir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, true
+	}
+	if err != nil {
+		return false, false
+	}
+	defer root.Close()
+	name := crossRepoPointerName(crossRepoPointer{SessionID: sessionID, Owner: owner})
+	if _, err := osroot.LstatNoSymlinks(root, name); errors.Is(err, fs.ErrNotExist) {
+		return true, true
+	}
+	p, ok := readCrossRepoPointerIn(root, name)
+	if !ok || p.SessionID != sessionID {
+		return false, false
+	}
+	return p.Ended, true
 }
 
 // lockHomeless takes the homeless pointers' lock, waiting at most
@@ -179,10 +219,11 @@ func removeUnchangedHomeless(ctx context.Context, root *os.Root, candidates []na
 
 // samePointer reports whether a and b hold the same pointer state.
 func samePointer(a, b crossRepoPointer) bool {
-	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) || !a.StartedAt.Equal(b.StartedAt) {
 		return false
 	}
 	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
+	a.StartedAt, b.StartedAt = time.Time{}, time.Time{}
 	return a == b
 }
 
