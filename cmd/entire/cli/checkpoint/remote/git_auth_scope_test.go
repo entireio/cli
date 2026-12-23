@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -667,6 +668,44 @@ func TestCheckpointTokenHelper_WindowsAndUnix(t *testing.T) {
 	lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
 	assert.Contains(t, lines, "username=x-access-token")
 	assert.Contains(t, lines, "password="+scopeTestToken)
+}
+
+func TestTokenOrigins(t *testing.T) {
+	t.Parallel()
+	for _, valid := range []string{
+		"https://git.example.com", "https://git.example.com:8443", "https://my_git-1.internal", "https://127.0.0.1:8443", "https://[::1]:8443",
+	} {
+		assert.Equal(t, []string{valid}, tokenOrigins([]string{valid + "/org/repo.git"}))
+	}
+	for _, host := range []string{
+		"git.example.com.helper=x", "*.example.com", "git!example.com", "git;example.com", "git$example.com", "git'example.com", "git(example.com",
+	} {
+		assert.Empty(t, tokenOrigins([]string{"https://" + host + "/org/repo.git"}), host)
+	}
+}
+
+// Git splits a "-c" option at its first "=", so a host with one could set the
+// helper of another host.
+func TestTokenScope_HostWithConfigSyntax(t *testing.T) {
+	for _, target := range []string{
+		"https://git.invalid.helper=!id>ran;x/org/repo.git",
+		"git@git.invalid.helper=!id>ran;x:org/repo.git",
+	} {
+		t.Run(target, func(t *testing.T) {
+			dir := setupAuthScopeTest(t)
+			t.Setenv("GIT_TERMINAL_PROMPT", "0")
+			cmd := newCommand(context.Background(), dir, "push", target, "main")
+
+			// Ask for git.invalid's credentials with the options of that push.
+			options := cmd.Args[1:slices.Index(cmd.Args, "push")]
+			fill := exec.CommandContext(context.Background(), "git", append(slices.Clone(options), "credential", "fill")...)
+			fill.Dir, fill.Env = dir, cmd.Env
+			fill.Stdin = strings.NewReader("protocol=https\nhost=git.invalid\n\n")
+			require.Error(t, fill.Run(), "no helper should answer")
+			assert.NoFileExists(t, filepath.Join(dir, "ran"))
+			assert.Empty(t, options)
+		})
+	}
 }
 
 func TestTokenAuthFailureNamesNetrc(t *testing.T) {

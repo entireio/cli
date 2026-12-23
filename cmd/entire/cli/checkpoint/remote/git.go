@@ -1040,12 +1040,18 @@ func stripURLUserinfo(rawURL string) string {
 	return scheme + "://" + rest[strings.LastIndexByte(authority, '@')+1:]
 }
 
-// tokenOrigins returns the distinct origins ("https://host:port") of urls.
+// tokenHostRe matches a host name or IP address with an optional port. Other
+// characters url.Parse accepts have a meaning in checkpointTokenArgs' config keys:
+// git splits "-c key=value" at the first "=", and "*" matches other hosts.
+var tokenHostRe = regexp.MustCompile(`^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?$`)
+
+// tokenOrigins returns the distinct origins ("https://host:port") of urls, without
+// those whose host does not match tokenHostRe.
 func tokenOrigins(urls []string) []string {
 	var origins []string
 	for _, rawURL := range urls {
 		u, err := url.Parse(rawURL)
-		if err != nil || u.Host == "" {
+		if err != nil || !tokenHostRe.MatchString(u.Host) {
 			continue
 		}
 		if origin := u.Scheme + "://" + u.Host; !slices.Contains(origins, origin) {
