@@ -1,0 +1,21 @@
+{
+  "name": "entire",
+  "version": "0.1.0",
+  "description": "Use the Entire CLI from Claude Code: /entire status, login, logout, help, live session streaming, and hand-off of any other request to Claude. Installs the CLI in Claude Code on the web.",
+  "author": {
+    "name": "Entire",
+    "url": "https://entire.io"
+  },
+  "homepage": "https://entire.io",
+  "repository": "https://github.com/entireio/cli",
+  "license": "MIT",
+  "keywords": ["entire", "git", "checkpoints", "sessions", "streaming"],
+  "userConfig": {
+    "entireBinary": {
+      "type": "string",
+      "title": "Entire binary",
+      "description": "Path to the entire CLI (absolute, or a command name looked up on PATH; a relative path is ignored), for when Claude Code's PATH does not include it (often the case in the desktop app). Leave empty to use, in order, the binary `entire enable --global` pinned, `entire` from PATH, or the copy this plugin installed.",
+      "default": ""
+    }
+  }
+}

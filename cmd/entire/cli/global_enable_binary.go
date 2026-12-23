@@ -63,9 +63,15 @@ func selectHookBinary(ctx context.Context, self string, onPath []string, places 
 		return "", fmt.Errorf("cannot resolve the running entire binary %s: %w", self, err)
 	}
 	binary := filepath.Clean(self)
+	if target, ok := claudePluginLinkTarget(binary); ok {
+		binary = target
+	}
 	for _, candidate := range onPath {
 		// A refused entry is passed over for a later one: a Nix store's bin
 		// directory can come before the profile's on PATH.
+		if _, pluginLink := claudePluginLinkTarget(candidate); pluginLink {
+			continue
+		}
 		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved &&
 			places.refuse(candidate) == nil && !gitTracksPath(ctx, candidate) {
 			binary = candidate
@@ -85,6 +91,73 @@ func selectHookBinary(ctx context.Context, self string, onPath []string, places 
 		return "", fmt.Errorf("`entire enable --global` cannot pin this entire binary (`entire enable` in a single repository works from any install): %w", err)
 	}
 	return binary, nil
+}
+
+// claudePluginLinkDir is the directory in its data folder where the Entire
+// plugin for Claude Code links the binary it found (the pinned one, its
+// entireBinary option, an entire off PATH) for Claude's Bash tool commands,
+// first on their PATH (plugins/claude-code/scripts/session-start.sh,
+// expose_found).
+const claudePluginLinkDir = "pinned-bin"
+
+// claudePluginLinkMarker is the file the plugin keeps in claudePluginLinkDir
+// (session-start.sh, mark_pinned_bin), holding claudePluginLinkMarkerToken
+// on one line. Only a link beside it is the plugin's.
+const (
+	claudePluginLinkMarker      = ".entire-plugin-pinned-bin"
+	claudePluginLinkMarkerToken = "entire-claude-plugin-pinned-bin v1"
+)
+
+// claudePluginLinkTarget reports whether path is that plugin link, and what
+// it links to: the binary the plugin found when it made it. The link is never
+// pinned itself, since `entire enable --global` run from Claude's Bash tool
+// finds it first on PATH: it lives in the plugin's data folder, gone with
+// the plugin, and the next session would link it to itself.
+//
+// A link counts as the plugin's only in a claudePluginLinkDir that holds the
+// plugin's marker, so a directory of the user's own that happens to share
+// the name is never mistaken for it. A pinned-bin without the marker (from
+// a plugin build before the marker) is not recognized: its link may then be
+// pinned, which still runs the right binary while the plugin is installed,
+// and the plugin's next session writes the marker and leaves a link that
+// already resolves to the pin alone.
+func claudePluginLinkTarget(path string) (string, bool) {
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) != claudePluginLinkDir || !hasClaudePluginLinkMarker(dir) {
+		return "", false
+	}
+	target, err := os.Readlink(path)
+	if err != nil || !filepath.IsAbs(target) {
+		return "", false
+	}
+	return filepath.Clean(target), true
+}
+
+// hasClaudePluginLinkMarker reports whether dir holds the plugin's marker: a
+// regular file, never followed through a symlink, whose content is the token
+// on one line. The file opened must be the one Lstat saw, so a swap between
+// the two cannot slip a link through.
+func hasClaudePluginLinkMarker(dir string) bool {
+	name := filepath.Join(dir, claudePluginLinkMarker)
+	before, err := os.Lstat(name)
+	if err != nil || !before.Mode().IsRegular() || before.Size() > int64(len(claudePluginLinkMarkerToken))+2 {
+		return false
+	}
+	f, err := os.Open(name) //nolint:gosec // a fixed name in a PATH directory; Lstat and SameFile refuse anything but that regular file
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(claudePluginLinkMarkerToken))+2))
+	if err != nil {
+		return false
+	}
+	line := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	return line == claudePluginLinkMarkerToken
 }
 
 // entiresOnPath lists every executable `entire` in the absolute PATH entries,

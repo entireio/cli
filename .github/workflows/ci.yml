@@ -167,6 +167,46 @@ jobs:
       - name: Windows unit tests
         run: go test ./cmd/entire/cli/... -run '(Windows|MSYS)' -count=1 -v
 
+  # The Claude Code plugin's TypeScript module (plugins/claude-code/hooks) is
+  # outside every Go test: Claude Code's own runner tests it, and its strict
+  # validation type-checks it. Neither needs a login or makes a model call.
+  # Claude Code is pinned to one release and its binary checked against the
+  # SHA-256 from that release's manifest, so this required job never runs an
+  # installer script or a binary that changed after review. This is the one
+  # deliberate exception to "agent install versions are never pinned"
+  # (e2e/README.md): this is a required PR check, not an E2E workflow, and
+  # the latest Claude Code is still covered, because e2e.yml's claude-code leg
+  # runs the same task on the release it installs. To bump, take
+  # platforms.linux-x64.checksum from
+  # https://downloads.claude.ai/claude-code-releases/<version>/manifest.json
+  # and update both values together.
+  test-claude-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLAUDE_CODE_VERSION: 2.1.353
+      CLAUDE_CODE_SHA256: 6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399
+      DISABLE_AUTOUPDATER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - name: Install Claude Code
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/claude"
+          curl -fsSL --retry 3 --retry-all-errors -o "$bin" \
+            "https://downloads.claude.ai/claude-code-releases/$CLAUDE_CODE_VERSION/linux-x64/claude"
+          echo "$CLAUDE_CODE_SHA256  $bin" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$bin" "$HOME/.local/bin/claude"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/claude" --version
+      - name: Plugin module type check and tests
+        run: mise run test:claude-plugin
+
   # Fails only on functions this pull request made new or worse than the merge
   # base; the repo's ~127 pre-existing violations are exempt. Deliberately not
   # the gocognit linter: golangci has no per-linter new-only mode, so enabling
@@ -206,6 +246,7 @@ jobs:
       - test-canary
       - test-canary-windows
       - test-windows
+      - test-claude-plugin
       - complexity-gate
     if: ${{ always() }}
     steps:
@@ -218,6 +259,7 @@ jobs:
           [ "${{ needs.test-canary.result }}" = "success" ]
           [ "${{ needs.test-canary-windows.result }}" = "success" ]
           [ "${{ needs.test-windows.result }}" = "success" ]
+          [ "${{ needs.test-claude-plugin.result }}" = "success" ]
           # "skipped" is the push-to-main and workflow_dispatch case, where the
           # gate has no merge base and does not run.
           [ "${{ needs.complexity-gate.result }}" = "success" ] || [ "${{ needs.complexity-gate.result }}" = "skipped" ]
