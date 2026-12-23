@@ -433,7 +433,8 @@ func ExtractModelFromTranscript(ctx context.Context, transcriptPath string) stri
 // GetTranscriptPosition returns the current line count of a Copilot CLI transcript.
 // Copilot CLI uses JSONL format, so position is the number of lines.
 // This is a lightweight operation that only counts lines without parsing JSON.
-// Uses bufio.Reader to handle arbitrarily long lines (no size limit).
+// It counts newlines in fixed-size chunks (agent.CountTranscriptLines), so
+// lines of any length cost the same and nothing is allocated per line.
 // Returns 0 if the file doesn't exist or is empty.
 func (c *CopilotCLIAgent) GetTranscriptPosition(path string) (int, error) {
 	if path == "" {
@@ -449,23 +450,10 @@ func (c *CopilotCLIAgent) GetTranscriptPosition(path string) (int, error) {
 	}
 	defer file.Close()
 
-	reader := bufio.NewReader(file)
-	lineCount := 0
-
-	for {
-		line, readErr := reader.ReadBytes('\n')
-		if readErr != nil {
-			if readErr == io.EOF {
-				if len(line) > 0 {
-					lineCount++ // Count final line without trailing newline
-				}
-				break
-			}
-			return 0, fmt.Errorf("failed to read transcript: %w", readErr)
-		}
-		lineCount++
+	lineCount, err := agent.CountTranscriptLines(file)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read transcript: %w", err)
 	}
-
 	return lineCount, nil
 }
 
