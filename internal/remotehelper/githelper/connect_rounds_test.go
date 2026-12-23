@@ -349,13 +349,31 @@ func runGitStdin(t *testing.T, gitDir, stdin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// importEmptyCommits puts n empty commits on branch, one minute apart from
+// firstMinute on, starting from parent if it is set. One fast-import takes the
+// place of n `git commit` processes. Fixed dates fix the have order.
+func importEmptyCommits(t *testing.T, gitDir, branch, parent string, firstMinute, n int) {
+	t.Helper()
+	var in strings.Builder
+	for i := range n {
+		msg := branch + " " + strconv.Itoa(i) + "\n"
+		fmt.Fprintf(&in, "commit refs/heads/%s\ncommitter test <test@example.com> %d +0000\ndata %d\n%s",
+			branch, 1_704_067_200+(firstMinute+i)*60, len(msg), msg)
+		if i == 0 && parent != "" {
+			fmt.Fprintf(&in, "from %s\n", parent)
+		}
+		in.WriteString("\n")
+	}
+	runGitStdin(t, gitDir, in.String(), "fast-import", "--quiet")
+}
+
 // TestGitFetchConnectRounds fetches with canonical git in connect mode
 // over several have rounds. The client holds 100 commits the server
 // lacks, so rounds of unknown haves come before the common history.
 // Git reads a round until NAK and stays one round ahead, so one NAK too
 // many per round leaves ACK/NAK lines in front of the pack.
 func TestGitFetchConnectRounds(t *testing.T) {
-	// No t.Parallel(): newRealGitRepo and the commit dates set process env.
+	// No t.Parallel(): newRealGitRepo sets process env.
 	if runtime.GOOS == goosWindows {
 		t.Skip("shell-script helper stub is POSIX-only")
 	}
@@ -409,16 +427,8 @@ func TestGitFetchConnectRounds(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, run := newRealGitRepoFormat(t, tc.objectFormat)
-			// Fixed dates fix the have order: local commits first.
-			commitAt := func(minute int, msg string) {
-				stamp := strconv.Itoa(1_704_067_200+minute*60) + " +0000"
-				t.Setenv("GIT_AUTHOR_DATE", stamp)
-				t.Setenv("GIT_COMMITTER_DATE", stamp)
-				run("commit", "-q", "--allow-empty", "-m", msg)
-			}
-			for i := range 30 {
-				commitAt(i, "shared "+strconv.Itoa(i))
-			}
+			gitDir := filepath.Join(dir, ".git")
+			importEmptyCommits(t, gitDir, "main", "", 0, 30)
 			shared := run("rev-parse", "HEAD")
 			server := t.TempDir()
 			runGit(t, "init", "-q", "--bare", "--object-format="+tc.objectFormat, "-b", "main", server)
@@ -437,10 +447,9 @@ func TestGitFetchConnectRounds(t *testing.T) {
 			tree := runGitStdin(t, server, "100644 blob "+blobID+"\tbig\n", "mktree")
 			tip := run("--git-dir="+server, "commit-tree", tree, "-p", shared, "-m", "server tip")
 			runGit(t, "-C", server, "update-ref", "refs/heads/main", tip)
-			run("checkout", "-q", "-b", "local")
-			for i := range 100 {
-				commitAt(100+i, "local "+strconv.Itoa(i))
-			}
+			// The local commits are newer, so their haves go out first.
+			importEmptyCommits(t, gitDir, "local", shared, 100, 100)
+			run("checkout", "-q", "local")
 
 			const scheme = "entiretest"
 			path := uploadPackStub(t, scheme, server, tc.stripRoundNAK, tc.singleACK, tc.noSideBand)

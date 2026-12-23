@@ -9,8 +9,9 @@
 #
 # usage: scripts/test-race.sh <package>...
 #   GO_TEST_SHARDS    processes per split package (default 4)
-#   GO_TEST_PART      run only part of the work, to spread it over CI jobs: `rest`
-#                     for the unsplit packages, or `k/n` for every n-th shard
+#   GO_TEST_PART      run only part of the work, to spread it over CI jobs: `k/n`
+#                     for every n-th shard of the split packages, `transcript` for
+#                     that package, or `rest` for all others
 #   GO_TEST_PARALLEL  -parallel for every process (default: Go's)
 set -eu
 
@@ -19,6 +20,8 @@ sharded="
 github.com/entireio/cli/cmd/entire/cli
 github.com/entireio/cli/cmd/entire/cli/strategy
 "
+# CPU-bound, so in CI it gets a part to itself.
+transcript="github.com/entireio/cli/transcript"
 shards="${GO_TEST_SHARDS:-4}"
 
 case "$shards" in
@@ -31,7 +34,7 @@ part="${GO_TEST_PART:-}"
 part_index=0
 part_count=1
 case "$part" in
-  '' | rest) ;;
+  '' | rest | transcript) ;;
   [1-9]/[1-9])
     part_index=$((${part%/*} - 1))
     part_count="${part#*/}"
@@ -41,7 +44,7 @@ case "$part" in
     fi
     ;;
   *)
-    echo "error: GO_TEST_PART must be \`rest\` or k/n, not $part" >&2
+    echo "error: GO_TEST_PART must be k/n, \`transcript\` or \`rest\`, not $part" >&2
     exit 1
     ;;
 esac
@@ -55,7 +58,12 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-go list -tags=integration "$@" >"$tmp/rest"
+go list -tags=integration "$@" >"$tmp/packages"
+case "$part" in
+  transcript) grep -xF "$transcript" "$tmp/packages" >"$tmp/rest" || true ;;
+  rest) grep -vxF "$transcript" "$tmp/packages" >"$tmp/rest" || true ;;
+  *) cp "$tmp/packages" "$tmp/rest" ;;
+esac
 : >"$tmp/jobs"
 
 for pkg in $sharded; do
@@ -92,7 +100,7 @@ for pkg in $sharded; do
 done
 
 case "$part" in
-  '' | rest)
+  '' | rest | transcript)
     if [ -s "$tmp/rest" ]; then
       echo rest >>"$tmp/jobs"
     fi
