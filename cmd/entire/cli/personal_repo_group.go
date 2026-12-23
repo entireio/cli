@@ -21,10 +21,6 @@ func newPersonalRepoGroupCmd() *cobra.Command {
 			"Create the repository first, for example:\n" +
 			"  entire repo create sessions --project <your-project>\n" +
 			"  entire personal-repo set et/<your-project>/sessions",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
 	}
 	// --insecure-http-auth reaches set, status and push, which call the
 	// control plane (insecureHTTPRequested).
@@ -35,5 +31,5 @@ func newPersonalRepoGroupCmd() *cobra.Command {
 	cmd.AddCommand(newPersonalRepoPushCmd())
 	cmd.AddCommand(newPersonalRepoResetCmd())
 	cmd.AddCommand(newPersonalRepoShareCopiesCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }

@@ -391,7 +391,7 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	}
 	// Turns run in other repositories get their rules first; then the
 	// session's paths outside this repository are dropped.
-	body = redactForeignTurns(ctx, body, t.Worktrees, commonDir)
+	body = redactForeignTurns(ctx, body, t.Worktrees, commonDir, foreignCache{keySHA: keySHA, commonDir: commonDir})
 	body = stripOutsidePaths(body, t.Worktrees)
 	if err := EnsureRedactionConfigured(ctx); err != nil {
 		return false, fmt.Errorf("redaction: %w", err)
@@ -450,7 +450,10 @@ func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sess
 		return cpkg.SessionRefSnapshot{}, "", false, err
 	}
 	defer store.Close()
-	ref, logID, found, err := cpkg.FindSessionRef(ctx, filepath.Join(root.Name(), personalStoreRepo), agentName, sessionID)
+	dir := filepath.Join(root.Name(), personalStoreRepo)
+	// Named with --git-dir: safe.bareRepository=explicit refuses to discover
+	// the bare store from its directory.
+	ref, logID, found, err := cpkg.FindSessionRef(gitrepo.WithExplicitGitDir(ctx, dir), dir, agentName, sessionID)
 	if err != nil || !found {
 		return cpkg.SessionRefSnapshot{}, "", false, err //nolint:wrapcheck // checkpoint names the step
 	}

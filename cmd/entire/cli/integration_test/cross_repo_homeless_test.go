@@ -234,6 +234,29 @@ func TestHomeless_TurnEndInsideAnExcludedRepoEndsTheTurn(t *testing.T) {
 	}
 }
 
+// A hook in an excluded repository from an agent whose parser stages files
+// there (Pi copies its transcript into .entire/tmp/pi) is not parsed at all:
+// the repository gets no session content.
+func TestHomeless_PiTurnEndInsideAnExcludedRepoStagesNothing(t *testing.T) {
+	t.Parallel()
+	h := newHomelessEnv(t)
+	h.a.WriteFile(".entire/settings.local.json", `{"enabled": false}`)
+	sessionFile := filepath.Join(t.TempDir(), "pi-session.jsonl")
+	if err := os.WriteFile(sessionFile, []byte(`{"type":"session","id":"pi-excluded"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]string{"type": "agent_end", "session_id": "pi-excluded", "session_file": sessionFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewHookRunner(h.a.RepoDir, h.claudeDir, t)
+	r.ExtraEnv = h.extra
+	r.runAgentHookWithOutput("pi", "agent_end", input)
+	if entries, _ := os.ReadDir(filepath.Join(h.a.RepoDir, ".entire", "tmp")); len(entries) > 0 { //nolint:errcheck // empty on error
+		t.Errorf("session content staged in the excluded repository: %v", entries)
+	}
+}
+
 // A repository whose settings turn Entire off gets nothing: no trailer, no
 // marker.
 func TestHomeless_ExcludedRepoWritesNothing(t *testing.T) {

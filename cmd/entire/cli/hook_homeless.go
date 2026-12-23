@@ -129,6 +129,12 @@ func syncHomelessEndFromSkippedRepo(cmd *cobra.Command, agentName types.AgentNam
 	if err != nil {
 		return
 	}
+	// The repository records nothing: an agent whose parser writes in it
+	// (agent.ReadOnlyHookParser) is not parsed here; its turn ends at its
+	// next hook elsewhere.
+	if _, ok := agent.AsReadOnlyHookParser(ag); !ok {
+		return
+	}
 	handler, ok := agent.AsHookSupport(ag)
 	if !ok {
 		return

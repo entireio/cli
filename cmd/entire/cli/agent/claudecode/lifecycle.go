@@ -589,3 +589,9 @@ func checkStopSentinel(path string, tailBytes int64, hookStartTime time.Time, ma
 	}
 	return false
 }
+
+// HookParseIsReadOnly implements agent.ReadOnlyHookParser: ParseHookEvent
+// reads the hook payload and the agent's own files only.
+func (c *ClaudeCodeAgent) HookParseIsReadOnly() {}
+
+var _ agent.ReadOnlyHookParser = (*ClaudeCodeAgent)(nil)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/redact"
 )
 
 // A session copy holds every turn after the link, including turns the
@@ -38,14 +40,14 @@ const maxForeignRepositories = 8
 // foreignRedactTimeout bounds one child.
 const foreignRedactTimeout = 2 * time.Minute
 
-// redactInRepo redacts lines with the rules of the repository dir is in;
-// tests replace it.
+// redactInRepo redacts lines with the rules of the repository dir is in and
+// returns them with that rule set's fingerprint; tests replace it.
 var redactInRepo = redactInRepoChild
 
-func redactInRepoChild(ctx context.Context, dir string, lines []byte) ([]byte, error) {
+func redactInRepoChild(ctx context.Context, dir string, lines []byte) ([]byte, string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return nil, fmt.Errorf("find the entire binary: %w", err)
+		return nil, "", fmt.Errorf("find the entire binary: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, foreignRedactTimeout)
 	defer cancel()
@@ -55,29 +57,34 @@ func redactInRepoChild(ctx context.Context, dir string, lines []byte) ([]byte, e
 	cmd.Stdin = bytes.NewReader(lines)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("redact with another repository's rules: %w", err)
+		return nil, "", fmt.Errorf("redact with another repository's rules: %w", err)
 	}
-	return out, nil
+	ruleset, rest, ok := bytes.Cut(out, []byte("\n"))
+	if !ok || len(ruleset) == 0 {
+		return nil, "", errors.New("redact with another repository's rules: no rule set fingerprint")
+	}
+	return rest, string(ruleset), nil
 }
 
 // RedactWithThisRepository is the hidden command's work: it redacts data, a
 // session's JSONL lines, with the rules of the repository the process runs
-// in, failing closed when a rule or scanner cannot be loaded.
-func RedactWithThisRepository(ctx context.Context, data []byte) ([]byte, error) {
+// in, failing closed when a rule or scanner cannot be loaded. It returns the
+// lines and the fingerprint of the rules applied.
+func RedactWithThisRepository(ctx context.Context, data []byte) ([]byte, string, error) {
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
-		return nil, fmt.Errorf("not in a repository: %w", err)
+		return nil, "", fmt.Errorf("not in a repository: %w", err)
 	}
 	if err := EnsureRedactionConfigured(ctx); err != nil {
-		return nil, fmt.Errorf("redaction: %w", err)
+		return nil, "", fmt.Errorf("redaction: %w", err)
 	}
 	if err := RedactionRulesUnloaded(); err != nil {
-		return nil, fmt.Errorf("redaction rules not applied: %w", err)
+		return nil, "", fmt.Errorf("redaction rules not applied: %w", err)
 	}
 	redacted, err := redactSessionJSONLBytes(ctx, data)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return redacted.Bytes(), nil
+	return redacted.Bytes(), redact.ConfigFingerprint(), nil
 }
 
 // redactForeignTurns returns data with the lines of turns run in a
@@ -85,36 +92,115 @@ func RedactWithThisRepository(ctx context.Context, data []byte) ([]byte, error) 
 // with that repository's rules too. A line's turn runs where its cwd says
 // (lineCwd), or where the line before it ran. Lines whose directory cannot
 // be checked, or whose repository's rules cannot be applied, are dropped.
-func redactForeignTurns(ctx context.Context, data []byte, own []string, ownCommonDir string) []byte {
-	lines := splitLinesKeepEnds(data)
-	owner, dirOf := lineOwners(ctx, lines, own, ownCommonDir)
-	if len(dirOf) == 0 && !slices.Contains(owner, dropLine) {
-		return data
+//
+// The result for the session's complete lines is kept per copy (cache, see
+// foreignCache): a later write whose data starts with the same bytes reuses
+// it and sends each other repository only its new lines, so a session is not
+// re-sent whole on every write, and a child that fails later cannot change
+// lines already written. The kept result stops before the first line a child
+// failed on, or whose folder exists but could not be checked, so those
+// lines are tried again. Every write still asks each
+// other repository for its current rule set; a changed one redoes the whole
+// session.
+func redactForeignTurns(ctx context.Context, data []byte, own []string, ownCommonDir string, cache foreignCache) []byte {
+	ownKey := foreignOwnKey(own, ownCommonDir)
+	if entry, ok := cache.load(data, ownKey); ok {
+		if out, next, ok := redactForeignFrom(ctx, data, own, ownCommonDir, ownKey, entry); ok {
+			cache.store(next)
+			return out
+		}
 	}
+	out, next, _ := redactForeignFrom(ctx, data, own, ownCommonDir, ownKey, foreignCacheEntry{})
+	cache.store(next)
+	return out
+}
+
+// redactForeignFrom redacts data after the prefix entry covers, reusing the
+// entry's output for that prefix, and returns the output and the entry to
+// keep. It reports false, having redacted nothing to keep, when another
+// repository's rules changed since entry was kept.
+func redactForeignFrom(ctx context.Context, data []byte, own []string, ownCommonDir, ownKey string, entry foreignCacheEntry) ([]byte, foreignCacheEntry, bool) {
+	lines := splitLinesKeepEnds(data[entry.SourceBytes:])
+	// The source's own line lengths: redaction changes the lines in place.
+	sourceLen := make([]int, len(lines))
+	for i, line := range lines {
+		sourceLen[i] = len(line)
+	}
+	owner, dirOf, firstLine, unchecked := lineOwners(ctx, lines, own, ownCommonDir, entry.Cur, entry.Repos)
+	// A folder that could not be checked may be checkable later: nothing
+	// from its first line on is kept.
+	failedAt := unchecked
+	rulesets := map[string]string{}
 	for commonDir, dir := range dirOf {
-		redactLinesOf(ctx, lines, owner, commonDir, dir)
+		ruleset, failed, ok := redactLinesOf(ctx, lines, owner, commonDir, dir)
+		if !ok {
+			failedAt = min(failedAt, failed)
+			continue
+		}
+		if prev, seen := entry.Repos[commonDir]; seen && prev.Ruleset != ruleset && entry.SourceBytes > 0 {
+			return nil, foreignCacheEntry{}, false
+		}
+		rulesets[commonDir] = ruleset
 	}
 	var out bytes.Buffer
+	out.Write(entry.Out)
+	next := foreignCacheEntry{OwnKey: ownKey, SourceBytes: entry.SourceBytes, Cur: entry.Cur, Repos: map[string]foreignRepo{}}
+	for commonDir, r := range entry.Repos {
+		next.Repos[commonDir] = r
+	}
+	kept := out.Len()
 	for i, line := range lines {
 		if owner[i] != dropLine {
 			out.Write(line)
 		}
+		// Keep only complete lines before the first failure.
+		if i < failedAt && bytes.HasSuffix(line, []byte("\n")) {
+			kept = out.Len()
+			next.SourceBytes += sourceLen[i]
+			next.Cur = owner[i]
+		} else {
+			failedAt = min(failedAt, i)
+		}
 	}
-	return out.Bytes()
+	for commonDir, dir := range dirOf {
+		r := foreignRepo{Dir: dir, Ruleset: rulesets[commonDir]}
+		if prev, seen := entry.Repos[commonDir]; seen && r.Ruleset == "" {
+			r.Ruleset = prev.Ruleset
+		}
+		if _, seen := entry.Repos[commonDir]; !seen && (firstLine[commonDir] >= failedAt || r.Ruleset == "") {
+			continue
+		}
+		next.Repos[commonDir] = r
+	}
+	next.Out = append([]byte(nil), out.Bytes()[:kept]...)
+	next.SourceHash = hashHex(data[:next.SourceBytes])
+	return out.Bytes(), next, true
 }
 
 // lineOwners returns, per line, "" for a line kept as is, a common dir for a
-// line of another repository, or dropLine; and for each other repository's
-// common dir, a directory in it. Turns in repositories past
+// line of another repository, or dropLine; for each other repository's
+// common dir, a directory in it; the first line each repository not in
+// known owns; and the first line whose folder could not be checked
+// (classifyCwd) but still exists, or len(lines). The first line without a cwd belongs to
+// cur, the turn the lines before them ran in; known are the repositories
+// those lines already counted. Turns in repositories past
 // maxForeignRepositories are dropped.
-func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir string) ([]string, map[string]string) {
+func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir, cur string, known map[string]foreignRepo) ([]string, map[string]string, map[string]int, int) {
 	owner := make([]string, len(lines))
 	dirOf := map[string]string{}
+	for commonDir, r := range known {
+		dirOf[commonDir] = r.Dir
+	}
+	firstLine := map[string]int{}
+	unchecked := len(lines)
 	cache := map[string]string{}
-	cur := ""
 	for i, line := range lines {
 		if cwd, ok := lineCwd(line); ok {
+			_, capped := cache[cwd]
 			cur = classifyCwd(ctx, cwd, own, ownCommonDir, cache)
+			if cur == dropLine && !capped && !folderGone(cwd) {
+				unchecked = min(unchecked, i)
+			}
 			_, seen := dirOf[cur]
 			switch {
 			case cur == "" || cur == dropLine || seen:
@@ -123,16 +209,26 @@ func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir 
 				cur = dropLine
 			default:
 				dirOf[cur] = cwd
+				firstLine[cur] = i
 			}
 		}
 		owner[i] = cur
 	}
-	return owner, dirOf
+	return owner, dirOf, firstLine, unchecked
+}
+
+// folderGone reports whether cwd no longer exists: unlike a folder git
+// cannot read, it does not come back, so its lines are kept as left out.
+func folderGone(cwd string) bool {
+	_, err := os.Stat(cwd)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // redactLinesOf redacts, in place, the lines owned by commonDir with the
-// rules of the repository dir is in, or marks them dropLine if it cannot.
-func redactLinesOf(ctx context.Context, lines [][]byte, owner []string, commonDir, dir string) {
+// rules of the repository dir is in, and returns that rule set's
+// fingerprint. If it cannot, it marks those lines dropLine and returns the
+// first of them (or len(lines) when it had none) and false.
+func redactLinesOf(ctx context.Context, lines [][]byte, owner []string, commonDir, dir string) (string, int, bool) {
 	var batch bytes.Buffer
 	var idx []int
 	for i, o := range owner {
@@ -141,7 +237,7 @@ func redactLinesOf(ctx context.Context, lines [][]byte, owner []string, commonDi
 			idx = append(idx, i)
 		}
 	}
-	out, err := redactInRepo(ctx, dir, batch.Bytes())
+	out, ruleset, err := redactInRepo(ctx, dir, batch.Bytes())
 	redactedLines := splitLinesKeepEnds(out)
 	if err == nil && len(redactedLines) != len(idx) {
 		err = errors.New("the child returned a different number of lines")
@@ -152,7 +248,10 @@ func redactLinesOf(ctx context.Context, lines [][]byte, owner []string, commonDi
 		for _, i := range idx {
 			owner[i] = dropLine
 		}
-		return
+		if len(idx) == 0 {
+			return "", len(lines), false
+		}
+		return "", idx[0], false
 	}
 	for k, i := range idx {
 		// A last line without a newline keeps having none.
@@ -161,6 +260,7 @@ func redactLinesOf(ctx context.Context, lines [][]byte, owner []string, commonDi
 		}
 		lines[i] = redactedLines[k]
 	}
+	return ruleset, 0, true
 }
 
 // dropLine marks a line left out of the copy.

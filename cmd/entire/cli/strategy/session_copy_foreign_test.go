@@ -11,6 +11,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,13 +23,18 @@ import (
 type foreignEnv struct {
 	b, bCommon, c, folder string
 	calls                 []string
+	// sent is what each child received; ruleset is what it reports.
+	sent    []string
+	ruleset string
+	fail    bool
+	cache   foreignCache
 }
 
 func newForeignEnv(t *testing.T) *foreignEnv {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	e := &foreignEnv{b: filepath.Join(root, "b"), c: filepath.Join(root, "c"), folder: filepath.Join(root, "folder")}
+	e := &foreignEnv{b: filepath.Join(root, "b"), c: filepath.Join(root, "c"), folder: filepath.Join(root, "folder"), ruleset: "c-rules"}
 	for _, dir := range []string{e.b, e.c} {
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		testutil.InitRepo(t, dir)
@@ -37,9 +43,13 @@ func newForeignEnv(t *testing.T) *foreignEnv {
 	require.NoError(t, os.MkdirAll(e.folder, 0o755))
 	e.bCommon = filepath.Join(e.b, ".git")
 	prev := redactInRepo
-	redactInRepo = func(_ context.Context, dir string, lines []byte) ([]byte, error) {
+	redactInRepo = func(_ context.Context, dir string, lines []byte) ([]byte, string, error) {
 		e.calls = append(e.calls, dir)
-		return []byte(strings.ReplaceAll(string(lines), "SECRET", "C-REDACTED")), nil
+		e.sent = append(e.sent, string(lines))
+		if e.fail {
+			return nil, "", errors.New("rules unloaded")
+		}
+		return []byte(strings.ReplaceAll(string(lines), "SECRET", "C-REDACTED")), e.ruleset, nil
 	}
 	t.Cleanup(func() { redactInRepo = prev })
 	return e
@@ -51,7 +61,7 @@ func cwdLine(cwd, text string) string {
 
 func (e *foreignEnv) run(t *testing.T, data string) string {
 	t.Helper()
-	return string(redactForeignTurns(context.Background(), []byte(data), []string{e.b}, e.bCommon))
+	return string(redactForeignTurns(context.Background(), []byte(data), []string{e.b}, e.bCommon, e.cache))
 }
 
 // Turns in B and in a plain folder keep B's rules only; turns in C also get
@@ -120,7 +130,9 @@ func TestRedactForeignTurns_CodexPayloadCwd(t *testing.T) {
 // When C's rules cannot be applied, its turns are left out of the copy.
 func TestRedactForeignTurns_FailsClosed(t *testing.T) {
 	e := newForeignEnv(t)
-	redactInRepo = func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("rules unloaded") }
+	redactInRepo = func(context.Context, string, []byte) ([]byte, string, error) {
+		return nil, "", errors.New("rules unloaded")
+	}
 	got := e.run(t, cwdLine(e.b, "in b")+cwdLine(e.c, "in c")+cwdLine(e.b, "b again"))
 	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(e.b, "b again"), got)
 }
@@ -128,7 +140,7 @@ func TestRedactForeignTurns_FailsClosed(t *testing.T) {
 // A child that returns a different number of lines is not trusted.
 func TestRedactForeignTurns_LineCountMismatchFailsClosed(t *testing.T) {
 	e := newForeignEnv(t)
-	redactInRepo = func(context.Context, string, []byte) ([]byte, error) { return []byte("x\n"), nil }
+	redactInRepo = func(context.Context, string, []byte) ([]byte, string, error) { return []byte("x\n"), "c-rules", nil }
 	got := e.run(t, cwdLine(e.c, "one")+cwdLine(e.c, "two"))
 	assert.Empty(t, got)
 }
@@ -209,12 +221,99 @@ func TestRedactForeignTurns_KeepsMissingFinalNewline(t *testing.T) {
 // refuses outside one.
 func TestRedactWithThisRepository(t *testing.T) {
 	_, _, _ = copyEnv(t, `, "redaction": {"custom_redactions": {"codename": "PROJECTX[0-9]+"}}`)
-	out, err := RedactWithThisRepository(context.Background(), []byte(`{"text":"PROJECTX42"}`+"\n"))
+	out, ruleset, err := RedactWithThisRepository(context.Background(), []byte(`{"text":"PROJECTX42"}`+"\n"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(out), "PROJECTX42")
+	assert.NotEmpty(t, ruleset)
 
 	t.Chdir(t.TempDir())
 	paths.ClearWorktreeRootCache()
-	_, err = RedactWithThisRepository(context.Background(), []byte("{}\n"))
+	_, _, err = RedactWithThisRepository(context.Background(), []byte("{}\n"))
 	require.Error(t, err)
+}
+
+// cachedForeignEnv is foreignEnv keeping its result in an isolated personal
+// store between runs.
+func cachedForeignEnv(t *testing.T) *foreignEnv {
+	t.Helper()
+	t.Setenv(userdirs.EnvDataDir, t.TempDir())
+	e := newForeignEnv(t)
+	e.cache = foreignCache{keySHA: "k", commonDir: e.bCommon}
+	return e
+}
+
+// A later write of the same session sends another repository only its new
+// lines, and the output is what a full redaction gives.
+func TestRedactForeignTurns_ReusesTheRedactedPrefix(t *testing.T) {
+	e := cachedForeignEnv(t)
+	first := cwdLine(e.b, "SECRET in b") + cwdLine(e.c, "SECRET in c")
+	e.run(t, first)
+	e.sent = nil
+	more := first + `{"text":"SECRET still c"}` + "\n" + cwdLine(e.b, "SECRET back in b")
+	got := e.run(t, more)
+	require.Equal(t, []string{`{"text":"SECRET still c"}` + "\n"}, e.sent, "only the new line of C's turn is sent")
+
+	full := newForeignEnv(t)
+	full.b, full.c, full.bCommon = e.b, e.c, e.bCommon
+	assert.Equal(t, full.run(t, more), got)
+}
+
+// A child that fails after lines were written leaves them as written: only
+// the new lines are left out, and they are tried again next time.
+func TestRedactForeignTurns_ChildFailureKeepsTheWrittenPrefix(t *testing.T) {
+	e := cachedForeignEnv(t)
+	first := cwdLine(e.c, "SECRET in c")
+	e.run(t, first)
+	e.fail = true
+	second := first + `{"text":"SECRET later"}` + "\n"
+	assert.Equal(t, cwdLine(e.c, "C-REDACTED in c"), e.run(t, second), "the written line stays; the new one is left out")
+	e.fail = false
+	e.sent = nil
+	assert.Equal(t, cwdLine(e.c, "C-REDACTED in c")+`{"text":"C-REDACTED later"}`+"\n", e.run(t, second))
+	assert.Equal(t, []string{`{"text":"SECRET later"}` + "\n"}, e.sent, "retried from the failed line")
+}
+
+// Changed rules in the other repository, or a rewritten session, redo the
+// whole session.
+func TestRedactForeignTurns_ChangedRulesOrHistoryRedoesAll(t *testing.T) {
+	e := cachedForeignEnv(t)
+	first := cwdLine(e.c, "SECRET in c")
+	e.run(t, first)
+	e.ruleset = "c-rules-2"
+	e.sent = nil
+	e.run(t, first+`{"text":"x"}`+"\n")
+	assert.Contains(t, strings.Join(e.sent, ""), "SECRET in c", "C's rules changed: its lines are sent again")
+
+	e.sent = nil
+	e.run(t, cwdLine(e.c, "SECRET rewritten"))
+	assert.Equal(t, []string{cwdLine(e.c, "SECRET rewritten")}, e.sent)
+}
+
+// A folder git cannot read now (a broken .git file, a busy volume) may be
+// readable later: its lines are left out but not kept as left out, so a
+// later write checks them again.
+func TestRedactForeignTurns_UncheckedFolderIsCheckedAgain(t *testing.T) {
+	e := cachedForeignEnv(t)
+	later := filepath.Join(filepath.Dir(e.c), "later")
+	require.NoError(t, os.MkdirAll(later, 0o755))
+	gitFile := filepath.Join(later, ".git")
+	require.NoError(t, os.WriteFile(gitFile, []byte("gitdir: "+filepath.Join(later, "missing")+"\n"), 0o600))
+	in := cwdLine(e.b, "in b") + cwdLine(later, "SECRET later") + cwdLine(e.b, "b again")
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(e.b, "b again"), e.run(t, in))
+	require.NoError(t, os.Remove(gitFile))
+	testutil.InitRepo(t, later)
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(later, "C-REDACTED later")+cwdLine(e.b, "b again"), e.run(t, in))
+}
+
+// A folder that no longer exists stays gone: its lines are kept as left out,
+// so later writes do not send the lines after it to other repositories
+// again.
+func TestRedactForeignTurns_GoneFolderIsKeptLeftOut(t *testing.T) {
+	e := cachedForeignEnv(t)
+	gone := filepath.Join(filepath.Dir(e.c), "gone")
+	first := cwdLine(gone, "SECRET gone") + cwdLine(e.c, "SECRET in c")
+	assert.Equal(t, cwdLine(e.c, "C-REDACTED in c"), e.run(t, first))
+	e.sent = nil
+	e.run(t, first+`{"text":"SECRET more c"}`+"\n")
+	assert.Equal(t, []string{`{"text":"SECRET more c"}` + "\n"}, e.sent, "only the new line is sent")
 }

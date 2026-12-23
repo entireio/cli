@@ -351,3 +351,9 @@ func (c *CodexAgent) isRootTurnRollout(ctx context.Context, path string) bool {
 	}
 	return false
 }
+
+// HookParseIsReadOnly implements agent.ReadOnlyHookParser: ParseHookEvent
+// reads the hook payload and the agent's own files only.
+func (c *CodexAgent) HookParseIsReadOnly() {}
+
+var _ agent.ReadOnlyHookParser = (*CodexAgent)(nil)

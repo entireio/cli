@@ -362,9 +362,9 @@ func TestStampedSessions_RecordedWithTheTrailerAndTakenOnce(t *testing.T) {
 		"a later prepare stamping the same reservation")
 	require.True(t, recordStampedTrailer(context.Background(), other), "a stamp with no linked sessions records none")
 
-	linked, _ := takeStampRecords(context.Background())
+	linked, _, _ := takeStampRecords(context.Background())
 	assert.Equal(t, map[id.CheckpointID][]string{reserved: {"second", "third"}}, linked)
-	linked, _ = takeStampRecords(context.Background())
+	linked, _, _ = takeStampRecords(context.Background())
 	assert.Empty(t, linked, "post-commit consumes the record")
 }
 

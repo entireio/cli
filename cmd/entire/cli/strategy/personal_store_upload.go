@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
+	formatcfg "github.com/go-git/go-git/v6/plumbing/format/config"
 )
 
 // Uploading the personal store. Each session ref is queued in the bare
@@ -272,7 +273,7 @@ func (u *sessionRefUpload) push(ctx context.Context, entries []cpkg.PushQueueEnt
 	for _, e := range entries {
 		specs = append(specs, tips[e.Ref].String()+":"+e.Ref.String())
 	}
-	out, err := remote.PushWithOptions(ctx, remote.PushOptions{Remote: u.target, RefSpecs: specs, Dir: u.dir})
+	out, err := remote.PushWithOptions(ctx, remote.PushOptions{Remote: u.target, RefSpecs: specs, Dir: u.dir, GitDir: u.dir})
 	if err != nil {
 		err = fmt.Errorf("push %d session refs: %w", len(specs), err)
 	}
@@ -336,7 +337,7 @@ func (l *PersonalStoreLock) DropQueued(ctx context.Context) (int, error) {
 func (l *PersonalStoreLock) QueueAll(ctx context.Context) (int, error) {
 	queued := 0
 	err := withPersonalStore(ctx, func(repo *git.Repository, dir string, queue *cpkg.PushQueue) error {
-		refs, err := gitrepo.ListRefs(ctx, dir, cpkg.SessionRefPrefix)
+		refs, err := gitrepo.ListRefs(gitrepo.WithExplicitGitDir(ctx, dir), dir, cpkg.SessionRefPrefix)
 		if err != nil {
 			return fmt.Errorf("list the personal store's sessions: %w", err)
 		}
@@ -367,6 +368,38 @@ func PersonalStoreUnpushed(ctx context.Context) (int, error) {
 		return nil
 	})
 	return count, err
+}
+
+// PersonalStoreObjectFormat is the personal store's object format, "sha1"
+// or "sha256". With create, a store that does not exist yet is created, so
+// the answer is what later writes use; without it, a missing store is "".
+func PersonalStoreObjectFormat(ctx context.Context, create bool) (string, error) {
+	if create {
+		repo, _, err := openPersonalStore(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer repo.Close()
+		return repoObjectFormat(repo)
+	}
+	var objectFormat string
+	err := withPersonalStore(ctx, func(repo *git.Repository, _ string, _ *cpkg.PushQueue) error {
+		var err error
+		objectFormat, err = repoObjectFormat(repo)
+		return err
+	})
+	return objectFormat, err
+}
+
+func repoObjectFormat(repo *git.Repository) (string, error) {
+	cfg, err := repo.Config()
+	if err != nil {
+		return "", fmt.Errorf("read the personal store's config: %w", err)
+	}
+	if cfg.Extensions.ObjectFormat == formatcfg.UnsetObjectFormat {
+		return string(formatcfg.DefaultObjectFormat), nil
+	}
+	return string(cfg.Extensions.ObjectFormat), nil
 }
 
 // sessionRefEnqueue is enqueueSessionRef; a variable for tests.
