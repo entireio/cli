@@ -94,6 +94,7 @@ var refNameUsers = map[string]string{
 	"cmd/entire/cli/strategy/checkpoint_push_policy.go:missingCheckpointRefs":    "comparison key; presence is read through StoredRef",
 	"cmd/entire/cli/strategy/checkpoint_push_policy.go:waitingCheckpointRefs":    "set key",
 	"cmd/entire/cli/strategy/checkpoint_push_policy.go:waitingTargetSelection":   "comparison key",
+	strategyDir + "/checkpoint_push_verify.go:verifyCheckpointAtPushDestination": "canonical remote destination in a dry-run push refspec; the source is the pinned object ID",
 	"cmd/entire/cli/strategy/manual_commit_opf_refs.go:queuedRewriteTargets":     "dedupe key; the ref is resolved through StoredRef",
 	"cmd/entire/cli/strategy/manual_commit_push.go:partitionCheckpointRefPushes": "selection key and the push destination; the tip is read through StoredRef",
 	"cmd/entire/cli/strategy/push_common.go:canonicalCheckpointRefKey":           "carrier: the comparison key itself",
