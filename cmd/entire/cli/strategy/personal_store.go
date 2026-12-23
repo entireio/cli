@@ -218,15 +218,25 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 // the pending lock instead, and so runs after that one, bounded by ctx alone
 // rather than sessionRefLockTimeout.
 func lockSessionRef(ctx context.Context, key string, queue bool) (release func(), ok bool, err error) {
+	if queue {
+		return lockSessionRun(ctx, key, true, 0)
+	}
+	return lockSessionRun(ctx, key, false, sessionRefLockTimeout)
+}
+
+// lockSessionRun is the session lock protocol behind lockSessionRef and
+// lockSessionCopy: the pending lock (waited for with queue, else tried) and
+// then the run lock, both waited for at most wait when it is not zero.
+func lockSessionRun(ctx context.Context, key string, queue bool, wait time.Duration) (release func(), ok bool, err error) {
 	root, err := openPersonalLocks()
 	if err != nil {
 		return nil, false, err
 	}
 	defer root.Close()
 	waitCtx := ctx
-	if !queue {
+	if wait > 0 {
 		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, sessionRefLockTimeout)
+		waitCtx, cancel = context.WithTimeout(ctx, wait)
 		defer cancel()
 	}
 	pending := sessionLockName(key, "pending")
