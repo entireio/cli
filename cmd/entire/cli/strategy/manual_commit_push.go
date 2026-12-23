@@ -82,7 +82,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 
 	// Before push_sessions and the sync-remote gate: those decide what Entire
 	// sends, while this is about what the user's own push sends, to any remote.
-	if err := CheckOuterPushHeldCheckpoints(ctx); err != nil {
+	if err := CheckOuterPush(ctx); err != nil {
 		return err
 	}
 
@@ -446,12 +446,12 @@ func (s *ManualCommitStrategy) prePushCheckpointRefs(ctx context.Context, ps pus
 		if answer == checkpointPushAnswerSuperseded {
 			// The check before the question ran while the policy was unset; the
 			// policy stored meanwhile decides this push.
-			if err := CheckOuterPushHeldCheckpoints(ctx); err != nil {
+			if err := checkOuterPushHeldByPolicy(ctx); err != nil {
 				return err
 			}
 		}
 		if answer == checkpointPushAnswerManual {
-			// CheckOuterPushHeldCheckpoints and the old-hook warning ran before
+			// CheckOuterPush and the old-hook warning ran before
 			// the question, while the policy was unset, so both run again. The
 			// question is asked only while checkpoints wait, so the warning
 			// needs no count.

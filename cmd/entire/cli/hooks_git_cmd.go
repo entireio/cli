@@ -235,12 +235,13 @@ func newHooksGitPostRewriteCmd() *cobra.Command {
 	}
 }
 
-// refuseOuterCheckpointPushWithHooksOff is the one pre-push check that runs
+// refuseOuterPushWithHooksOff is the one pre-push check that runs
 // with Entire's hooks off for this branch: no .entire, Entire disabled (which
 // committed settings can do), or settings that do not load. The clone's policy
-// may still hold checkpoints back, and the user's own push must not send them.
-func refuseOuterCheckpointPushWithHooksOff(cmd *cobra.Command) error {
-	if err := strategy.CheckOuterPushHeldCheckpoints(withPrePushRefsFromHook(cmd)); err != nil {
+// may still hold checkpoints back, and legacy shadow branches stay local
+// regardless of policy.
+func refuseOuterPushWithHooksOff(cmd *cobra.Command) error {
+	if err := strategy.CheckOuterPush(withPrePushRefsFromHook(cmd)); err != nil {
 		return fmt.Errorf("pre-push: %w", err)
 	}
 	return nil
@@ -258,7 +259,8 @@ func withPrePushRefsFromHook(cmd *cobra.Command) context.Context {
 	case "0":
 		return strategy.WithPrePushRefsUnsaved(ctx)
 	}
-	return ctx
+	// An old hook line: a user push is under way, but its refs are not passed.
+	return strategy.WithPrePushRefsNotPassed(ctx)
 }
 
 func newHooksGitPrePushCmd() *cobra.Command {
@@ -275,7 +277,7 @@ func newHooksGitPrePushCmd() *cobra.Command {
 		SilenceErrors: false,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if gitHooksDisabled {
-				return refuseOuterCheckpointPushWithHooksOff(cmd)
+				return refuseOuterPushWithHooksOff(cmd)
 			}
 
 			remote := args[0]
@@ -295,8 +297,8 @@ func newHooksGitPrePushCmd() *cobra.Command {
 			// returns errors for privacy-critical failures (OPF rewrite —
 			// e.g., V1DivergedError, BootstrapTooLargeError,
 			// V1RefMovedError, OPFRuntimeFailedError,
-			// OPFNoCategoriesError, or a push carrying checkpoint refs
-			// under the manual push policy); transient
+			// OPFNoCategoriesError, or a push carrying legacy shadow branches
+			// or held checkpoint refs); transient
 			// checkpoint-push failures are logged and swallowed before
 			// reaching this point. See strategy/manual_commit_push.go
 			// for the contract. We wrap with a short "pre-push:" prefix
