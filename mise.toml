@@ -24,7 +24,7 @@ run = "gotestsum --format testname --format-icons text --hide-summary skipped --
 [tasks."test:ci"]
 description = "Run all tests (unit + integration + E2E canary) with race detection"
 run = """
-go test -tags=integration -race ./...
+scripts/test-race.sh ./...
 mise run test:e2e:canary
 """
 
