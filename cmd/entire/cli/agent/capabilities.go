@@ -46,6 +46,7 @@ type CapabilityDeclarer interface {
 //   - ProjectCopySuperseder
 //   - PromptRepeatReporter
 //   - ProtectedFilesProvider
+//   - ReadOnlyHookParser (refuses CapabilityDeclarer agents)
 //   - RequiredHooksReporter
 //   - RestoredSessionPathResolver
 //   - SessionBaseDirProvider
@@ -273,6 +274,14 @@ func AsTokenCalculator(ag Agent) (TokenCalculator, bool) {
 // incremental token call, so they keep the per-turn accounting.
 func AsUsageCounterSource(ag Agent) (UsageCounterSource, bool) {
 	return nonDeclarerCapability[UsageCounterSource](ag)
+}
+
+// AsReadOnlyHookParser returns the agent as ReadOnlyHookParser if supported.
+// External (CapabilityDeclarer) agents are excluded: their parser is their
+// own binary, which may write anything, and DeclaredCaps has no field for
+// this capability to opt into.
+func AsReadOnlyHookParser(ag Agent) (ReadOnlyHookParser, bool) {
+	return nonDeclarerCapability[ReadOnlyHookParser](ag)
 }
 
 // AsLateTranscriptWriter returns the agent as LateTranscriptWriter if supported.

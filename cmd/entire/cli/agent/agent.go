@@ -310,6 +310,20 @@ type TranscriptPreparer interface {
 	PrepareTranscript(ctx context.Context, sessionRef string) error
 }
 
+// ReadOnlyHookParser marks agents whose ParseHookEvent only reads (the hook
+// payload and the agent's own files) and writes nothing in the repository it
+// runs in. Only such an agent's hook is parsed in a repository that records
+// nothing (its settings turn Entire off, or it is not set up), to end a turn
+// of a session started outside any repository. An agent whose parser stages
+// files (Pi and OpenCode copy transcripts into .entire/tmp) must not
+// implement it.
+type ReadOnlyHookParser interface {
+	Agent
+
+	// HookParseIsReadOnly is the marker; it does nothing.
+	HookParseIsReadOnly()
+}
+
 // LateTranscriptWriter marks agents whose transcript file is written only
 // AFTER the Stop hook rather than streamed during the turn (e.g. Antigravity).
 // Implementing this interface is the trait signal the strategy layer keys off

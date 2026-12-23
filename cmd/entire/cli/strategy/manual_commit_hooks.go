@@ -1689,7 +1689,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// The sessions prepare linked are taken before its stamps: prepare records
 	// them after the stamp, so a later commit's prepare racing this hook can
 	// lose its stamp here, as before, but never keep its stamp without them.
-	linkedByStamp, agentStamps := takeStampRecords(ctx)
+	linkedByStamp, agentStamps, crossRepoTurns := takeStampRecords(ctx)
 	ids, stamped, redone, moved, foldsIn := linkedTrailersOf(ctx, commit)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
@@ -1724,7 +1724,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
 	// for this trailer, however long the prompt or editor took in between, and
 	// for an existing target the session that owns it (ownsPreexistingTarget).
-	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID]) {
+	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID], stampedTurnFor(crossRepoTurns, checkpointID)) {
 		findSessionsSpan.End()
 		// B's own active sessions did not make this commit, but HEAD moved
 		// under them; keep their BaseCommit in step as the no-trailer path does.

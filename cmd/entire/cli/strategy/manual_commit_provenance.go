@@ -350,6 +350,11 @@ type stampedSessions struct {
 	// checkpoint even without a transcript or recorded files
 	// (agentStampedFor). Older CLIs ignore the field.
 	AgentStamp string `json:"agent_stamp,omitempty"`
+	// CrossRepoTurn is the turn of the session from outside this repository
+	// that prepare stamped the trailer for (prepareCrossRepoCommitMsg), so
+	// post-commit links that turn even when the session started another one
+	// meanwhile. Nil when prepare stamped no such session.
+	CrossRepoTurn *string `json:"cross_repo_turn,omitempty"`
 }
 
 // recordStampedSessions records the sessions ctx marks as linked for cpID,
@@ -366,6 +371,16 @@ func recordStampedSessions(ctx context.Context, cpID id.CheckpointID) {
 		logging.Debug(logging.WithComponent(ctx, "checkpoint"), "prepare-commit-msg: could not record the sessions linked to the trailer",
 			slog.String("checkpoint_id", cpID.String()),
 			slog.String("error", err.Error()))
+	}
+}
+
+// recordCrossRepoTurn records, for cpID, the turn of the session from
+// outside this repository that prepare stamped it for. Best effort: without
+// it post-commit reads the session's current turn.
+func recordCrossRepoTurn(ctx context.Context, cpID id.CheckpointID, turnID string) {
+	if err := updateStampedSessions(ctx, cpID, func(e *stampedSessions) { e.CrossRepoTurn = &turnID }); err != nil {
+		logging.Debug(logging.WithComponent(ctx, "cross-repo"), "prepare-commit-msg: could not record the stamped turn",
+			slog.String("checkpoint_id", cpID.String()), slog.String("error", err.Error()))
 	}
 }
 
@@ -397,16 +412,22 @@ func updateStampedSessions(ctx context.Context, cpID id.CheckpointID, update fun
 // consumes the record.
 // It also returns, by checkpoint ID, the session the agent-commit fast path
 // stamped each trailer for.
-func takeStampRecords(ctx context.Context) (linked map[id.CheckpointID][]string, agentStamps map[id.CheckpointID]string) {
+// And it returns, by checkpoint ID, the cross-repository turn prepare
+// stamped each trailer for (stampedSessions.CrossRepoTurn).
+func takeStampRecords(ctx context.Context) (linked map[id.CheckpointID][]string, agentStamps, crossRepoTurns map[id.CheckpointID]string) {
 	root, err := perWorktreeGitRoot(ctx)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	entries := readStampedSessionsIn(root)
 	_ = osroot.RemoveNoSymlinks(root, stampedSessionsFile) //nolint:errcheck // absent when prepare stamped nothing
 	linked = make(map[id.CheckpointID][]string, len(entries))
 	agentStamps = make(map[id.CheckpointID]string)
+	crossRepoTurns = make(map[id.CheckpointID]string)
 	for _, e := range entries {
+		if e.CrossRepoTurn != nil {
+			crossRepoTurns[e.CheckpointID] = *e.CrossRepoTurn
+		}
 		if len(e.SessionIDs) > 0 {
 			linked[e.CheckpointID] = e.SessionIDs
 		}
@@ -414,7 +435,7 @@ func takeStampRecords(ctx context.Context) (linked map[id.CheckpointID][]string,
 			agentStamps[e.CheckpointID] = e.AgentStamp
 		}
 	}
-	return linked, agentStamps
+	return linked, agentStamps, crossRepoTurns
 }
 
 func readStampedSessionsIn(root *os.Root) []stampedSessions {
