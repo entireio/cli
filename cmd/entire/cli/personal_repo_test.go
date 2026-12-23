@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
@@ -62,6 +63,41 @@ func TestDoctor_ReportsPersonalStore(t *testing.T) {
 	if !strings.Contains(got, "1 session started outside a repository") || !strings.Contains(got, wantPath) ||
 		!strings.Contains(got, "entire personal-repo reset") {
 		t.Fatalf("doctor output = %q", got)
+	}
+}
+
+// Outside a repository, doctor still reports the personal store: the
+// sessions it keeps are the ones started outside any repository.
+func TestDoctor_ReportsPersonalStoreOutsideRepository(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	data := personalStoreWithSession(t)
+	isolateAgentUserHomes(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	strategy.ResetRedactionConfiguredForTest()
+	t.Cleanup(strategy.ResetRedactionConfiguredForTest)
+
+	cmd := newDoctorCmd()
+	cmd.SilenceErrors = true
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetContext(context.Background())
+	if err := cmd.Execute(); err == nil || err.Error() != "not a git repository" {
+		t.Fatalf("err = %v, want \"not a git repository\"", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "1 session started outside a repository") ||
+		!strings.Contains(got, filepath.Join(data, "personal", "sessions.git")) {
+		t.Fatalf("doctor output missing the personal store:\n%s", got)
+	}
+}
+
+// The bare group only prints help, without the root's hooks (config check,
+// telemetry, version check), like the other help-only groups.
+func TestPersonalRepoGroup_IsHelpOnly(t *testing.T) {
+	t.Parallel()
+	if !isBareHelpOnlyGroup(newPersonalRepoGroupCmd()) {
+		t.Fatal("personal-repo is not built with requireSubcommand")
 	}
 }
 

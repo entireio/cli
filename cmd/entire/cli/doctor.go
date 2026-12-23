@@ -191,9 +191,11 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 		// The per-user checks among those below read only per-user state, so
 		// they still report here: with global enable, doctor run from outside
 		// any repository is how a developer checks their user-level hooks, and
-		// it is the only place an unreadable user settings file is named.
+		// it is the only place an unreadable user settings file is named. The
+		// personal store keeps the sessions started outside any repository.
 		checkUserLevelHooks(cmd)
 		checkUserRedaction(cmd)
+		reportPersonalStore(cmd)
 		cmd.SilenceUsage = true
 		return errors.New("not a git repository")
 	}

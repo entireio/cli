@@ -720,7 +720,10 @@ marker-only checkpoints.
   queued and the rejection is reported, never overwriting the remote. A reset
   store writes the session under a new logID, beside the old copy, which the
   remote keeps. Nothing is fetched into the store. Other rejections leave the
-  ref queued too. Before every push the repository is
+  ref queued too. `set` refuses, and every push holds back from, a
+  repository whose object format (`sha1`/`sha256`) is not the store's, since
+  git cannot push between them; `set` creates the store first so its format
+  is known. Before every push the repository is
   checked again to have no reader but its owner (see
   [Security and privacy](../security-and-privacy.md)); otherwise nothing is
   pushed, the refs stay queued and the reason is kept for `doctor` and

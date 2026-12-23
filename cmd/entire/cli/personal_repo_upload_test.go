@@ -42,11 +42,12 @@ const (
 // et/my-sessions/checkpoints, with the access the test sets. Every grant and
 // collaborator list starts with the caller alone.
 type fakePersonalCore struct {
-	visibility  string
-	canPush     bool
-	clusterHost string
-	ownerType   coreapi.ProjectOwnerType
-	ownerID     string
+	objectFormat string
+	visibility   string
+	canPush      bool
+	clusterHost  string
+	ownerType    coreapi.ProjectOwnerType
+	ownerID      string
 
 	projectMembers       []coreapi.ProjectGrant
 	projectCollaborators []coreapi.ProjectCollaborator
@@ -131,6 +132,7 @@ func (f *fakePersonalCore) server(t *testing.T) string {
 				ClusterHost:  coreapi.NewOptString(f.clusterHost),
 				Path:         coreapi.NewOptString("/et/my-sessions/checkpoints"),
 				Visibility:   coreapi.NewOptString(f.visibility),
+				ObjectFormat: coreapi.NewOptString(f.objectFormat),
 				Capabilities: coreapi.RepoCapabilities{CanPull: true, CanPush: f.canPush},
 				Placements:   []coreapi.RepoPlacement{},
 			}
@@ -814,4 +816,32 @@ func TestPersonalRepoRecheck_LaterPassesCheckAgain(t *testing.T) {
 	held, err := strategy.PersonalStoreUploadBlocked()
 	require.NoError(t, err)
 	assert.Contains(t, held, "can now be read by others")
+}
+
+// git cannot push between object formats, so a repository whose format is
+// not the personal store's is refused: set saves nothing and status says
+// uploads cannot proceed.
+func TestPersonalRepo_RefusesAnotherObjectFormat(t *testing.T) {
+	configDir, _ := personalRepoTestEnv(t)
+	f := defaultFakePersonalCore()
+	f.objectFormat = "sha256"
+	var out bytes.Buffer
+	err := runPersonalRepoSet(t.Context(), &out, f.client(t), "my-sessions", "checkpoints", false,
+		func(context.Context) error { t.Fatal("no upload starts"); return nil })
+	require.ErrorContains(t, err, "sha256")
+	_, statErr := os.Stat(filepath.Join(configDir, usersettings.FileName))
+	if statErr == nil {
+		ps, loadErr := settings.LoadPersonalStore(t.Context())
+		require.NoError(t, loadErr)
+		assert.Nil(t, ps, "nothing saved")
+	}
+
+	savePersonalStoreForTest(t)
+	ok, why := personalRepoUploadable(t.Context(), f.client(t), testPersonalStoreSetting())
+	assert.False(t, ok)
+	assert.Contains(t, why, "sha256")
+
+	f.objectFormat = "SHA1"
+	ok, why = personalRepoUploadable(t.Context(), f.client(t), testPersonalStoreSetting())
+	assert.True(t, ok, why)
 }

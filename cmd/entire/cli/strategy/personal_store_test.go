@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
@@ -178,6 +179,142 @@ func TestWriteSessionRefFor_ResolvesMissingTranscriptPath(t *testing.T) {
 	}
 	if _, err := WriteSessionRefFor(context.Background(), req); err == nil {
 		t.Fatal("a symlinked transcript was read")
+	}
+}
+
+// An agent that flushes its transcript after the hook (Cursor) has its
+// preparer run before the read, so a write that starts first still reads
+// it.
+func TestWriteSessionRefFor_PreparesTranscriptBeforeReading(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	sessions := t.TempDir()
+	t.Setenv("ENTIRE_TEST_CURSOR_PROJECT_DIR", sessions)
+	req.Agent = agent.AgentNameCursor
+	req.TranscriptPath = filepath.Join(sessions, req.SessionID+".jsonl")
+	flushed := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		flushed <- os.WriteFile(req.TranscriptPath, []byte(userLine), 0o600)
+	}()
+	wrote, err := WriteSessionRefFor(context.Background(), req)
+	if ferr := <-flushed; ferr != nil {
+		t.Fatal(ferr)
+	}
+	if err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v, want the flushed transcript written", wrote, err)
+	}
+}
+
+// The store is created with the files ref backend whatever the user's
+// init.defaultRefFormat says: a bare repository opens through go-git, which
+// cannot read a reftable one.
+func TestWriteSessionRefFor_StoreIgnoresReftableDefault(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[init]\n\tdefaultRefFormat = reftable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	probe := filepath.Join(t.TempDir(), "probe.git")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", probe).CombinedOutput(); err != nil {
+		t.Skipf("git cannot create a reftable repository: %v: %s", err, out)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v, want the session written", wrote, err)
+	}
+}
+
+// Without a hook path, the session's file is the agent's first candidate
+// that is a regular file: Pi's latest dated copy, past a symlinked newer one,
+// and Copilot's nested events file.
+func TestSessionTranscriptName_PicksAgentCandidate(t *testing.T) {
+	write := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(userLine), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("pi", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("ENTIRE_TEST_PI_SESSION_DIR", dir)
+		write(t, filepath.Join(dir, "2026-12-01T10-00-00_p1.jsonl"))
+		write(t, filepath.Join(dir, "2026-12-02T10-00-00_p1.jsonl"))
+		write(t, filepath.Join(dir, "2026-12-02T10-00-00_p2.jsonl"))
+		elsewhere := filepath.Join(t.TempDir(), "secret.jsonl")
+		write(t, elsewhere)
+		if err := os.Symlink(elsewhere, filepath.Join(dir, "2026-12-03T10-00-00_p1.jsonl")); err != nil {
+			t.Skipf("no symlinks: %v", err)
+		}
+		assertTranscriptName(t, agent.AgentNamePi, "p1", "2026-12-02T10-00-00_p1.jsonl")
+	})
+	t.Run("copilot", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("ENTIRE_TEST_COPILOT_SESSION_DIR", dir)
+		write(t, filepath.Join(dir, "c1", "events.jsonl"))
+		assertTranscriptName(t, agent.AgentNameCopilotCLI, "c1", filepath.Join("c1", "events.jsonl"))
+	})
+}
+
+func assertTranscriptName(t *testing.T, name types.AgentName, sessionID, want string) {
+	t.Helper()
+	ag, err := agent.Get(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := agent.OpenSessionStore(ag, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := sessionTranscriptName(store, SessionRefRequest{SessionID: sessionID, Agent: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.FromSlash(got) != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+}
+
+// An agent that extracts prompts only from a transcript file (Pi, Codex,
+// Copilot, Cursor) still gets its prompts and turn count stored.
+func TestWriteSessionRefFor_StoresPromptsOfPathOnlyExtractor(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	sessions := t.TempDir()
+	t.Setenv("ENTIRE_TEST_PI_SESSION_DIR", sessions)
+	req.Agent, req.SessionID = agent.AgentNamePi, "p1"
+	req.TranscriptPath = filepath.Join(sessions, "2026-12-01T10-00-00_p1.jsonl")
+	lines := `{"type":"session","version":3,"id":"p1","cwd":"/start"}` + "\n" +
+		`{"type":"message","id":"m1","parentId":"m0","message":{"role":"user","content":[{"type":"text","text":"add feature.txt"}],"timestamp":1}}` + "\n" +
+		`{"type":"message","id":"m2","parentId":"m1","message":{"role":"assistant","content":[{"type":"text","text":"added"}],"timestamp":2}}` + "\n"
+	if err := os.WriteFile(req.TranscriptPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v", wrote, err)
+	}
+	for ref := range storeRefs(t) {
+		if prompt := readStoreFile(t, ref, "prompt.txt"); prompt != "add feature.txt" {
+			t.Fatalf("prompt.txt = %q, want the session's prompt", prompt)
+		}
+		if meta := readStoreFile(t, ref, "metadata.json"); !strings.Contains(meta, `"turns": 1`) {
+			t.Fatalf("metadata.json = %s, want one turn", meta)
+		}
+	}
+}
+
+// GIT_DEFAULT_REF_FORMAT, which git applies ahead of init.defaultRefFormat,
+// does not make a reftable store either.
+func TestWriteSessionRefFor_StoreIgnoresReftableEnv(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+	probe := filepath.Join(t.TempDir(), "probe.git")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", probe).CombinedOutput(); err != nil {
+		t.Skipf("git cannot create a reftable repository: %v: %s", err, out)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v, want the session written", wrote, err)
 	}
 }
 
