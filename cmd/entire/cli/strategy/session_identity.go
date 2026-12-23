@@ -307,8 +307,10 @@ type commitProvenance struct {
 // platform that cannot introspect processes, the session is ACTIVE (checked before the ancestry
 // walk, so it holds when the walk fails or is truncated), or the session's
 // recorded owner is in a complete ancestry walk. Nested agents (codex exec run
-// by Claude) export both variables, so both sessions count. OpenCode exports
-// no caller-session variable and relies on the walk. An IDE-hosted agent's
+// by Claude) export both variables, so both sessions count. OpenCode 1
+// exports no caller-session variable and relies on the walk, as does an
+// OpenCode 2 subagent, whose variable names its untracked child session. An
+// IDE-hosted agent's
 // owner (agent.IDEHostedAgent) also hosts the user's terminals, so for it the
 // walk proves nothing and only the variable counts.
 //

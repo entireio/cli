@@ -144,7 +144,7 @@ func TestAgentCommitMidTurn_OwnerInAncestryCreditsBaselineFile(t *testing.T) {
 	t.Parallel()
 	env := NewFeatureBranchEnv(t)
 	sess := activeSessionWithBaselineFile(t, env)
-	// No caller-session variable (OpenCode exports none): the recorded owner,
+	// No caller-session variable (OpenCode 1 exports none): the recorded owner,
 	// the test binary, is in the commit hook's ancestry.
 
 	env.GitAdd(agentFile, baselineFile)

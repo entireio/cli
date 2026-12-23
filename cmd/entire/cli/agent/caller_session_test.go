@@ -18,6 +18,7 @@ var callerSessionEnvVarByAgent = map[types.AgentName]string{
 	AgentNameCodex:      "CODEX_SESSION_ID",
 	AgentNameCursor:     "CURSOR_CONVERSATION_ID",
 	AgentNameCopilotCLI: "COPILOT_AGENT_SESSION_ID",
+	AgentNameOpenCode:   "OPENCODE_SESSION_ID",
 	AgentNamePi:         "PI_SESSION_ID",
 }
 
@@ -40,9 +41,8 @@ func TestCallerSessionEnvVar_MatchesTheVendorsName(t *testing.T) {
 }
 
 // The agents deliberately WITHOUT the capability are as load-bearing as the
-// ones with it: opencode's shell tool augments no environment at all. If it
-// gains the capability without an entry above, this fails and asks for
-// the mapping to be pinned rather than left implicit.
+// ones with it. If one gains the capability without an entry above, this
+// fails and asks for the mapping to be pinned rather than left implicit.
 func TestCallerSessionEnvVar_UnpublishedAgentsStayUnpublished(t *testing.T) {
 	for _, name := range List() {
 		if _, pinned := callerSessionEnvVarByAgent[name]; pinned {

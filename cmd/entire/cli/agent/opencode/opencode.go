@@ -159,6 +159,19 @@ func (a *OpenCodeAgent) ReassembleTranscript(chunks [][]byte) ([]byte, error) {
 	return result, nil
 }
 
+// CallerSessionEnvVar names the variable holding the session ID OpenCode 2's
+// shell tool sets on every command it runs, an agent's `git commit` and the
+// git hooks under it included. It is the ID the plugin's hooks report, so a
+// top-level session's commands name the session Entire tracks.
+//
+// Two gaps. OpenCode 1 sets nothing, so its commands claim no session. A
+// subagent runs as its own child session and its commands carry the child's
+// ID, which Entire does not track: the plugin records a child's work on its
+// top-level session. Such a claim names no session state.
+func (a *OpenCodeAgent) CallerSessionEnvVar() string { return "OPENCODE_SESSION_ID" }
+
+var _ agent.CallerSessionIdentifier = (*OpenCodeAgent)(nil)
+
 // --- Legacy methods ---
 
 func (a *OpenCodeAgent) GetSessionID(input *agent.HookInput) string {

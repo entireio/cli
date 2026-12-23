@@ -27,7 +27,7 @@ identify the caller. Tiers, strongest first, each reported back as
 **Environment and ancestry are one tier, and a nearer owner outranks an
 environment claim.** They were two tiers, environment first, returning on any
 hit — which is wrong for nesting: an inner agent that publishes no ID of its
-own (opencode, for one) forwards the OUTER agent's variable straight
+own (OpenCode 1, for one) forwards the OUTER agent's variable straight
 through, so the only claim named the outer session while the inner one sat one
 hop away in our ancestry. The resolver reported the outer session as
 `caller-env` and `IsCaller()` true — "safe to act on" — which is exactly the
@@ -103,13 +103,15 @@ tier 1 passes, and then only when it resolves to `caller-env` or `ancestry`.
 validation — so the ID is checked with `validation.ValidateAgentSessionID` in
 one place (it becomes a path component in `ResolveSessionFile`, so an
 unvalidated one is a traversal sink), and `agent.CallerSessionEnvVars()` can
-enumerate the set. Five agents publish one: Claude Code
+enumerate the set. Six agents publish one: Claude Code
 (`CLAUDE_CODE_SESSION_ID`), Codex (`CODEX_SESSION_ID` — the root-session
 identity, *not* `CODEX_THREAD_ID`, which follows forks and subagent threads),
 Cursor (`CURSOR_CONVERSATION_ID`), Copilot CLI
-(`COPILOT_AGENT_SESSION_ID`), and pi (`PI_SESSION_ID`). Each was established
-against the shipped agent rather than inferred, and each resolves to the same
-ID that agent's lifecycle events report — so no translation is needed.
+(`COPILOT_AGENT_SESSION_ID`), OpenCode 2 (`OPENCODE_SESSION_ID`), and pi
+(`PI_SESSION_ID`). Each was established against the shipped agent rather than
+inferred, and each resolves to the same ID that agent's lifecycle events
+report — so no translation is needed. OpenCode is the one exception, see
+below.
 
 These names are stated in four places (here, each agent's
 `CallerSessionEnvVar`, the static `agent.callerSessionEnvVars`, and
@@ -131,11 +133,7 @@ silently — it degrades to a weaker tier rather than erroring — and the guard
 test catches a newly capable agent going unlisted, not a vendor renaming a
 variable we already track.
 
-opencode publishes **nothing**, and that is a finding rather than a gap in
-our table: its shell tool performs no environment augmentation at all. Tier 2
-is what covers it, which is why it is not optional.
-`TestCallerSessionEnvVar_UnpublishedAgentsStayUnpublished` fails if it gains
-the capability without its variable being pinned.
+OpenCode's variable has two gaps. OpenCode 1's shell tool performs no environment augmentation at all, so it publishes **nothing** and tier 2 is what covers it, which is why it is not optional. OpenCode 2's shell tool sets `OPENCODE_SESSION_ID` to the session running the tool. A subagent runs as its own child session, so its commands name the child's ID, while the plugin records a child's work on its top-level session and Entire holds no state for the child. That claim is untracked: caller resolution reports it ambiguous when ancestry places the parent, and cross-repository linking leaves the commit unlinked, since a claim naming no pointer is not overridden by ancestry. OpenCode 2's plugin API has no hook to change the shell environment, so the plugin cannot rewrite the ID.
 
 Two states worth distinguishing, both on tier 1:
 `ResolvedSession.Tracked == false` means the agent named a session Entire holds
