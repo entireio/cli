@@ -23,7 +23,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
-	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -421,26 +420,7 @@ func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sess
 // does not give up after sessionRefLockTimeout but outwaits the holder
 // (sessionCopyLockWait).
 func lockSessionCopy(ctx context.Context, key string) (release func(), ok bool, err error) {
-	root, err := openPersonalLocks()
-	if err != nil {
-		return nil, false, err
-	}
-	defer root.Close()
-	releasePending, err := flock.TryAcquireIn(root, sessionLockName(key, "pending"))
-	if errors.Is(err, flock.ErrLocked) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("lock the session copy: %w", err)
-	}
-	defer releasePending()
-	waitCtx, cancel := context.WithTimeout(ctx, sessionCopyLockWait)
-	defer cancel()
-	releaseRun, err := flock.AcquireContextIn(waitCtx, root, sessionLockName(key, "run"))
-	if err != nil {
-		return nil, false, fmt.Errorf("lock the session copy: %w", err)
-	}
-	return releaseRun, true, nil
+	return lockSessionRun(ctx, key, false, sessionCopyLockWait)
 }
 
 // stopSessionCopyTarget records that the repository no longer takes the
