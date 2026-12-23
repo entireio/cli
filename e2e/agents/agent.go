@@ -154,6 +154,14 @@ type RepoPreparer interface {
 	PrepareRepo(repoDir string) error
 }
 
+// RepoVerifier is implemented by agents whose repo setup must still hold when
+// a test ends, whatever the test did in between. SetupRepo calls VerifyRepo
+// from the test's cleanup and fails the test when it returns an error.
+// Optional.
+type RepoVerifier interface {
+	VerifyRepo(repoDir string) error
+}
+
 // RepoCleaner is implemented by agents whose PrepareRepo (or prompt runs) leave
 // state beside the test repo — Antigravity's isolated HOME is a sibling
 // directory of it — so that state goes with the repo when the test cleans up.

@@ -46,6 +46,7 @@ func TestClaudePluginProjectCapture(t *testing.T) {
 		s.Git(t, "add", ".")
 		s.Git(t, "commit", "-m", "Add a file through the plugin")
 		assertClaudeCheckpoint(t, s)
+		assertNoProjectClaudeHooks(t, s.Dir)
 
 		profile := readPluginProfile(t, os.Getenv("ENTIRE_CONFIG_DIR"), home)
 		assertPluginSeen(t, s, profile)
@@ -112,6 +113,10 @@ func TestClaudePluginGlobalCapture(t *testing.T) {
 		s.GitEnv(t, harnessEnv, "add", ".")
 		s.GitEnv(t, harnessEnv, "commit", "-m", "Add a file through the globally enabled plugin")
 		assertClaudeCheckpoint(t, s)
+		// The plugin's first turn set the repository up: git hooks, but no
+		// Claude Code hooks of the project's own.
+		assertNoProjectClaudeHooks(t, s.Dir)
+		assertEntireGitHooks(t, s.Dir)
 
 		profile = readPluginProfile(t, configDir, home)
 		assertPluginSeen(t, s, profile)
@@ -189,6 +194,32 @@ func assertNoClaudeHooks(t *testing.T, home string) {
 	t.Helper()
 	settings := readJSONObject(t, filepath.Join(home, "settings.json"))
 	assert.NotContains(t, settings, "hooks", "the Claude profile got user-level hooks beside the plugin")
+}
+
+// assertNoProjectClaudeHooks fails when the repository's project settings hold
+// Entire Claude Code hooks, which the plugin path must never write. (The
+// plugin runner's VerifyRepo checks the same at the end of every test.)
+func assertNoProjectClaudeHooks(t *testing.T, dir string) {
+	t.Helper()
+	hooks, err := agents.ProjectClaudeHooks(dir)
+	require.NoError(t, err)
+	assert.Empty(t, hooks, "the repository has Entire Claude Code hooks of its own")
+}
+
+// assertEntireGitHooks checks that the git hooks a checkpoint depends on are
+// Entire's: prepare-commit-msg adds the trailer, post-commit condenses.
+func assertEntireGitHooks(t *testing.T, dir string) {
+	t.Helper()
+	hooksDir := testutil.GitOutput(t, dir, "rev-parse", "--git-path", "hooks")
+	if !filepath.IsAbs(hooksDir) {
+		hooksDir = filepath.Join(dir, hooksDir)
+	}
+	for _, name := range []string{"prepare-commit-msg", "post-commit"} {
+		data, err := os.ReadFile(filepath.Join(hooksDir, name))
+		if assert.NoError(t, err, "git hook %s was not installed", name) {
+			assert.Contains(t, string(data), "entire hooks git "+name, "git hook %s is not Entire's", name)
+		}
+	}
 }
 
 // unEnableRepo turns the harness's repository back into one Entire was never

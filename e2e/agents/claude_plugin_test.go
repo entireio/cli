@@ -185,3 +185,59 @@ func fakePluginDir(t *testing.T) string {
 	}
 	return dir
 }
+
+func TestClaudePluginVerifyRepo(t *testing.T) {
+	t.Parallel()
+	const entireHook = `{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"sh -c 'exec entire hooks claude-code stop'"}]}]}}`
+	const otherHook = `{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"echo done"}]}]},"enabledPlugins":{"entire@entire":true}}`
+	plugin := &Claude{pluginDir: "/plugin"}
+
+	t.Run("no project settings", func(t *testing.T) {
+		t.Parallel()
+		if err := plugin.VerifyRepo(t.TempDir()); err != nil {
+			t.Errorf("VerifyRepo: %v", err)
+		}
+	})
+	t.Run("only other hooks", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		writeProjectSettings(t, repo, otherHook)
+		if err := plugin.VerifyRepo(repo); err != nil {
+			t.Errorf("VerifyRepo: %v", err)
+		}
+	})
+	for _, file := range []string{"settings.json", "settings.local.json"} {
+		t.Run("entire hook in "+file, func(t *testing.T) {
+			t.Parallel()
+			repo := t.TempDir()
+			path := filepath.Join(repo, ".claude", file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(entireHook), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			hooks, err := ProjectClaudeHooks(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(hooks) != 1 {
+				t.Errorf("ProjectClaudeHooks = %q, want the one Entire hook", hooks)
+			}
+			if err := plugin.VerifyRepo(repo); err == nil {
+				t.Error("VerifyRepo accepted a project with an Entire Claude Code hook")
+			}
+			if err := (&Claude{}).VerifyRepo(repo); err != nil {
+				t.Errorf("hooks runner VerifyRepo: %v", err)
+			}
+		})
+	}
+	t.Run("malformed settings", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		writeProjectSettings(t, repo, `{"hooks":`)
+		if err := plugin.VerifyRepo(repo); err == nil {
+			t.Error("VerifyRepo accepted settings it cannot parse")
+		}
+	})
+}
