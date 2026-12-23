@@ -167,6 +167,17 @@ func TestSessionCopyPushTarget(t *testing.T) {
 	assert.Equal(t, "https://github.com/org/checkpoints.git", got)
 	_, err = sessionCopyPushTarget(ctx, b, pushSettings{remote: "missing"})
 	require.Error(t, err)
+
+	// Two push URLs, the first neither a URL nor user@host: the checkpoint
+	// push already chose it, so it is used as given, never looked up as a
+	// remote name.
+	first := filepath.Join(t.TempDir(), "first.git")
+	testutil.RunGit(t, b, "config", "--unset-all", "remote.origin.pushurl")
+	testutil.RunGit(t, b, "config", "--add", "remote.origin.pushurl", first)
+	testutil.RunGit(t, b, "config", "--add", "remote.origin.pushurl", "file:///elsewhere/second.git")
+	got, err = sessionCopyPushTarget(ctx, b, pushSettings{remote: "origin"})
+	require.NoError(t, err)
+	assert.Equal(t, first, got)
 }
 
 // A checkpoint_remote with no forge repository keys by repository and

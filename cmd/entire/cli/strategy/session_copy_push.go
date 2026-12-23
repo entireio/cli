@@ -408,8 +408,12 @@ func DrainSessionCopies(ctx context.Context, remoteName string) (SessionCopyPush
 // use the URL the destination key was derived for, never one git resolves
 // again from the name.
 func sessionCopyPushTarget(ctx context.Context, worktree string, ps pushSettings) (string, error) {
-	target := resolveRefsPushDestination(ctx, ps).target
-	if remote.IsURL(target) {
+	// Only the remote name itself is looked up: a checkpoint_remote, or one
+	// of several push URLs the checkpoint push already chose, is used as
+	// given, whatever its spelling (a path or an ssh alias is no URL).
+	dest := resolveRefsPushDestination(ctx, ps)
+	target := dest.target
+	if dest.checkpointRemote || dest.ignoredPushURLs > 0 || remote.IsURL(target) {
 		return target, nil
 	}
 	// Read as sessionCopyDestKey reads it.
