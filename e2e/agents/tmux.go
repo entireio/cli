@@ -33,6 +33,7 @@ func (s *TmuxSession) OnClose(fn func()) {
 var tmuxForwardedEnv = []string{
 	"PATH",
 	"ENTIRE_CONFIG_DIR",
+	"ENTIRE_DATA_DIR",
 	"XDG_CACHE_HOME",
 	"ENTIRE_TOKEN_STORE",
 	"ENTIRE_TOKEN_STORE_PATH",
