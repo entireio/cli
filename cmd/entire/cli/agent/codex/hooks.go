@@ -320,6 +320,12 @@ type HookConfigInspection struct {
 	Declared      []string
 	Current       bool
 	CoreInstalled bool
+	// OtherHostForm: an Entire hook there is the command InstallHooks writes
+	// on the other kind of host (the Windows wrapper seen from a host that
+	// installs the sh one, or the reverse). Such a file is usually committed
+	// from a teammate's checkout, and rewriting it for this host breaks theirs.
+	// Set only by the full inspection.
+	OtherHostForm bool
 	Err           error
 }
 
@@ -469,7 +475,27 @@ func inspectHookConfigAt(ctx context.Context, path string) HookConfigInspection 
 		inspection.Current = false
 		inspection.CoreInstalled = false
 	}
+	inspection.OtherHostForm = !inspection.Current && holdsOtherHostCommand(ctx, document)
 	return inspection
+}
+
+// holdsOtherHostCommand reports whether any Entire hook in document is the
+// project command InstallHooks writes on the other kind of host.
+func holdsOtherHostCommand(ctx context.Context, document *hooksDocument) bool {
+	otherHost := !agent.UseWindowsProductionHooks(ctx)
+	for _, hook := range managedHooks {
+		var groups []MatcherGroup
+		if err := parseHookType(document.rawHooks, hook.event, &groups); err != nil {
+			return false
+		}
+		command := hook.wrap(projectHookCommandPrefix+hook.verb, otherHost)
+		for _, group := range groups {
+			if slices.ContainsFunc(group.Hooks, func(e HookEntry) bool { return e.Command == command }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hooksDocumentRoot opens the project root containing path and returns

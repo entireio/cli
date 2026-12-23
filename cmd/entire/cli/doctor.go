@@ -63,13 +63,15 @@ Checks performed:
   4. Codex hook trust: warn when hooks declared in .codex/hooks.json
      lack a trusted_hash entry in the user's Codex config (i.e. /hooks
      review hasn't run yet on this machine, or a newer entire release
-     added a hook the user hasn't approved yet).
+     added a hook the user hasn't approved yet). When the hooks there are
+     out of date, doctor offers to update them, unless Codex reads them from
+     another checkout.
 
   For each installed agent whose config needs a repair to Entire's own entries:
   5. Agent settings: when hooks this CLI needs are missing, Entire hooks lack
      their timeouts, or a retired Entire permission rule is still present,
-     doctor says so and asks once before fixing them (--force fixes them
-     without asking). Only Entire's own entries change: the missing hooks are
+     doctor says so and offers to fix them (--force fixes them without
+     asking). Only Entire's own entries change: the missing hooks are
      added without touching any other hook, so hooks a newer Entire wrote are
      kept.
 
@@ -78,8 +80,9 @@ Checks performed:
      CLI writes (e.g. an older release wrote Claude Code tool matchers that
      no longer fire, a committed Pi/OpenCode extension has gone stale, or a
      Windows hook was written before hooks resolved programs from PATH only).
-     Fix by running 'entire agent add <agent>' (add --force if that does not
-     fix it).
+     Doctor offers to update them, which is the hook install
+     'entire agent add <agent>' runs. Hooks written for another OS are only
+     reported.
 
   7. Retired Gemini CLI hooks: remove Entire hook entries left in
      .gemini/settings.json. Gemini CLI support was removed; the entries now do
@@ -110,11 +113,16 @@ For each stuck session, you can choose to:
   - Discard: Remove the session state
   - Skip: Leave the session as-is
 
-Use --force to condense all fixable sessions without prompting.  Sessions that can't
-be condensed will be discarded.
+Doctor prints the whole report first and then asks once which of the fixes it
+found to apply: a list when there are several, where every fix that deletes
+nothing starts selected. Stuck sessions are asked about one by one after that,
+because each has its own choice.
+
+Use --force to apply every fix and condense all fixable sessions without
+prompting.  Sessions that can't be condensed will be discarded.
 
 Without a terminal to prompt on (agents, CI), doctor reports each issue and
-points at --force instead of prompting.`,
+names the command that fixes it instead of prompting.`,
 		// Doctor runs its own checks, so without NoArgs a mistyped subcommand
 		// (`entire doctor lgos`) would run a full doctor pass instead of failing.
 		Args: cobra.NoArgs,
@@ -176,32 +184,14 @@ func checkUserConfig(cmd *cobra.Command) error {
 	return NewSilentError(err)
 }
 
-func runSessionsFix(cmd *cobra.Command, force bool) error {
-	// The config check does not need a repository, and doctor is where an
-	// invalid config.json is reported. Most checks below read the repo.
-	// Outside one, each fails on its own and the report is a stack of wrapped
-	// git errors. Stop and name the absence once, the same way `doctor bundle`
-	// and `doctor logs` do. A failure to find out which repository this is
-	// (git missing, dubious ownership) never reaches here: reportBrokenEntireDir
-	// already stopped the command.
-	finalErr := checkUserConfig(cmd)
-
+// runRepoChecks runs every repository check in order, then asks once which of
+// the repairs they offered to make. finalErr is the error so far; the result
+// is it or the first check or repair that failed.
+func runRepoChecks(cmd *cobra.Command, fixes *doctorFixes, finalErr error) error {
 	ctx := cmd.Context()
-	if _, err := paths.WorktreeRoot(ctx); err != nil {
-		// The per-user checks among those below read only per-user state, so
-		// they still report here: with global enable, doctor run from outside
-		// any repository is how a developer checks their user-level hooks, and
-		// it is the only place an unreadable user settings file is named. The
-		// personal store keeps the sessions started outside any repository.
-		checkUserLevelHooks(cmd)
-		checkUserRedaction(cmd)
-		reportPersonalStore(cmd)
-		cmd.SilenceUsage = true
-		return errors.New("not a git repository")
-	}
 
 	// Check 2: Disconnected metadata branches
-	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, force))
+	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, fixes))
 
 	fmt.Fprintln(cmd.OutOrStdout())
 
@@ -212,7 +202,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The git hook surface. Checked before the agent hook checks because it is
 	// the more fundamental one: if git hooks are broken, commits are not captured
 	// at all and agent-config drift is noise by comparison.
-	finalErr = reportCheckError(cmd, finalErr, "git hook check", checkGitHooks(cmd, force))
+	finalErr = reportCheckError(cmd, finalErr, "git hook check", checkGitHooks(cmd, fixes))
 
 	// Before checkLogSink, because a symlinked .entire/logs is one of the reasons
 	// that check fires and this one names the cause.
@@ -225,7 +215,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	checkLogSink(cmd)
 
 	// Agent-specific: Codex hook trust state.
-	checkCodexHookTrust(cmd)
+	finalErr = reportCheckError(cmd, finalErr, "Codex hook check", checkCodexHookTrust(cmd, fixes))
 
 	// Global enable: every agent's user-level hooks.
 	checkUserLevelHooks(cmd)
@@ -237,15 +227,16 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	checkAntigravityHooksLoaded(cmd)
 
 	// Repairs to Entire's own entries in each agent's config: missing hooks,
-	// missing hook timeouts and the retired permission rule, asked once per
+	// missing hook timeouts and the retired permission rule, one fix per
 	// agent. Runs before the drift check, which counts a missing timeout as
-	// drift, so that check reports on the repaired config instead of telling
-	// the user to run `entire agent add` for something doctor just fixed.
-	settingsOutcomes, settingsErr := checkAgentSettings(cmd, force)
+	// drift, so that under --force the drift check reports on the repaired
+	// config, and otherwise knows which agents have a repair still on offer
+	// and leaves their drift to it.
+	settingsOutcomes, settingsErr := checkAgentSettings(cmd, fixes)
 	finalErr = reportCheckError(cmd, finalErr, "agent settings check", settingsErr)
 
-	// Agent-specific: Claude Code hook config drift.
-	checkHookDrift(cmd, settingsOutcomes)
+	// Hook config drift, for every agent that reports it.
+	finalErr = reportCheckError(cmd, finalErr, "hook config check", checkHookDrift(cmd, settingsOutcomes, fixes))
 
 	// Hooks left by removed Gemini CLI support. Fixes without asking, unlike
 	// the settings repairs above: Entire no longer ships Gemini support, so
@@ -268,17 +259,54 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
 	// not about where the next ones go.
-	checkCheckpointRefShardCase(cmd, force)
+	finalErr = reportCheckError(cmd, finalErr, "checkpoint ref check", checkCheckpointRefShardCase(cmd, fixes))
 
 	// Where checkpoints land, when the repo's remotes make that ambiguous.
 	printCheckpointDestinationNote(ctx, cmd.OutOrStdout(), "Checkpoint destination: REVIEW")
 
 	// Shadow branches older versions left behind: storage only, never read.
-	finalErr = reportCheckError(cmd, finalErr, "legacy shadow branch check", checkLegacyShadowBranches(cmd, force))
+	finalErr = reportCheckError(cmd, finalErr, "legacy shadow branch check", checkLegacyShadowBranches(cmd, fixes))
 
 	// Ahead of stuck sessions: a session refused on one of these can show as
 	// stuck below, and this names the cause and the fix.
 	checkDivergedLegacyCheckpoints(cmd)
+
+	// Every check has reported: ask once which of the offered repairs to make.
+	// Before the stuck sessions, which are asked about one by one because each
+	// has its own choice (condense, discard or leave), and which a repaired
+	// hook or metadata branch can change the answer for.
+	return fixes.resolve(cmd, finalErr)
+}
+
+func runSessionsFix(cmd *cobra.Command, force bool) error {
+	// The config check does not need a repository, and doctor is where an
+	// invalid config.json is reported. Most checks below read the repo.
+	// Outside one, each fails on its own and the report is a stack of wrapped
+	// git errors. Stop and name the absence once, the same way `doctor bundle`
+	// and `doctor logs` do. A failure to find out which repository this is
+	// (git missing, dubious ownership) never reaches here: reportBrokenEntireDir
+	// already stopped the command.
+	finalErr := checkUserConfig(cmd)
+
+	// Checks report and offer their repairs to fixes; the run asks about all
+	// of them once, after the report (see doctorFixes).
+	fixes := newDoctorFixes(force)
+
+	ctx := cmd.Context()
+	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		// The per-user checks among those below read only per-user state, so
+		// they still report here: with global enable, doctor run from outside
+		// any repository is how a developer checks their user-level hooks, and
+		// it is the only place an unreadable user settings file is named. The
+		// personal store keeps the sessions started outside any repository.
+		checkUserLevelHooks(cmd)
+		checkUserRedaction(cmd)
+		reportPersonalStore(cmd)
+		cmd.SilenceUsage = true
+		return errors.New("not a git repository")
+	}
+
+	finalErr = runRepoChecks(cmd, fixes, finalErr)
 
 	// Stuck sessions
 	// Load all session states
@@ -562,7 +590,7 @@ func reportMetadataDivergence(ctx context.Context, w io.Writer, comparison strat
 
 // checkDisconnectedMetadata detects and optionally repairs disconnected
 // local/remote metadata branches (the "empty-orphan bug").
-func checkDisconnectedMetadata(cmd *cobra.Command, force bool) error {
+func checkDisconnectedMetadata(cmd *cobra.Command, fixes *doctorFixes) error {
 	repo, err := openRepository(cmd.Context())
 	if err != nil {
 		return fmt.Errorf("failed to open repository: %w", err)
@@ -613,35 +641,23 @@ func checkDisconnectedMetadata(cmd *cobra.Command, force bool) error {
 
 	fmt.Fprintln(w, "  Fix: cherry-pick local checkpoints onto remote tip (preserves all data).")
 
-	if !force {
-		// Degrade to warn-only when there is nobody to ask, same as
-		// checkGitHooks: an agent or CI run must not crash on a TTY prompt.
-		if !interactive.CanPromptInteractively() {
-			fmt.Fprintln(w, "  Run `entire doctor --force` to apply it.")
+	return fixes.offer(w, doctorFix{
+		title: "Fix disconnected metadata branches",
+		apply: func() error {
+			// When shallow history hides the merge base, deepen only the metadata
+			// branch from the elected remote and reconcile once more. Each attempt
+			// opens the repository afresh so objects from that fetch are visible.
+			fixErr := strategy.RetryAfterDeepFetch(
+				func() error { return reconcileMetadataFromFreshRepo(cmd, refs.Primary, remoteRefName) },
+				func() error { return fetchMetadataFromRemote(ctx, remoteName, true, false) },
+			)
+			if fixErr != nil {
+				return fmt.Errorf("failed to reconcile metadata branches: %w", fixErr)
+			}
+			fmt.Fprintln(w, "  ✓ Fixed: metadata branches reconciled")
 			return nil
-		}
-		proceed, promptErr := confirmDoctorFix(ctx, w, "Fix disconnected metadata branches?")
-		if promptErr != nil {
-			return promptErr
-		}
-		if !proceed {
-			return nil
-		}
-	}
-
-	// When shallow history hides the merge base, deepen only the metadata
-	// branch from the elected remote and reconcile once more. Each attempt
-	// opens the repository afresh so objects from that fetch are visible.
-	fixErr := strategy.RetryAfterDeepFetch(
-		func() error { return reconcileMetadataFromFreshRepo(cmd, refs.Primary, remoteRefName) },
-		func() error { return fetchMetadataFromRemote(ctx, remoteName, true, false) },
-	)
-	if fixErr != nil {
-		return fmt.Errorf("failed to reconcile metadata branches: %w", fixErr)
-	}
-
-	fmt.Fprintln(w, "  ✓ Fixed: metadata branches reconciled")
-	return nil
+		},
+	})
 }
 
 func reconcileMetadataFromFreshRepo(cmd *cobra.Command, primary, remoteRefName plumbing.ReferenceName) error {
@@ -719,12 +735,12 @@ const leftoverGitHooksHint = "Entire's git hooks are still installed here (left 
 // push` being rejected. Entire's own pre-push hook from before it passed git's
 // ref list is out of date too: it still runs, but does not pass that list.
 //
-// Unlike the agent hook checks this one repairs rather than only warning: the
+// It offers the repair rather than only warning: the
 // reinstall is content-idempotent, backs up any foreign hook it displaces, and
 // writes exactly what the next turn-start would write anyway. Someone reaching
 // for doctor after a rejected push wants to be unblocked, not handed a second
 // command to run.
-func checkGitHooks(cmd *cobra.Command, force bool) error {
+func checkGitHooks(cmd *cobra.Command, fixes *doctorFixes) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 
@@ -776,28 +792,16 @@ func checkGitHooks(cmd *cobra.Command, force bool) error {
 	}
 	fmt.Fprintln(w, "  Fix: reinstall the missing or out-of-date git hooks (any non-Entire hook is backed up).")
 
-	if !force {
-		// Degrade to warn-only when there is nobody to ask. An agent or CI run
-		// must not be blocked on a prompt, and rewriting a repo's hooks
-		// unasked is worse than naming the command that does it.
-		if !interactive.CanPromptInteractively() {
-			fmt.Fprintln(w, "  Run `entire doctor --force` to apply it.")
+	return fixes.offer(w, doctorFix{
+		title: "Reinstall Entire git hooks",
+		apply: func() error {
+			if _, err := strategy.ReinstallGitHooks(ctx); err != nil {
+				return fmt.Errorf("failed to reinstall git hooks: %w", err)
+			}
+			fmt.Fprintln(w, "  ✓ Fixed: git hooks reinstalled")
 			return nil
-		}
-		proceed, promptErr := confirmDoctorFix(ctx, w, "Reinstall Entire git hooks?")
-		if promptErr != nil {
-			return promptErr
-		}
-		if !proceed {
-			return nil
-		}
-	}
-
-	if _, err := strategy.ReinstallGitHooks(ctx); err != nil {
-		return fmt.Errorf("failed to reinstall git hooks: %w", err)
-	}
-	fmt.Fprintln(w, "  ✓ Fixed: git hooks reinstalled")
-	return nil
+		},
+	})
 }
 
 // checkLegacyShadowBranches reports the strict-shape entire/<7+hex>-<6hex>
@@ -812,7 +816,7 @@ func checkGitHooks(cmd *cobra.Command, force bool) error {
 // kept. The bare entire/<hex> form is counted and pointed at
 // `entire clean --all --dry-run` but never deleted here, because a human
 // short-SHA branch looks the same.
-func checkLegacyShadowBranches(cmd *cobra.Command, force bool) error {
+func checkLegacyShadowBranches(cmd *cobra.Command, fixes *doctorFixes) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 
@@ -847,32 +851,29 @@ func checkLegacyShadowBranches(cmd *cobra.Command, force bool) error {
 		printBareLegacyBranchNote(w)
 	}
 
-	if !force {
-		if !interactive.CanPromptInteractively() {
-			fmt.Fprintln(w, "  Fix: run `entire doctor --force` to delete them (only the branches; pending")
-			fmt.Fprintln(w, "  agent work in session state is kept).")
-			printLegacyBranchSpaceNote(w)
+	return fixes.offer(w, doctorFix{
+		title: fmt.Sprintf("Delete %s (only the branches; pending agent work in session state is kept)",
+			pluralCount(len(branches), "legacy shadow branch", "legacy shadow branches")),
+		// The one repair that deletes something, so it is never preselected.
+		optIn: true,
+		headless: []string{
+			"  Fix: run `entire doctor --force` to delete them (only the branches; pending",
+			"  agent work in session state is kept).",
+			legacyBranchSpaceNote,
+		},
+		apply: func() error {
+			deleted, failed := strategy.DeleteLegacyShadowBranches(ctx, branches)
+			if len(deleted) > 0 {
+				fmt.Fprintf(w, "  ✓ Fixed: deleted %s\n", pluralCount(len(deleted), "legacy shadow branch", "legacy shadow branches"))
+				printLegacyBranchSpaceNote(w)
+			}
+			if len(failed) > 0 {
+				fmt.Fprintf(w, "  Kept %d branch(es) git refused to delete (checked out in a worktree?):\n", len(failed))
+				printCappedList(w, failed, func(name string) string { return name })
+			}
 			return nil
-		}
-		proceed, promptErr := confirmDoctorFix(ctx, w, "Delete these legacy shadow branches? (Only the branches; pending agent work in session state is kept.)")
-		if promptErr != nil {
-			return promptErr
-		}
-		if !proceed {
-			return nil
-		}
-	}
-
-	deleted, failed := strategy.DeleteLegacyShadowBranches(ctx, branches)
-	if len(deleted) > 0 {
-		fmt.Fprintf(w, "  ✓ Fixed: deleted %s\n", pluralCount(len(deleted), "legacy shadow branch", "legacy shadow branches"))
-		printLegacyBranchSpaceNote(w)
-	}
-	if len(failed) > 0 {
-		fmt.Fprintf(w, "  Kept %d branch(es) git refused to delete (checked out in a worktree?):\n", len(failed))
-		printCappedList(w, failed, func(name string) string { return name })
-	}
-	return nil
+		},
+	})
 }
 
 // printLegacyBranchSpaceNote explains when deleting legacy shadow branches
@@ -882,10 +883,12 @@ func checkLegacyShadowBranches(cmd *cobra.Command, force bool) error {
 // every unreachable object at once (recently dropped stashes included) and
 // can corrupt the repository if another git process is writing.
 func printLegacyBranchSpaceNote(w io.Writer) {
-	fmt.Fprintln(w, "  Deleting the branches frees no space by itself: `git gc` reclaims it once their")
-	fmt.Fprintln(w, "  objects are two weeks old. `git gc --prune=now` frees it at once but drops every")
-	fmt.Fprintln(w, "  unreachable object (recent stashes too); run it only when no other git process is active.")
+	fmt.Fprintln(w, legacyBranchSpaceNote)
 }
+
+const legacyBranchSpaceNote = "  Deleting the branches frees no space by itself: `git gc` reclaims it once their\n" +
+	"  objects are two weeks old. `git gc --prune=now` frees it at once but drops every\n" +
+	"  unreachable object (recent stashes too); run it only when no other git process is active."
 
 // printBareLegacyBranchNote explains why doctor leaves the bare entire/<hex>
 // legacy shadow branches alone and where to review them.
@@ -1451,26 +1454,28 @@ func checkLogSink(cmd *cobra.Command) {
 	fmt.Fprintln(w, "  ownership or permissions, a regular file occupying the path, or a full disk.")
 }
 
-// checkHookDrift warns when an installed agent's Entire hook config is out of
-// date, as `entire status` does. Typical causes: a config written by an older
-// release still uses tool matchers that no longer fire ("Task"/"TodoWrite"),
-// or a repo committed a Pi/OpenCode extension that the template has since moved
-// past. The fix is `entire agent add <agent>`, which installs without --force
-// so the timeouts and fields the user set on Entire's hooks survive. A bare
-// `entire enable` would not do: on a repo that is already enabled it returns
-// without reinstalling agent hooks. Read-only. outcomes is what
-// checkAgentSettings did per agent. A pending agent's config is out of date
-// at least for the repairs it declined, and other drift may sit behind them,
-// so the report points at those fixes first and at `entire agent add` only if
-// it stays out of date afterwards. After the add-only hook install, remaining
-// drift may be hooks doctor kept because it does not know them, which this
-// CLI cannot tell from a newer CLI's; the report says so before naming the
-// rewrite that would drop them. Other repairs keep no unknown hook, so their
-// leftover drift gets the plain advice. Stays silent for agents that aren't
-// installed here or don't implement a drift check.
-func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOutcome) {
+// checkHookDrift reports when an installed agent's Entire hook config is out
+// of date, as `entire status` does, and offers to update it. Typical causes: a
+// config written by an older release lacks a hook this CLI installs or still
+// uses tool matchers that no longer fire ("Task"/"TodoWrite"), or a repo
+// committed a Pi/OpenCode extension that the template has since moved past.
+// The fix is the hook install `entire agent add <agent>` runs, without --force
+// so the timeouts and fields the user set on Entire's hooks survive.
+//
+// outcomes is what checkAgentSettings did per agent, and decides whether the
+// drift is offered as a fix. A pending agent's config is out of date at least
+// for the repair still on offer, and other drift may sit behind it, so the
+// report points at that repair. After the add-only hook install, remaining
+// drift may be hooks doctor kept because it does not know them, which this CLI
+// cannot tell from a newer CLI's; the report says so and names the rewrite
+// that would drop them instead of offering it. Hooks written for another OS
+// are only reported: rewriting a committed file for this OS breaks it for
+// teammates on the other. Stays silent for agents that aren't installed here
+// or don't implement a drift check.
+func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOutcome, fixes *doctorFixes) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
+	var errs []error
 	for _, name := range GetAgentsWithHooksInstalled(ctx) {
 		ag, err := agent.Get(name)
 		if err != nil {
@@ -1479,43 +1484,104 @@ func checkHookDrift(cmd *cobra.Command, outcomes map[types.AgentName]settingsOut
 		if _, ownsDiagnostics := agent.AsEffectiveHookDiagnostics(ag); ownsDiagnostics {
 			continue
 		}
-		hf, ok := agent.AsHookFreshness(ag)
-		if !ok {
-			continue
-		}
-		displayName := string(ag.Type())
-		switch hf.CheckHookConfig(ctx) {
-		case agent.HooksAbsent:
-			// Not installed in this repo — nothing to report.
-		case agent.HooksCurrent:
-			fmt.Fprintf(w, "✓ %s hook config: OK\n", displayName)
-		case agent.HooksOutdated:
-			fmt.Fprintf(w, "%s hooks: OUT OF DATE\n", displayName)
-			fmt.Fprintln(w, "  The installed hook config no longer matches what this CLI writes, so")
-			fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
-			switch outcomes[name] {
-			case settingsPending:
-				fmt.Fprintf(w, "  Apply the fixes above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
-			case settingsHooksAdded:
-				fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
-				fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
-				fmt.Fprintf(w, "  run `entire agent add %s` to rewrite Entire's hooks to this version's.\n", ag.Name())
-			case settingsRepaired, settingsNone:
-				// Timeouts or the deny rule keep no unknown hook, so what is
-				// left is plain drift, as when nothing needed repair.
-				fmt.Fprintf(w, "  Run `entire agent add %s` to update it.\n", ag.Name())
-			}
-			fmt.Fprintln(w, "  If that does not fix it, add --force, which rebuilds Entire's hooks and")
-			fmt.Fprintln(w, "  drops any changes you made to them.")
-		case agent.HooksForOtherHost:
-			fmt.Fprintf(w, "%s hooks: WRITTEN FOR ANOTHER OS\n", displayName)
-			fmt.Fprintln(w, "  The installed hook commands are the ones Entire writes on another OS, and")
-			fmt.Fprintln(w, "  this OS cannot run them, so no hooks fire here. This usually means the")
-			fmt.Fprintln(w, "  hook config was committed from a teammate's checkout on that OS.")
-			fmt.Fprintf(w, "  Run `entire agent add %s` to rewrite it for this OS. If the file is\n", ag.Name())
-			fmt.Fprintln(w, "  committed, that breaks it for teammates on the other OS.")
+		if err := reportAgentHookDrift(ctx, w, ag, outcomes[name], fixes); err != nil {
+			errs = append(errs, err)
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// reportAgentHookDrift is checkHookDrift for one agent. outcome is what
+// checkAgentSettings did for it. Drift with nothing else pending is a repair
+// doctor offers through fixes: the install `entire agent add` runs, without
+// --force. A nil fixes means the report follows a repair doctor just made, so
+// what is left is only named, never offered again in the same run. The
+// returned error is that repair's, under --force.
+func reportAgentHookDrift(ctx context.Context, w io.Writer, ag agent.Agent, outcome settingsOutcome, fixes *doctorFixes) error {
+	hf, ok := agent.AsHookFreshness(ag)
+	if !ok {
+		return nil
+	}
+	displayName := string(ag.Type())
+	addCommand := fmt.Sprintf("  Run `entire agent add %s` to update it.", ag.Name())
+	const forceLine1 = "  If that does not fix it, add --force, which rebuilds Entire's hooks and"
+	const forceLine2 = "  drops any changes you made to them."
+	switch hf.CheckHookConfig(ctx) {
+	case agent.HooksAbsent:
+		// Not installed in this repo — nothing to report.
+	case agent.HooksCurrent:
+		fmt.Fprintf(w, "✓ %s hook config: OK\n", displayName)
+	case agent.HooksOutdated:
+		fmt.Fprintf(w, "%s hooks: OUT OF DATE\n", displayName)
+		fmt.Fprintln(w, "  The installed hook config no longer matches what this CLI writes, so")
+		fmt.Fprintln(w, "  some hooks may not fire, or may block the agent if `entire` stalls on launch.")
+		switch outcome {
+		case settingsPending:
+			fmt.Fprintf(w, "  Fix the settings reported above first. If this stays, run `entire agent add %s` to update it.\n", ag.Name())
+		case settingsHooksAdded:
+			fmt.Fprintln(w, "  Doctor adds only what is missing and keeps every Entire hook it does not know, so")
+			fmt.Fprintln(w, "  what is left may be hooks a newer CLI wrote. If no teammate runs a newer CLI,")
+			fmt.Fprintf(w, "  run `entire agent add %s` to rewrite Entire's hooks to this version's.\n", ag.Name())
+		case settingsRepaired, settingsNone:
+			// Timeouts or the deny rule keep no unknown hook, so what is
+			// left is plain drift, as when nothing needed repair.
+			if fixes == nil {
+				fmt.Fprintln(w, addCommand)
+				break
+			}
+			if !hookUpdateKeepsUserChanges(ag) {
+				fmt.Fprintf(w, "  Run `entire agent add %s` to update it. That replaces Entire's whole entry,\n", ag.Name())
+				fmt.Fprintln(w, "  including handlers and timeouts you added to it.")
+				return nil
+			}
+			fmt.Fprintln(w, "  Fix: update Entire's hooks to the ones this CLI writes. Your own hooks are untouched.")
+			return fixes.offer(w, doctorFix{
+				title:    fmt.Sprintf("Update Entire's %s hooks", displayName),
+				headless: []string{addCommand, forceLine1, forceLine2},
+				apply:    func() error { return updateAgentHooks(ctx, w, ag) },
+			})
+		}
+		fmt.Fprintln(w, forceLine1)
+		fmt.Fprintln(w, forceLine2)
+	case agent.HooksForOtherHost:
+		fmt.Fprintf(w, "%s hooks: WRITTEN FOR ANOTHER OS\n", displayName)
+		fmt.Fprintln(w, "  The installed hook commands are the ones Entire writes on another OS, and")
+		fmt.Fprintln(w, "  this OS cannot run them, so no hooks fire here. This usually means the")
+		fmt.Fprintln(w, "  hook config was committed from a teammate's checkout on that OS.")
+		fmt.Fprintf(w, "  Run `entire agent add %s` to rewrite it for this OS. If the file is\n", ag.Name())
+		fmt.Fprintln(w, "  committed, that breaks it for teammates on the other OS.")
+	}
+	return nil
+}
+
+// hookUpdateKeepsUserChanges reports whether ag's hook install, without
+// --force, keeps what the user added to Entire's hooks. Only then does doctor
+// offer the update as a fix that leaves the user's own hooks untouched.
+// Antigravity's does not: its install replaces Entire's whole entry, extra
+// handlers and timeouts included, and the same rewrite is what an entry
+// committed from another OS would get, which breaks it for that OS.
+func hookUpdateKeepsUserChanges(ag agent.Agent) bool {
+	return ag.Name() != agent.AgentNameAntigravity
+}
+
+// updateAgentHooks brings ag's Entire hooks up to what this CLI writes: the
+// hook install `entire agent add` runs, without --force and without that
+// command's settings changes, so a repository doctor is run in is never
+// enabled by it. It then says whether the config is current, because an
+// install without --force keeps what it cannot place.
+func updateAgentHooks(ctx context.Context, w io.Writer, ag agent.Agent) error {
+	if _, _, err := installAgentHooks(ctx, ag, false); err != nil {
+		return fmt.Errorf("failed to update %s hooks: %w", ag.Type(), err)
+	}
+	if hf, ok := agent.AsHookFreshness(ag); ok && hf.CheckHookConfig(ctx) != agent.HooksCurrent {
+		fmt.Fprintln(w, "  Updated, but the hook config still does not match what this CLI writes.")
+		fmt.Fprintf(w, "  Run `entire agent add %s --force`, which rebuilds Entire's hooks and\n", ag.Name())
+		fmt.Fprintln(w, "  drops any changes you made to them.")
+		return nil
+	}
+	fmt.Fprintln(w, "  ✓ Fixed: hooks updated")
+	fmt.Fprintln(w, "  The hook config changed. Commit or revert it as you prefer.")
+	return nil
 }
 
 // agentSettingsFindings is what checkAgentSettings found in one agent's
@@ -1554,10 +1620,6 @@ func detectAgentSettings(ctx context.Context, ag agent.Agent) agentSettingsFindi
 	return f
 }
 
-// confirmAgentSettingsFix asks before checkAgentSettings repairs an agent's
-// settings. A seam so tests can answer without a terminal.
-var confirmAgentSettingsFix = confirmDoctorFix
-
 // settingsOutcome is what checkAgentSettings did for one agent that needed a
 // repair, for checkHookDrift.
 type settingsOutcome int
@@ -1590,7 +1652,7 @@ const (
 // which nobody asked for by wanting their hooks fixed. Runs before
 // checkHookDrift, so that check reports on the repaired config; it returns
 // what it did per agent that needed a repair, for that check.
-func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]settingsOutcome, error) {
+func checkAgentSettings(cmd *cobra.Command, fixes *doctorFixes) (map[types.AgentName]settingsOutcome, error) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 	outcomes := make(map[types.AgentName]settingsOutcome)
@@ -1605,31 +1667,36 @@ func checkAgentSettings(cmd *cobra.Command, force bool) (map[types.AgentName]set
 			continue
 		}
 		reportAgentSettings(ctx, w, ag, findings)
-		if !force {
-			if !interactive.CanPromptInteractively() {
-				fmt.Fprintln(w, "  Run `entire doctor` from a terminal to be asked first.")
-				fmt.Fprintln(w, "  `entire doctor --force` fixes these too, but applies every other doctor fix without asking.")
-				outcomes[name] = settingsPending
-				continue
-			}
-			proceed, err := confirmAgentSettingsFix(ctx, w, fmt.Sprintf("Fix Entire's %s settings?", ag.Type()))
+		if fixes.force {
+			outcome, err := repairAgentSettings(ctx, w, ag, findings)
 			if err != nil {
-				// One agent's prompt failing is no reason to skip the rest.
 				errs = append(errs, err)
-				outcomes[name] = settingsPending
-				continue
+				outcome = settingsPending
 			}
-			if !proceed {
-				outcomes[name] = settingsPending
-				continue
-			}
+			outcomes[name] = outcome
+			continue
 		}
-		outcome, err := repairAgentSettings(ctx, w, ag, findings)
-		if err != nil {
+		// Offered, not made: pending until the run asks, so the drift check
+		// points at this repair instead of offering a second one over it.
+		outcomes[name] = settingsPending
+		if err := fixes.offer(w, doctorFix{
+			title: fmt.Sprintf("Fix Entire's %s settings", ag.Type()),
+			headless: []string{
+				"  Run `entire doctor` from a terminal to be asked first.",
+				"  `entire doctor --force` fixes these too, but applies every other doctor fix without asking.",
+			},
+			apply: func() error {
+				outcome, err := repairAgentSettings(ctx, w, ag, findings)
+				if err != nil {
+					return err
+				}
+				// The drift check ran before this repair and could only point
+				// at it; say now what the repair left.
+				return reportAgentHookDrift(ctx, w, ag, outcome, nil)
+			},
+		}); err != nil {
 			errs = append(errs, err)
-			outcome = settingsPending
 		}
-		outcomes[name] = outcome
 	}
 	return outcomes, errors.Join(errs...)
 }
@@ -1865,7 +1932,7 @@ func summaryProviderSourceLayer(ctx context.Context, merged *settings.EntireSett
 // hooks file, whether its Entire-managed event set is current, and whether the
 // local Codex config has approval records for every declared hook. All checks
 // are structural; Entire never computes or copies Codex trust hashes.
-func checkCodexHookTrust(cmd *cobra.Command) {
+func checkCodexHookTrust(cmd *cobra.Command, fixes *doctorFixes) error {
 	diagnostics := codex.InspectHookDiagnostics(cmd.Context())
 	w := cmd.OutOrStdout()
 	issue := codexHookIssueFromDiagnostics(diagnostics)
@@ -1873,7 +1940,7 @@ func checkCodexHookTrust(cmd *cobra.Command) {
 		if diagnostics.Discovered.State == codex.HookFileEntire && diagnostics.Discovery.ProjectLayerExists() {
 			writeCodexInstalledAndTrust(w, diagnostics)
 		}
-		return
+		return nil
 	}
 
 	worktreePath := diagnostics.WorktreeHooks.Path()
@@ -1909,14 +1976,57 @@ func checkCodexHookTrust(cmd *cobra.Command) {
 			fmt.Fprintln(w, "  Entire-managed commands or timeouts there do not match this CLI.")
 		}
 		if diagnostics.PathsDiffer() {
+			// The file Codex reads belongs to another checkout, and Entire
+			// writes hooks only into the one it runs in.
 			writeCodexPrimaryCheckoutRemedy(w)
-		} else {
-			fmt.Fprintln(w, "  Run `entire agent add codex` from this worktree to refresh it.")
-			fmt.Fprintln(w, "  If that does not fix it, add --force.")
+			break
 		}
+		if diagnostics.Discovered.OtherHostForm {
+			// Written for another OS, usually by a teammate's checkout:
+			// rewriting a committed file for this one breaks theirs.
+			fmt.Fprintln(w, "  Some of these hook commands are the ones Entire writes on another OS, which")
+			fmt.Fprintln(w, "  usually means the file was committed from a teammate's checkout on that OS.")
+			fmt.Fprintln(w, "  Run `entire agent add codex` to rewrite it for this OS. If the file is")
+			fmt.Fprintln(w, "  committed, that breaks it for teammates on the other OS.")
+			break
+		}
+		fmt.Fprintln(w, "  Fix: update Entire's hooks there to the ones this CLI writes. Your own hooks are untouched.")
+		return fixes.offer(w, doctorFix{
+			title: "Update Entire's Codex hooks",
+			headless: []string{
+				"  Run `entire agent add codex` from this worktree to refresh it.",
+				"  If that does not fix it, add --force.",
+			},
+			apply: func() error { return updateCodexHooks(cmd.Context(), w) },
+		})
 	case codexHookStateTrustReview:
 		writeCodexInstalledAndTrust(w, diagnostics)
 	}
+	return nil
+}
+
+// updateCodexHooks is updateAgentHooks for Codex, which reports through its
+// own diagnostics: the file Codex discovers, and the approval every changed
+// hook needs again before Codex runs it.
+func updateCodexHooks(ctx context.Context, w io.Writer) error {
+	ag, err := agent.Get(agent.AgentNameCodex)
+	if err != nil {
+		return fmt.Errorf("failed to update Codex hooks: %w", err)
+	}
+	if _, _, err := installAgentHooks(ctx, ag, false); err != nil {
+		return fmt.Errorf("failed to update Codex hooks: %w", err)
+	}
+	diagnostics := codex.InspectHookDiagnostics(ctx)
+	if issue := codexHookIssueFromDiagnostics(diagnostics); issue != nil && issue.State == codexHookStateOutdated {
+		fmt.Fprintln(w, "  Updated, but the hooks still do not match what this CLI writes.")
+		fmt.Fprintln(w, "  Run `entire agent add codex --force`, which rebuilds Entire's hooks and")
+		fmt.Fprintln(w, "  drops any changes you made to them.")
+		return nil
+	}
+	fmt.Fprintln(w, "  ✓ Fixed: hooks updated")
+	fmt.Fprintln(w, "  The hook config changed. Commit or revert it as you prefer.")
+	writeCodexInstalledAndTrust(w, diagnostics)
+	return nil
 }
 
 func writeCodexInstalledAndTrust(w io.Writer, diagnostics codex.HookDiagnostics) {

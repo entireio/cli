@@ -23,7 +23,7 @@ func runLegacyShadowCheck(t *testing.T, force bool) string {
 	cmd.SetContext(context.Background())
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	require.NoError(t, checkLegacyShadowBranches(cmd, force))
+	require.NoError(t, checkLegacyShadowBranches(cmd, newDoctorFixes(force)))
 	return out.String()
 }
 
