@@ -85,8 +85,7 @@ func runMigrateCheckpoints(ctx context.Context, out io.Writer, dryRun bool, remo
 	// Once git-refs is the primary store the refs are authoritative and the v1
 	// branch may lag behind them; re-importing its snapshots could only regress
 	// refs. What is left is the checkpoints the write path refuses to copy.
-	cpCfg, _ := settings.LoadCheckpointsConfig(ctx) //nolint:errcheck // fail-soft: a bad checkpoints block already surfaces via Open; default to allowing migration
-	afterSwitch := checkpoint.PrimaryIsRefs(cpCfg)
+	afterSwitch := repoCheckpointsOnRefs(ctx)
 	var result checkpoint.MigrateResult
 	if afterSwitch {
 		result, err = checkpoint.ResolveDivergedLegacyCheckpoints(ctx, repo, opts, FetchCheckpointRef)
@@ -111,6 +110,17 @@ func runMigrateCheckpoints(ctx context.Context, out io.Writer, dryRun bool, remo
 		return NewSilentError(unresolved)
 	}
 	return nil
+}
+
+// repoCheckpointsOnRefs reports whether the repository has switched its
+// checkpoints to git-refs. A Claude Code cloud session reads a git-refs block
+// as git-branch for its own writes (settings.CheckpointsSourceClaudeCloud), but
+// the repository's refs stay authoritative, so migration still treats it as
+// switched rather than re-importing the v1 branch over them. A bad checkpoints
+// block reads as not switched: it already surfaces via Open.
+func repoCheckpointsOnRefs(ctx context.Context) bool {
+	cpCfg, source, _ := settings.LoadCheckpointsConfigWithSource(ctx) //nolint:errcheck // fail-soft, see above
+	return source == settings.CheckpointsSourceClaudeCloud || checkpoint.PrimaryIsRefs(cpCfg)
 }
 
 func reportMigrateResult(out io.Writer, result checkpoint.MigrateResult, dryRun, afterSwitch bool) {
@@ -385,8 +395,7 @@ func (e *legacyDivergedFixError) Unwrap() error { return e.err }
 func checkDivergedLegacyCheckpoints(cmd *cobra.Command) {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
-	cpCfg, _ := settings.LoadCheckpointsConfig(ctx) //nolint:errcheck // fail-soft: a bad checkpoints block already surfaces via Open
-	if !checkpoint.PrimaryIsRefs(cpCfg) {
+	if !repoCheckpointsOnRefs(ctx) {
 		return
 	}
 	result, err := findDivergedLegacyCheckpoints(ctx)

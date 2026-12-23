@@ -24,6 +24,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
+	"github.com/entireio/cli/redact"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
@@ -556,6 +557,50 @@ func TestAttachCommit_RefusesACheckpointDeletedFromThisClone(t *testing.T) {
 	}
 }
 
+// A Claude Code cloud session in a git-refs repository writes hex checkpoints
+// only to v1. A clone whose v1 predates that push, and which pulled only the
+// code branch, has no ref for the checkpoint (there is none) and an old v1, so
+// attach must refresh v1 rather than refuse the commit.
+func TestAttachCommit_RefreshesAStaleV1ForAHexCheckpointOnGitRefs(t *testing.T) {
+	setupAttachTestRepo(t)
+	if out, err := attachHeadless(t, "attach-stale-v1-first", attachOptions{}); err != nil {
+		t.Fatalf("first attach: %v\n%s", err, out)
+	}
+	remote := pushToOrigin(t)
+	dir := mustGetwd(t)
+	pushV1 := paths.MetadataBranchName + ":" + paths.MetadataBranchName
+	testutil.RunGit(t, dir, "push", "-q", "origin", pushV1)
+
+	other := t.TempDir()
+	testutil.RunGit(t, other, "clone", "-q", "-b", "main", remote, ".")
+	testutil.RunGit(t, other, "fetch", "-q", "origin", pushV1)
+
+	commitAt(t, "second.txt")
+	if out, err := attachHeadless(t, "attach-stale-v1-second", attachOptions{}); err != nil {
+		t.Fatalf("second attach: %v\n%s", err, out)
+	}
+	target := headCommitOf(t)
+	cpID, ok := trailers.ParseCheckpoint(target.Message)
+	if !ok || cpID.Kind() == checkpointid.KindULID {
+		t.Fatalf("expected a hex checkpoint trailer, got %q", target.Message)
+	}
+	testutil.RunGit(t, dir, "push", "-q", "origin", "HEAD:refs/heads/main", pushV1)
+
+	t.Chdir(other)
+	enableEntire(t, other)
+	testutil.RunGit(t, other, "pull", "-q", "--ff-only", "origin", "main")
+	t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
+
+	out, err := attachHeadless(t, "attach-stale-v1-clone", attachOptions{Commit: target.Hash.String()})
+	if err != nil {
+		t.Fatalf("attach from the clone with a stale v1: %v\n%s", err, out)
+	}
+	want := []string{"attach-stale-v1-second", "attach-stale-v1-clone"}
+	if got := checkpointRefSessionIDs(t, remote, cpID); !slices.Equal(got, want) {
+		t.Fatalf("remote checkpoint sessions = %v, want %v", got, want)
+	}
+}
+
 // Two clones that each attach a session to the same legacy checkpoint both
 // deliver, and neither session is lost: the second clone builds on the ref the
 // first one pushed instead of copying v1 again.
@@ -994,6 +1039,37 @@ func TestAttachCommit_SessionCanBeAttachedToASecondCommit(t *testing.T) {
 	if !strings.Contains(out.String(), "1 turn") {
 		t.Errorf("second checkpoint should record only the new turn:\n%s", out.String())
 	}
+
+	// Attach keeps the session's checkpoint history like condensation does:
+	// it created the state, so the first checkpoint is the session's first.
+	state, err := loadAttachState(t, sessionID)
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	if !slices.Equal(state.CheckpointIDs, []checkpointid.CheckpointID{first, second}) {
+		t.Fatalf("CheckpointIDs = %v, want [%s %s]", state.CheckpointIDs, first, second)
+	}
+	if prev := attachedPrevious(t, first); prev == nil || !prev.IsEmpty() {
+		t.Errorf("first checkpoint's previous = %v, want recorded empty", prev)
+	}
+	if prev := attachedPrevious(t, second); prev == nil || *prev != first {
+		t.Errorf("second checkpoint's previous = %v, want %s", prev, first)
+	}
+}
+
+// attachedPrevious reads the previous checkpoint recorded for the only
+// session of cpID.
+func attachedPrevious(t *testing.T, cpID checkpointid.CheckpointID) *checkpointid.CheckpointID {
+	t.Helper()
+	repo, err := git.PlainOpen(mustGetwd(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := cpkg.NewGitStore(repo, cpkg.DefaultV1Refs()).ReadSessionMetadata(context.Background(), cpID, 0)
+	if err != nil {
+		t.Fatalf("read %s: %v", cpID, err)
+	}
+	return meta.PreviousCheckpointID
 }
 
 // A pushed HEAD that already carries a checkpoint is joined, never rewritten.
@@ -1395,5 +1471,59 @@ func TestAttachCommit_RemoteBranchNameCannotWriteLocalRefs(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("runAttach: %v\n%s", err, out)
+	}
+}
+
+// Attach reads the session's previous checkpoint from its state as stored when
+// it writes, under the session lock, not from the state it loaded before the
+// confirmation prompt: a checkpoint a hook added meanwhile is the previous one,
+// and the attached checkpoint is listed after it.
+func TestWriteAttachCheckpoint_FollowsTheStateAsStoredNow(t *testing.T) {
+	setupAttachTestRepo(t)
+	ctx := context.Background()
+	const sessionID = "attach-history-now"
+	earlier := checkpointid.MustCheckpointID("0a0b0c0d0e0f")
+	addedWhileWaiting := checkpointid.MustCheckpointID("1a1b1c1d1e1f")
+	attached := checkpointid.MustCheckpointID("2a2b2c2d2e2f")
+
+	stateStore, err := session.NewStateStore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateStore.Save(ctx, &session.State{
+		SessionID:     sessionID,
+		StartedAt:     time.Now(),
+		CheckpointIDs: []checkpointid.CheckpointID{earlier, addedWhileWaiting},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := git.PlainOpen(mustGetwd(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpts := cpkg.WriteOptions{
+		CheckpointID: attached,
+		SessionID:    sessionID,
+		Strategy:     "manual-commit",
+		Transcript:   redact.AlreadyRedacted([]byte(`{"type":"user","message":"hi"}` + "\n")),
+		Agent:        agent.AgentTypeClaudeCode,
+		AuthorName:   "Test",
+		AuthorEmail:  "test@example.com",
+		// What the state loaded before the prompt said.
+		PreviousCheckpointID: &earlier,
+	}
+	if err := writeAttachCheckpoint(ctx, cpkg.NewGitStore(repo, cpkg.DefaultV1Refs()), sessionID, attached, writeOpts); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if prev := attachedPrevious(t, attached); prev == nil || *prev != addedWhileWaiting {
+		t.Errorf("previous checkpoint = %v, want %s", prev, addedWhileWaiting)
+	}
+	state, err := loadAttachState(t, sessionID)
+	if err != nil || state == nil {
+		t.Fatalf("load state: %v, %v", state, err)
+	}
+	if want := []checkpointid.CheckpointID{earlier, addedWhileWaiting, attached}; !slices.Equal(state.CheckpointIDs, want) {
+		t.Errorf("CheckpointIDs = %v, want %v", state.CheckpointIDs, want)
 	}
 }
