@@ -91,7 +91,8 @@ The manual-commit strategy (`manual_commit*.go`) does not modify the active bran
   `classifyLocalSettingsDeep`-verified `.entire/settings.local.json` (untracked
   in **both** the index and `HEAD` — the filename is not the check, because
   `.gitignore` does not apply to an already-tracked path); only a `true` value is gated, since `false` grants
-  nothing. Rejection is a downgrade recorded on
+  nothing, and a local `null` counts as unset (likewise for
+  `redaction.openai_privacy_filter.command`). Rejection is a downgrade recorded on
   `EntireSettings.ExternalAgentsRejection()`, surfaced by `entire status` and by
   `external.DiscoverAndRegister` — without it, a refused grant and a setting the
   user never wrote look identical (no agent appears). **Consequence for every
