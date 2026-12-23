@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -499,6 +500,10 @@ type PushOptions struct {
 	RefSpecs  []string
 	ExtraArgs []string // additional flags before remote
 	Dir       string
+	// GitDir names the repository with --git-dir, for a bare repository the
+	// caller owns, which safe.bareRepository=explicit would refuse to
+	// discover from Dir.
+	GitDir string
 }
 
 // Push runs git push --no-verify --porcelain with token injection.
@@ -524,6 +529,10 @@ func PushWithOptions(ctx context.Context, opts PushOptions) (PushResult, error) 
 	args = append(args, opts.RefSpecs...)
 
 	cmd := newCommand(ctx, args...)
+	if opts.GitDir != "" {
+		// After newCommand, which reads the subcommand and remote from args.
+		cmd.Args = slices.Insert(cmd.Args, 1, "--git-dir", opts.GitDir)
+	}
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
 	}
