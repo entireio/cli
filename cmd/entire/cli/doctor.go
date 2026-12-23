@@ -191,9 +191,11 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 		// The per-user checks among those below read only per-user state, so
 		// they still report here: with global enable, doctor run from outside
 		// any repository is how a developer checks their user-level hooks, and
-		// it is the only place an unreadable user settings file is named.
+		// it is the only place an unreadable user settings file is named. The
+		// personal store keeps the sessions started outside any repository.
 		checkUserLevelHooks(cmd)
 		checkUserRedaction(cmd)
+		reportPersonalStore(cmd)
 		cmd.SilenceUsage = true
 		return errors.New("not a git repository")
 	}
@@ -258,6 +260,10 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The developer's own redaction rules, with where each came from and any
 	// entry that could not be applied.
 	checkUserRedaction(cmd)
+
+	// The personal store (sessions started outside a repository): how many
+	// sessions, the disk they use and where it is.
+	reportPersonalStore(cmd)
 
 	// Checkpoint refs whose shard directory case-collided. Before the
 	// destination note because it is about checkpoints already written here,
@@ -2117,4 +2123,33 @@ func writeCodexPrimaryCheckoutRemedy(w io.Writer) {
 func writeCodexTrackedHooksRemedy(w io.Writer) {
 	fmt.Fprintln(w, "  .codex/hooks.json is tracked — commit it and make sure the root worktree has it")
 	fmt.Fprintln(w, "  (merge to the default branch, or check that branch out there).")
+}
+
+// reportPersonalStore reports the personal store, which holds the sessions
+// started outside a repository, when it has any: how many, the disk they use
+// and where it is, so users can find it. No repository-scoped command deletes
+// it; `entire personal-repo reset` does.
+func reportPersonalStore(cmd *cobra.Command) {
+	w := cmd.OutOrStdout()
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := strategy.PersonalStoreRefusal(ctx); errors.Is(err, strategy.ErrPersonalStoreInRepo) {
+		fmt.Fprintf(w, "Sessions started outside a repository are not stored: %v\n", err)
+		fmt.Fprintln(w, "  Move the Entire data directory (ENTIRE_DATA_DIR) out of that repository to store them.")
+		fmt.Fprintln(w)
+	}
+	path, sessions, size, err := strategy.PersonalStoreUsage(ctx)
+	if err != nil {
+		fmt.Fprintf(w, "Personal store: could not measure (%v)\n\n", err)
+		return
+	}
+	if sessions == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Personal store: %d %s started outside a repository, %s on disk\n", sessions, pluralize("session", sessions), humanizeBytes(int(size)))
+	fmt.Fprintf(w, "  Location: %s\n", path)
+	fmt.Fprintln(w, "  Kept until you remove it with `entire personal-repo reset`.")
+	fmt.Fprintln(w)
 }

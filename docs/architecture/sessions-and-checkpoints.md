@@ -583,8 +583,9 @@ other repository's own git hooks; nothing scans for it later.
 #### Sessions started outside a repository (global enable)
 
 An agent started in a folder that is not a git repository has no session
-state. Its agent hooks record only a **homeless pointer**; nothing links its
-commits yet.
+state. Its agent hooks record a **homeless pointer**, and each turn end and
+session end stores the session as a **session ref** in the local personal
+store; nothing links its commits yet.
 
 - **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
   without `global_enable`, for an agent that publishes no session ID
@@ -597,7 +598,9 @@ commits yet.
 - **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
   session end write it; session end sets `ended`, which stays set until a
   session start (resume). It is the homed pointer with
-  `worktree: ""`, `updated_at` and `ended`.
+  `worktree: ""`, `updated_at`, `started_at` and `ended`. `started_at` is set
+  by the session's first event and kept by every later one (a resume
+  included): it is the session ref's `started_at`.
 - **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
   `session-owners/`, whose files v0.13.7 and older rewrite with their older
   struct. `entire disable --global` removes both.
@@ -610,6 +613,49 @@ commits yet.
   rewritten meanwhile (a resume) stays; without the lock it removes nothing.
   Writers update pointers under the same lock, waiting at most 2 s and then
   writing without it.
+- **Session ref** (`strategy.WriteSessionRefFor`, tree in
+  `checkpoint/session_tree.go`): turn end and session end start the detached
+  `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
+  directory, without repository selectors; its argv holds paths and IDs only)
+  and make no git call themselves. The child writes
+  `refs/entire/sessions/<shard>/<hash>/<logID>` in the bare repository
+  `userdirs.DataRoot()/personal/sessions.git`. `<hash>` is the hex sha256 of
+  the session's key, `<agent name>:<agent session ID>` (the turn anchor's
+  `session` form; both are validated first), and `<shard>` its first two
+  characters. `<logID>` is a ULID the store mints on its first write of the
+  session; the ref itself is where it is kept, since the local store holds
+  only refs this machine wrote, so later writes list
+  `refs/entire/sessions/<shard>/<hash>/` and reuse it, and a run that fails
+  before the ref exists leaves nothing behind. Each ref has one writer: the
+  session resumed on another machine, or after `entire personal-repo reset`,
+  gets a new logID and its own ref, and listing that directory finds every
+  copy. Refs under `refs/entire/sessions/` without this layout (the
+  month-named refs of unreleased builds) are ignored. The tree is
+  `metadata.json` (session ID, agent, `entire_session_id` (the key),
+  `log_id`, `revision`, start and update times, prompt count, token usage,
+  `ended`, CLI version, redaction rule-set fingerprint, and the stored
+  redacted transcript's `prefix_sha256` and `lines`), `prompt.txt` and
+  `transcript/NNNNNN.jsonl`. `started_at` is the first write's start time,
+  so a reader lists a month from it, not from the ref name. While the stored
+  prefix still matches under the same rule set, a write appends the new lines
+  as one chunk; a changed prefix (a regenerated transcript), a new rule set
+  or 256 chunks rewrites them all and increments `revision`.
+  An unchanged tree commits nothing; each commit's parent is the previous tip,
+  so the ref only fast-forwards, under the checkpoint refs' writer lock and
+  compare-and-swap retry. Runs for one session are serialized, and a run that
+  finds another already waiting leaves the write to it, so the latest turn
+  wins; an `ended` run queues behind the waiter instead. A turn-end run
+  waits at most 50 s for the run before it; an `ended` run waits as long as
+  its child's budget allows (twice a turn-end child's 2 min, so it outlasts
+  every run queued before it and still has time to write), since giving up
+  would leave the session open without its last turn. `ended` is the
+  pointer's sticky flag as the write reads it under the run lock (the child's
+  argv names the pointer by session ID and agent process), since children take
+  that lock in any order: a turn end landing after the session end keeps it, a
+  resume reopens it, and a pointer collected since counts as ended.
+  The child then runs `git gc --auto` on the store. No repository-scoped
+  command touches the store (`clean --all` included); `entire doctor` reports
+  it and `entire personal-repo reset` removes it. Nothing pushes it yet.
 
 ### Turn-End State
 
