@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -437,8 +438,9 @@ func openPersonalStore(ctx context.Context) (*git.Repository, string, error) {
 // --shared=0600 keeps the files git creates owner-only; the 0700 directories
 // above it keep everything else private. The files ref backend is explicit:
 // the store opens through go-git as a bare repository, which cannot read a
-// reftable one, and init.defaultRefFormat=reftable would otherwise make
-// every write fail.
+// reftable one, and init.defaultRefFormat=reftable (or GIT_DEFAULT_REF_FORMAT,
+// which git applies ahead of it, so it is dropped) would otherwise make every
+// write fail.
 func createPersonalStore(ctx context.Context, root *os.Root) error {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -447,7 +449,9 @@ func createPersonalStore(ctx context.Context, root *os.Root) error {
 	tmp := "." + personalStoreRepo + ".tmp-" + hex.EncodeToString(suffix[:])
 	cmd := exec.CommandContext(ctx, "git", "-c", "init.defaultRefFormat=files",
 		"init", "--bare", "--quiet", "--shared=0600", filepath.Join(root.Name(), tmp))
-	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
+	cmd.Env = slices.DeleteFunc(gitrepo.EnvWithoutRepoOverrides(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_DEFAULT_REF_FORMAT=")
+	})
 	if out, err := cmd.CombinedOutput(); err != nil {
 		removeTempPersonalStore(ctx, root, tmp)
 		return fmt.Errorf("create the personal store: %w: %s", err, strings.TrimSpace(string(out)))

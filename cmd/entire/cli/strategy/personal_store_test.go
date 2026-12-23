@@ -304,6 +304,20 @@ func TestWriteSessionRefFor_StoresPromptsOfPathOnlyExtractor(t *testing.T) {
 	}
 }
 
+// GIT_DEFAULT_REF_FORMAT, which git applies ahead of init.defaultRefFormat,
+// does not make a reftable store either.
+func TestWriteSessionRefFor_StoreIgnoresReftableEnv(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+	probe := filepath.Join(t.TempDir(), "probe.git")
+	if out, err := exec.CommandContext(context.Background(), "git", "init", "--bare", "-q", probe).CombinedOutput(); err != nil {
+		t.Skipf("git cannot create a reftable repository: %v: %s", err, out)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v, want the session written", wrote, err)
+	}
+}
+
 // A transcript outside the agent's session directory is not read.
 func TestWriteSessionRefFor_RefusesTranscriptOutsideSessionStore(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
