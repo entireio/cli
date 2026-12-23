@@ -350,13 +350,22 @@ func sessionTranscriptName(store *agent.SessionStore, req SessionRefRequest) (st
 }
 
 // sessionPrompts extracts the user's prompts from content, unredacted; none
-// when the agent cannot.
+// when the agent cannot. An agent that extracts prompts only from a file (Pi,
+// Codex, Copilot, Cursor) reads content from a temporary file in the
+// personal store's private directory, never the agent's own file again.
 func sessionPrompts(ctx context.Context, ag agent.Agent, content []byte) []string {
-	extractor, ok := agent.AsTranscriptPromptExtractor(ag)
-	if !ok {
+	var prompts []string
+	var err error
+	if extractor, ok := agent.AsTranscriptPromptExtractor(ag); ok {
+		prompts, err = extractor.ExtractPromptsFromTranscript(content, 0)
+	} else if extractor, ok := agent.AsPromptExtractor(ag); ok {
+		var dir string
+		if dir, err = PersonalStoreDir(); err == nil {
+			prompts, err = extractPromptsFromTranscriptBytes(extractor, dir, content)
+		}
+	} else {
 		return nil
 	}
-	prompts, err := extractor.ExtractPromptsFromTranscript(content, 0)
 	if err != nil {
 		logging.Debug(ctx, "could not extract prompts for a session ref", slog.String("error", err.Error()))
 		return nil

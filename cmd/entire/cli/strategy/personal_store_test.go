@@ -277,6 +277,33 @@ func assertTranscriptName(t *testing.T, name types.AgentName, sessionID, want st
 	}
 }
 
+// An agent that extracts prompts only from a transcript file (Pi, Codex,
+// Copilot, Cursor) still gets its prompts and turn count stored.
+func TestWriteSessionRefFor_StoresPromptsOfPathOnlyExtractor(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	sessions := t.TempDir()
+	t.Setenv("ENTIRE_TEST_PI_SESSION_DIR", sessions)
+	req.Agent, req.SessionID = agent.AgentNamePi, "p1"
+	req.TranscriptPath = filepath.Join(sessions, "2026-12-01T10-00-00_p1.jsonl")
+	lines := `{"type":"session","version":3,"id":"p1","cwd":"/start"}` + "\n" +
+		`{"type":"message","id":"m1","parentId":"m0","message":{"role":"user","content":[{"type":"text","text":"add feature.txt"}],"timestamp":1}}` + "\n" +
+		`{"type":"message","id":"m2","parentId":"m1","message":{"role":"assistant","content":[{"type":"text","text":"added"}],"timestamp":2}}` + "\n"
+	if err := os.WriteFile(req.TranscriptPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote = %v, err = %v", wrote, err)
+	}
+	for ref := range storeRefs(t) {
+		if prompt := readStoreFile(t, ref, "prompt.txt"); prompt != "add feature.txt" {
+			t.Fatalf("prompt.txt = %q, want the session's prompt", prompt)
+		}
+		if meta := readStoreFile(t, ref, "metadata.json"); !strings.Contains(meta, `"turns": 1`) {
+			t.Fatalf("metadata.json = %s, want one turn", meta)
+		}
+	}
+}
+
 // A transcript outside the agent's session directory is not read.
 func TestWriteSessionRefFor_RefusesTranscriptOutsideSessionStore(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
