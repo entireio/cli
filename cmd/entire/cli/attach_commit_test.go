@@ -450,6 +450,9 @@ func TestAttachCommit_RetryConfiguresRedactionBeforePushing(t *testing.T) {
 	// push is not asserted: only that the gate saw the configured filter.
 	var out bytes.Buffer
 	retryErr := runAttach(context.Background(), &out, &out, sessionID, agent.AgentNameClaudeCode, attachOptions{Force: true})
+	if !strings.Contains(out.String(), "is already in checkpoint") {
+		t.Fatalf("the rerun did not take the retry-only path (err %v):\n%s", retryErr, out.String())
+	}
 	if !redact.OPFEnabled() {
 		t.Fatalf("the retry pushed without configuring redaction, so its privacy-filter gate was a no-op (err %v):\n%s", retryErr, out.String())
 	}
