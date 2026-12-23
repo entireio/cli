@@ -736,3 +736,33 @@ func TestUndeclaredCapabilityHelpers(t *testing.T) {
 		}
 	}
 }
+
+// mockBuiltinReadOnlyParserAgent is a built-in agent whose hook parser only reads.
+type mockBuiltinReadOnlyParserAgent struct {
+	mockBaseAgent
+}
+
+func (m *mockBuiltinReadOnlyParserAgent) HookParseIsReadOnly() {}
+
+// mockDeclarerReadOnlyParserAgent claims the marker but is a CapabilityDeclarer.
+type mockDeclarerReadOnlyParserAgent struct {
+	mockFullAgent
+}
+
+func (m *mockDeclarerReadOnlyParserAgent) HookParseIsReadOnly() {}
+
+func TestAsReadOnlyHookParser(t *testing.T) {
+	t.Parallel()
+	if _, ok := AsReadOnlyHookParser(nil); ok {
+		t.Error("nil agent")
+	}
+	if _, ok := AsReadOnlyHookParser(&mockBaseAgent{}); ok {
+		t.Error("agent without the marker")
+	}
+	if _, ok := AsReadOnlyHookParser(&mockBuiltinReadOnlyParserAgent{}); !ok {
+		t.Error("built-in agent with the marker")
+	}
+	if _, ok := AsReadOnlyHookParser(&mockDeclarerReadOnlyParserAgent{}); ok {
+		t.Error("an external agent's parser is its own binary: never read-only")
+	}
+}

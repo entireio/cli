@@ -236,3 +236,9 @@ func (c *CursorAgent) parseSubagentStop(stdin io.Reader) (*agent.Event, error) {
 	}
 	return event, nil
 }
+
+// HookParseIsReadOnly implements agent.ReadOnlyHookParser: ParseHookEvent
+// reads the hook payload and the agent's own files only.
+func (c *CursorAgent) HookParseIsReadOnly() {}
+
+var _ agent.ReadOnlyHookParser = (*CursorAgent)(nil)

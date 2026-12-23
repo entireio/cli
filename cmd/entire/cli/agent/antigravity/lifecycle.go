@@ -321,3 +321,9 @@ func decodeAgyBool(raw json.RawMessage) bool {
 	}
 	return false
 }
+
+// HookParseIsReadOnly implements agent.ReadOnlyHookParser: ParseHookEvent
+// reads the hook payload and the agent's own files only.
+func (a *AntigravityAgent) HookParseIsReadOnly() {}
+
+var _ agent.ReadOnlyHookParser = (*AntigravityAgent)(nil)

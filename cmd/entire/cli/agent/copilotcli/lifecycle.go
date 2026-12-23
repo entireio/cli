@@ -299,3 +299,9 @@ func (c *CopilotCLIAgent) resolveTranscriptRef(ctx context.Context, sessionID st
 	}
 	return absPath
 }
+
+// HookParseIsReadOnly implements agent.ReadOnlyHookParser: ParseHookEvent
+// reads the hook payload and the agent's own files only.
+func (c *CopilotCLIAgent) HookParseIsReadOnly() {}
+
+var _ agent.ReadOnlyHookParser = (*CopilotCLIAgent)(nil)

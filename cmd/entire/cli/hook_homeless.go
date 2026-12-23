@@ -113,20 +113,6 @@ func recordHomelessHook(cmd *cobra.Command, agentName types.AgentName, hookName 
 	})
 }
 
-// homelessSkippedRepoParseIsPure lists the agents whose ParseHookEvent only
-// reads: the repository is excluded, so a parser that stages files in it
-// (Pi and OpenCode copy transcripts into .entire/tmp, Factory AI Droid keeps
-// tool state there, external agents run their own binary) must not run.
-// Their turns end at the next homeless hook instead. A new agent is left out
-// until its parser is known to write nothing.
-var homelessSkippedRepoParseIsPure = map[types.AgentName]bool{
-	agent.AgentNameClaudeCode:  true,
-	agent.AgentNameCodex:       true,
-	agent.AgentNameCopilotCLI:  true,
-	agent.AgentNameCursor:      true,
-	agent.AgentNameAntigravity: true,
-}
-
 // syncHomelessEndFromSkippedRepo ends the homeless session's turn, or the
 // session, when its turn end or session end fires in a repository that
 // records nothing (its settings turn Entire off, or it is not set up): the
@@ -136,12 +122,17 @@ var homelessSkippedRepoParseIsPure = map[types.AgentName]bool{
 // (strategy.SyncHomelessPointerFromRepo) and writes nothing in the
 // repository: parse warnings go to the homeless log. Best effort.
 func syncHomelessEndFromSkippedRepo(cmd *cobra.Command, agentName types.AgentName, hookName string) {
-	if runtime.GOOS == windowsGOOS || !homelessSkippedRepoParseIsPure[agentName] ||
-		!settings.UserTierEnablesEverywhere(cmd.Context()) {
+	if runtime.GOOS == windowsGOOS || !settings.UserTierEnablesEverywhere(cmd.Context()) {
 		return
 	}
 	ag, err := agent.Get(agentName)
 	if err != nil {
+		return
+	}
+	// The repository records nothing: an agent whose parser writes in it
+	// (agent.ReadOnlyHookParser) is not parsed here; its turn ends at its
+	// next hook elsewhere.
+	if _, ok := agent.AsReadOnlyHookParser(ag); !ok {
 		return
 	}
 	handler, ok := agent.AsHookSupport(ag)
