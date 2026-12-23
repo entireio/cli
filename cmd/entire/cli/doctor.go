@@ -184,33 +184,11 @@ func checkUserConfig(cmd *cobra.Command) error {
 	return NewSilentError(err)
 }
 
-func runSessionsFix(cmd *cobra.Command, force bool) error {
-	// The config check does not need a repository, and doctor is where an
-	// invalid config.json is reported. Most checks below read the repo.
-	// Outside one, each fails on its own and the report is a stack of wrapped
-	// git errors. Stop and name the absence once, the same way `doctor bundle`
-	// and `doctor logs` do. A failure to find out which repository this is
-	// (git missing, dubious ownership) never reaches here: reportBrokenEntireDir
-	// already stopped the command.
-	finalErr := checkUserConfig(cmd)
-
-	// Checks report and offer their repairs to fixes; the run asks about all
-	// of them once, after the report (see doctorFixes).
-	fixes := newDoctorFixes(force)
-
+// runRepoChecks runs every repository check in order, then asks once which of
+// the repairs they offered to make. finalErr is the error so far; the result
+// is it or the first check or repair that failed.
+func runRepoChecks(cmd *cobra.Command, fixes *doctorFixes, finalErr error) error {
 	ctx := cmd.Context()
-	if _, err := paths.WorktreeRoot(ctx); err != nil {
-		// The per-user checks among those below read only per-user state, so
-		// they still report here: with global enable, doctor run from outside
-		// any repository is how a developer checks their user-level hooks, and
-		// it is the only place an unreadable user settings file is named. The
-		// personal store keeps the sessions started outside any repository.
-		checkUserLevelHooks(cmd)
-		checkUserRedaction(cmd)
-		reportPersonalStore(cmd)
-		cmd.SilenceUsage = true
-		return errors.New("not a git repository")
-	}
 
 	// Check 2: Disconnected metadata branches
 	finalErr = reportCheckError(cmd, finalErr, "metadata check", checkDisconnectedMetadata(cmd, fixes))
@@ -297,7 +275,38 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// Before the stuck sessions, which are asked about one by one because each
 	// has its own choice (condense, discard or leave), and which a repaired
 	// hook or metadata branch can change the answer for.
-	finalErr = fixes.resolve(cmd, finalErr)
+	return fixes.resolve(cmd, finalErr)
+}
+
+func runSessionsFix(cmd *cobra.Command, force bool) error {
+	// The config check does not need a repository, and doctor is where an
+	// invalid config.json is reported. Most checks below read the repo.
+	// Outside one, each fails on its own and the report is a stack of wrapped
+	// git errors. Stop and name the absence once, the same way `doctor bundle`
+	// and `doctor logs` do. A failure to find out which repository this is
+	// (git missing, dubious ownership) never reaches here: reportBrokenEntireDir
+	// already stopped the command.
+	finalErr := checkUserConfig(cmd)
+
+	// Checks report and offer their repairs to fixes; the run asks about all
+	// of them once, after the report (see doctorFixes).
+	fixes := newDoctorFixes(force)
+
+	ctx := cmd.Context()
+	if _, err := paths.WorktreeRoot(ctx); err != nil {
+		// The per-user checks among those below read only per-user state, so
+		// they still report here: with global enable, doctor run from outside
+		// any repository is how a developer checks their user-level hooks, and
+		// it is the only place an unreadable user settings file is named. The
+		// personal store keeps the sessions started outside any repository.
+		checkUserLevelHooks(cmd)
+		checkUserRedaction(cmd)
+		reportPersonalStore(cmd)
+		cmd.SilenceUsage = true
+		return errors.New("not a git repository")
+	}
+
+	finalErr = runRepoChecks(cmd, fixes, finalErr)
 
 	// Stuck sessions
 	// Load all session states
