@@ -1115,6 +1115,13 @@ func pushAttachedCheckpoint(ctx context.Context, w io.Writer, plan attachLinkPla
 	if plan.heldForManualPush {
 		return reportHeldAttachedCheckpoint(ctx, w, checkpointID)
 	}
+	// A rerun that only retries the push gets here without the fresh-attach
+	// path having configured redaction, and the push's privacy-filter gate
+	// reads an unconfigured process as "filter off". Configured here, not
+	// earlier, so a push that is disabled or held never fails on it.
+	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
+		return fmt.Errorf("checkpoint %s was written locally but not pushed: configuring redaction: %w", checkpointID, err)
+	}
 	if err := strategy.NewManualCommitStrategy().PrePush(ctx, remote); err != nil {
 		return fmt.Errorf("checkpoint %s was written locally but could not be pushed to %s: %w", checkpointID, remote, err)
 	}
