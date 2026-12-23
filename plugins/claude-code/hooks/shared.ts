@@ -149,8 +149,8 @@ export async function configDir($: EngineInterface): Promise<string | undefined>
  * a process without HOME, uses its passwd entry. Containers often run as root
  * with HOME pointing elsewhere, and a config.json written under that HOME is
  * one the CLI never reads. scripts/lib.sh's user_home (used by
- * session-start.sh) applies the same root rule on Linux, but reads $HOME on
- * Windows.
+ * session-start.sh and capture.sh) applies the same root rule on Linux, but
+ * reads $HOME on Windows.
  *
  * The uid comes from /proc/self/status (Claude Code and the `entire` it starts
  * run as the same user), so this needs no child process. Where /proc is

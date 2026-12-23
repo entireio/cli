@@ -6,31 +6,53 @@
 # store there (the cloud VM has no OS keyring), and tells Claude how to use
 # the CLI.
 #
+# It then hands the event to capture.sh, like every other plugin capture
+# hook. The CLI captures it only when neither the repository's committed
+# hooks nor the user-level hooks of `entire enable --global` will (see
+# docs/architecture/claude-code-plugin.md). Two variables tell the CLI what
+# it cannot see for itself:
+#   ENTIRE_PLUGIN_FRESH_INSTALL=1         this run installed the CLI, so the
+#                                         committed SessionStart hook almost
+#                                         surely ran without one and captured
+#                                         nothing (a race it rarely wins)
+#   ENTIRE_PLUGIN_SESSION_CONTEXT_FILE    this script's own context, which the
+#                                         CLI adds to the JSON it prints
+#
 # Contract: always exits 0 and writes exactly one JSON object to stdout. Any
 # other stdout text would become session context, so everything else goes to
-# stderr. This hook never captures sessions; capture belongs to the hooks
-# `entire enable` writes into the repository's or the user's Claude settings.
-# The script never reads stdin, so a caller that keeps stdin open cannot make
+# stderr. That object is the CLI's when it printed one (it carries this
+# script's context too), and this script's own otherwise. The script never
+# reads stdin: the hook input stays on stdin for capture.sh, whose CLI reads
+# the one JSON value it needs, so a caller that keeps stdin open cannot make
 # the hook wait.
 #
 # Must run on bash 3.2 (macOS) and bash 5, with no jq or python.
 #
-# Binary resolution (hooks/binary.ts follows the same order, without step 4):
+# Binary resolution (capture.sh and session-start.sh share this order and
+# this text):
 #   1. the plugin's entireBinary option (CLAUDE_PLUGIN_OPTION_ENTIREBINARY):
 #      an absolute path or a bare command name looked up on PATH; a relative
 #      path containing "/" is ignored, since it would depend on the session's
 #      directory;
 #   2. the binary `entire enable --global` pinned for its user-level hooks,
-#      read from the compact user-hooks-binary.json in Entire's config
-#      directory (ENTIRE_CONFIG_DIR, else <home>/.config/entire). The pin
-#      comes before PATH so the plugin runs the binary global enable chose,
-#      not whatever `entire` a session's PATH happens to put first;
+#      read from Entire's config directory (ENTIRE_CONFIG_DIR, else
+#      <home>/.config/entire): user-hooks-binary.path (one line, the raw
+#      absolute path) while user-hooks-binary.json is there and not newer
+#      than it (an older CLI rewrites or removes only the JSON), else the
+#      compact user-hooks-binary.json. A Windows drive path (C:\... or
+#      C:/...) is converted to Git Bash's /c/... form. The pin comes before
+#      PATH so the plugin runs the binary global enable chose, not whatever
+#      `entire` a session's PATH happens to put first;
 #   3. `entire` on PATH;
-#   4. `entire` in the directory this script installs into when that is not
-#      the plugin data folder (ENTIRE_PLUGIN_INSTALL_DIR, else
+#   4. the copy session-start.sh installed during this SessionStart
+#      (ENTIRE_PLUGIN_INSTALLED_BINARY, which it sets for that call only);
+#   5. `entire` in the directory session-start.sh installs into when that is
+#      not the plugin data folder (ENTIRE_PLUGIN_INSTALL_DIR, else
 #      /usr/local/bin), which a hook's PATH often lacks;
-#   5. the copy this script installed in $CLAUDE_PLUGIN_DATA/bin.
-# The first usable candidate (a regular, executable file) wins.
+#   6. the copy session-start.sh installed in $CLAUDE_PLUGIN_DATA/bin.
+# The first candidate whose capability line lists any verb wins, so a stale
+# pin or an old CLI falls through to the next one. Whichever runs, the CLI
+# makes the same decision about who captures.
 #
 # Environment (beyond what Claude Code sets):
 #   ENTIRE_PLUGIN_AUTO_INSTALL=1     install even outside the cloud
@@ -53,23 +75,24 @@
 #                                    cloud; empty skips the probe
 #
 # A copy this script installs is marked (.entire-plugin-install beside it:
-# the release asked for and resolved, its sha256, and the sha256 of
-# git-remote-entire when the plugin installed that too). When the binary
-# found is such a copy (or the copy in $CLAUDE_PLUGIN_DATA/bin, which only
-# the plugin writes), and installing is allowed, it is reinstalled when
-# ENTIRE_PLUGIN_CLI_VERSION no longer matches the marker (a failed attempt
-# for the same release is retried at most once a day), and for the latest
-# release at most once every 7 days. Both new binaries are staged before
-# either is moved into place, so a failed update keeps the old pair.
-# Binaries without the marker are never replaced, and neither is a
-# git-remote-entire the marker does not record (one found beside a first
-# install, or replaced since): entire is then installed or updated alone. A
-# new helper a failed update could not take back out is recorded as the
-# plugin's, so the next update replaces it. Without flock (macOS), two
-# sessions installing or updating into one directory at once can take each
-# other's fresh helper for a foreign one; it is then kept, never replaced
-# wrongly. A copy goes first on the Bash tool's PATH only when its directory
-# holds nothing but Entire's binaries; otherwise last.
+# the release asked for and resolved, the capability token, its sha256, and
+# the sha256 of git-remote-entire when the plugin installed that too).
+# When the binary found is such a copy (or the copy in $CLAUDE_PLUGIN_DATA/bin,
+# which only the plugin writes), and installing is allowed, it is reinstalled
+# when ENTIRE_PLUGIN_CLI_VERSION no longer matches the marker (a failed
+# attempt for the same release is retried at most once a day), and for the
+# latest release when it lacks the capability token (at most once a day) or
+# at most once every 7 days. Both new binaries are staged before either is
+# moved into place, so a failed update keeps the old pair. Binaries without
+# the marker are never replaced, and neither is a git-remote-entire the
+# marker does not record (one found beside a first install, or replaced
+# since): entire is then installed or updated alone. A new helper a failed
+# update could not take back out is recorded as the plugin's, so the next
+# update replaces it. Without flock (macOS), two sessions installing or
+# updating into one directory at once can take each other's fresh helper for
+# a foreign one; it is then kept, never replaced wrongly. A copy goes first
+# on the Bash tool's PATH only when its directory holds nothing but Entire's
+# binaries; otherwise last.
 #
 # Any other binary found (the entireBinary option, the pin, an unmanaged
 # entire in the install directory) that `entire` on PATH does not already
@@ -81,19 +104,24 @@
 exec 3>&1 1>&2
 
 ENTIRE_PLUGIN_TMP=""
+ENTIRE_PLUGIN_WORK=""
 ENTIRE_PLUGIN_EMITTED=0
 
-# What resolve_cli found, for the note.
+# What resolve_cli found, for the note and the capture hand-off.
 ENTIRE_PLUGIN_BIN=""
+ENTIRE_PLUGIN_CAPABLE=0
 # Set by export_found_cli when Claude's shell commands cannot find
 # ENTIRE_PLUGIN_BIN as `entire`, so the note names its path.
 ENTIRE_PLUGIN_OFF_PATH=0
 ENTIRE_PLUGIN_STATUS=""
+ENTIRE_PLUGIN_FRESH=0
+ENTIRE_PLUGIN_INSTALLED=""
 ENTIRE_PLUGIN_RESOLVED_REF=""
 # Set by place_pair when a failed install left the new git-remote-entire
 # beside the old entire.
 ENTIRE_PLUGIN_HELPER_STRANDED=0
 
+ENTIRE_PLUGIN_CAPABILITY_TOKEN="entire-claude-plugin-capture v1"
 MANAGED_MARKER=".entire-plugin-install"
 # The file expose_found keeps in $CLAUDE_PLUGIN_DATA/pinned-bin, holding
 # one line, the token: `entire enable --global` passes over an `entire` link
@@ -102,9 +130,9 @@ MANAGED_MARKER=".entire-plugin-install"
 PINNED_BIN_MARKER=".entire-plugin-pinned-bin"
 PINNED_BIN_MARKER_TOKEN="entire-claude-plugin-pinned-bin v1"
 # Seconds between update checks of a managed copy of the latest release, and
-# before an update that failed is tried again for the same release.
+# between retries while that copy is too old for session capture.
 REFRESH_LATEST_SECONDS=604800
-REFRESH_RETRY_SECONDS=86400
+REFRESH_TOO_OLD_SECONDS=86400
 
 DEFAULT_RELEASE_BASES="https://install.entire.com https://github.com/entireio/cli/releases"
 INSTALL_DOCS="https://docs.entire.io/cli/installation"
@@ -148,6 +176,9 @@ on_exit() {
 	if [ -n "$ENTIRE_PLUGIN_TMP" ]; then
 		rm -rf "$ENTIRE_PLUGIN_TMP"
 	fi
+	if [ -n "$ENTIRE_PLUGIN_WORK" ]; then
+		rm -rf "$ENTIRE_PLUGIN_WORK"
+	fi
 	# An unexpected exit still owes Claude Code a valid hook result.
 	emit "Entire plugin: the SessionStart hook stopped early. Run \`entire agent-help\` before using the Entire CLI."
 	exit 0
@@ -155,8 +186,9 @@ on_exit() {
 trap on_exit EXIT
 
 # usable_file, user_home, posix_path, entire_config_dir and pinned_entire
-# come from lib.sh, in this script's own directory. Without it, or when it
-# fails to load, on_exit prints the fallback result.
+# come from lib.sh, which capture.sh sources too, in this script's own
+# directory. Without it, or when it fails to load, on_exit prints the
+# fallback result.
 case "$0" in
 */*) ENTIRE_PLUGIN_SCRIPT_DIR=${0%/*} ;;
 *) ENTIRE_PLUGIN_SCRIPT_DIR=. ;;
@@ -239,9 +271,24 @@ append_path_dir() {
 	env_export "$(printf 'export PATH="$PATH":%q' "$dir")"
 }
 
+# has_capability reports whether BIN's capability line lists any verb: the
+# check capture.sh makes before it hands BIN an event. Runs in the current
+# directory, with stdin closed.
+has_capability() {
+	local out line
+	out=$("$1" hooks claude-code plugin-capabilities </dev/null 2>/dev/null) || return 1
+	while IFS= read -r line; do
+		case "$line" in
+		"$ENTIRE_PLUGIN_CAPABILITY_TOKEN "?*) return 0 ;;
+		esac
+	done <<<"$out"
+	return 1
+}
+
 # configured_entire prints the plugin's entireBinary option when it names a
-# usable binary: an absolute path, or a command name found on PATH. A
-# relative path is ignored, since it would depend on the session directory.
+# usable binary: an absolute path, or a command name found on PATH at an
+# absolute path. A relative path is ignored, since it would depend on the
+# session directory.
 configured_entire() {
 	local v=${CLAUDE_PLUGIN_OPTION_ENTIREBINARY:-} found
 	v=${v#"${v%%[![:space:]]*}"}
@@ -250,7 +297,7 @@ configured_entire() {
 	"") return 1 ;;
 	/*) found=$v ;;
 	*/*) return 1 ;;
-	*) found=$(command -v "$v" 2>/dev/null) || return 1 ;;
+	*) found=$(command_path "$v") || return 1 ;;
 	esac
 	usable_file "$found" || return 1
 	printf '%s\n' "$found"
@@ -262,7 +309,7 @@ configured_entire() {
 entire_candidates() {
 	configured_entire
 	pinned_entire
-	command -v entire 2>/dev/null
+	command_path entire
 	install_dir_entire
 	if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
 		printf '%s\n' "$CLAUDE_PLUGIN_DATA/bin/entire"
@@ -274,7 +321,7 @@ entire_candidates() {
 # into when that is not the plugin data folder: ENTIRE_PLUGIN_INSTALL_DIR,
 # else /usr/local/bin. Hooks often run without it on PATH (the desktop app's
 # PATH has no /usr/local/bin), and a copy there must still be found, and kept
-# current, in every later session.
+# current, in every later session. capture.sh lists the same file.
 install_dir_entire() {
 	if [ -n "${ENTIRE_PLUGIN_INSTALL_DIR:-}" ]; then
 		printf '%s\n' "$ENTIRE_PLUGIN_INSTALL_DIR/entire"
@@ -283,20 +330,28 @@ install_dir_entire() {
 	fi
 }
 
-# find_entire sets ENTIRE_PLUGIN_BIN to the first usable candidate. Fails
-# when there is none.
+# find_entire sets ENTIRE_PLUGIN_BIN to the binary capture.sh will run (the
+# first candidate whose capability line lists any verb) and
+# ENTIRE_PLUGIN_CAPABLE to 1. When no candidate is capable it sets
+# ENTIRE_PLUGIN_BIN to the first usable one and ENTIRE_PLUGIN_CAPABLE to 0.
+# Fails when there is no usable binary at all.
 find_entire() {
-	local candidate
+	local candidate first=""
 	ENTIRE_PLUGIN_BIN=""
+	ENTIRE_PLUGIN_CAPABLE=0
 	while IFS= read -r candidate; do
-		if usable_file "$candidate"; then
+		usable_file "$candidate" || continue
+		[ -n "$first" ] || first=$candidate
+		if has_capability "$candidate"; then
 			ENTIRE_PLUGIN_BIN=$candidate
+			ENTIRE_PLUGIN_CAPABLE=1
 			return 0
 		fi
 	done <<EOF
 $(entire_candidates)
 EOF
-	return 1
+	ENTIRE_PLUGIN_BIN=$first
+	[ -n "$first" ]
 }
 
 detect_asset() {
@@ -606,8 +661,8 @@ write_marker() {
 		helper_sha=$(sha256_of "$dir/git-remote-entire") || helper_sha=""
 	fi
 	if sha=$(sha256_of "$dir/entire") &&
-		printf 'requested=%s\nresolved=%s\nsha256=%s\nhelper_sha256=%s\n' \
-			"$ref" "${ENTIRE_PLUGIN_RESOLVED_REF:-$ref}" "$sha" "$helper_sha" >"$tmp" &&
+		printf 'requested=%s\nresolved=%s\ncapability=%s\nsha256=%s\nhelper_sha256=%s\n' \
+			"$ref" "${ENTIRE_PLUGIN_RESOLVED_REF:-$ref}" "$ENTIRE_PLUGIN_CAPABILITY_TOKEN" "$sha" "$helper_sha" >"$tmp" &&
 		mv -f "$tmp" "$dir/$MANAGED_MARKER"; then
 		return 0
 	fi
@@ -736,7 +791,8 @@ install_age() {
 # refresh_reason MANAGED prints why the managed copy MANAGED is due for a
 # reinstall, and fails when it is not. A copy of a pinned release that
 # matches ENTIRE_PLUGIN_CLI_VERSION is never due: reinstalling it would
-# fetch the same binary.
+# fetch the same binary, so one too old for session capture stays (and the
+# note says so).
 refresh_reason() {
 	local managed=$1 want requested age
 	want=$(release_ref)
@@ -748,6 +804,10 @@ refresh_reason() {
 	fi
 	[ "$want" = latest ] || return 1
 	age=$(install_age) || return 1
+	if [ "$age" -ge "$REFRESH_TOO_OLD_SECONDS" ] && ! has_capability "$managed"; then
+		printf 'it is too old for session capture\n'
+		return 0
+	fi
 	if [ "$age" -ge "$REFRESH_LATEST_SECONDS" ]; then
 		printf 'the last check for a newer release is over 7 days old\n'
 		return 0
@@ -756,7 +816,7 @@ refresh_reason() {
 }
 
 # update_failed_recently REF reports whether an update to REF failed less
-# than REFRESH_RETRY_SECONDS ago (cli-refresh-failed, written by
+# than REFRESH_TOO_OLD_SECONDS ago (cli-refresh-failed, written by
 # refresh_managed_copy): an origin that cannot serve REF is then not asked
 # again on every session start.
 update_failed_recently() {
@@ -765,14 +825,22 @@ update_failed_recently() {
 	now=$(date +%s 2>/dev/null) || return 1
 	IFS=' ' read -r at ref <"$CLAUDE_PLUGIN_DATA/cli-refresh-failed" || [ -n "$at" ] || return 1
 	case "$now$at" in "" | *[!0-9]*) return 1 ;; esac
-	[ "$ref" = "$1" ] && [ "$((now - at))" -lt "$REFRESH_RETRY_SECONDS" ]
+	[ "$ref" = "$1" ] && [ "$((now - at))" -lt "$REFRESH_TOO_OLD_SECONDS" ]
 }
 
-# managed_copy prints the managed copy to keep current: the binary found,
-# when it is one.
+# managed_copy prints the managed copy to keep current: the binary found
+# when it is one, else, when no candidate is capable, the copy in the
+# install directory when it is one.
 managed_copy() {
-	is_managed "$ENTIRE_PLUGIN_BIN" || return 1
-	printf '%s\n' "$ENTIRE_PLUGIN_BIN"
+	local dir
+	if is_managed "$ENTIRE_PLUGIN_BIN"; then
+		printf '%s\n' "$ENTIRE_PLUGIN_BIN"
+		return 0
+	fi
+	[ "$ENTIRE_PLUGIN_CAPABLE" = 1 ] && return 1
+	dir=$(pick_install_dir) || return 1
+	is_managed "$dir/entire" || return 1
+	printf '%s\n' "$dir/entire"
 }
 
 # use_managed_copy BIN makes BIN, a copy this run installed or updated, the
@@ -781,6 +849,9 @@ managed_copy() {
 # told to leave it alone.
 use_managed_copy() {
 	ENTIRE_PLUGIN_BIN=$1
+	ENTIRE_PLUGIN_INSTALLED=$1
+	ENTIRE_PLUGIN_CAPABLE=0
+	has_capability "$1" && ENTIRE_PLUGIN_CAPABLE=1
 	path_dir_for_copy "${1%/*}"
 	env_export "export ENTIRE_NO_AUTO_UPDATE=1"
 }
@@ -951,6 +1022,7 @@ resolve_cli() {
 	case "$rc" in
 	0)
 		ENTIRE_PLUGIN_STATUS=installed
+		ENTIRE_PLUGIN_FRESH=1
 		use_managed_copy "$dir/entire"
 		;;
 	2) ENTIRE_PLUGIN_STATUS=checksum_mismatch ;;
@@ -998,11 +1070,56 @@ entire_reachable() {
 	curl -sS -o /dev/null --connect-timeout 4 --max-time 4 "$url" </dev/null 2>/dev/null
 }
 
+# capture_session_start NOTE hands this SessionStart to capture.sh, with
+# NOTE as this script's context, and prints the CLI's hook result when the
+# CLI printed one. Fails, printing nothing, when the CLI printed nothing (it
+# did not capture, or this is a repeat SessionStart of the session) or
+# something unusable: this script then prints its own.
+capture_session_start() {
+	local note=$1 work=$ENTIRE_PLUGIN_WORK script_dir=$ENTIRE_PLUGIN_SCRIPT_DIR out nl='
+'
+	[ -n "$ENTIRE_PLUGIN_BIN" ] && [ -n "$work" ] && [ -n "${CLAUDE_PLUGIN_DATA:-}" ] || return 1
+	[ -f "$script_dir/capture.sh" ] || return 1
+	printf '%s\n' "$note" >"$work/context" || return 1
+	# capture.sh finds the binary itself, in find_entire's order, and is told
+	# about a copy this run installed or updated, which may be off PATH
+	# (ENTIRE_PLUGIN_INSTALL_DIR). The hook input is still unread on stdin,
+	# which capture.sh passes to the CLI. fd 3 is closed so nothing below it
+	# can reach the real stdout.
+	out=$(ENTIRE_PLUGIN_FRESH_INSTALL=$ENTIRE_PLUGIN_FRESH ENTIRE_PLUGIN_SESSION_CONTEXT_FILE="$work/context" \
+		ENTIRE_PLUGIN_INSTALLED_BINARY="$ENTIRE_PLUGIN_INSTALLED" \
+		sh "$script_dir/capture.sh" session-start 3>&-) || true
+	case "$out" in
+	"" | "{}") return 1 ;;
+	*"$nl"*)
+		log "ignoring capture output that is not one line"
+		return 1
+		;;
+	"{"*"}") ;;
+	*)
+		log "ignoring capture output that is not a JSON object"
+		return 1
+		;;
+	esac
+	case "$out" in
+	*'"hookSpecificOutput"'*) ;;
+	*)
+		# A result without model context (only a systemMessage): add this
+		# script's, so Claude still learns how to use the CLI.
+		out="${out%\}},\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"$(json_escape "$note")\"}}"
+		;;
+	esac
+	ENTIRE_PLUGIN_EMITTED=1
+	printf '%s\n' "$out" >&3
+}
+
 # session_note prints this script's context for Claude.
 session_note() {
 	local bin=$ENTIRE_PLUGIN_BIN note
 	local remote_hint="\`entire://\` remotes need \`git-remote-entire\` on PATH."
 	local install_hint="Install it with \`curl -fsSL https://entire.com/install.sh | bash\` or \`brew install --cask entireio/tap/entire\` (docs: $INSTALL_DOCS)."
+	local upgrade_hint="Upgrade it with \`brew upgrade --cask entireio/tap/entire\` if Homebrew installed it, otherwise with \`curl -fsSL https://entire.com/install.sh | bash\` (docs: $INSTALL_DOCS)."
+	local too_old="it does not answer \`entire hooks claude-code plugin-capabilities\`, so this plugin cannot capture sessions with it"
 	local failed_hint=$install_hint retry_hint=$install_hint
 	if is_cloud; then
 		# entire.com is usually blocked here, so its install script is no help.
@@ -1015,7 +1132,20 @@ session_note() {
 	missing) note="The Entire CLI (\`entire\`) is not installed. $install_hint" ;;
 	checksum_mismatch) note="The Entire CLI is not installed: automatic install failed because the download did not match its published checksum, so nothing was installed. $retry_hint" ;;
 	install_failed) note="The Entire CLI is not installed: automatic install failed. $failed_hint" ;;
-	*) note="The Entire CLI (\`entire\`) is available." ;;
+	*)
+		if [ "$ENTIRE_PLUGIN_CAPABLE" = 1 ]; then
+			note="The Entire CLI (\`entire\`) is available."
+		else
+			note="The Entire CLI (\`entire\`) at $bin is too old for this plugin's session capture: $too_old. $upgrade_hint"
+		fi
+		;;
+	esac
+	case "$ENTIRE_PLUGIN_STATUS" in
+	installed | updated)
+		if [ "$ENTIRE_PLUGIN_CAPABLE" != 1 ]; then
+			note="$note That release is too old for this plugin's session capture: $too_old. Set ENTIRE_PLUGIN_CLI_VERSION to a newer release, or leave it unset for the latest."
+		fi
+		;;
 	esac
 	if [ "$ENTIRE_PLUGIN_OFF_PATH" = 1 ]; then
 		note="$note It is \`$bin\`, which your shell commands do not find as \`entire\`: run that path wherever this note says \`entire\`."
@@ -1043,13 +1173,19 @@ Network: this cloud environment cannot reach Entire. Login and every Entire API 
 }
 
 main() {
+	local note
+
+	# Only for the context file the CLI reads; the hook input stays on stdin.
+	ENTIRE_PLUGIN_WORK=$(mktemp -d "${TMPDIR:-/tmp}/entire-plugin-start.XXXXXX") || ENTIRE_PLUGIN_WORK=""
+
 	resolve_cli
 
 	if is_cloud; then
 		select_file_token_store
 	fi
 
-	emit "$(session_note)"
+	note=$(session_note)
+	capture_session_start "$note" || emit "$note"
 }
 
 main "$@"

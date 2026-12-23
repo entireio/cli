@@ -345,21 +345,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	// Show enabled agents
 	if s.Enabled {
-		agents := resolveStatusAgents(ctx)
-		if len(agents.project) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  Agents · "))
-
-			b.WriteString(strings.Join(agents.project, ", "))
-		}
-		if len(agents.userLevel) > 0 {
-			writeUserLevelHooksLine(ctx, &b, agents.userLevel, sty)
-		}
-		if len(agents.shadowed) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  Project hooks take over from user-level hooks · "))
-			b.WriteString(strings.Join(agents.shadowed, ", "))
-		}
+		writeStatusAgentLines(ctx, &b, resolveStatusAgents(ctx), sty)
 
 		// Warn when installed hooks are out of date. Status stays read-only and
 		// points to doctor rather than `entire enable --force`: doctor offers to
@@ -441,6 +427,38 @@ func nonDefaultSecretScanners(s *EntireSettings) []string {
 		parts = append(parts, "goredact")
 	}
 	return parts
+}
+
+// writeStatusAgentLines is status's agent lines: this repository's own,
+// those with user-level hooks, those the Entire plugin records, a warning for
+// each set to record through the plugin that it does not (none for a plugin
+// this project turns off whose own hooks are every hook it would run), and those whose
+// project hooks take over from user-level ones.
+func writeStatusAgentLines(ctx context.Context, b *strings.Builder, agents statusAgents, sty statusStyles) {
+	writeAgentLine := func(label string, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.dim, "  "+label+" · "))
+		b.WriteString(strings.Join(names, ", "))
+	}
+	writeAgentLine("Agents", agents.project)
+	if len(agents.userLevel) > 0 {
+		writeUserLevelHooksLine(ctx, b, agents.userLevel, sty)
+	}
+	writeAgentLine("Recorded by the Entire plugin", agents.plugin)
+	for _, idle := range agents.pluginIdle {
+		if idle.coveredByProject {
+			// The project's own hooks are the full set; they are listed
+			// under Agents, so the plugin being off here costs nothing.
+			continue
+		}
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.yellow, "  ! "+idle.name+": set to record through the Entire plugin, "+pluginCaptureProblem(idle.state)))
+		b.WriteString(sty.render(sty.dim, " · run 'entire doctor'"))
+	}
+	writeAgentLine("Project hooks take over from user-level hooks", agents.shadowed)
 }
 
 // writeUserLevelHooksLine is status's line on the agents with user-level
@@ -1421,6 +1439,16 @@ type statusJSON struct {
 	// UserHooksShadowed lists the agents among UserHooks whose project hooks
 	// in this repository take over from the user-level ones.
 	UserHooksShadowed []string `json:"user_hooks_shadowed,omitempty"`
+	// PluginCapture lists the agents global enable records through the
+	// agent's own Entire plugin instead of user-level hooks
+	// (`entire enable --global --claude-capture=plugin`), and only those the
+	// plugin does record: it ran lately and is on here.
+	PluginCapture []string `json:"plugin_capture,omitempty"`
+	// PluginCaptureState maps each agent global enable is set to record
+	// through its plugin to whether it does: recording, not_seen (no plugin
+	// hook ran lately), off_for_user (Claude Code's user settings do not turn
+	// the plugin on), or off_in_project (this project turns it off).
+	PluginCaptureState map[string]string `json:"plugin_capture_state,omitempty"`
 	// UserHooksBinary is the entire binary the user-level hooks run, when
 	// `entire enable --global` pinned one; hooks from an earlier global enable
 	// run the first entire on PATH and leave it empty.
@@ -1743,6 +1771,8 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	}
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
+	result.PluginCapture = agents.plugin
+	result.PluginCaptureState = agents.pluginCaptureStates()
 	if len(agents.userLevel) > 0 {
 		binary := inspectHookBinary(ctx, false)
 		result.UserHooksBinary = binary.binary
@@ -1765,8 +1795,12 @@ func userSettingsErrorText(ctx context.Context) string {
 type globalStatusJSON struct {
 	settings.RecordingRule
 
-	UserHooks         []string `json:"user_hooks"`
-	UserSettingsError string   `json:"user_settings_error,omitempty"`
+	UserHooks          []string          `json:"user_hooks"`
+	PluginCapture      []string          `json:"plugin_capture,omitempty"`
+	PluginCaptureState map[string]string `json:"plugin_capture_state,omitempty"`
+	UserSettingsError  string            `json:"user_settings_error,omitempty"`
+
+	pluginIdle []statusPluginIdle
 }
 
 // runStatusGlobal is `entire status --global`: global enable, the agents whose
@@ -1779,7 +1813,12 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		UserSettingsError: userSettingsErrorText(ctx),
 	}
 	if result.GlobalEnable {
-		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
+		scopes := resolveAgentHookScopesIn(ctx, false)
+		result.UserHooks = append(result.UserHooks, agentDisplayNames(scopes.userLevel)...)
+		agents := statusAgents{plugin: agentDisplayNames(scopes.plugin), pluginIdle: scopes.pluginIdleDisplay()}
+		result.PluginCapture = agents.plugin
+		result.PluginCaptureState = agents.pluginCaptureStates()
+		result.pluginIdle = agents.pluginIdle
 	}
 	if jsonOutput {
 		return json.NewEncoder(w).Encode(result) //nolint:wrapcheck // a write to the command's own output
@@ -1790,13 +1829,25 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 	if !result.GlobalEnable {
 		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
 	} else {
-		fmt.Fprintln(w, "Global enable: on")
-		if len(result.UserHooks) == 0 {
-			fmt.Fprintln(w, "User-level hooks: not installed yet")
-		} else {
-			fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
-		}
+		writeGlobalStatusAgents(w, result)
 	}
 	writeRecordingRule(w, result.RecordingRule, true)
 	return nil
+}
+
+// writeGlobalStatusAgents is `entire status --global`'s agent lines.
+func writeGlobalStatusAgents(w io.Writer, result globalStatusJSON) {
+	fmt.Fprintln(w, "Global enable: on")
+	switch {
+	case len(result.UserHooks) > 0:
+		fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
+	case len(result.PluginCapture) == 0 && len(result.pluginIdle) == 0:
+		fmt.Fprintln(w, "User-level hooks: not installed yet")
+	}
+	if len(result.PluginCapture) > 0 {
+		fmt.Fprintf(w, "Recorded by the Entire plugin: %s\n", strings.Join(result.PluginCapture, ", "))
+	}
+	for _, idle := range result.pluginIdle {
+		fmt.Fprintf(w, "! %s: set to record through the Entire plugin, %s; run `entire doctor`\n", idle.name, pluginCaptureProblem(idle.state))
+	}
 }

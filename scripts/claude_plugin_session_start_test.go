@@ -17,18 +17,28 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 )
 
 // The fake uname reports linux/amd64, so every fixture origin serves this.
 const pluginTestAsset = "entire_linux_amd64.tar.gz"
 
 const (
-	pluginFixtureEntire    = "#!/bin/sh\necho fixture-entire\n"
+	// pluginFixtureEntire answers the capability probe as a CLI with the
+	// plugin scope does and prints fixture-entire otherwise.
+	pluginFixtureEntire = "#!/bin/sh\n" +
+		`if [ "$*" = "` + pluginProbeArgs + `" ]; then printf '%s\n' "` + claudecode.PluginCapabilityToken + ` session-start stop"; exit 0; fi` + "\n" +
+		"echo fixture-entire\n"
+	// pluginFixtureOldEntire predates the plugin scope: it never prints the
+	// capability token.
+	pluginFixtureOldEntire = "#!/bin/sh\necho old-entire\n"
 	pluginFixtureRemote    = "#!/bin/sh\necho fixture-remote\n"
 	pluginContextInstalled = "installed for this session"
 	pluginContextUpdated   = "updated for this session"
 	pluginContextMissing   = "is not installed"
 	pluginContextAvailable = "is available"
+	pluginContextTooOld    = "too old for this plugin's session capture"
 	pluginContextNetwork   = "cannot reach Entire"
 )
 
@@ -102,10 +112,12 @@ func (h *pluginHook) run() string {
 	return h.runResult().context
 }
 
-// pluginHookResult is the hook result session-start.sh printed: the model
+// pluginHookResult is the hook result session-start.sh printed: the user
+// message (set only when the CLI's own result was used) and the model
 // context.
 type pluginHookResult struct {
-	context string
+	systemMessage string
+	context       string
 }
 
 // runResult is run returning the whole hook result.
@@ -153,6 +165,7 @@ func decodePluginHookOutput(t *testing.T, stdout []byte, stderr string) pluginHo
 	t.Helper()
 
 	var result struct {
+		SystemMessage      string `json:"systemMessage"`
 		HookSpecificOutput struct {
 			HookEventName     string `json:"hookEventName"`
 			AdditionalContext string `json:"additionalContext"`
@@ -179,10 +192,11 @@ func decodePluginHookOutput(t *testing.T, stdout []byte, stderr string) pluginHo
 			t.Fatalf("context missing %q:\n%s", want, ctx)
 		}
 	}
-	return pluginHookResult{context: ctx}
+	return pluginHookResult{systemMessage: result.SystemMessage, context: ctx}
 }
 
-// addEntireOnPath puts a CLI on PATH.
+// addEntireOnPath puts a CLI with the plugin scope on PATH that captures
+// nothing.
 func (h *pluginHook) addEntireOnPath() {
 	h.t.Helper()
 	writeExecutable(h.t, filepath.Join(h.binDir, "entire"), pluginFixtureEntire)
@@ -227,8 +241,8 @@ func (h *pluginHook) requireInstalled() {
 }
 
 // requireMarker checks the marker install_cli writes next to a copy it
-// installed along with git-remote-entire: the release and both binaries'
-// sha256.
+// installed along with git-remote-entire: the release, the capability token
+// and both binaries' sha256.
 func (h *pluginHook) requireMarker(dir string) {
 	h.t.Helper()
 	h.requireMarkerWithHelper(dir, fileSHA256(h.t, filepath.Join(dir, "git-remote-entire")))
@@ -246,6 +260,7 @@ func (h *pluginHook) requireMarkerWithHelper(dir, helperSHA string) {
 	for _, want := range []string{
 		"requested=",
 		"resolved=",
+		"capability=" + claudecode.PluginCapabilityToken + "\n",
 		"\nsha256=" + fileSHA256(h.t, filepath.Join(dir, "entire")) + "\n",
 		"\nhelper_sha256=" + helperSHA + "\n",
 	} {
@@ -739,7 +754,8 @@ func linkPluginHookTools(t *testing.T, dir string) {
 		}
 		return true
 	}
-	for _, tool := range []string{"awk", "cat", "chmod", "cp", "curl", "cut", "date", "grep", "id", "ln", "mkdir", "mktemp", "mv", "rm", "tar", "tr"} {
+	// sh, cksum, ls and stat serve capture.sh, which session-start.sh runs.
+	for _, tool := range []string{"awk", "cat", "chmod", "cksum", "cp", "curl", "cut", "date", "grep", "id", "ln", "ls", "mkdir", "mktemp", "mv", "rm", "sh", "stat", "tar", "tr"} {
 		if !link(tool) {
 			t.Fatalf("session-start.sh needs %s, which is not on PATH", tool)
 		}
@@ -829,17 +845,24 @@ func (h *pluginHook) runHeldOpen() pluginHookResult {
 	return decodePluginHookOutput(h.t, stdout.Bytes(), stderr.String())
 }
 
-// The hook never reads stdin, so a caller that keeps it open cannot make it
-// wait.
+// The hook never waits for stdin to close: the CLI reads the one JSON value
+// it needs from the inherited stdin, and without a CLI nothing reads it.
 func TestClaudePluginSessionStart_StdinHeldOpen(t *testing.T) {
 	t.Parallel()
 
-	t.Run("cli_on_path", func(t *testing.T) {
+	t.Run("cli_reads_the_input", func(t *testing.T) {
 		t.Parallel()
 		h := newPluginHook(t)
-		h.addEntireOnPath()
-		if ctx := h.runHeldOpen().context; !strings.Contains(ctx, pluginContextAvailable) {
-			t.Errorf("context does not report the CLI on PATH:\n%s", ctx)
+		cli := newPluginFixtureCLI(t)
+		cli.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, pluginCaptureJSON)
+
+		res := h.runHeldOpen()
+
+		if res.systemMessage != "captured" {
+			t.Errorf("want the CLI's result, got %+v", res)
+		}
+		if got, _ := cli.file(t, "stdin"); got != pluginSessionStartInput {
+			t.Errorf("CLI stdin = %q, want the hook input", got)
 		}
 	})
 
@@ -870,8 +893,8 @@ func seedManagedPair(t *testing.T, dir, content, helper, requested string) strin
 	writeExecutable(t, path, content)
 	helperPath := filepath.Join(dir, "git-remote-entire")
 	writeExecutable(t, helperPath, helper)
-	marker := fmt.Sprintf("requested=%s\nresolved=%s\nsha256=%s\nhelper_sha256=%s\n",
-		requested, requested, fileSHA256(t, path), fileSHA256(t, helperPath))
+	marker := fmt.Sprintf("requested=%s\nresolved=%s\ncapability=%s\nsha256=%s\nhelper_sha256=%s\n",
+		requested, requested, claudecode.PluginCapabilityToken, fileSHA256(t, path), fileSHA256(t, helperPath))
 	if err := os.WriteFile(filepath.Join(dir, pluginManagedMarker), []byte(marker), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -908,18 +931,18 @@ func (h *pluginHook) requireUpdated(path, ctx string) {
 	h.t.Helper()
 	requireFileContent(h.t, path, pluginFixtureEntire)
 	h.requireMarker(filepath.Dir(path))
-	if !strings.Contains(ctx, pluginContextUpdated) {
+	if !strings.Contains(ctx, pluginContextUpdated) || strings.Contains(ctx, pluginContextTooOld) {
 		h.t.Errorf("context does not report the update:\n%s", ctx)
 	}
 }
 
-// A copy the plugin installed is kept current: reinstalled when
-// ENTIRE_PLUGIN_CLI_VERSION moves away from the release it was installed
-// for, and for the latest release once a week.
+// A copy the plugin installed is kept current: reinstalled when it is too
+// old for session capture, when ENTIRE_PLUGIN_CLI_VERSION moves away from
+// the release it was installed for, and for the latest release once a week.
 func TestClaudePluginSessionStart_ManagedCopyIsUpdated(t *testing.T) {
 	t.Parallel()
 
-	t.Run("legacy_plugin_data_copy_without_marker", func(t *testing.T) {
+	t.Run("legacy_plugin_data_copy_too_old", func(t *testing.T) {
 		t.Parallel()
 		h := newPluginHook(t)
 		h.env["ENTIRE_PLUGIN_AUTO_INSTALL"] = "1"
@@ -929,11 +952,20 @@ func TestClaudePluginSessionStart_ManagedCopyIsUpdated(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A copy from before the marker existed: the plugin data folder
-		// is the plugin's own, so it still counts as managed, and no
-		// marker means an unrecorded release, so an update is due.
-		writeExecutable(t, filepath.Join(dataBin, "entire"), pluginFixtureEntire+"# legacy\n")
+		// is the plugin's own, so it still counts as managed.
+		writeExecutable(t, filepath.Join(dataBin, "entire"), pluginFixtureOldEntire)
 
 		h.requireUpdated(filepath.Join(dataBin, "entire"), h.run())
+	})
+
+	t.Run("marked_copy_too_old", func(t *testing.T) {
+		t.Parallel()
+		h := newPluginHook(t).cloud()
+		h.env["PATH"] = h.installDir + ":" + h.binDir
+		h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", "")
+		path := seedManagedCopy(t, h.installDir, pluginFixtureOldEntire, "latest")
+
+		h.requireUpdated(path, h.run())
 	})
 
 	t.Run("changed_version_pin", func(t *testing.T) {
@@ -943,7 +975,7 @@ func TestClaudePluginSessionStart_ManagedCopyIsUpdated(t *testing.T) {
 		h.env["ENTIRE_PLUGIN_CLI_VERSION"] = "1.2.3"
 		h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "v1.2.3", "")
 		h.writeRefreshStamp(0)
-		// Installed for another release.
+		// Capable, but installed for another release.
 		path := seedManagedCopy(t, h.installDir, pluginFixtureEntire+"# v1.0.0\n", "v1.0.0")
 
 		ctx := h.run()
@@ -984,22 +1016,28 @@ func TestClaudePluginSessionStart_CopyIsKept(t *testing.T) {
 			h.writeRefreshStamp(time.Hour)
 			return seedManagedCopy(t, h.installDir, pluginFixtureEntire+"# current\n", "latest"), pluginContextAvailable
 		}},
-		{name: "pinned_release_matches_marker", setup: func(t *testing.T, h *pluginHook) (string, string) {
+		{name: "too_old_retried_within_a_day", setup: func(t *testing.T, h *pluginHook) (string, string) {
+			t.Helper()
+			h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", "")
+			h.writeRefreshStamp(time.Hour)
+			return seedManagedCopy(t, h.installDir, pluginFixtureOldEntire, "latest"), pluginContextTooOld
+		}},
+		{name: "pinned_release_is_too_old", setup: func(t *testing.T, h *pluginHook) (string, string) {
 			t.Helper()
 			// Reinstalling the same pinned release would fetch the same
 			// binary.
 			h.env["ENTIRE_PLUGIN_CLI_VERSION"] = "v1.0.0"
 			h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "v1.0.0", "")
-			return seedManagedCopy(t, h.installDir, pluginFixtureEntire+"# v1.0.0\n", "v1.0.0"), pluginContextAvailable
+			return seedManagedCopy(t, h.installDir, pluginFixtureOldEntire, "v1.0.0"), pluginContextTooOld
 		}},
 		{name: "update_download_fails", setup: func(t *testing.T, h *pluginHook) (string, string) {
 			t.Helper()
-			return seedManagedCopy(t, h.installDir, pluginFixtureEntire+"# older\n", "latest"), pluginContextAvailable
+			return seedManagedCopy(t, h.installDir, pluginFixtureOldEntire, "latest"), pluginContextTooOld
 		}},
 		{name: "update_checksum_mismatch", setup: func(t *testing.T, h *pluginHook) (string, string) {
 			t.Helper()
 			h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", strings.Repeat("ab", 32))
-			return seedManagedCopy(t, h.installDir, pluginFixtureEntire+"# older\n", "latest"), pluginContextAvailable
+			return seedManagedCopy(t, h.installDir, pluginFixtureOldEntire, "latest"), pluginContextTooOld
 		}},
 		{name: "unmarked_binary", setup: func(t *testing.T, h *pluginHook) (string, string) {
 			t.Helper()
@@ -1008,16 +1046,16 @@ func TestClaudePluginSessionStart_CopyIsKept(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(h.installDir, "entire")
-			writeExecutable(t, path, pluginFixtureEntire+"# own\n")
-			return path, pluginContextAvailable
+			writeExecutable(t, path, pluginFixtureOldEntire)
+			return path, pluginContextTooOld
 		}},
 		{name: "marker_for_another_binary", setup: func(t *testing.T, h *pluginHook) (string, string) {
 			t.Helper()
 			h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", "")
 			path := seedManagedCopy(t, h.installDir, pluginFixtureEntire, "latest")
 			// Something else replaced the plugin's copy since.
-			writeExecutable(t, path, pluginFixtureEntire+"# replaced\n")
-			return path, pluginContextAvailable
+			writeExecutable(t, path, pluginFixtureOldEntire)
+			return path, pluginContextTooOld
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1040,23 +1078,51 @@ func TestClaudePluginSessionStart_CopyIsKept(t *testing.T) {
 	}
 }
 
-// session-start.sh ignores a relative entireBinary option, even one naming a
-// binary in the hook's directory: it would depend on the session's directory.
+// session-start.sh resolves the binary in capture.sh's order: a capable pin
+// gets the SessionStart, and the PATH entire is never run.
+func TestClaudePluginSessionStart_PinWinsOverPath(t *testing.T) {
+	t.Parallel()
+
+	h := newPluginHook(t)
+	onPath, pin := newPluginFixtureCLI(t), newPluginFixtureCLI(t)
+	onPath.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, `echo '{"systemMessage":"from-path"}'`)
+	pinned := filepath.Join(t.TempDir(), "entire")
+	pin.write(t, pinned, pluginProbeCapable, pluginCaptureJSON)
+	configDir := t.TempDir()
+	h.env["ENTIRE_CONFIG_DIR"] = configDir
+	writePinRecord(t, configDir, `{"path":"`+pinned+`"}`)
+
+	res := h.runResult()
+
+	if res.systemMessage != "captured" {
+		t.Fatalf("want the pinned CLI's result, got %+v", res)
+	}
+	if calls := onPath.calls(t); len(calls) != 0 {
+		t.Errorf("PATH binary was run: %v", calls)
+	}
+}
+
+// session-start.sh ignores a relative entireBinary option as capture.sh
+// does, even one in a shims directory, which is probed where it is found.
 func TestClaudePluginSessionStart_RelativeOptionIgnored(t *testing.T) {
 	t.Parallel()
 
 	h := newPluginHook(t)
 	h.dir = t.TempDir()
+	relative, onPath := newPluginFixtureCLI(t), newPluginFixtureCLI(t)
 	if err := os.MkdirAll(filepath.Join(h.dir, "shims"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeExecutable(t, filepath.Join(h.dir, "shims", "entire"), pluginFixtureEntire)
+	relative.write(t, filepath.Join(h.dir, "shims", "entire"), pluginProbeCapable, pluginCaptureJSON)
+	onPath.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, pluginCaptureJSON)
 	h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = "./shims/entire"
 
-	if ctx := h.run(); !strings.Contains(ctx, pluginContextMissing) {
-		t.Fatalf("context does not report the CLI missing:\n%s", ctx)
+	if res := h.runResult(); res.systemMessage != "captured" {
+		t.Fatalf("want the PATH CLI's result, got %+v", res)
 	}
-	h.requireNotInstalled()
+	if calls := relative.calls(t); len(calls) != 0 {
+		t.Errorf("relative option was run: %v", calls)
+	}
 }
 
 // A copy installed into a directory the hook's PATH lacks
@@ -1067,20 +1133,32 @@ func TestClaudePluginSessionStart_OffPathCopyIsFoundAgain(t *testing.T) {
 	t.Parallel()
 
 	h := newPluginHook(t).cloud()
-	h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", "")
+	cli := newPluginFixtureCLI(t)
+	origin := func(ref string) string {
+		return writePluginReleaseOriginWith(t, ref, "", func(archivePath string) {
+			writeInstallerArchive(t, archivePath, map[string]string{
+				"entire":            cli.script(pluginProbeCapable, pluginCaptureJSON),
+				"git-remote-entire": pluginFixtureRemote,
+			})
+		})
+	}
+	h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = origin("latest")
 	if res := h.runResult(); !strings.Contains(res.context, pluginContextInstalled) {
 		t.Fatalf("first session did not install: %+v", res)
 	}
 
 	// No origin now: a second session must not need one.
 	h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = "file://" + filepath.Join(t.TempDir(), "no-origin")
-	ctx := h.run()
-	if !strings.Contains(ctx, pluginContextAvailable) || strings.Contains(ctx, pluginContextInstalled) {
-		t.Fatalf("second session did not find the installed copy:\n%s", ctx)
+	res := h.runResult()
+	if res.systemMessage != "captured" || !strings.Contains(res.context, pluginContextAvailable) {
+		t.Fatalf("second session did not find the installed copy: %+v", res)
+	}
+	if env, _ := cli.file(t, "env"); env != "fresh=0 context=set\n" {
+		t.Errorf("CLI environment = %q, want no fresh install", env)
 	}
 
 	h.env["ENTIRE_PLUGIN_CLI_VERSION"] = "v9.9.9"
-	h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "v9.9.9", "")
+	h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = origin("v9.9.9")
 	if res := h.runResult(); !strings.Contains(res.context, pluginContextUpdated) {
 		t.Fatalf("a changed ENTIRE_PLUGIN_CLI_VERSION did not update the copy: %+v", res)
 	}
@@ -1125,8 +1203,8 @@ func TestClaudePluginSessionStart_FailedUpdateIsNotRetriedEverySession(t *testin
 	if err := os.MkdirAll(dataBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// From before the marker: installed for an unrecorded release, so an
-	// update for latest is due. No origin serves one.
+	// Capable, but from before the marker: installed for an unrecorded
+	// release, so an update for latest is due. No origin serves one.
 	writeExecutable(t, filepath.Join(dataBin, "entire"), pluginFixtureEntire)
 	const attempt = "updating the Entire CLI"
 
@@ -1149,9 +1227,10 @@ func TestClaudePluginSessionStart_PinThroughPluginLinkIsNotRelinked(t *testing.T
 	t.Parallel()
 
 	h := newPluginHook(t)
+	cli := newPluginFixtureCLI(t)
 	pinnedDir := t.TempDir()
 	pinnedBin := filepath.Join(pinnedDir, "entire")
-	writeExecutable(t, pinnedBin, pluginFixtureEntire)
+	cli.write(t, pinnedBin, pluginProbeCapable, pluginCaptureJSON)
 	writeExecutable(t, filepath.Join(pinnedDir, "git-remote-entire"), pluginFixtureRemote)
 	linkDir := filepath.Join(h.pluginData, "pinned-bin")
 	if err := os.MkdirAll(linkDir, 0o755); err != nil {
@@ -1167,8 +1246,8 @@ func TestClaudePluginSessionStart_PinThroughPluginLinkIsNotRelinked(t *testing.T
 	writePinRecord(t, configDir, `{"path":"`+filepath.Join(linkDir, "entire")+`"}`)
 
 	for range 2 {
-		if ctx := h.run(); !strings.Contains(ctx, pluginContextAvailable) {
-			t.Fatalf("context does not report the pinned CLI:\n%s", ctx)
+		if res := h.runResult(); res.systemMessage != "captured" {
+			t.Fatalf("want the pinned CLI's result, got %+v", res)
 		}
 	}
 	for _, name := range []string{"entire", "git-remote-entire"} {
@@ -1179,74 +1258,6 @@ func TestClaudePluginSessionStart_PinThroughPluginLinkIsNotRelinked(t *testing.T
 	}
 	if env := h.envFileContent(); !strings.Contains(env, "export PATH="+linkDir+`:"$PATH"`) {
 		t.Errorf("env file does not put the link directory on PATH:\n%s", env)
-	}
-}
-
-// writePinRecord writes the record `entire enable --global` keeps of the
-// binary its user-level hooks run, in the form the CLI writes.
-func writePinRecord(t *testing.T, configDir, content string) {
-	t.Helper()
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "user-hooks-binary.json"), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Without entire on PATH, the binary global enable pinned is found, and
-// Claude's own shell commands get it on PATH through a plugin-owned
-// directory that holds only Entire's binaries: prepending the pinned
-// binary's own directory (often /opt/homebrew/bin) would put every other
-// tool there ahead of the user's version managers.
-func TestClaudePluginSessionStart_PinnedBinary(t *testing.T) {
-	t.Parallel()
-
-	h := newPluginHook(t)
-	pinnedDir := t.TempDir()
-	pinned := filepath.Join(pinnedDir, "entire")
-	writeExecutable(t, pinned, pluginFixtureEntire)
-	writeExecutable(t, filepath.Join(pinnedDir, "git-remote-entire"), pluginFixtureRemote)
-	writeExecutable(t, filepath.Join(pinnedDir, "python3"), "#!/bin/sh\necho pinned-dir-python\n")
-	configDir := t.TempDir()
-	h.env["ENTIRE_CONFIG_DIR"] = configDir
-	writePinRecord(t, configDir, `{"path":"`+pinned+`"}`)
-
-	if ctx := h.run(); !strings.Contains(ctx, pluginContextAvailable) {
-		t.Fatalf("context does not report the pinned CLI:\n%s", ctx)
-	}
-	env := h.envFileContent()
-	if strings.Contains(env, pinnedDir) {
-		t.Errorf("env file puts the pinned binary's own directory on PATH:\n%s", env)
-	}
-	linkDir := filepath.Join(h.pluginData, "pinned-bin")
-	entries, err := os.ReadDir(linkDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", linkDir, err)
-	}
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	if strings.Join(names, ",") != pluginPinnedBinMarker+",entire,git-remote-entire" {
-		t.Errorf("%s holds %v, want only the plugin's marker, entire and git-remote-entire", linkDir, names)
-	}
-	requirePinnedBinMarker(t, linkDir)
-
-	// A shell whose PATH already has another python3 ahead of the pinned
-	// directory, as a version manager's shims are, keeps it after sourcing
-	// the env file, and finds the pinned entire.
-	shims := t.TempDir()
-	writeExecutable(t, filepath.Join(shims, "python3"), "#!/bin/sh\necho shim-python\n")
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `. "$1" && python3 && command -v entire && command -v git-remote-entire`, "sh", h.envFile)
-	cmd.Env = []string{"PATH=" + shims + ":" + pinnedDir + ":/usr/bin:/bin", "HOME=" + h.home}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("source env file: %v\n%s", err, out)
-	}
-	want := "shim-python\n" + filepath.Join(linkDir, "entire") + "\n" + filepath.Join(linkDir, "git-remote-entire") + "\n"
-	if string(out) != want {
-		t.Errorf("after sourcing the env file got:\n%s\nwant:\n%s", out, want)
 	}
 }
 

@@ -40,7 +40,7 @@ type sampleImage struct {
 // agent: the restored transcript holds a 1x1 placeholder for every image, and
 // the next turn replays that history to the provider, which must accept it.
 func TestResumeRestoredSessionWithDroppedImages(t *testing.T) {
-	agentNames := []string{"claude-code", "codex", "pi", "opencode"}
+	agentNames := []string{"claude-code", agents.ClaudePluginAgentName, "codex", "pi", "opencode"}
 	testutil.ForEachNamedAgent(t, 6*time.Minute, agentNames, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
 		// The resumed session runs in a second, empty home, as on a machine
 		// that never had it, so it can only come from the checkpoint. An agent
@@ -94,7 +94,7 @@ func TestResumeRestoredSessionWithDroppedImages(t *testing.T) {
 		s.Git(t, "checkout", mainBranch)
 		resumeOut, err := entire.ResumeWithEnv(s.Dir, "feature", resumeEnv)
 		require.NoError(t, err, "entire resume failed: %s", resumeOut)
-		sessionID := resumedSessionID(t, s.Agent.Name(), resumeOut)
+		sessionID := resumedSessionID(t, s.Agent.EntireAgent(), resumeOut)
 
 		out, err = s.RunPrompt(t, ctx,
 			"Reply with exactly the word RESUMED and nothing else. Do not use any tools.",
@@ -194,7 +194,7 @@ func placeholderFor(t *testing.T, img sampleImage) string {
 }
 
 // resumedSessionID reads the session ID from the resume command `entire
-// resume` prints for the agent.
+// resume` prints for the agent, named as entire names it (EntireAgent).
 func resumedSessionID(t *testing.T, agentName, resumeOut string) string {
 	t.Helper()
 	commands := map[string]string{

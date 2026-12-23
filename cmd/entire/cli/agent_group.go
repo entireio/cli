@@ -78,17 +78,14 @@ func runAgentList(ctx context.Context, w io.Writer) error {
 
 	fmt.Fprintln(w, "Agents:")
 	for _, name := range agent.StringList() {
-		marker, scope := "  ", agentHookScopeLabel(scopes, types.AgentName(name))
-		if scope != "" {
-			marker = "✓ "
-			scope = " (" + scope + ")"
-		}
+		marker, scope := agentListMarker(scopes, types.AgentName(name))
 		fmt.Fprintf(w, "  %s%s%s\n", marker, name, scope)
 	}
+	global := len(scopes.userLevel) > 0 || len(scopes.plugin) > 0 || len(scopes.pluginIdle) > 0
 	switch {
-	case len(scopes.project) == 0 && len(scopes.userLevel) == 0:
+	case len(scopes.project) == 0 && !global:
 		fmt.Fprintln(w, "\nNo agents installed. Use 'entire agent add <name>' to install hooks.")
-	case len(scopes.userLevel) > 0:
+	case global:
 		fmt.Fprintln(w, "\nGlobal hooks come from 'entire enable --global' and apply in every repository; those agents need no 'entire agent add'.")
 	}
 	return nil
@@ -99,19 +96,39 @@ const (
 	hookScopeProject           = "project"
 	hookScopeGlobal            = "global"
 	hookScopeProjectOverGlobal = "project, shadowing global"
+	hookScopeGlobalPlugin      = "global, through the Entire plugin"
+	hookScopeGlobalPluginIdle  = "global, set to record through the Entire plugin"
 )
+
+// agentListMarker is an agent's marker and parenthesized scope in `entire
+// agent list`: ✓ where its hooks record, ! where global enable set it to
+// record through its Entire plugin and the plugin does not (pluginIdle).
+func agentListMarker(scopes agentHookScopes, name types.AgentName) (string, string) {
+	if scope := agentHookScopeLabel(scopes, name); scope != "" {
+		return "✓ ", " (" + scope + ")"
+	}
+	for _, idle := range scopes.pluginIdle {
+		if idle.name == name {
+			return "! ", " (" + hookScopeGlobalPluginIdle + ", " + pluginCaptureProblem(idle.state) + "; run 'entire doctor')"
+		}
+	}
+	return "  ", ""
+}
 
 // agentHookScopeLabel names where an agent's Entire hooks are installed, or ""
 // when it has none.
 func agentHookScopeLabel(scopes agentHookScopes, name types.AgentName) string {
 	project, global := slices.Contains(scopes.project, name), slices.Contains(scopes.userLevel, name)
+	plugin := slices.Contains(scopes.plugin, name)
 	switch {
-	case project && global:
+	case project && (global || plugin):
 		return hookScopeProjectOverGlobal
 	case project:
 		return hookScopeProject
 	case global:
 		return hookScopeGlobal
+	case plugin:
+		return hookScopeGlobalPlugin
 	default:
 		return ""
 	}

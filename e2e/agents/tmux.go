@@ -23,19 +23,38 @@ func (s *TmuxSession) OnClose(fn func()) {
 	s.cleanups = append(s.cleanups, fn)
 }
 
+// tmuxForwardedEnv are the variables a tmux session takes from the test
+// process rather than from the tmux server, which may have started long before
+// this run: PATH, so the freshly built entire is found, and the per-run
+// directories and overrides TestMain sets for every entire the run spawns.
+// Without them an agent in a developer's long-running tmux server would hand
+// its hooks the developer's own ~/.config/entire, token store and checkpoint
+// backend.
+var tmuxForwardedEnv = []string{
+	"PATH",
+	"ENTIRE_CONFIG_DIR",
+	"ENTIRE_DATA_DIR",
+	"XDG_CACHE_HOME",
+	"ENTIRE_TOKEN_STORE",
+	"ENTIRE_TOKEN_STORE_PATH",
+	"ENTIRE_CHECKPOINTS_PRIMARY",
+}
+
 // NewTmuxSession creates a new tmux session running the given command in dir.
 // unsetEnv lists environment variable names to strip from the session.
 //
-// The command is wrapped with `env` to propagate PATH from the current process.
-// tmux sessions inherit the tmux server's environment (not the client's), so
-// without this, binaries added to PATH by the test runner (e.g., freshly built
-// `entire` and `vogon`) would not be found inside the session.
+// The command is wrapped with `env` to propagate tmuxForwardedEnv from the
+// current process. tmux sessions inherit the tmux server's environment (not
+// the client's), so without this, binaries added to PATH by the test runner
+// (e.g., freshly built `entire` and `vogon`) would not be found inside the
+// session.
 func NewTmuxSession(name string, dir string, unsetEnv []string, command string, args ...string) (*TmuxSession, error) {
 	s := &TmuxSession{name: name}
 
 	tmuxArgs := []string{"new-session", "-d", "-s", name, "-c", dir}
 	// Build a shell command string using `env` to:
-	//   1. Propagate PATH from the current process (tmux server may have stale PATH)
+	//   1. Propagate tmuxForwardedEnv from the current process (the tmux server
+	//      may have a stale PATH and none of the run's directories)
 	//   2. Unset harnessOnlyEnv and the variables listed in unsetEnv
 	// All arguments are shell-quoted to prevent injection or splitting.
 	// PATH is always forwarded from the current process so that the freshly-built
@@ -48,7 +67,11 @@ func NewTmuxSession(name string, dir string, unsetEnv []string, command string, 
 	for _, v := range append(slices.Clone(harnessOnlyEnv), unsetEnv...) {
 		parts = append(parts, "-u", shellQuote(v))
 	}
-	parts = append(parts, "PATH="+shellQuote(os.Getenv("PATH")))
+	for _, name := range tmuxForwardedEnv {
+		if v, ok := os.LookupEnv(name); ok {
+			parts = append(parts, name+"="+shellQuote(v))
+		}
+	}
 	parts = append(parts, shellQuote(command))
 	for _, a := range args {
 		parts = append(parts, shellQuote(a))

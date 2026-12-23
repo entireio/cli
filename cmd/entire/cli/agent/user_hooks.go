@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -27,6 +28,20 @@ type userHooksNotInUseError struct{ dir string }
 
 func (e userHooksNotInUseError) Error() string        { return e.dir + " not found" }
 func (e userHooksNotInUseError) Is(target error) bool { return target == ErrUserHooksNotInUse }
+
+// ErrUserHooksViaPlugin is an agent's user-level install declining because
+// the developer moved the agent's capture to the agent's own Entire plugin
+// (`entire enable --global --claude-capture=plugin`): the plugin records the
+// sessions, so the user-level hooks are neither added nor re-added.
+var ErrUserHooksViaPlugin = errors.New("capture runs through the agent's Entire plugin")
+
+// ErrUserHooksLeftBesidePlugin is an agent's user-level install declining as
+// for ErrUserHooksViaPlugin while Entire's user-level hooks are still in the
+// file: the removal `entire enable --global --claude-capture=plugin` runs
+// failed, or another entire put them back. They keep recording the sessions
+// (the plugin steps aside for them), at whatever version they are, since
+// nothing rewrites them; running that command again removes them.
+var ErrUserHooksLeftBesidePlugin = errors.New("user-level hooks still installed beside the agent's Entire plugin")
 
 // UserHooksMissingDir returns the agent config directory an
 // ErrUserHooksNotInUse error looked for, or "".
@@ -54,6 +69,10 @@ const (
 	UserHooksOutdated
 	// UserHooksUnavailable: the config could not be read or parsed.
 	UserHooksUnavailable
+	// UserHooksViaPlugin: the agent is in use without Entire's user-level
+	// hooks because its capture moved to the agent's Entire plugin; nothing
+	// adds them back.
+	UserHooksViaPlugin
 )
 
 // UserHookReport is one agent's user-level hook health.
@@ -89,7 +108,9 @@ type UserHookInstaller interface {
 	// which turns the flag off before removing, cannot be undone by a command
 	// that read the flag just before. The result always names the file; the
 	// error is ErrUserHooksNotInUse when the agent's config directory is
-	// absent.
+	// absent, ErrUserHooksViaPlugin when the agent's capture moved to its
+	// plugin, and ErrUserHooksLeftBesidePlugin when it moved but Entire's
+	// user-level hooks are still in the file.
 	EnsureUserHooks(ctx context.Context, wanted func(context.Context) bool) (UserHookInstall, error)
 
 	// RemoveUserHooks takes Entire's user-level hooks out, keeping everything
@@ -132,6 +153,114 @@ type EventHookSuperseder interface {
 // implements it. Built-in only.
 func AsEventHookSuperseder(ag Agent) (EventHookSuperseder, bool) {
 	return builtinCapability[EventHookSuperseder](ag)
+}
+
+// PluginCopySuperseder is implemented by agents whose Entire hooks can also
+// come from a plugin of the agent's own (Claude Code's `entire` plugin, whose
+// commands carry --scope=user/plugin-v<N>). The plugin copy is the last of
+// three: the project install acts first, the user-level install next, and the
+// plugin only where neither will. When implemented, `entire hooks <agent>`
+// with a plugin scope asks it instead of the user-scope step-aside; agents
+// without it treat the plugin scope as user scope.
+type PluginCopySuperseder interface {
+	// PluginCopySuperseded reports whether the plugin copy of verb must do
+	// nothing because another copy will handle this event (or the agent is
+	// not opted in to capture here). payload is the raw hook payload, which
+	// carries the tool or agent type a matcher filters on.
+	PluginCopySuperseded(ctx context.Context, verb string, payload []byte) bool
+}
+
+// AsPluginCopySuperseder returns the agent as PluginCopySuperseder if it
+// implements it. Built-in only.
+func AsPluginCopySuperseder(ag Agent) (PluginCopySuperseder, bool) {
+	return builtinCapability[PluginCopySuperseder](ag)
+}
+
+// PluginCaptureState is whether an agent's own Entire plugin records the
+// sessions of a profile set to record through it (UserHooksViaPlugin). The
+// setting alone is no proof: the plugin may never have been installed, be
+// uninstalled, or be turned off for the user or in a project. The values are
+// `entire status --json`'s plugin_capture_state.
+type PluginCaptureState string
+
+const (
+	// PluginCaptureRecording: a plugin hook ran lately, and the plugin is on
+	// (for the user, or in the project being judged).
+	PluginCaptureRecording PluginCaptureState = "recording"
+	// PluginCaptureNotSeen: no plugin hook ran for this profile lately (or
+	// ever).
+	PluginCaptureNotSeen PluginCaptureState = "not_seen"
+	// PluginCaptureOffForUser: the agent's user settings do not turn the
+	// plugin on, so it records only in projects that turn it on themselves.
+	PluginCaptureOffForUser PluginCaptureState = "off_for_user"
+	// PluginCaptureOffInProject: the project's agent settings turn the plugin
+	// off, so it records nothing there; whatever records the agent's sessions
+	// there is the project's own Entire hooks, if it has any (reported
+	// separately, by ProjectHooksSupersede and the project hook report).
+	PluginCaptureOffInProject PluginCaptureState = "off_in_project"
+)
+
+// Recording reports whether the state is PluginCaptureRecording.
+func (s PluginCaptureState) Recording() bool { return s == PluginCaptureRecording }
+
+// PluginCaptureReporter is implemented by UserHookInstallers whose capture
+// under global enable can move from user-level hooks to a plugin of the
+// agent's own (Claude Code's Entire plugin, after `entire enable --global
+// --claude-capture=plugin`). Doctor, status and `entire enable --global` ask
+// it, never the agent's name, whether an agent's capture runs through its
+// plugin and whether that plugin records; an agent without it has no plugin
+// capture, so none of them reports one for it.
+type PluginCaptureReporter interface {
+	// CapturesThroughPlugin reports whether the current profile is set to
+	// record through the plugin. A setting that cannot be read reads as no.
+	CapturesThroughPlugin() bool
+
+	// PluginCaptureStatus judges whether the plugin records the current
+	// profile's sessions, for a profile set to record through it. With
+	// inRepo it judges for a session launched in the working directory's
+	// repository, whose project settings can turn the plugin on or off;
+	// without, it judges for every project.
+	PluginCaptureStatus(ctx context.Context, inRepo bool) PluginCaptureState
+
+	// RecordPluginRun notes that a plugin-scope hook ran for the current
+	// profile, which PluginCaptureStatus needs to tell an installed plugin
+	// from one that is not. Called by every plugin-scope hook, enabled or
+	// not, so it must be cheap and must never fail the hook.
+	RecordPluginRun(ctx context.Context) error
+
+	// ProjectHooksComplete reports whether the project settings a session
+	// launched in the working directory loads carry every hook the agent's
+	// project install writes, each running its verb for everything its
+	// matcher covers: then a project that turns the plugin off still records
+	// what the plugin would. For reporting only. Which copy of a hook runs
+	// is UserHookInstaller.ProjectHooksSupersede's question, which asks only
+	// whether each event has some Entire hook.
+	ProjectHooksComplete(ctx context.Context) bool
+}
+
+// AsPluginCaptureReporter returns the agent as PluginCaptureReporter if it
+// implements it. Built-in only.
+func AsPluginCaptureReporter(ag Agent) (PluginCaptureReporter, bool) {
+	return builtinCapability[PluginCaptureReporter](ag)
+}
+
+// SessionStartContextWriter is implemented by HookResponseWriters whose
+// SessionStart response can also add model context (Claude Code), so a
+// plugin-scope SessionStart hook still emits the one response the agent
+// reads, carrying the plugin's own context beside the CLI's banner.
+type SessionStartContextWriter interface {
+	// PluginSessionContext returns the model context the agent's plugin
+	// handed to its plugin-scope SessionStart hook; "" when there is none.
+	PluginSessionContext() string
+	// WriteSessionStartResponse writes a SessionStart response that shows
+	// message to the user and adds additionalContext to the model context.
+	WriteSessionStartResponse(message, additionalContext string) error
+}
+
+// AsSessionStartContextWriter returns the agent as SessionStartContextWriter
+// if it implements it. Built-in only.
+func AsSessionStartContextWriter(ag Agent) (SessionStartContextWriter, bool) {
+	return builtinCapability[SessionStartContextWriter](ag)
 }
 
 // PromptRepeatReporter is implemented by agents that can tell for themselves
@@ -294,7 +423,25 @@ func (s userHookState) locked(ctx context.Context, path string, fn func(rec *use
 // enable --global` pinned. No file means hooks an earlier global enable wrote,
 // which run the first `entire` on PATH. Kept out of user-hooks.json, which
 // releases that predate it rewrite without fields they do not know.
+//
+// The JSON is the record the CLI reads. Shell readers use
+// userHookBinaryPathFile beside it instead.
 const userHookBinaryFile = "user-hooks-binary.json"
+
+// userHookBinaryPathFile is the same pin for readers without a JSON parser:
+// the Entire plugin for Claude Code reads it from sh
+// (plugins/claude-code/scripts/capture.sh and session-start.sh) to find the
+// pinned binary where `entire` is not on PATH. Its contract, which the
+// scripts rely on: the file user-hooks-binary.path in the Entire user config
+// directory (userdirs.ConfigRoot), holding exactly one line, the raw absolute
+// path as recorded (no JSON, no quoting or escaping, a Windows path keeps its
+// drive letter and backslashes) followed by one LF. It is written after the
+// JSON, under the same lock and by the same atomic writer, and removed
+// before the JSON is rewritten or removed. CLIs before it write and remove
+// only the JSON, so the scripts trust it only beside a JSON record that is
+// not newer, and every command with global enable on repairs it
+// (SyncUserHookBinaryPathFile).
+const userHookBinaryPathFile = "user-hooks-binary.path"
 
 type userHookBinaryRecord struct {
 	Path string `json:"path"`
@@ -343,17 +490,98 @@ func (s userHookState) setBinary(ctx context.Context, binary string, wanted func
 		return nil
 	}
 	if binary == "" {
-		if err := root.Remove(userHookBinaryFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove %s: %w", userHookBinaryFile, err)
+		return removeUserHookBinaryRecord(root)
+	}
+	if strings.ContainsAny(binary, "\r\n") {
+		return fmt.Errorf("record %s: %q contains a line break", userHookBinaryFile, binary)
+	}
+	data, err := json.Marshal(userHookBinaryRecord{Path: binary})
+	if err != nil {
+		return fmt.Errorf("record %s: %w", userHookBinaryFile, err)
+	}
+	// The shell form goes first and comes back last, so a write that fails
+	// part way never leaves it naming another binary than the JSON.
+	if err := root.Remove(userHookBinaryPathFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", userHookBinaryPathFile, err)
+	}
+	if err := jsonutil.WriteFileAtomicIn(root, userHookBinaryFile, data, 0o600); err != nil {
+		return fmt.Errorf("record %s: %w", userHookBinaryFile, err)
+	}
+	return writeUserHookBinaryPathFile(root, binary)
+}
+
+// writeUserHookBinaryPathFile writes the shell form of the pin for binary.
+func writeUserHookBinaryPathFile(root *os.Root, binary string) error {
+	if err := jsonutil.WriteFileAtomicIn(root, userHookBinaryPathFile, []byte(binary+"\n"), 0o600); err != nil {
+		return fmt.Errorf("record %s: %w", userHookBinaryPathFile, err)
+	}
+	return nil
+}
+
+// syncBinaryPathFile brings the shell form of the pin in line with the JSON
+// record: written when it is missing or names another binary, removed when
+// there is no JSON record. CLIs before the shell form, and a failed write,
+// leave it behind or out of date; the scripts read it only beside a JSON
+// record that is not newer, and this restores it for them (on Windows the
+// scripts cannot read the JSON at all).
+func (s userHookState) syncBinaryPathFile(ctx context.Context) error {
+	if s.binaryPathFileInSync() {
+		return nil
+	}
+	root, err := s.root(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open user config directory: %w", err)
+	}
+	release, err := flock.AcquireContextIn(ctx, root, userHookLockFile)
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", userHookLockFile, err)
+	}
+	defer release()
+	binary, err := s.binary()
+	if err != nil {
+		return err // an unreadable record is reported where it is used
+	}
+	if binary == "" {
+		if err := root.Remove(userHookBinaryPathFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", userHookBinaryPathFile, err)
 		}
 		return nil
 	}
-	data, err := json.Marshal(userHookBinaryRecord{Path: binary})
-	if err == nil {
-		err = jsonutil.WriteFileAtomicIn(root, userHookBinaryFile, data, 0o600)
+	return writeUserHookBinaryPathFile(root, binary)
+}
+
+// binaryPathFileInSync reports, without the lock, whether the shell form of
+// the pin already matches the JSON record (both absent counts). Any error
+// reads as not in sync, so syncBinaryPathFile looks again under the lock.
+func (s userHookState) binaryPathFileInSync() bool {
+	root, err := s.root(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
 	}
 	if err != nil {
-		return fmt.Errorf("record %s: %w", userHookBinaryFile, err)
+		return false
+	}
+	binary, err := s.binary()
+	if err != nil {
+		return true // nothing to sync from
+	}
+	data, err := osroot.ReadFileNoFollow(root, userHookBinaryPathFile)
+	if binary == "" {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return err == nil && string(data) == binary+"\n"
+}
+
+// removeUserHookBinaryRecord removes both forms of the pin: the shell form
+// first, so a script never finds a pin the CLI has already forgotten.
+func removeUserHookBinaryRecord(root *os.Root) error {
+	for _, name := range []string{userHookBinaryPathFile, userHookBinaryFile} {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -370,6 +598,12 @@ func UserHookBinary() (string, error) {
 // later user-level install writes into the hooks; "" removes the record.
 func SetUserHookBinary(ctx context.Context, binary string) error {
 	return userHookState{}.setBinary(ctx, binary, nil)
+}
+
+// SyncUserHookBinaryPathFile repairs the shell form of the pin record from
+// the JSON record when they disagree (see userHookBinaryPathFile).
+func SyncUserHookBinaryPathFile(ctx context.Context) error {
+	return userHookState{}.syncBinaryPathFile(ctx)
 }
 
 // ClearUserHookBinary removes the record while wanted still holds under the
