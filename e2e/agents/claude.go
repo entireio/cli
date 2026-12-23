@@ -8,15 +8,32 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
 
-// cleanEnv returns os.Environ() as Claude Code should see it: agentEnv's
-// harness-only variables removed, plus CLAUDECODE so Claude Code doesn't
-// refuse to start inside this test runner.
-func cleanEnv() []string {
-	return agentEnv(os.Environ(), "CLAUDECODE")
+// claudeUnsetEnv are variables Claude Code must not inherit from the test
+// runner: CLAUDECODE makes it refuse to start inside a Claude Code session, and
+// CLAUDE_CODE_PLUGIN_DIRS would load the developer's own session plugins (it
+// adds to --plugin-dir rather than replacing it).
+var claudeUnsetEnv = []string{"CLAUDECODE", "CLAUDE_CODE_PLUGIN_DIRS"}
+
+// unsetEnv returns the variables c's Claude Code must not inherit: the plugin
+// leg also drops the Entire plugin's own inputs, so a developer's settings for
+// the installed plugin cannot point the checkout's plugin at another binary,
+// make it install one, or take it for a cloud session.
+func (c *Claude) unsetEnv() []string {
+	if c.pluginDir == "" {
+		return claudeUnsetEnv
+	}
+	return append(slices.Clone(claudeUnsetEnv), claudePluginInputEnv...)
+}
+
+// cleanEnv returns os.Environ() as c's Claude Code should see it: agentEnv's
+// harness-only variables removed, plus unsetEnv.
+func (c *Claude) cleanEnv() []string {
+	return agentEnv(os.Environ(), c.unsetEnv()...)
 }
 
 func init() {
@@ -26,9 +43,19 @@ func init() {
 	Register(&Claude{})
 }
 
-type Claude struct{}
+// Claude drives Claude Code. With pluginDir set it is the claude-code-plugin
+// runner: Claude Code loads the Entire plugin from pluginDir with --plugin-dir,
+// and PrepareRepo turns the repository over to the plugin's capture hooks.
+type Claude struct {
+	pluginDir string
+}
 
-func (c *Claude) Name() string               { return "claude-code" }
+func (c *Claude) Name() string {
+	if c.pluginDir != "" {
+		return ClaudePluginAgentName
+	}
+	return "claude-code"
+}
 func (c *Claude) Binary() string             { return "claude" }
 func (c *Claude) EntireAgent() string        { return "claude-code" }
 func (c *Claude) PromptPattern() string      { return `❯` }
@@ -95,7 +122,7 @@ func (c *Claude) RunPrompt(ctx context.Context, dir string, prompt string, opts 
 		defer func() { _ = os.RemoveAll(configDir) }()
 	}
 
-	env := append(cleanEnv(),
+	env := append(c.cleanEnv(),
 		"ACCESSIBLE=1",
 
 		// See https://code.claude.com/docs/en/settings - without this setting Claude was going off and
@@ -106,9 +133,12 @@ func (c *Claude) RunPrompt(ctx context.Context, dir string, prompt string, opts 
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"CLAUDE_CONFIG_DIR="+configDir,
 	)
+	env = append(env, cfg.Env...)
 
 	args := []string{"-p", prompt, "--model", cfg.Model, "--dangerously-skip-permissions"}
 	displayArgs := []string{"-p", fmt.Sprintf("%q", prompt), "--model", cfg.Model, "--dangerously-skip-permissions"}
+	args = append(args, c.pluginArgs()...)
+	displayArgs = append(displayArgs, c.pluginArgs()...)
 	if cfg.ResumeSessionID != "" {
 		args = append(args, "--resume", cfg.ResumeSessionID)
 		displayArgs = append(displayArgs, "--resume", cfg.ResumeSessionID)
@@ -172,7 +202,8 @@ func (c *Claude) StartSession(ctx context.Context, dir string) (Session, error) 
 
 	args := append([]string{"env"}, envArgs...)
 	args = append(args, c.Binary(), "--dangerously-skip-permissions")
-	s, err := NewTmuxSession(name, dir, []string{"CLAUDECODE"}, args[0], args[1:]...)
+	args = append(args, c.pluginArgs()...)
+	s, err := NewTmuxSession(name, dir, c.unsetEnv(), args[0], args[1:]...)
 	if err != nil {
 		_ = os.RemoveAll(configDir)
 		return nil, err
