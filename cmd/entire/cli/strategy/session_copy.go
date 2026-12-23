@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -316,19 +317,20 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	if commonDir != req.CommonDir {
 		return false, fmt.Errorf("%w: the working directory is another repository", ErrSessionCopyNotTarget)
 	}
-	f, ok, err := readSessionCopyTargets(keySHA)
-	if err != nil {
+	if _, err := activeSessionCopyTarget(keySHA, commonDir, worktree); err != nil {
 		return false, err
-	}
-	t := f.target(commonDir)
-	if !ok || t == nil || t.State != copyActive || !slices.Contains(t.Worktrees, worktree) {
-		return false, ErrSessionCopyNotTarget
 	}
 	release, ok, err := lockSessionCopy(ctx, key+"\x00"+commonDir)
 	if err != nil || !ok {
 		return false, err
 	}
 	defer release()
+	// Read again under the lock: the wait for it can be long, and a commit
+	// may have linked the target again meanwhile (a new destination).
+	t, err := activeSessionCopyTarget(keySHA, commonDir, worktree)
+	if err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, SessionCopyWorkTimeout)
 	defer cancel()
 
@@ -403,12 +405,31 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	return wrote, nil
 }
 
+// activeSessionCopyTarget returns this repository's target in the session's
+// targets file, keyed keySHA, when it is active for worktree, else
+// ErrSessionCopyNotTarget.
+func activeSessionCopyTarget(keySHA, commonDir, worktree string) (*sessionCopyTarget, error) {
+	f, ok, err := readSessionCopyTargets(keySHA)
+	if err != nil {
+		return nil, err
+	}
+	t := f.target(commonDir)
+	if !ok || t == nil || t.State != copyActive || !slices.Contains(t.Worktrees, worktree) {
+		return nil, ErrSessionCopyNotTarget
+	}
+	return t, nil
+}
+
 // readPersonalSessionTip reads the personal store's ref for the session
-// without creating the store or minting a logID.
+// without creating the store or minting a logID. No store is no session; a
+// store that cannot be opened is an error.
 func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sessionID string) (cpkg.SessionRefSnapshot, string, bool, error) {
 	root, err := openPersonalStoreDir(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cpkg.SessionRefSnapshot{}, "", false, nil
+	}
 	if err != nil {
-		return cpkg.SessionRefSnapshot{}, "", false, nil // no store: nothing to copy
+		return cpkg.SessionRefSnapshot{}, "", false, fmt.Errorf("open the personal store: %w", err)
 	}
 	defer root.Close()
 	store, err := openExistingPersonalStore(root)

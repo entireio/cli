@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
@@ -169,6 +170,29 @@ func TestSessionCopy_HoldsTheWholeSessionUnderThePersonalLogID(t *testing.T) {
 	assert.Equal(t, readTargets(t).Targets[0].Writer, snap.Writer)
 	assert.Equal(t, 1, queuedSessionCopies(context.Background(), openB(t)))
 	assert.NotContains(t, snap.Meta.RedactionRuleset, ":", "the ruleset leaves out the CLI version")
+}
+
+// The link keys the copy by the agent name prepare resolved the session's
+// ref with, not one its agent type maps to, in both the targets file and the
+// copy request; a source recorded without one maps the type.
+func TestLinkSessionCopy_UsesTheRecordedAgentName(t *testing.T) {
+	b, _, spawned := copyEnv(t, "")
+	cpID, err := id.Generate()
+	require.NoError(t, err)
+	const name = types.AgentName("claude-code-alt")
+	linkSessionCopy(context.Background(), b, &crossRepoSource{SessionID: copySessionID, Agent: agent.AgentTypeClaudeCode, AgentName: name}, cpID)
+	require.Len(t, *spawned, 1)
+	assert.Equal(t, name, (*spawned)[0].Agent)
+	f, ok, err := readSessionCopyTargets(cpkg.SessionKeyHash(string(name) + ":" + copySessionID))
+	require.NoError(t, err)
+	require.True(t, ok, "the targets file is keyed by the recorded name")
+	assert.Equal(t, name, f.Agent)
+
+	got, ok := sourceAgentName(&crossRepoSource{Agent: agent.AgentTypeClaudeCode})
+	assert.True(t, ok)
+	assert.Equal(t, agent.AgentNameClaudeCode, got, "no recorded name: the type's")
+	_, ok = sourceAgentName(&crossRepoSource{Agent: "no such agent"})
+	assert.False(t, ok)
 }
 
 // B's rules redact what the personal rules let through; they cannot undo a
