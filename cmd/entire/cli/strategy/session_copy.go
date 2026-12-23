@@ -403,7 +403,10 @@ func readPersonalSessionTip(ctx context.Context, agentName types.AgentName, sess
 		return cpkg.SessionRefSnapshot{}, "", false, err
 	}
 	defer store.Close()
-	ref, logID, found, err := cpkg.FindSessionRef(ctx, filepath.Join(root.Name(), personalStoreRepo), agentName, sessionID)
+	dir := filepath.Join(root.Name(), personalStoreRepo)
+	// Named with --git-dir: safe.bareRepository=explicit refuses to discover
+	// the bare store from its directory.
+	ref, logID, found, err := cpkg.FindSessionRef(gitrepo.WithExplicitGitDir(ctx, dir), dir, agentName, sessionID)
 	if err != nil || !found {
 		return cpkg.SessionRefSnapshot{}, "", false, err //nolint:wrapcheck // checkpoint names the step
 	}
