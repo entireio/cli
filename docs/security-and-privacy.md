@@ -212,6 +212,16 @@ Teams can add their own regex patterns via `custom_patterns`. Each key is a labe
 
 If a custom pattern itself reveals sensitive structure (e.g. an internal ID format), put it in `.entire/settings.local.json` (gitignored) instead of `.entire/settings.json`.
 
+### Claude Code cloud sessions
+
+When a Claude Code session runs in Claude Code's cloud (Claude Code on the web), its commits are authored as `Claude <noreply@anthropic.com>`, so the git author says nothing about who ran it. Entire records which cloud session produced the work as `remote_session` in the session's checkpoint metadata: the provider (`claude-code-cloud`), the cloud session ID (`cse_…`), and whether the session's owner is an account, a bot or an organization service (`owner_kind`). The session ID is an opaque ID; the session itself opens only for its owner or people it was shared with.
+
+The same environment also carries the user's email address, account UUID and organization UUID. Entire never reads them into checkpoint metadata: checkpoints are readable by everyone who can read the repository, permanently, and in the cloud the account UUID would be the only per-person key in them. An account identifier would be added only together with a server path that verifies it.
+
+`remote_session` is a claim, not proof. Anyone who can set the agent's environment can write any value: a committed `.claude/settings.json` `env` block reaches every contributor's hooks, and so can the agent itself or anyone who can push checkpoints. Consumers should use it for display and as a lookup hint only, never for authorization or to credit a person.
+
+A cloud transcript can still contain the email address or UUIDs in tool output (for example from `env` or `printenv`), because PII redaction is opt-in. Turn on [PII redaction](#optional-pii-redaction) for repositories used from Claude Code's cloud.
+
 ### Session intent (on by default)
 
 Unless `"disable_session_intent": true` is set, Entire adds a short instruction to every prompt of a normal agent session, through the same context injection that carries the `entire agent-help` pointer. The intent states what the whole session is working toward, not what the latest prompt asks. The instruction asks the agent to run `echo "Entire-Session-Intent: <session goal>"` as a separate tool call, never chained, in the same step as its first other tool call (or by itself on a turn that calls no other tool), when the session has no intent yet, or when its direction changes or widens, folding the new direction into the earlier goal: plain words, at most 200 characters, no secrets. Follow-up steps such as fixes, tests, reviews and commits need no new intent. Review and investigate sessions are not asked. Only agents with context injection (Claude Code, Codex, OpenCode, Pi) receive the instruction.

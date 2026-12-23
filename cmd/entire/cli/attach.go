@@ -523,6 +523,9 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 	if plan.mode == attachRecordLink && !isExistingCheckpoint {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: plan.target.Hash.String(), Repo: attachLinkRepo(ctx, plan.holder)}}
 	}
+	if existingState != nil {
+		writeOpts.RemoteSession = existingState.RemoteSession
+	}
 	if opts.Review {
 		writeOpts.Kind = string(session.KindAgentReview)
 		writeOpts.ReviewSkills = reviewSkills

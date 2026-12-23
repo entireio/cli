@@ -24,7 +24,9 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -1225,6 +1227,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 		before.ReviewSkills = slices.Clone(state.ReviewSkills)
 		adoptReviewEnv(logCtx, state, string(ag.Name()))
 		adoptInvestigateEnv(logCtx, state, string(ag.Name()))
+		adoptRemoteSessionEnv(logCtx, state, ag.Type(), sessionID)
 
 		skillEventSource := *event
 		// Record a skill event for a leading "/<command>" in the raw prompt. Only
@@ -1244,6 +1247,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 			slices.Equal(state.ReviewSkills, before.ReviewSkills) &&
 			state.InvestigateRunID == before.InvestigateRunID &&
 			state.InvestigateTopic == before.InvestigateTopic &&
+			(state.RemoteSession == nil) == (before.RemoteSession == nil) &&
 			len(appendedSkillEvents) == 0 {
 			return strategy.ErrMutationSkip
 		}
@@ -3940,6 +3944,38 @@ func adoptInvestigateEnv(ctx context.Context, state *session.State, expectedAgen
 				slog.String("run_id", state.InvestigateRunID))
 		},
 	})
+}
+
+// adoptRemoteSessionEnv records the Claude Code cloud session this session
+// runs in (CLAUDE_CODE_REMOTE_SESSION_ID and the owner kind), once: the first
+// value wins, so a resumed or teleported session keeps the identity of the
+// run that started it. Unlike tryAdoptEnv it ignores state.Kind, so cloud
+// review and investigate sessions are recorded too.
+//
+// Claude Code only, and only while the session is unowned or Claude's
+// (TurnStart bypasses the owner filter): another agent launched in a cloud VM
+// does not inherit Claude's identity. Env values are never logged.
+func adoptRemoteSessionEnv(ctx context.Context, state *session.State, hookAgent types.AgentType, sessionID string) {
+	if state.RemoteSession != nil || hookAgent != agent.AgentTypeClaudeCode {
+		return
+	}
+	if state.AgentType != "" && state.AgentType != hookAgent {
+		return
+	}
+	identity, err := cloudsession.ClaudeCloudIdentity(sessionID)
+	if errors.Is(err, cloudsession.ErrNotCloud) {
+		return
+	}
+	if err != nil {
+		logging.Debug(ctx, "remote session not recorded", slog.String("reason", err.Error()))
+		return
+	}
+	state.RemoteSession = &checkpoint.RemoteSession{
+		Provider:  identity.Provider,
+		SessionID: identity.SessionID,
+		OwnerKind: identity.OwnerKind,
+	}
+	logging.Debug(ctx, "remote session recorded", slog.String("owner_kind", identity.OwnerKind))
 }
 
 // turnEditedPaths returns the files this turn's main transcript says the

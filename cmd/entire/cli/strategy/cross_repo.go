@@ -596,6 +596,7 @@ func (s *ManualCommitStrategy) writeCrossRepoMarker(ctx context.Context, repo *g
 		CheckpointID: cpID, SessionID: home.SessionID, Strategy: StrategyNameManualCommit,
 		Branch: GetCurrentBranchName(repo), FilesTouched: committedFilesExcludingMetadata(filesChangedInCommit(ctx, worktreePath, commit, headTree, parentTree)),
 		Agent: home.AgentType, AuthorName: authorName, AuthorEmail: authorEmail,
+		RemoteSession: home.RemoteSession,
 		// The commit's post-commit writes the marker, so it is recorded like
 		// any other: the server reads one field for every checkpoint.
 		WrittenByCommits: []string{commit.Hash.String()},

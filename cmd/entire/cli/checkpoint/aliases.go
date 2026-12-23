@@ -33,6 +33,7 @@ type (
 	CodeLearning          = apicheckpoint.CodeLearning
 	LinkedCommit          = apicheckpoint.LinkedCommit
 	CrossRepoMarker       = apicheckpoint.CrossRepoMarker
+	RemoteSession         = apicheckpoint.RemoteSession
 
 	// Operation option types.
 	WriteOptions               = apicheckpoint.WriteOptions

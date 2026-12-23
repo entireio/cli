@@ -776,6 +776,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		ReviewPrompt:                redact.String(opts.ReviewPrompt),
 		InvestigateRunID:            opts.InvestigateRunID,
 		InvestigateTopic:            redact.String(opts.InvestigateTopic),
+		RemoteSession:               opts.RemoteSession,
 		LegacyInitialAttribution:    legacyInitialAttribution,
 		LegacyPromptAttributions:    legacyPromptAttributions,
 	}
