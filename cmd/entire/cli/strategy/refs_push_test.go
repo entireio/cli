@@ -1359,6 +1359,15 @@ func TestCheckOuterPushHeldCheckpoints_RemovedPrivacyFilter(t *testing.T) {
 		assert.Contains(t, err.Error(), settings.RemovedPrivacyFilterSetting, "the refusal names the setting to change")
 	}
 	require.NoError(t, CheckOuterPushHeldCheckpoints(pushOf("refs/heads/feature")), "a push of the user's own branch goes ahead")
+
+	// A manual policy does not cover the v1 branch on the git-branch backend,
+	// so it must not hide the wider hold.
+	policyFile := filepath.Join(workDir, ".git", filepath.FromSlash(settings.CheckpointPushPolicyFile))
+	require.NoError(t, os.MkdirAll(filepath.Dir(policyFile), 0o755))
+	require.NoError(t, os.WriteFile(policyFile, []byte("manual\n"), 0o600))
+	err := CheckOuterPushHeldCheckpoints(pushOf(v1))
+	require.ErrorIs(t, err, ErrOuterPushCarriesHeldCheckpoints, "the v1 branch under a manual policy")
+	assert.Contains(t, err.Error(), settings.RemovedPrivacyFilterSetting)
 }
 
 // Every push path reads its settings through resolvePushSettings and sends

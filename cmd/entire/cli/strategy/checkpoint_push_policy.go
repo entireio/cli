@@ -166,19 +166,21 @@ func checkOuterPushLines(ctx context.Context, lines []PrePushRef, hold outerPush
 // hold nothing here: the hooks are off then, and pre-push refuses checkpoint
 // refs on its own.
 func checkpointsHeldBecause(ctx context.Context) (outerPushHold, bool) {
-	policy, err := settings.LoadCheckpointPushPolicy(ctx)
-	if err != nil {
-		return outerPushHold{why: fmt.Sprintf("the checkpoint push policy could not be read (%v)", err), howTo: outerPushHowTo}, true
-	}
-	if policy != settings.CheckpointPushPolicyAutomatic {
-		return outerPushHold{why: "this clone's checkpoint push policy is manual", howTo: outerPushHowTo}, true
-	}
+	// First, because it is the wider hold: it covers the v1 branch on the
+	// git-branch backend, which a manual policy leaves alone.
 	if s, err := settings.Load(ctx); err == nil && s.RemovedPrivacyFilterEnabled() {
 		return outerPushHold{
 			why:          settings.RemovedPrivacyFilterSetting + " is enabled, but the OpenAI Privacy Filter has been removed",
 			howTo:        outerPushRemovedFilterHowTo,
 			everyBackend: true,
 		}, true
+	}
+	policy, err := settings.LoadCheckpointPushPolicy(ctx)
+	if err != nil {
+		return outerPushHold{why: fmt.Sprintf("the checkpoint push policy could not be read (%v)", err), howTo: outerPushHowTo}, true
+	}
+	if policy != settings.CheckpointPushPolicyAutomatic {
+		return outerPushHold{why: "this clone's checkpoint push policy is manual", howTo: outerPushHowTo}, true
 	}
 	return outerPushHold{}, false
 }
