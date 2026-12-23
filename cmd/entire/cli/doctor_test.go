@@ -261,9 +261,9 @@ func writeRootlessMetadataCommit(t *testing.T, repo *git.Repository, message str
 }
 
 // Outside a repository, doctor still runs the checks that read only per-user
-// state (config.json, user-level hooks, user redaction rules), then stops with
-// one "not a git repository" error instead of running every repository check
-// and printing each failure.
+// state (config.json, user-level hooks, user redaction rules, the personal
+// store), then stops with one "not a git repository" error instead of running
+// every repository check and printing each failure.
 func TestRunSessionsFix_NotAGitRepository(t *testing.T) {
 	// Cannot use t.Parallel(): t.Chdir, t.Setenv, and the worktree-root cache.
 	for _, tc := range []struct {

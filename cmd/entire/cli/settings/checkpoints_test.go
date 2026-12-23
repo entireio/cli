@@ -2,7 +2,6 @@ package settings
 
 import (
 	"context"
-	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 // newCheckpointsSettingsRepo creates a tmp repo (with a .git dir so
@@ -19,6 +21,7 @@ func newCheckpointsSettingsRepo(t *testing.T) string {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".entire"), 0o755))
 	testutil.InitRepo(t, dir)
+	t.Setenv(cloudsession.EnvRemote, "")
 	t.Chdir(dir)
 	return dir
 }

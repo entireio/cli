@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -28,6 +29,7 @@ func newCheckpointBackendRepo(t *testing.T) string {
 	testutil.GitCommit(t, root, "init")
 	t.Setenv(EnvCheckpointsPrimary, "")
 	t.Setenv(EnvCheckpointsMirrors, "")
+	t.Setenv(cloudsession.EnvRemote, "")
 	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
 	writeUserSettingsFile(t, `{"global_enable":true}`)
 	ClearCheckpointBackendCache()

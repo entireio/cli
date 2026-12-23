@@ -377,7 +377,7 @@ func checkOtherSessionsOnStart(ctx context.Context, startingSessionID string) {
 	}
 	// Opportunistic self-heal: if any session in this repo is a zombie
 	// (agent died without a stop hook, or ended >24h ago without condensing),
-	// spawn one detached sweep to fix it. Detached, so the hook's timeout
+	// or this worktree's daily temp sweep is due, spawn one detached sweep. Detached, so the hook's timeout
 	// budget is untouched; see runSessionSweep for the safety contract.
 	maybeSpawnSessionSweep(ctx, states)
 	resendOverdueSessionIntentEnds(ctx, states, startingSessionID)
@@ -1363,6 +1363,9 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		copySpan.End()
 		return fmt.Errorf("failed to create session directory: %w", err)
 	}
+	// Before this turn's write adds its own temp: a previous turn's hook that
+	// was killed mid-write left a full-size copy here that nothing else reaps.
+	strategy.RemoveStaleSessionTemps(ctx, entireRoot, sessionID)
 
 	// Copy transcript to session directory
 	transcriptData, err := ag.ReadTranscript(transcriptRef)

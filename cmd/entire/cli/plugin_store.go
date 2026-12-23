@@ -61,7 +61,8 @@ const (
 //
 // XDG_DATA_HOME is deliberately ignored on Windows even when set (e.g. in
 // MSYS/Cygwin) — Windows users expect Windows conventions, and routing
-// through XDG would produce a surprising location.
+// through XDG would produce a surprising location. Steps 2 and 3 are
+// userdirs.DataHome, shared with the per-user data directory.
 //
 // userdirs.Home is called only when no env-var branch resolves, so a
 // degenerate environment with $LOCALAPPDATA or $XDG_DATA_HOME but no home
@@ -73,30 +74,18 @@ func pluginParentDir() (string, error) {
 		}
 		return v, nil
 	}
-	if runtime.GOOS == windowsGOOS {
-		if appData := os.Getenv("LOCALAPPDATA"); appData != "" {
-			if err := userdirs.RequireAbsoluteOverride("LOCALAPPDATA", appData); err != nil {
-				return "", err //nolint:wrapcheck // the error already names the override and its value
-			}
-			return filepath.Join(appData, pluginManagedTopDir, pluginManagedSubDir), nil
-		}
+	parent, set, err := userdirs.DataHome()
+	if err != nil {
+		return "", err //nolint:wrapcheck // the error already names the override and its value
+	}
+	if !set {
 		home, err := userdirs.Home()
 		if err != nil {
 			return "", fmt.Errorf("resolve home dir: %w", err)
 		}
-		return filepath.Join(home, "AppData", "Local", pluginManagedTopDir, pluginManagedSubDir), nil
+		parent = userdirs.DataHomeUnder(home)
 	}
-	if v := os.Getenv("XDG_DATA_HOME"); v != "" {
-		if err := userdirs.RequireAbsoluteOverride("XDG_DATA_HOME", v); err != nil {
-			return "", err //nolint:wrapcheck // the error already names the override and its value
-		}
-		return filepath.Join(v, pluginManagedTopDir, pluginManagedSubDir), nil
-	}
-	home, err := userdirs.Home()
-	if err != nil {
-		return "", fmt.Errorf("resolve home dir: %w", err)
-	}
-	return filepath.Join(home, ".local", "share", pluginManagedTopDir, pluginManagedSubDir), nil
+	return filepath.Join(parent, pluginManagedTopDir, pluginManagedSubDir), nil
 }
 
 // PluginBinDir returns the managed install directory. Binaries (or symlinks)

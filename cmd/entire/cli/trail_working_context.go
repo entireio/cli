@@ -149,7 +149,7 @@ func resolveProjectTrailWorkingContext(cmd *cobra.Command, selector, branch stri
 // several changes must be disambiguated explicitly rather than by whichever
 // branch happens to be checked out.
 var trailChangeWriteCommands = map[string]bool{
-	"approve": true, "unlink": true, "merge": true,
+	"approve": true, "unlink": true, "merge": true, "close": true,
 	"ready": true, "retarget": true, "auto-merge": true,
 	"update-branch": true, "ci-pr": true, "rerun-review": true,
 }

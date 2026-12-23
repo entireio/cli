@@ -63,13 +63,10 @@ Commands:
 Examples:
   entire tokens profile
   entire tokens profile --json`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
 	}
 
 	cmd.AddCommand(newTokensProfileCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 func newTokensProfileCmd() *cobra.Command {

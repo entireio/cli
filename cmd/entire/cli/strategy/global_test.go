@@ -9,6 +9,7 @@ import (
 
 	_ "unsafe"
 
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/go-git/go-git/v6/x/plugin"
@@ -41,12 +42,23 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv(userdirs.EnvConfigDir, filepath.Join(isolationDir, "config")); err != nil {
 		panic(fmt.Errorf("set %s: %w", userdirs.EnvConfigDir, err))
 	}
+	// The personal session store lives under the data directory; an
+	// inherited XDG_DATA_HOME would beat the go-test fallback.
+	if err := os.Setenv(userdirs.EnvDataDir, filepath.Join(isolationDir, "data")); err != nil {
+		panic(fmt.Errorf("set %s: %w", userdirs.EnvDataDir, err))
+	}
 
 	// The commit hooks read GIT_EDITOR=: as git opening no editor, and these
 	// tests run them in-process: a value the developer's shell exports (a git
 	// hook running the suite gets ":") would change where they place trailers.
 	if err := os.Unsetenv("GIT_EDITOR"); err != nil {
 		panic(fmt.Errorf("unset GIT_EDITOR: %w", err))
+	}
+
+	// A Claude Code cloud session moves a git-refs settings block to the v1
+	// branch; these tests pick their backend through settings.
+	if err := os.Unsetenv(cloudsession.EnvRemote); err != nil {
+		panic(fmt.Errorf("unset %s: %w", cloudsession.EnvRemote, err))
 	}
 
 	// Register a default ConfigSource so tests that call ConfigScoped
