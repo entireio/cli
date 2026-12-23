@@ -261,6 +261,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, err
 	}
 	defer repo.Close()
+	ctx = gitrepo.WithExplicitGitDir(ctx, dir)
 	// Sanitize, then drop images (redaction cannot see into them), then
 	// redact. The prefix cache lives in the store's own directory.
 	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(ag.Type(), raw))
@@ -376,7 +377,7 @@ func sessionPrompts(ctx context.Context, ag agent.Agent, content []byte) []strin
 
 // gcPersonalStore runs git gc --auto on the store. Best effort.
 func gcPersonalStore(ctx context.Context, dir string) {
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "gc", "--auto", "--quiet")
+	cmd := exec.CommandContext(ctx, "git", "--git-dir", dir, "gc", "--auto", "--quiet")
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		logging.Debug(ctx, "git gc --auto failed on the personal store",
@@ -491,7 +492,7 @@ func PersonalStoreUsage(ctx context.Context) (path string, sessions int, size in
 		return "", 0, 0, nil
 	}
 	path = filepath.Join(root.Name(), personalStoreRepo)
-	refs, err := gitrepo.ListRefs(ctx, path, cpkg.SessionRefPrefix)
+	refs, err := gitrepo.ListRefs(gitrepo.WithExplicitGitDir(ctx, path), path, cpkg.SessionRefPrefix)
 	if err != nil {
 		return path, 0, 0, fmt.Errorf("list the personal store's sessions: %w", err)
 	}
