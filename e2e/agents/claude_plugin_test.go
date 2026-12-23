@@ -194,7 +194,7 @@ func TestClaudePluginVerifyRepo(t *testing.T) {
 
 	t.Run("no project settings", func(t *testing.T) {
 		t.Parallel()
-		if err := plugin.VerifyRepo(t.TempDir()); err != nil {
+		if err := plugin.verifyRepo(t.TempDir(), ""); err != nil {
 			t.Errorf("VerifyRepo: %v", err)
 		}
 	})
@@ -202,7 +202,7 @@ func TestClaudePluginVerifyRepo(t *testing.T) {
 		t.Parallel()
 		repo := t.TempDir()
 		writeProjectSettings(t, repo, otherHook)
-		if err := plugin.VerifyRepo(repo); err != nil {
+		if err := plugin.verifyRepo(repo, ""); err != nil {
 			t.Errorf("VerifyRepo: %v", err)
 		}
 	})
@@ -224,10 +224,10 @@ func TestClaudePluginVerifyRepo(t *testing.T) {
 			if len(hooks) != 1 {
 				t.Errorf("ProjectClaudeHooks = %q, want the one Entire hook", hooks)
 			}
-			if err := plugin.VerifyRepo(repo); err == nil {
+			if err := plugin.verifyRepo(repo, ""); err == nil {
 				t.Error("VerifyRepo accepted a project with an Entire Claude Code hook")
 			}
-			if err := (&Claude{}).VerifyRepo(repo); err != nil {
+			if err := (&Claude{}).verifyRepo(repo, ""); err != nil {
 				t.Errorf("hooks runner VerifyRepo: %v", err)
 			}
 		})
@@ -236,8 +236,64 @@ func TestClaudePluginVerifyRepo(t *testing.T) {
 		t.Parallel()
 		repo := t.TempDir()
 		writeProjectSettings(t, repo, `{"hooks":`)
-		if err := plugin.VerifyRepo(repo); err == nil {
+		if err := plugin.verifyRepo(repo, ""); err == nil {
 			t.Error("VerifyRepo accepted settings it cannot parse")
+		}
+	})
+}
+
+func TestGlobalEnableState(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("a run's own config holds none", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		write(t, dir, "claude-plugin.json", `{"profiles":{"/tmp/c":{"plugin_version":"0.2.0","last_seen":"2026-12-23T00:00:00Z"}}}`)
+		write(t, dir, "settings.json", `{"preferences":{"telemetry":false},"repos":{"/r":{"overlap_check":true}}}`)
+		got, err := GlobalEnableState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 0 {
+			t.Errorf("GlobalEnableState = %q, want none", got)
+		}
+	})
+
+	t.Run("global enable's state is all reported", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		write(t, dir, "settings.json", `{"global_enable":true,"repos":{"/r":{"enabled":true}}}`)
+		write(t, dir, "user-hooks.json", `{}`)
+		write(t, dir, "user-hooks-binary.json", `{"path":"/bin/entire"}`)
+		write(t, dir, "user-hooks-binary.path", "/bin/entire\n")
+		write(t, dir, "claude-plugin.json", `{"profiles":{"/tmp/c":{"claude_capture":"plugin"}}}`)
+		got, err := GlobalEnableState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 6 {
+			t.Errorf("GlobalEnableState = %q, want 6 entries", got)
+		}
+		if err := (&Claude{pluginDir: "/plugin"}).verifyRepo(t.TempDir(), dir); err == nil {
+			t.Error("verifyRepo accepted a run config with global enable's state")
+		}
+		if err := (&Claude{}).verifyRepo(t.TempDir(), dir); err != nil {
+			t.Errorf("hooks runner verifyRepo: %v", err)
+		}
+	})
+
+	t.Run("malformed settings", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		write(t, dir, "settings.json", `{`)
+		if _, err := GlobalEnableState(dir); err == nil {
+			t.Error("GlobalEnableState accepted settings it cannot parse")
 		}
 	})
 }
