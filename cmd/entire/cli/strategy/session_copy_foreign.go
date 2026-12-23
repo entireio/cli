@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -97,8 +98,8 @@ func RedactWithThisRepository(ctx context.Context, data []byte) ([]byte, string,
 // it and sends each other repository only its new lines, so a session is not
 // re-sent whole on every write, and a child that fails later cannot change
 // lines already written. The kept result stops before the first line a child
-// failed on, or whose folder could not be checked, so those lines are tried
-// again. Every write still asks each
+// failed on, or whose folder exists but could not be checked, so those
+// lines are tried again. Every write still asks each
 // other repository for its current rule set; a changed one redoes the whole
 // session.
 func redactForeignTurns(ctx context.Context, data []byte, own []string, ownCommonDir string, cache foreignCache) []byte {
@@ -180,7 +181,7 @@ func redactForeignFrom(ctx context.Context, data []byte, own []string, ownCommon
 // line of another repository, or dropLine; for each other repository's
 // common dir, a directory in it; the first line each repository not in
 // known owns; and the first line whose folder could not be checked
-// (classifyCwd), or len(lines). The first line without a cwd belongs to
+// (classifyCwd) but still exists, or len(lines). The first line without a cwd belongs to
 // cur, the turn the lines before them ran in; known are the repositories
 // those lines already counted. Turns in repositories past
 // maxForeignRepositories are dropped.
@@ -197,7 +198,7 @@ func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir,
 		if cwd, ok := lineCwd(line); ok {
 			_, capped := cache[cwd]
 			cur = classifyCwd(ctx, cwd, own, ownCommonDir, cache)
-			if cur == dropLine && !capped {
+			if cur == dropLine && !capped && !folderGone(cwd) {
 				unchecked = min(unchecked, i)
 			}
 			_, seen := dirOf[cur]
@@ -214,6 +215,13 @@ func lineOwners(ctx context.Context, lines [][]byte, own []string, ownCommonDir,
 		owner[i] = cur
 	}
 	return owner, dirOf, firstLine, unchecked
+}
+
+// folderGone reports whether cwd no longer exists: unlike a folder git
+// cannot read, it does not come back, so its lines are kept as left out.
+func folderGone(cwd string) bool {
+	_, err := os.Stat(cwd)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // redactLinesOf redacts, in place, the lines owned by commonDir with the
