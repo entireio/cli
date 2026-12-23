@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
@@ -220,6 +221,59 @@ func TestWriteSessionRefFor_StoreIgnoresReftableDefault(t *testing.T) {
 	}
 	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
 		t.Fatalf("wrote = %v, err = %v, want the session written", wrote, err)
+	}
+}
+
+// Without a hook path, the session's file is the agent's first candidate
+// that is a regular file: Pi's latest dated copy, past a symlinked newer one,
+// and Copilot's nested events file.
+func TestSessionTranscriptName_PicksAgentCandidate(t *testing.T) {
+	write := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(userLine), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("pi", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("ENTIRE_TEST_PI_SESSION_DIR", dir)
+		write(t, filepath.Join(dir, "2026-12-01T10-00-00_p1.jsonl"))
+		write(t, filepath.Join(dir, "2026-12-02T10-00-00_p1.jsonl"))
+		write(t, filepath.Join(dir, "2026-12-02T10-00-00_p2.jsonl"))
+		elsewhere := filepath.Join(t.TempDir(), "secret.jsonl")
+		write(t, elsewhere)
+		if err := os.Symlink(elsewhere, filepath.Join(dir, "2026-12-03T10-00-00_p1.jsonl")); err != nil {
+			t.Skipf("no symlinks: %v", err)
+		}
+		assertTranscriptName(t, agent.AgentNamePi, "p1", "2026-12-02T10-00-00_p1.jsonl")
+	})
+	t.Run("copilot", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("ENTIRE_TEST_COPILOT_SESSION_DIR", dir)
+		write(t, filepath.Join(dir, "c1", "events.jsonl"))
+		assertTranscriptName(t, agent.AgentNameCopilotCLI, "c1", filepath.Join("c1", "events.jsonl"))
+	})
+}
+
+func assertTranscriptName(t *testing.T, name types.AgentName, sessionID, want string) {
+	t.Helper()
+	ag, err := agent.Get(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := agent.OpenSessionStore(ag, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := sessionTranscriptName(store, SessionRefRequest{SessionID: sessionID, Agent: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.FromSlash(got) != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
 	}
 }
 
