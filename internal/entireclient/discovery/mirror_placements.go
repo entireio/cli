@@ -95,8 +95,8 @@ func writeMirrorPlacementsNoLock(f cacheFile, cache MirrorPlacementsCache) error
 // Core lists only the mirrors the caller may pull, so an answer for one login
 // says nothing about another's.
 type MirrorPlacementsKey struct {
-	// Identity is the caller's local auth identity key, as
-	// auth.LocalIdentityCacheKey gives it. Matched exactly.
+	// Identity names the logins the lookup may act as, as
+	// auth.LoginSetCacheKey gives it. Matched exactly.
 	Identity string
 	// ClusterHost and Repo are matched case-insensitively.
 	ClusterHost string

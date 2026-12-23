@@ -89,12 +89,13 @@ func ResolveControlPlaneTargetForCluster(ctx context.Context, clusterHost string
 	if err != nil {
 		return ControlPlaneTarget{}, err
 	}
-	// Cluster discovery announces an auto-selected login itself.
-	if clusterdiscovery.LoginNoticeSilenced(ctx) {
-		return targetForContext(c)
-	}
-	if f, selected, ok, serr := activeContextIn(); serr == nil && ok && selected.Name == c.Name {
-		announceContext(len(f.Contexts), c)
+	// A caller that silenced the notice (clusterdiscovery.WithoutLoginNotice)
+	// hears nothing about the login acting.
+	if !clusterdiscovery.LoginNoticeSilenced(ctx) {
+		// Cluster discovery announces an auto-selected login itself.
+		if f, selected, ok, serr := activeContextIn(); serr == nil && ok && selected.Name == c.Name {
+			announceContext(len(f.Contexts), c)
+		}
 	}
 	return targetForContext(c)
 }
