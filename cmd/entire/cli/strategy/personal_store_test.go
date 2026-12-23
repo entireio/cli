@@ -16,7 +16,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 	"github.com/entireio/cli/redact"
 
@@ -42,6 +41,7 @@ func sessionRefEnv(t *testing.T, body string) SessionRefRequest {
 	return SessionRefRequest{
 		SessionID: "sess-1", Agent: agent.AgentNameClaudeCode, TranscriptPath: transcript,
 		StartDir: t.TempDir(), StartedAt: time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC),
+		Event: SessionRefTurnEnd,
 	}
 }
 
@@ -404,11 +404,11 @@ func sessionKey(t *testing.T, req SessionRefRequest) string {
 	return key
 }
 
-// An ended run queues behind a waiting one rather than leaving the write to
+// A session end queues behind a waiting run rather than leaving the write to
 // it: the waiter may predate the session end and would leave it open.
 func TestWriteSessionRefFor_EndedRunQueuesBehindWaiter(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
-	req.Ended = true
+	req.Event = SessionRefSessionEnd
 	root, err := openPersonalLocks()
 	if err != nil {
 		t.Fatal(err)
@@ -430,7 +430,7 @@ func TestWriteSessionRefFor_EndedRunQueuesBehindWaiter(t *testing.T) {
 // leave the session open, missing its last turn. Only its context bounds it.
 func TestWriteSessionRefFor_EndedRunOutwaitsSlowWrite(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
-	req.Ended = true
+	req.Event = SessionRefSessionEnd
 	prev := sessionRefLockTimeout
 	sessionRefLockTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { sessionRefLockTimeout = prev })
@@ -474,63 +474,125 @@ func TestWriteSessionRefFor_TurnEndRunGivesUpOnSlowWrite(t *testing.T) {
 	}
 }
 
-// Children take the run lock in any order, so a run's Ended (the pointer's
-// flag when its hook ran) can be stale: the pointer's flag at write time
-// wins. A turn end's child that runs after the session end's keeps the
-// session ended, a session end's child that runs after a resume leaves it
-// open, and a pointer collected since (only an ended session's or a dead
-// owner's is) counts as ended.
-func TestWriteSessionRefFor_EndedFromPointerAtWriteTime(t *testing.T) {
-	owner := proclive.Identity{PID: 4242, Start: "s", Host: "h"}
-	tests := []struct {
-		name       string
-		pointer    *bool // nil: no pointer
-		reqEnded   bool
-		wantEnded  bool
-		otherOwner bool
-	}{
-		{name: "turn end after session end", pointer: new(true), reqEnded: false, wantEnded: true},
-		{name: "session end after resume", pointer: new(false), reqEnded: true, wantEnded: false},
-		{name: "pointer collected", pointer: nil, reqEnded: false, wantEnded: true},
-		{name: "another owner's pointer", pointer: new(true), reqEnded: false, wantEnded: true, otherOwner: true},
+// storeMetadata returns the only session ref's metadata.json.
+func storeMetadata(t *testing.T) string {
+	t.Helper()
+	refs := storeRefs(t)
+	if len(refs) != 1 {
+		t.Fatalf("refs = %v, want one", refs)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := sessionRefEnv(t, userLine)
-			req.Owner, req.Ended = owner, tt.reqEnded
-			if tt.pointer != nil {
-				p := crossRepoPointer{SessionID: req.SessionID, AgentType: agent.AgentTypeClaudeCode, Owner: owner, StartedAt: req.StartedAt, Ended: *tt.pointer}
-				if tt.otherOwner {
-					p.Owner.PID++
-				}
-				root, err := openCrossRepoPointers(crossRepoHomelessDir, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer root.Close()
-				if err := writeCrossRepoPointerIn(root, p); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := WriteSessionRefFor(context.Background(), req); err != nil {
-				t.Fatal(err)
-			}
-			refs := storeRefs(t)
-			if len(refs) != 1 {
-				t.Fatalf("refs = %v, want one", refs)
-			}
-			for ref := range refs {
-				meta := readStoreFile(t, ref, "metadata.json")
-				if got := strings.Contains(meta, `"ended": true`); got != tt.wantEnded {
-					t.Fatalf("ended = %v, want %v: %s", got, tt.wantEnded, meta)
-				}
-			}
-		})
+	for ref := range refs {
+		return readStoreFile(t, ref, "metadata.json")
+	}
+	return ""
+}
+
+// The ref's ended flag follows the events: a session end sets it, a session
+// start (a resume) clears it, and a turn keeps it, so a turn's child that
+// runs after the session end's (children take the run lock in any order)
+// leaves the session ended.
+func TestWriteSessionRefFor_EndedFollowsEvents(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	steps := []struct {
+		event     SessionRefEvent
+		wantEnded bool
+	}{
+		{SessionRefSessionStart, false},
+		{SessionRefTurnEnd, false},
+		{SessionRefSessionEnd, true},
+		{SessionRefTurnEnd, true},
+		{SessionRefTurnStart, true},
+		{SessionRefSessionStart, false},
+	}
+	for i, step := range steps {
+		req.Event = step.event
+		if _, err := WriteSessionRefFor(context.Background(), req); err != nil {
+			t.Fatalf("step %d (%s): %v", i, step.event, err)
+		}
+		if got := strings.Contains(storeMetadata(t), `"ended": true`); got != step.wantEnded {
+			t.Fatalf("step %d (%s): ended = %v, want %v", i, step.event, got, step.wantEnded)
+		}
 	}
 }
 
-// A session that already has a ref keeps it, whatever start time a later
-// write carries (a resume whose pointer was collected).
+// A session start before the agent has a transcript still writes the ref, so
+// a commit in the session's first turn finds it; it holds no transcript and
+// is not queued for upload until a write adds one.
+func TestWriteSessionRefFor_StartWithoutTranscriptWritesMetadataOnly(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	transcript := req.TranscriptPath
+	req.TranscriptPath = filepath.Join(filepath.Dir(transcript), "not-yet.jsonl")
+	req.Event = SessionRefSessionStart
+	wrote, err := WriteSessionRefFor(context.Background(), req)
+	if err != nil || !wrote {
+		t.Fatalf("session start without a transcript: wrote=%v err=%v", wrote, err)
+	}
+	meta := storeMetadata(t)
+	if !strings.Contains(meta, `"lines": 0`) || !strings.Contains(meta, `"started_at": "2026-11-30T23:00:00Z"`) {
+		t.Fatalf("metadata.json = %s", meta)
+	}
+	if n, err := PersonalStoreUnpushed(context.Background()); err != nil || n != 0 {
+		t.Fatalf("unpushed = %d (%v), want a metadata-only ref not queued", n, err)
+	}
+
+	// A turn end must have a transcript: without one it writes nothing.
+	req.Event = SessionRefTurnEnd
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err == nil || wrote {
+		t.Fatalf("turn end without a transcript: wrote=%v err=%v", wrote, err)
+	}
+
+	req.TranscriptPath = transcript
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("turn end with a transcript: wrote=%v err=%v", wrote, err)
+	}
+	for ref := range storeRefs(t) {
+		if prompt := readStoreFile(t, ref, "prompt.txt"); prompt != "hello" {
+			t.Fatalf("prompt.txt = %q, want hello", prompt)
+		}
+	}
+	if n, err := PersonalStoreUnpushed(context.Background()); err != nil || n != 1 {
+		t.Fatalf("unpushed = %d (%v), want the ref queued once it has a transcript", n, err)
+	}
+}
+
+// A start event whose transcript cannot be read leaves a ref that already
+// has one as it is: no transcript, prompt or turn count is dropped.
+func TestWriteSessionRefFor_StartWithoutTranscriptKeepsStoredContent(t *testing.T) {
+	req := sessionRefEnv(t, userLine)
+	if _, err := WriteSessionRefFor(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	req.Event = SessionRefSessionEnd
+	if _, err := WriteSessionRefFor(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	before := storeMetadata(t)
+	req.TranscriptPath = filepath.Join(filepath.Dir(req.TranscriptPath), "gone.jsonl")
+	req.Event = SessionRefSessionStart
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("resume without a transcript: wrote=%v err=%v", wrote, err)
+	}
+	after := storeMetadata(t)
+	for _, want := range []string{`"turns": 1`, `"lines": 1`} {
+		if !strings.Contains(before, want) || !strings.Contains(after, want) {
+			t.Fatalf("%s lost:\nbefore %s\nafter %s", want, before, after)
+		}
+	}
+	if strings.Contains(after, `"ended": true`) {
+		t.Fatalf("resume left the session ended: %s", after)
+	}
+	for ref := range storeRefs(t) {
+		if stored := readStoreFile(t, ref, "transcript/000000.jsonl"); stored != userLine {
+			t.Fatalf("transcript = %q", stored)
+		}
+		if prompt := readStoreFile(t, ref, "prompt.txt"); prompt != "hello" {
+			t.Fatalf("prompt.txt = %q, want hello", prompt)
+		}
+	}
+}
+
+// A session that already has a ref keeps it, and its start time, whatever
+// start time a later write carries.
 func TestWriteSessionRefFor_ReusesExistingRef(t *testing.T) {
 	req := sessionRefEnv(t, userLine)
 	if _, err := WriteSessionRefFor(context.Background(), req); err != nil {

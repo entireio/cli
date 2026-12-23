@@ -454,7 +454,10 @@ func GitOperationInProgress(ctx context.Context) string {
 //
 
 func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFile string, source string) error {
-	ctx = withGitDir(withCommentConfig(withCommitAncestry(ctx)))
+	ctx = withCrossRepoPending(withGitDir(withCommentConfig(withCommitAncestry(ctx))))
+	// Sessions from outside this repository that share the commit with its
+	// own get a trailer even when the normal path stamps none.
+	defer finishCrossRepoCommitMsg(ctx, commitMsgFile)
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 
 	// Skip during rebase, cherry-pick, or revert operations
@@ -611,6 +614,7 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 			)
 			result := askConfirmTTY(header, details, "Link this commit to session context?", true)
 			if result == ttyResultSkip {
+				markCommitLinkDeclined(ctx)
 				logging.Debug(logCtx, "prepare-commit-msg: user declined trailer",
 					slog.String("strategy", "manual-commit"),
 					slog.String("source", source),
@@ -661,8 +665,8 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 
 // prepareCommitMsgNotForSessions reports whether this repository's sessions
 // are not linked to the commit: listing them failed or found none (hooks must
-// be resilient, so it silently skips), or the commit is a session's homed in
-// another repository (prepareCrossRepoCommitMsg).
+// be resilient, so it silently skips), or the commit is only sessions' from
+// outside this repository (prepareCrossRepoCommitMsg).
 func (s *ManualCommitStrategy) prepareCommitMsgNotForSessions(ctx, logCtx context.Context, commitMsgFile, source string, sessions []*SessionState, listErr error) bool {
 	if listErr == nil && s.prepareCrossRepoCommitMsg(ctx, commitMsgFile, sessions) {
 		return true
@@ -1689,7 +1693,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// The sessions prepare linked are taken before its stamps: prepare records
 	// them after the stamp, so a later commit's prepare racing this hook can
 	// lose its stamp here, as before, but never keep its stamp without them.
-	linkedByStamp, agentStamps := takeStampRecords(ctx)
+	linkedByStamp, agentStamps, crossRepoStamps := takeStampRecords(ctx)
 	ids, stamped, redone, moved, foldsIn := linkedTrailersOf(ctx, commit)
 	checkpointID, targetPreexisting, found := s.condensationTarget(ctx, repo, ids, stamped)
 	openRepoSpan.End()
@@ -1724,7 +1728,7 @@ func (s *ManualCommitStrategy) PostCommit(ctx context.Context) error {
 	// diverge (a dangling trailer). So it keeps the sessions prepare recorded
 	// for this trailer, however long the prompt or editor took in between, and
 	// for an existing target the session that owns it (ownsPreexistingTarget).
-	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, linkedByStamp[checkpointID]) {
+	if !targetPreexisting && s.postCommitCrossRepo(ctx, repo, commit, checkpointID, worktreePath, crossRepoStamps[checkpointID]) {
 		findSessionsSpan.End()
 		// B's own active sessions did not make this commit, but HEAD moved
 		// under them; keep their BaseCommit in step as the no-trailer path does.

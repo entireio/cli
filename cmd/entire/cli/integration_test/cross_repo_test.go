@@ -213,10 +213,10 @@ func TestCrossRepo_GlobalEnableOffIsSkipped(t *testing.T) {
 	x.assertUnlinked(t, "off.txt")
 }
 
-// A caller-session variable alone is no evidence: it names the session, whose
+// A caller-session variable is evidence enough: it names the session, whose
 // only live pointer is owned by a process that is not an ancestor of the
-// commit (its turn-start owner exited), so the commit stays unlinked.
-func TestCrossRepo_EnvWithoutAncestorIsSkipped(t *testing.T) {
+// commit (its turn-start owner exited), and the commit links to it.
+func TestCrossRepo_EnvClaimLinksWithoutAncestor(t *testing.T) {
 	t.Parallel()
 	x := newCrossRepo(t)
 	x.killOwners(t)
@@ -231,7 +231,29 @@ func TestCrossRepo_EnvWithoutAncestorIsSkipped(t *testing.T) {
 	}
 	x.writePointer(t, x.sess.ID, live)
 	x.b.ExtraEnv = append(x.b.ExtraEnv, "CLAUDE_CODE_SESSION_ID="+x.sess.ID)
-	x.assertUnlinked(t, "env-only.txt")
+	sha, cpID := x.commitInB(t, "env-only.txt")
+	if cpID == "" {
+		t.Fatalf("commit naming the session not linked:\n%s", x.b.GetCommitMessage(sha))
+	}
+	if m := readSessionMetadata(t, x.b, cpID).CrossRepo; m == nil || m.SessionID != x.sess.ID || len(m.HomeRepoID) != 32 {
+		t.Fatalf("checkpoint %s is not a marker of %s: %+v", cpID, x.sess.ID, m)
+	}
+}
+
+// A variable naming a session Entire does not track (an OpenCode subagent
+// names its own session; Entire tracks its work under the parent) falls back
+// to ancestry: the commit links to the session whose agent is an ancestor.
+func TestCrossRepo_UnknownClaimFallsBackToAncestry(t *testing.T) {
+	t.Parallel()
+	x := newCrossRepo(t)
+	x.b.ExtraEnv = append(x.b.ExtraEnv, "CLAUDE_CODE_SESSION_ID=subagent-session")
+	sha, cpID := x.commitInB(t, "subagent.txt")
+	if cpID == "" {
+		t.Fatalf("commit with an unknown claim not linked by ancestry:\n%s", x.b.GetCommitMessage(sha))
+	}
+	if m := readSessionMetadata(t, x.b, cpID).CrossRepo; m == nil || m.SessionID != x.sess.ID {
+		t.Fatalf("checkpoint %s is not a marker of %s: %+v", cpID, x.sess.ID, m)
+	}
 }
 
 // One owner hosting two sessions of A (OpenCode): only the active one counts.
