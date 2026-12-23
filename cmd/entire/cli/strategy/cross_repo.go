@@ -605,6 +605,7 @@ func (s *ManualCommitStrategy) prepareCrossRepoCommitMsg(ctx context.Context, co
 	if err != nil || !recordStampedTrailer(withLinkedSessions(ctx, []string{src.SessionID}), cpID) {
 		return true
 	}
+	recordCrossRepoTurn(ctx, cpID, src.TurnID)
 	message = addCheckpointTrailerAboveComments(message, cpID, rules)
 	if err := os.WriteFile(commitMsgFile, []byte(message), 0o600); err != nil { //nolint:gosec // path from the git hook
 		return true
@@ -619,7 +620,9 @@ func (s *ManualCommitStrategy) prepareCrossRepoCommitMsg(ctx context.Context, co
 // recorded with the stamp, or nil. A session with state in this repository
 // was stamped by the normal path (its pointer may name another repository
 // only because a later turn started there), so it is not cross-repo here.
-func stampedCrossRepoSource(ctx context.Context, stampedSessionIDs []string) *crossRepoSource {
+// stampedTurn, when prepare recorded one, is the turn it chose: a commit
+// whose hooks span a turn boundary links the turn it was prepared in.
+func stampedCrossRepoSource(ctx context.Context, stampedSessionIDs []string, stampedTurn *string) *crossRepoSource {
 	if len(stampedSessionIDs) != 1 || !settings.UserTierEnablesEverywhere(ctx) {
 		return nil
 	}
@@ -631,7 +634,11 @@ func stampedCrossRepoSource(ctx context.Context, stampedSessionIDs []string) *cr
 	if p == nil {
 		return nil
 	}
-	return pointerSource(ctx, p)
+	src := pointerSource(ctx, p)
+	if src != nil && stampedTurn != nil {
+		src.TurnID = *stampedTurn
+	}
+	return src
 }
 
 // stampedPointer returns the pointer of sessionID that selection chose at
@@ -668,6 +675,14 @@ func stampedHomelessPointer(pointers []crossRepoPointer, sessionID string, depth
 	return chosen
 }
 
+// stampedTurnFor is the turn prepare recorded for cpID, or nil.
+func stampedTurnFor(turns map[id.CheckpointID]string, cpID id.CheckpointID) *string {
+	if turn, ok := turns[cpID]; ok {
+		return &turn
+	}
+	return nil
+}
+
 // hasLiveLocalSession reports whether this repository holds a live (not
 // stale) state for sessionID, read without deleting anything. An unreadable
 // store counts as one: the normal path then handles the commit.
@@ -687,8 +702,8 @@ func hasLiveLocalSession(ctx context.Context, sessionID string) bool {
 // stamped the commit for, and reports whether it handled the commit. A
 // marker that cannot be written leaves the trailer, which readers treat as a
 // commit with no checkpoint.
-func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, stampedSessionIDs []string) bool {
-	src := stampedCrossRepoSource(ctx, stampedSessionIDs)
+func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *git.Repository, commit *object.Commit, cpID id.CheckpointID, worktreePath string, stampedSessionIDs []string, stampedTurn *string) bool {
+	src := stampedCrossRepoSource(ctx, stampedSessionIDs, stampedTurn)
 	if src == nil {
 		return false
 	}
