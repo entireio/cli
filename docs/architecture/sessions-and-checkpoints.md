@@ -789,8 +789,9 @@ marker-only checkpoints.
     session's complete lines is kept per copy in `personal/foreign/`, so a
     later write sends each other repository only its new lines and a child
     that fails later leaves written lines as they are; the kept result stops
-    before a failed line or one whose folder could not be checked, which is
-    tried again, and each write asks every
+    before a failed line or one whose folder exists but could not be
+    checked, which is tried again (a folder that no longer exists stays left
+    out), and each write asks every
     other repository for its rule set's fingerprint, the child's first output
     line, redoing the whole session when one changed or the session's
     earlier bytes did), drops the location

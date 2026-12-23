@@ -289,15 +289,31 @@ func TestRedactForeignTurns_ChangedRulesOrHistoryRedoesAll(t *testing.T) {
 	assert.Equal(t, []string{cwdLine(e.c, "SECRET rewritten")}, e.sent)
 }
 
-// A folder that cannot be checked now (an unmounted volume) may be checkable
-// later: its lines are left out but not kept as left out, so a later write
-// checks them again.
+// A folder git cannot read now (a broken .git file, a busy volume) may be
+// readable later: its lines are left out but not kept as left out, so a
+// later write checks them again.
 func TestRedactForeignTurns_UncheckedFolderIsCheckedAgain(t *testing.T) {
 	e := cachedForeignEnv(t)
 	later := filepath.Join(filepath.Dir(e.c), "later")
+	require.NoError(t, os.MkdirAll(later, 0o755))
+	gitFile := filepath.Join(later, ".git")
+	require.NoError(t, os.WriteFile(gitFile, []byte("gitdir: "+filepath.Join(later, "missing")+"\n"), 0o600))
 	in := cwdLine(e.b, "in b") + cwdLine(later, "SECRET later") + cwdLine(e.b, "b again")
 	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(e.b, "b again"), e.run(t, in))
-	require.NoError(t, os.MkdirAll(later, 0o755))
+	require.NoError(t, os.Remove(gitFile))
 	testutil.InitRepo(t, later)
 	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(later, "C-REDACTED later")+cwdLine(e.b, "b again"), e.run(t, in))
+}
+
+// A folder that no longer exists stays gone: its lines are kept as left out,
+// so later writes do not send the lines after it to other repositories
+// again.
+func TestRedactForeignTurns_GoneFolderIsKeptLeftOut(t *testing.T) {
+	e := cachedForeignEnv(t)
+	gone := filepath.Join(filepath.Dir(e.c), "gone")
+	first := cwdLine(gone, "SECRET gone") + cwdLine(e.c, "SECRET in c")
+	assert.Equal(t, cwdLine(e.c, "C-REDACTED in c"), e.run(t, first))
+	e.sent = nil
+	e.run(t, first+`{"text":"SECRET more c"}`+"\n")
+	assert.Equal(t, []string{`{"text":"SECRET more c"}` + "\n"}, e.sent, "only the new line is sent")
 }
