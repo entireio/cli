@@ -339,3 +339,18 @@ func commitAsSession(t *testing.T, env *TestEnv, sessionID, file string) (sha, c
 	t.Helper()
 	return commitAs(t, env, file, "CLAUDE_CODE_SESSION_ID="+sessionID)
 }
+
+// retrackChildren records the detached children every later hook, commit or
+// push starts in a fresh directory, waited for by a cleanup registered now:
+// cleanups run in reverse, so a directory a test creates before calling it
+// (a bare remote a push worker writes to) is removed only after those
+// children exit.
+func (h *homelessEnv) retrackChildren(t *testing.T) {
+	t.Helper()
+	tracked := &TestEnv{T: t}
+	trackDetachedChildren(t, tracked)
+	kv := tracked.ExtraEnv[len(tracked.ExtraEnv)-1]
+	h.extra = append(slices.Clone(h.extra), kv)
+	h.a.ExtraEnv = append(slices.Clone(h.a.ExtraEnv), kv)
+	h.b.ExtraEnv = append(slices.Clone(h.b.ExtraEnv), kv)
+}

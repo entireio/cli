@@ -28,6 +28,37 @@ func pollSessionRefs(t *testing.T, dir string) []string {
 	}
 }
 
+// pollCopy waits until dir holds a session ref whose transcript, all its
+// chunks in order, satisfies ready, and returns the ref and that transcript.
+// A copy is written at the commit from what the personal ref held then and
+// rewritten after each later personal write, so its first version may
+// predate the content a test waits for.
+func pollCopy(t *testing.T, dir string, ready func(string) bool) (ref, body string) {
+	t.Helper()
+	git := func(args ...string) string {
+		out, _ := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).Output() //nolint:errcheck // polled
+		return string(out)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if fields := strings.Fields(git("for-each-ref", "--format=%(refname)", "refs/entire/sessions/")); len(fields) > 0 {
+			ref = fields[0]
+			var b strings.Builder
+			for _, chunk := range strings.Fields(git("ls-tree", "--name-only", ref+":transcript")) {
+				b.WriteString(git("show", ref+":transcript/"+chunk))
+			}
+			body = b.String()
+			if ready(body) {
+				return ref, body
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no session copy in %s satisfying the test; last transcript: %s", dir, body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func sessionRefsIn(t *testing.T, dir string) string {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "for-each-ref", "--format=%(refname)", "refs/entire/sessions/").Output()
@@ -43,7 +74,7 @@ func useRefsBackend(env *TestEnv) {
 }
 
 // startRecordedTurn starts sessionID and a turn of it, with its transcript
-// where the agent keeps it, so a turn end writes its personal session ref.
+// where the agent keeps it, and waits for its personal session ref.
 func (h *homelessEnv) startRecordedTurn(t *testing.T, sessionID string) string {
 	t.Helper()
 	transcript := filepath.Join(h.claudeDir, sessionID+".jsonl")
@@ -53,6 +84,8 @@ func (h *homelessEnv) startRecordedTurn(t *testing.T, sessionID string) string {
 	}
 	h.hook(t, "session-start", sessionID, transcript)
 	h.hook(t, "user-prompt-submit", sessionID, transcript)
+	// A commit finds the session by its ref, which a detached child writes.
+	h.waitForRef(t, "claude-code", sessionID)
 	return transcript
 }
 
@@ -63,13 +96,13 @@ func (h *homelessEnv) startRecordedTurn(t *testing.T, sessionID string) string {
 func TestHomeless_CommitCopiesTheSessionIntoTheRepository(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
-	data := filepath.Join(t.TempDir(), "data")
-	h.extra = append(h.extra, "ENTIRE_DATA_DIR="+data)
+	data := h.dataDir // newHomelessEnv isolates it
 	h.b.ExtraEnv = h.extra
 	useRefsBackend(h.b)
 	trackDetachedChildren(t, h.b)
 	h.extra = h.b.ExtraEnv
 	remote := h.b.SetupBareRemote()
+	h.retrackChildren(t)
 
 	const sess = "homeless-copy-1"
 	transcript := h.startRecordedTurn(t, sess)
@@ -92,19 +125,15 @@ func TestHomeless_CommitCopiesTheSessionIntoTheRepository(t *testing.T) {
 	h.hook(t, "stop", sess, transcript)
 
 	personal := pollSessionRefs(t, filepath.Join(data, "personal", "sessions.git"))
-	copied := pollSessionRefs(t, h.b.RepoDir)
-	personalRef, copiedRef := strings.Fields(personal[0])[0], strings.Fields(copied[0])[0]
+	copiedRef, body := pollCopy(t, h.b.RepoDir, func(b string) bool { return strings.Contains(b, "REDACTED") })
+	personalRef := strings.Fields(personal[0])[0]
 	if personalRef != copiedRef {
 		t.Fatalf("B's copy %s is not under the personal ref's name %s", copiedRef, personalRef)
 	}
-	body, err := exec.CommandContext(t.Context(), "git", "-C", h.b.RepoDir, "show", copiedRef+":transcript/000000.jsonl").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(body), "ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2") || !strings.Contains(string(body), "REDACTED") {
+	if strings.Contains(body, "ghp_a1b2c1d2e1f2g1h2a1b2c1d2e1f2g1h2a1b2") || !strings.Contains(body, "REDACTED") {
 		t.Fatalf("copy not redacted: %s", body)
 	}
-	if strings.Contains(string(body), "PROJECTX42") || !strings.Contains(string(body), "in a") {
+	if strings.Contains(body, "PROJECTX42") || !strings.Contains(body, "in a") {
 		t.Fatalf("the turn in A is not in B's copy redacted with A's rules: %s", body)
 	}
 
@@ -134,14 +163,14 @@ func TestHomeless_CommitCopiesTheSessionIntoTheRepository(t *testing.T) {
 func TestHomeless_CopyGoesOnlyWhereTheSessionCommits(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
-	data := filepath.Join(t.TempDir(), "data")
-	h.extra = append(h.extra, "ENTIRE_DATA_DIR="+data)
+	data := h.dataDir // newHomelessEnv isolates it
 	h.a.ExtraEnv, h.b.ExtraEnv = h.extra, h.extra
 	useRefsBackend(h.a)
 	useRefsBackend(h.b)
 	trackDetachedChildren(t, h.a)
 	trackDetachedChildren(t, h.b)
 	remoteA := h.a.SetupBareRemote()
+	h.retrackChildren(t)
 	h.b.RunCLI("personal-repo", "share-copies", "--yes")
 
 	const sess = "homeless-copy-only-commits"
@@ -164,12 +193,8 @@ func TestHomeless_CopyGoesOnlyWhereTheSessionCommits(t *testing.T) {
 	}
 	h.hook(t, "stop", sess, transcript)
 
-	copied := pollSessionRefs(t, h.b.RepoDir)
-	body, err := exec.CommandContext(t.Context(), "git", "-C", h.b.RepoDir, "show", strings.Fields(copied[0])[0]+":transcript/000000.jsonl").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), "read only in a") {
+	_, body := pollCopy(t, h.b.RepoDir, func(b string) bool { return strings.Contains(b, "read only in a") })
+	if !strings.Contains(body, "read only in a") {
 		t.Fatalf("B's copy lacks the turn in A: %s", body)
 	}
 	targets, _ := filepath.Glob(filepath.Join(data, "personal", "targets", "*.json")) //nolint:errcheck // empty on error
@@ -199,8 +224,7 @@ func TestHomeless_CopyGoesOnlyWhereTheSessionCommits(t *testing.T) {
 func TestHomeless_CopiesOffWritesMarkerOnly(t *testing.T) {
 	t.Parallel()
 	h := newHomelessEnv(t)
-	data := filepath.Join(t.TempDir(), "data")
-	h.extra = append(h.extra, "ENTIRE_DATA_DIR="+data)
+	data := h.dataDir // newHomelessEnv isolates it
 	h.b.ExtraEnv = h.extra
 	useRefsBackend(h.b)
 	trackDetachedChildren(t, h.b)

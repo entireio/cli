@@ -751,22 +751,10 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 				slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
 			continue
 		}
-		if src.homeless() {
-			linkedHomelessCommit(ctx, *src, worktreePath, cpID, commit.Hash.String())
-		}
+		// A homeless session makes this repository a target of its copies.
 		linkSessionCopy(ctx, worktreePath, src, cpID)
 	}
 	return stamp.only
-}
-
-// linkedHomelessCommit is called once per homeless session a commit in the
-// repository at worktree was linked to (marker cpID): the one place that
-// knows which repositories such a session committed in. It only logs today.
-func linkedHomelessCommit(ctx context.Context, src crossRepoSource, worktree string, cpID id.CheckpointID, commitSHA string) {
-	logging.Debug(logging.WithComponent(ctx, "cross-repo"), "linked a commit to a session started outside any repository",
-		slog.String("session_id", src.SessionID), slog.String("agent", string(src.AgentName)),
-		slog.String("checkpoint_id", cpID.String()), slog.String("commit", commitSHA),
-		slog.Bool("has_worktree", worktree != ""))
 }
 
 // writeCrossRepoMarker stores under cpID, on this repository's checkpoint

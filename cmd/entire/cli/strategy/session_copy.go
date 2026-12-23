@@ -99,6 +99,19 @@ func sessionCopyCacheKey(keySHA string) string {
 	return "session-ref-copy:" + keySHA
 }
 
+// sourceAgentName is the agent registry name src's session ref is keyed by:
+// the one prepare resolved the ref with, else its agent type's.
+func sourceAgentName(src *crossRepoSource) (types.AgentName, bool) {
+	if src.AgentName != "" {
+		return src.AgentName, true
+	}
+	ag, err := agent.GetByAgentType(src.Agent)
+	if err != nil {
+		return "", false
+	}
+	return ag.Name(), true
+}
+
 // linkSessionCopy makes the repository at worktreePath a target of src, a
 // session started outside any repository whose marker checkpoint cpID was
 // just written here, and starts the copy. Best effort: post-commit never
@@ -108,11 +121,11 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 		return
 	}
 	logCtx := logging.WithComponent(ctx, "session-copy")
-	ag, err := agent.GetByAgentType(src.Agent)
-	if err != nil {
+	agentName, ok := sourceAgentName(src)
+	if !ok {
 		return
 	}
-	key, err := cpkg.SessionRefKey(ag.Name(), src.SessionID)
+	key, err := cpkg.SessionRefKey(agentName, src.SessionID)
 	if err != nil {
 		return
 	}
@@ -128,7 +141,7 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 	now := time.Now().UTC()
 	spawn := false
 	err = updateSessionCopyTargets(ctx, cpkg.SessionKeyHash(key), func(f *sessionCopyTargets) (bool, error) {
-		f.Agent, f.SessionID = ag.Name(), src.SessionID
+		f.Agent, f.SessionID = agentName, src.SessionID
 		t := f.target(commonDir)
 		if t == nil {
 			if len(f.Targets) >= maxSessionCopyTargets {
@@ -172,7 +185,7 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 	logging.Info(logCtx, "linked repository recorded for session copies",
 		slog.String("session_id", src.SessionID), slog.String("state", string(verdict.state)))
 	if spawn {
-		spawnSessionCopy(worktree, SessionCopyRequest{Agent: ag.Name(), SessionID: src.SessionID, CommonDir: commonDir})
+		spawnSessionCopy(worktree, SessionCopyRequest{Agent: agentName, SessionID: src.SessionID, CommonDir: commonDir})
 	}
 }
 

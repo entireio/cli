@@ -23,8 +23,7 @@ import (
 // commits in a repository B makes B a target: from then on each turn end and
 // the session end also write the session's ref into B (session_copy.go). The
 // targets of a session are kept in one file per session in the personal
-// store's directory, not in the homeless pointer, which is collected at
-// session end and after 30 days while a resumed session keeps writing:
+// store's directory, beside the session's ref:
 //
 //	<data>/personal/targets/<sha256 of the session key>.json
 //
