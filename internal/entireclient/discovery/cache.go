@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,8 @@ func writeCacheNoLock(f cacheFile, cache ClusterCache) error {
 }
 
 // --- shared cache-file primitives (used by every cache file in this
-// package: nodes.json, cluster_cores.json) ---
+// package: nodes.json, cluster_cores.json, api_discovery.json,
+// mirror_placements.json) ---
 
 // withCacheFileLock ensures cacheDir exists, takes the exclusive flock for
 // the named cache file, and runs fn with the file's path.
@@ -140,7 +142,9 @@ func loadCacheFile[T any](f cacheFile, dst *T, newEmpty func() T) error {
 	if !exists {
 		return nil
 	}
-	if json.Unmarshal(data, dst) != nil {
+	// JSON null decodes without error into a nil map, which the next write
+	// would panic on, so it counts as corrupt too.
+	if json.Unmarshal(data, dst) != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		*dst = newEmpty() // corrupt → start fresh
 	}
 	return nil
@@ -166,9 +170,9 @@ func writeCacheFile[T any](f cacheFile, v T) error {
 // explicit one under test) and the name is always something this package owns.
 //
 // Cache file names are fixed today (nodes.json, cluster_cores.json,
-// api_discovery.json), but the entries inside them are keyed by cluster slug and
-// jurisdiction — the kind of value that becomes a filename the moment someone
-// shards the cache per cluster. The root means that change cannot reach outside
+// api_discovery.json, mirror_placements.json), but the entries inside them are
+// keyed by cluster slug and jurisdiction — the kind of value that becomes a
+// filename the moment someone shards the cache per cluster. The root means that change cannot reach outside
 // the cache directory.
 type cacheFile struct {
 	dir  string

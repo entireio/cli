@@ -610,3 +610,36 @@ func TestUserTierLogLevel(t *testing.T) {
 		})
 	}
 }
+
+// A local profile replaces the user file's, so its fields are not credited to
+// the user file, whatever case its keys use.
+func TestUserTier_LocalProfileIsNotUserOwned(t *testing.T) {
+	const reviewer = `"agents": {"codex": {"model": "x"}}`
+	for name, tc := range map[string]struct{ profile, field string }{
+		"task":         {`{"task": "Local.", ` + reviewer + `}`, "review_profiles.general.task"},
+		"Task":         {`{"Task": "Local.", ` + reviewer + `}`, "review_profiles.general.task"},
+		"Prompt":       {`{"agents": {"codex": {"Prompt": "Local."}}}`, "review_profiles.general.agents.codex.prompt"},
+		"judge Prompt": {`{` + reviewer + `, "judge": {"agent": "codex", "Prompt": "Local."}}`, "review_profiles.general.judge.prompt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, project, local := newUserTierRepo(t)
+			testutil.InitRepo(t, root)
+			writeUserSettings(t, `{"preferences": {"review_profiles": {"general": {"task": "Mine."}}}}`)
+			require.NoError(t, os.WriteFile(local, []byte(`{"review_profiles": {"general": `+tc.profile+`}}`), 0o644))
+			testutil.RunGit(t, root, "add", "-f", EntireSettingsLocalFile)
+			testutil.RunGit(t, root, "commit", "-m", "carry local settings")
+			testutil.RunGit(t, root, "rm", "--cached", EntireSettingsLocalFile)
+
+			s, err := loadMergedSettings(t.Context(), project, "", local)
+			require.NoError(t, err)
+			profile := s.ReviewProfiles["general"]
+			assert.Empty(t, profile.Task)
+			assert.Empty(t, profile.Agents["codex"].Prompt)
+			if profile.Judge != nil {
+				assert.Empty(t, profile.Judge.Prompt)
+			}
+			require.Len(t, s.AgentPromptRejections(), 1)
+			assert.Equal(t, tc.field, s.AgentPromptRejections()[0].Field)
+		})
+	}
+}

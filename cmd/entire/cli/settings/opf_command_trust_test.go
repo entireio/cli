@@ -204,6 +204,7 @@ func TestLocalSetsOPFCommand(t *testing.T) {
 		want bool
 	}{
 		{"command present", `{"redaction":{"openai_privacy_filter":{"command":"x"}}}`, true},
+		{"null command", `{"redaction":{"openai_privacy_filter":{"command":null}}}`, false},
 		{"empty command still counts as set", `{"redaction":{"openai_privacy_filter":{"command":""}}}`, true},
 		{"other opf fields only", `{"redaction":{"openai_privacy_filter":{"enabled":true}}}`, false},
 		{"no opf block", `{"redaction":{"pii":{"enabled":true}}}`, false},

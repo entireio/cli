@@ -966,8 +966,9 @@ func committedSetsEnabledTrue(settingsFileAbs string) bool {
 }
 
 // localSetsEnabled reports whether an honored local settings file carries an
-// `enabled` key, which is what `entire enable` and `entire disable` write. A
-// file that does not parse is reported by the merge that follows.
+// `enabled` value, which is what `entire enable` and `entire disable` write. A
+// null is unset. A file that does not parse is reported by the merge that
+// follows.
 func localSetsEnabled(localData []byte) bool {
 	if localData == nil {
 		return false
@@ -976,8 +977,7 @@ func localSetsEnabled(localData []byte) bool {
 	if err := json.Unmarshal(localData, &raw); err != nil {
 		return false
 	}
-	_, ok := raw["enabled"]
-	return ok
+	return rawHasValue(raw, "enabled")
 }
 
 // Preference keys `entire enable --global` and the first summary-provider

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -121,6 +122,38 @@ func TestResolveControlPlaneTargetForCluster_DialsClusterCoreNotActive(t *testin
 	}
 	if got != jwt {
 		t.Fatalf("TokenSource returned %q, want the cluster context's stored JWT", got)
+	}
+}
+
+// The selected login acting for a cluster is announced when several are saved,
+// except under clusterdiscovery.WithoutLoginNotice.
+func TestResolveControlPlaneTargetForCluster_WithoutLoginNotice(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", configDir)
+	active := &contexts.Context{Name: "alice@prod", CoreURL: "https://us.auth.entire.io", Sub: "alice", KeychainService: "kc:prod"}
+	other := &contexts.Context{Name: "alice@partial", CoreURL: "https://core1.partial.to", Sub: "alice", KeychainService: "kc:partial"}
+	if err := contexts.Save(configDir, &contexts.File{CurrentContext: active.Name, Contexts: []*contexts.Context{active, other}}); err != nil {
+		t.Fatalf("write contexts.json: %v", err)
+	}
+	prev := resolveContextForCluster
+	resolveContextForCluster = func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
+		return active, nil
+	}
+	t.Cleanup(func() { resolveContextForCluster = prev })
+	var notice bytes.Buffer
+	CaptureContextNoticeForTest(t, &notice)
+
+	if _, err := ResolveControlPlaneTargetForCluster(clusterdiscovery.WithoutLoginNotice(context.Background()), "aws-us-east-2.entire.io"); err != nil {
+		t.Fatalf("quiet ResolveControlPlaneTargetForCluster: %v", err)
+	}
+	if notice.Len() != 0 {
+		t.Fatalf("quiet resolution printed %q", notice.String())
+	}
+	if _, err := ResolveControlPlaneTargetForCluster(context.Background(), "aws-us-east-2.entire.io"); err != nil {
+		t.Fatalf("ResolveControlPlaneTargetForCluster: %v", err)
+	}
+	if want := "Using context 'alice@prod'.\n"; notice.String() != want {
+		t.Fatalf("notice = %q, want %q", notice.String(), want)
 	}
 }
 
