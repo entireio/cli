@@ -317,3 +317,20 @@ func TestRedactForeignTurns_GoneFolderIsKeptLeftOut(t *testing.T) {
 	e.run(t, first+`{"text":"SECRET more c"}`+"\n")
 	assert.Equal(t, []string{`{"text":"SECRET more c"}` + "\n"}, e.sent, "only the new line is sent")
 }
+
+// A folder in B's worktree that cannot be read now (permission denied) is
+// not taken as B's own: a repository nested there could own it, so its turn
+// is left out. Only a folder that no longer exists is taken as B's.
+func TestRedactForeignTurns_UnreadableFolderInTheWorktreeIsLeftOut(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	e := newForeignEnv(t)
+	locked := filepath.Join(e.b, "locked")
+	sub := filepath.Join(locked, "nested")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) }) //nolint:errcheck // best effort, so TempDir can be removed
+	got := e.run(t, cwdLine(e.b, "in b")+cwdLine(sub, "SECRET locked")+cwdLine(filepath.Join(e.b, "removed"), "gone but b's"))
+	assert.Equal(t, cwdLine(e.b, "in b")+cwdLine(filepath.Join(e.b, "removed"), "gone but b's"), got)
+}
