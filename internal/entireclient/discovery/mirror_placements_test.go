@@ -161,6 +161,27 @@ func TestMirrorPlacements_CorruptFileReadsEmpty(t *testing.T) {
 	}
 }
 
+// A file holding JSON null decodes into a nil map; writing to it must not
+// panic, since it runs inside git hooks.
+func TestMirrorPlacements_NullFileReadsEmpty(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, mirrorPlacementsFileName), []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cache, err := LoadMirrorPlacements(dir)
+	if err != nil || cache == nil {
+		t.Fatalf("LoadMirrorPlacements = %v, %v; want an empty, writable cache", cache, err)
+	}
+	if err := ModifyMirrorPlacements(dir, func(c MirrorPlacementsCache) error {
+		c.Set(testKey("in.entire.io", "acme/checkpoints"), MirrorPlacementsEntry{Hosts: []string{"us.entire.io"}, CheckedAt: time.Now()})
+		return nil
+	}); err != nil {
+		t.Fatalf("ModifyMirrorPlacements: %v", err)
+	}
+}
+
 func TestMirrorPlacements_SetCopiesHosts(t *testing.T) {
 	t.Parallel()
 	hosts := []string{"us.entire.io"}

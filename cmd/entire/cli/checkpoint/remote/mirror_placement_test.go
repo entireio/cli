@@ -126,6 +126,20 @@ func TestDeriveCheckpointURL_MirrorPlacement(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
+			name:      "a listed :443 is the remote's cluster without a port",
+			remoteURL: "entire://in.entire.io/gh/acme/app",
+			hosts:     []string{"aws-us.entire.io", "in.entire.io:443"},
+			wantURL:   "entire://in.entire.io/gh/acme/checkpoints",
+			wantCalls: 1,
+		},
+		{
+			name:      "a listed port other than the remote's is another cluster",
+			remoteURL: "entire://in.entire.io/gh/acme/app",
+			hosts:     []string{"in.entire.io:8443"},
+			wantURL:   "entire://in.entire.io:8443/gh/acme/checkpoints",
+			wantCalls: 1,
+		},
+		{
 			name:      "a host carrying URL syntax is never used",
 			remoteURL: "entire://in.entire.io/gh/acme/app",
 			hosts:     []string{"a.entire.io@evil.example", "us.entire.io", "b.entire.io/x"},
@@ -180,7 +194,7 @@ func TestDeriveCheckpointURL_MirrorPlacement(t *testing.T) {
 			f := &fakePlacements{hosts: tt.hosts, err: tt.lookupErr}
 			ctx := context.Background()
 			if !tt.noResolver {
-				clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+				clock := &testClock{now: time.Now()}
 				ctx = withMirrorPlacementResolver(ctx, newTestResolver(f, testCacheDir(t), clock))
 			}
 			info, err := ParseURL(tt.remoteURL)
@@ -215,7 +229,7 @@ func TestMirrorPlacementResolver_CachesAcrossProcesses(t *testing.T) {
 	t.Parallel()
 
 	cacheDir := testCacheDir(t)
-	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &testClock{now: time.Now()}
 	f := &fakePlacements{hosts: []string{"us.entire.io"}}
 	info, err := ParseURL("entire://in.entire.io/gh/acme/app")
 	if err != nil {
@@ -262,7 +276,7 @@ func TestMirrorPlacementResolver_CachesAcrossProcesses(t *testing.T) {
 func TestMirrorPlacementResolver_FailureRememberedBriefly(t *testing.T) {
 	t.Parallel()
 
-	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &testClock{now: time.Now()}
 	f := &fakePlacements{err: errors.New("core unreachable")}
 	r := newTestResolver(f, testCacheDir(t), clock)
 	ctx := withMirrorPlacementResolver(context.Background(), r)
@@ -296,7 +310,7 @@ func TestMirrorPlacementResolver_CancelledLookupNotRemembered(t *testing.T) {
 	t.Parallel()
 
 	cacheDir := testCacheDir(t)
-	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &testClock{now: time.Now()}
 	f := &fakePlacements{hosts: []string{"us.entire.io"}}
 	r := newTestResolver(f, cacheDir, clock)
 
@@ -334,7 +348,7 @@ func TestMirrorPlacementResolver_AnswersArePerLogin(t *testing.T) {
 	t.Parallel()
 
 	cacheDir := testCacheDir(t)
-	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &testClock{now: time.Now()}
 	f := &fakePlacements{hosts: []string{}}
 	info, err := ParseURL("entire://in.entire.io/gh/acme/app")
 	if err != nil {
@@ -396,7 +410,7 @@ func TestMirrorPlacementResolver_UnreadableLoginKeepsDerivedURL(t *testing.T) {
 	t.Parallel()
 
 	f := &fakePlacements{hosts: []string{"us.entire.io"}}
-	r := newTestResolver(f, testCacheDir(t), &testClock{now: time.Unix(1_800_000_000, 0)})
+	r := newTestResolver(f, testCacheDir(t), &testClock{now: time.Now()})
 	r.identity = func() (string, error) { return "", errors.New("parse ENTIRE_TOKEN claims: malformed") }
 	info, err := ParseURL("entire://in.entire.io/gh/acme/app")
 	if err != nil {
@@ -490,7 +504,7 @@ func TestPlacementHosts(t *testing.T) {
 func TestMirrorPlacementResolver_UnwritableCacheStillMemoizes(t *testing.T) {
 	t.Parallel()
 
-	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+	clock := &testClock{now: time.Now()}
 	f := &fakePlacements{hosts: []string{"in.entire.io"}}
 	broken := func() (string, error) { return "", errors.New("no cache dir") }
 	r := newTestResolver(f, broken, clock)
@@ -549,7 +563,7 @@ func TestCheckpointURLs_FollowMirrorPlacement(t *testing.T) {
 			writeSettings(t, repoDir, `{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`)
 			t.Chdir(repoDir)
 
-			clock := &testClock{now: time.Unix(1_800_000_000, 0)}
+			clock := &testClock{now: time.Now()}
 			f := &fakePlacements{hosts: tt.hosts}
 			ctx := withMirrorPlacementResolver(context.Background(), newTestResolver(f, testCacheDir(t), clock))
 

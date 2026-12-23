@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/internal/coreapi"
+	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -57,7 +59,7 @@ type mirrorPlacementLookup func(ctx context.Context, clusterHost, owner, repo st
 // lives on the context for the life of one process.
 type mirrorPlacementResolver struct {
 	lookup mirrorPlacementLookup
-	// identity names the login the lookup acts as (auth.LocalIdentityCacheKey).
+	// identity names the login the lookup acts as (auth.LoginSetCacheKey).
 	// Nil means one fixed, unnamed identity.
 	identity func() (string, error)
 	// cacheDir names the directory holding the shared cache file
@@ -85,7 +87,7 @@ func WithMirrorPlacementLookup(ctx context.Context) context.Context {
 	}
 	return withMirrorPlacementResolver(ctx, &mirrorPlacementResolver{
 		lookup:   coreMirrorPlacements,
-		identity: auth.LocalIdentityCacheKey,
+		identity: auth.LoginSetCacheKey,
 		cacheDir: userdirs.CacheDirChecked,
 		now:      time.Now,
 	})
@@ -99,8 +101,14 @@ func withMirrorPlacementResolver(ctx context.Context, r *mirrorPlacementResolver
 // core fronting clusterHost — the same core the remote helper authenticates
 // against for that cluster — through the pull-gated placements endpoint that
 // `entire repo clone` uses, so the list holds exactly the mirrors the caller
-// could fetch from.
+// could fetch from. With ENTIRE_TOKEN set, coreapi.NewForCluster asks the
+// token's own core instead, as for every control-plane call.
+//
+// The login it acts as is resolved without the "Using context" line: the
+// lookup runs from `entire status` and git hooks unasked, and the git
+// operation it steers names its login itself.
 func coreMirrorPlacements(ctx context.Context, clusterHost, owner, repo string) ([]string, error) {
+	ctx = clusterdiscovery.WithoutLoginNotice(ctx)
 	client, err := coreapi.NewForCluster(ctx, clusterHost)
 	if err != nil {
 		return nil, fmt.Errorf("core client: %w", err)
@@ -123,7 +131,10 @@ func placementHosts(ctx context.Context, client placementsClient, owner, repo st
 	})
 	if err != nil {
 		// Core answers 404 for a repository it mirrors nowhere the caller can
-		// pull, which is an answer rather than a failure.
+		// pull, which is an answer rather than a failure. A core without this
+		// endpoint would answer 404 too and read as "mirrored nowhere"; every
+		// production core serves it, and that answer is asked again after
+		// discovery.MirrorPlacementsRetryTTL.
 		if coreapi.APIErrorStatus(err) == http.StatusNotFound {
 			return []string{}, nil
 		}
@@ -216,20 +227,41 @@ func usableMirrorHosts(ctx context.Context, hosts []string) []string {
 // the remote's own cluster when it mirrors the repository, otherwise the first
 // mirroring cluster in sorted order, so every process picks the same one.
 // mirrored is false when there is none. The remote's own cluster is returned
-// as its host[:port], and a listed host matches it with or without the port:
-// either way the remote's own address is kept, as before this check.
+// as its host[:port], keeping the remote's own address as before this check.
 func pickMirrorHost(remote *Info, hosts []string) (host string, mirrored bool) {
 	if len(hosts) == 0 {
 		return "", false
 	}
 	for _, h := range hosts {
-		if strings.EqualFold(h, remote.HostPort()) || strings.EqualFold(h, remote.Host) {
+		if isRemoteCluster(remote, h) {
 			return remote.HostPort(), true
 		}
 	}
 	sorted := slices.Clone(hosts)
 	slices.SortFunc(sorted, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 	return sorted[0], true
+}
+
+// isRemoteCluster reports whether a host core listed names the remote's own
+// cluster. A listed host without a port matches the remote on any port, since
+// a cluster may be registered by name alone; one with a port must name the
+// remote's port, 443 standing in for none.
+func isRemoteCluster(remote *Info, listed string) bool {
+	host, port := listed, ""
+	if h, p, err := net.SplitHostPort(listed); err == nil {
+		host, port = h, p
+	}
+	if !strings.EqualFold(host, remote.Host) {
+		return false
+	}
+	return port == "" || httpsPort(port) == httpsPort(remote.Port)
+}
+
+func httpsPort(port string) string {
+	if port == "" {
+		return "443"
+	}
+	return port
 }
 
 // placements returns the cluster hosts mirroring owner/repo as seen from
@@ -262,6 +294,10 @@ func (r *mirrorPlacementResolver) placements(ctx context.Context, clusterHost, o
 		return e.Hosts, !e.Failed
 	}
 
+	// r.mu stays held across the lookup on purpose: resolutions in one process
+	// (status asks for both push and fetch URLs) wait for the first answer
+	// instead of each dialing core. Lookups are rare, so serializing them
+	// across repositories costs nothing that matters.
 	lookupCtx, cancel := context.WithTimeout(ctx, mirrorPlacementTimeout)
 	found, err := r.lookup(lookupCtx, clusterHost, owner, repo)
 	cancel()

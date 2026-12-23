@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -141,7 +142,9 @@ func loadCacheFile[T any](f cacheFile, dst *T, newEmpty func() T) error {
 	if !exists {
 		return nil
 	}
-	if json.Unmarshal(data, dst) != nil {
+	// JSON null decodes without error into a nil map, which the next write
+	// would panic on, so it counts as corrupt too.
+	if json.Unmarshal(data, dst) != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		*dst = newEmpty() // corrupt → start fresh
 	}
 	return nil
