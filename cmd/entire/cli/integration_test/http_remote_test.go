@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -41,12 +42,10 @@ func (s *httpGitServer) tokenEnv(token string) []string {
 // plainGitPushEnv is tokenEnv plus the Authorization header a plain `git push`
 // needs to reach this server. The backend requires a non-empty Authorization
 // header on receive-pack, and the test environment has no credential helper
-// and no terminal to prompt at, so git has nothing to send — the 401 it gets
-// back carries no WWW-Authenticate challenge either, so there is not even a
-// scheme to answer. ENTIRE_CHECKPOINT_TOKEN covers only Entire's own checkpoint
-// pushes, not the user's code push. http.extraHeader supplies a header
-// unconditionally — the same mechanism appendCheckpointTokenEnv uses, which
-// appends at the next free index and so coexists with this entry.
+// and no terminal to prompt at, so git has nothing to send.
+// ENTIRE_CHECKPOINT_TOKEN covers only Entire's own checkpoint pushes, not the
+// user's code push. http.extraHeader supplies a header unconditionally; Entire's
+// own pushes send it too, because it takes precedence over the token.
 //
 // Needed only by tests that push the user's code branch with the real git
 // binary (GitPushWithHooks); tests that drive the hook directly (RunPrePush)
@@ -95,7 +94,14 @@ func startGitHTTPSServer(t *testing.T, repoNames ...string) *httpGitServer {
 	loader := transport.NewFilesystemLoader(osfs.New(baseDir), false)
 	b := backend.New(loader)
 
-	srv := httptest.NewTLSServer(b)
+	// The backend refuses an unauthenticated push without saying which scheme it
+	// wants, so git would not ask a credential helper.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		}
+		b.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 
 	// Export the TLS certificate so git can trust it via GIT_SSL_CAINFO.
