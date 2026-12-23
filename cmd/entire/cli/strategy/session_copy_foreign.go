@@ -273,7 +273,7 @@ const dropLine = "\x00drop"
 // folder in one of the copy's own worktrees is still checked, since a
 // separate repository can be nested there (a submodule, a gitignored clone);
 // only a worktree's root, or a folder in one that no longer exists, is taken
-// as the copy's own without asking git.
+// as the copy's own without asking git; one that cannot be read is left out.
 func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir string, cache map[string]string) string {
 	if v, ok := cache[cwd]; ok {
 		return v
@@ -281,7 +281,7 @@ func classifyCwd(ctx context.Context, cwd string, own []string, ownCommonDir str
 	v := ""
 	switch info, statErr := os.Stat(cwd); {
 	case slices.ContainsFunc(own, func(root string) bool { return filepath.Clean(root) == filepath.Clean(cwd) }):
-	case statErr != nil && insideAny(cwd, own):
+	case errors.Is(statErr, fs.ErrNotExist) && insideAny(cwd, own):
 	case statErr != nil || !info.IsDir():
 		v = dropLine
 	default:
