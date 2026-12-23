@@ -129,7 +129,7 @@ func ensureGitHookGitignore(ctx context.Context) {
 // anything else attached to it (Antigravity's title-tee) is not stamped either.
 func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName string, stampSession bool) error {
 	// Outside a git repository only global enable records anything (the
-	// session's homeless pointer); otherwise skip silently - hooks shouldn't
+	// session's ref in the personal store); otherwise skip silently - hooks shouldn't
 	// prevent the agent from working. Only git's positive "not a repository"
 	// verdict means outside: a bare repository, dubious ownership, a missing
 	// git or a canceled context records nothing.

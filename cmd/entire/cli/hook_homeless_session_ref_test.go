@@ -28,49 +28,6 @@ func spyEnv(t *testing.T, start string) (homelessHookEnv, *[]strategy.SessionRef
 	return env, &spawned
 }
 
-// Turn end and session end start the session ref write, with the session's
-// start time from its pointer and paths and IDs only; the other events start
-// none.
-func TestHomelessGate_TurnEndStartsSessionRefWrite(t *testing.T) {
-	_, _, start := homelessDirs(t, `{"global_enable": true}`)
-	env, spawned := spyEnv(t, start)
-	for _, hook := range []string{claudecode.HookNameSessionStart, claudecode.HookNameUserPromptSubmit} {
-		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, hook, env)
-	}
-	if len(*spawned) != 0 {
-		t.Fatalf("session start and prompt submit started writes: %+v", *spawned)
-	}
-	recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, claudecode.HookNameStop, env)
-	recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, claudecode.HookNameSessionEnd, env)
-	if len(*spawned) != 2 {
-		t.Fatalf("writes = %+v, want turn end and session end", *spawned)
-	}
-	turn, end := (*spawned)[0], (*spawned)[1]
-	if turn.SessionID != "s1" || turn.Agent != agent.AgentNameClaudeCode || turn.TranscriptPath != "/nowhere/s1.jsonl" ||
-		turn.StartDir != start || turn.StartedAt.IsZero() || turn.Ended || turn.Owner != testOwner {
-		t.Errorf("turn end request = %+v", turn)
-	}
-	if !end.Ended || !end.StartedAt.Equal(turn.StartedAt) {
-		t.Errorf("session end request = %+v, want ended with the same start", end)
-	}
-}
-
-// A turn end that lands after the session end (hooks run in separate
-// processes) keeps the session ended in its write.
-func TestHomelessGate_TurnEndAfterSessionEndStaysEnded(t *testing.T) {
-	_, _, start := homelessDirs(t, `{"global_enable": true}`)
-	env, spawned := spyEnv(t, start)
-	for _, hook := range []string{claudecode.HookNameSessionStart, claudecode.HookNameSessionEnd, claudecode.HookNameStop} {
-		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, hook, env)
-	}
-	if len(*spawned) != 2 {
-		t.Fatalf("writes = %+v, want session end and turn end", *spawned)
-	}
-	if late := (*spawned)[1]; !late.Ended {
-		t.Errorf("late turn end request = %+v, want ended", late)
-	}
-}
-
 // A lifecycle event that names no transcript still starts the write, which
 // finds the session's file itself: Pi's turn end outside a repository and
 // Copilot's session end.
@@ -86,10 +43,10 @@ func TestHomelessGate_EventWithoutTranscriptStartsSessionRefWrite(t *testing.T) 
 		t.Fatalf("writes = %+v, want Pi's turn end and Copilot's session end", *spawned)
 	}
 	turn, end := (*spawned)[0], (*spawned)[1]
-	if turn.SessionID != "p1" || turn.Agent != agent.AgentNamePi || turn.TranscriptPath != "" || turn.Ended {
+	if turn.SessionID != "p1" || turn.Agent != agent.AgentNamePi || turn.TranscriptPath != "" || turn.Event != strategy.SessionRefTurnEnd {
 		t.Errorf("Pi turn end request = %+v", turn)
 	}
-	if end.SessionID != "c1" || end.Agent != agent.AgentNameCopilotCLI || end.TranscriptPath != "" || !end.Ended {
+	if end.SessionID != "c1" || end.Agent != agent.AgentNameCopilotCLI || end.TranscriptPath != "" || end.Event != strategy.SessionRefSessionEnd {
 		t.Errorf("Copilot session end request = %+v", end)
 	}
 }
@@ -133,15 +90,20 @@ func TestHomelessGate_UnrecordedSessionStartsNoSessionRefWrite(t *testing.T) {
 
 var t0Ref = time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)
 
-// An ended child waits out every run queued before it (each bounded by
-// sessionRefTimeout) and still has a whole budget for its own write.
+// A session start or end child waits out every run queued before it (each
+// bounded by sessionRefTimeout) and still has a whole budget for its own
+// write; a turn's child gives up instead.
 func TestSessionRefBudget(t *testing.T) {
 	t.Parallel()
-	if got := sessionRefBudget(false); got != sessionRefTimeout {
-		t.Fatalf("turn-end budget = %v, want %v", got, sessionRefTimeout)
+	for _, e := range []strategy.SessionRefEvent{strategy.SessionRefTurnStart, strategy.SessionRefTurnEnd} {
+		if got := sessionRefBudget(e); got != sessionRefTimeout {
+			t.Fatalf("%s budget = %v, want %v", e, got, sessionRefTimeout)
+		}
 	}
-	if got := sessionRefBudget(true); got < 2*sessionRefTimeout {
-		t.Fatalf("ended budget = %v, want at least %v", got, 2*sessionRefTimeout)
+	for _, e := range []strategy.SessionRefEvent{strategy.SessionRefSessionStart, strategy.SessionRefSessionEnd} {
+		if got := sessionRefBudget(e); got < 2*sessionRefTimeout {
+			t.Fatalf("%s budget = %v, want at least %v", e, got, 2*sessionRefTimeout)
+		}
 	}
 }
 
@@ -151,12 +113,11 @@ func TestSessionRefArgs(t *testing.T) {
 	t.Parallel()
 	req := strategy.SessionRefRequest{
 		SessionID: "s1", Agent: agent.AgentNameClaudeCode, TranscriptPath: "/t/s1.jsonl", StartDir: "/start",
-		StartedAt: t0Ref, Ended: true, Owner: testOwner,
+		StartedAt: t0Ref, Event: strategy.SessionRefSessionEnd,
 	}
 	got := sessionRefArgs(req)
 	want := []string{sessionRefCmdName, "--session", "s1", "--agent", "claude-code",
-		"--start-dir", "/start", "--started", "2026-11-30T23:00:00Z", "--transcript", "/t/s1.jsonl", "--ended",
-		"--owner", `{"pid":4242,"start":"s","host":"h"}`}
+		"--start-dir", "/start", "--started", "2026-11-30T23:00:00Z", "--event", "session-end", "--transcript", "/t/s1.jsonl"}
 	if len(got) != len(want) {
 		t.Fatalf("args = %q, want %q", got, want)
 	}
@@ -183,7 +144,7 @@ func TestSessionRefArgs(t *testing.T) {
 // A request without a transcript omits the flag and still round-trips.
 func TestSessionRefArgs_NoTranscript(t *testing.T) {
 	t.Parallel()
-	req := strategy.SessionRefRequest{SessionID: "p1", Agent: agent.AgentNamePi, StartDir: "/start", StartedAt: t0Ref}
+	req := strategy.SessionRefRequest{SessionID: "p1", Agent: agent.AgentNamePi, StartDir: "/start", StartedAt: t0Ref, Event: strategy.SessionRefTurnStart}
 	got := sessionRefArgs(req)
 	if slices.Contains(got, "--"+sessionRefFlagTranscript) {
 		t.Fatalf("args = %q, want no transcript flag", got)
@@ -200,5 +161,39 @@ func TestSessionRefArgs_NoTranscript(t *testing.T) {
 	}
 	if parsed != req {
 		t.Fatalf("round trip = %+v, want %+v", parsed, req)
+	}
+}
+
+// The flags of binaries before --event still parse, so a hook of the old
+// binary can start this one during an upgrade: --ended is a session end,
+// none a turn end, and --owner is ignored. An unknown event is refused.
+func TestSessionRefFlags_LegacyAndUnknown(t *testing.T) {
+	t.Parallel()
+	base := []string{"--session", "s1", "--agent", "claude-code", "--start-dir", "/start", "--started", "2026-11-30T23:00:00Z"}
+	for name, tc := range map[string]struct {
+		extra   []string
+		want    strategy.SessionRefEvent
+		wantErr bool
+	}{
+		"legacy turn end":    {extra: []string{"--owner", `{"pid":4242,"start":"s","host":"h"}`}, want: strategy.SessionRefTurnEnd},
+		"legacy session end": {extra: []string{"--ended", "--owner", `{"pid":4242}`}, want: strategy.SessionRefSessionEnd},
+		"unknown event":      {extra: []string{"--event", "turn-middle"}, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var flags sessionRefFlags
+			cmd := &cobra.Command{}
+			flags.bind(cmd)
+			if err := cmd.ParseFlags(append(slices.Clone(base), tc.extra...)); err != nil {
+				t.Fatal(err)
+			}
+			req, err := flags.request()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("request() error = %v, want error %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && req.Event != tc.want {
+				t.Fatalf("event = %q, want %q", req.Event, tc.want)
+			}
+		})
 	}
 }

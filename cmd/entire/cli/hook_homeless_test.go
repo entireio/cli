@@ -5,26 +5,22 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/cursor"
 	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
-	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
 )
-
-const homelessPointersDir = "session-owners-homeless"
 
 // readSpy is hook stdin that records whether anything read it.
 type readSpy struct {
@@ -87,13 +83,6 @@ func dirEntries(t *testing.T, dir string) []string {
 	return got
 }
 
-// pointerFiles lists the homeless pointer files under cfg, without the
-// directory's lock file.
-func pointerFiles(t *testing.T, cfg string) []string {
-	t.Helper()
-	return slices.DeleteFunc(dirEntries(t, filepath.Join(cfg, homelessPointersDir)), func(name string) bool { return name == ".lock" })
-}
-
 func hookCmd(in *readSpy) *cobra.Command {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
@@ -101,10 +90,10 @@ func hookCmd(in *readSpy) *cobra.Command {
 	return cmd
 }
 
-var testOwner = proclive.Identity{PID: 4242, Start: "s", Host: "h"}
+var t0Hook = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
-// stubEnv resolves the start directory and owner without the host; failOn
-// fails the test when the gate reaches those steps.
+// stubEnv resolves the start directory without the host; failOn fails the
+// test when the gate reaches that step or starts a write.
 func stubEnv(t *testing.T, start string, failOn bool) homelessHookEnv {
 	t.Helper()
 	return homelessHookEnv{
@@ -115,13 +104,12 @@ func stubEnv(t *testing.T, start string, failOn bool) homelessHookEnv {
 			}
 			return start, nil
 		},
-		resolveOwner: func() (proclive.Identity, bool) {
+		spawnSessionRef: func(strategy.SessionRefRequest) {
 			if failOn {
-				t.Error("owner resolved")
+				t.Error("session ref write started")
 			}
-			return testOwner, true
 		},
-		spawnSessionRef: func(strategy.SessionRefRequest) {},
+		now: func() time.Time { return t0Hook },
 	}
 }
 
@@ -153,15 +141,16 @@ func TestHomelessGate_ZeroIOWhenGlobalOff(t *testing.T) {
 	}
 }
 
-// With global enable on, the same hook run through executeAgentHook records
-// the session's pointer and logs under the user cache (logs/homeless), never
-// in the start directory.
+// With global enable on, the same hook run through executeAgentHook starts
+// the session's ref write and logs under the user cache (logs/homeless),
+// never in the start directory.
 func TestHomelessGate_RecordsThroughExecuteAgentHook(t *testing.T) {
-	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
+	_, cache, start := homelessDirs(t, `{"global_enable": true}`)
 	t.Chdir(start)
 	t.Setenv(logging.LogLevelEnvVar, "debug")
 	saved := defaultHomelessHookEnv
-	defaultHomelessHookEnv = stubEnv(t, start, false)
+	env, spawned := spyEnv(t, start)
+	defaultHomelessHookEnv = env
 	t.Cleanup(func() { defaultHomelessHookEnv = saved })
 
 	cmd := hookCmd(newReadSpy())
@@ -175,8 +164,8 @@ func TestHomelessGate_RecordsThroughExecuteAgentHook(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := pointerFiles(t, cfg); len(got) != 1 {
-		t.Fatalf("homeless pointers = %v, want one", got)
+	if len(*spawned) != 1 || (*spawned)[0].Event != strategy.SessionRefTurnStart {
+		t.Fatalf("writes = %+v, want the turn start's", *spawned)
 	}
 	logFile := filepath.Join(cache, "entire", filepath.FromSlash(homelessLogDir), logging.LogFileName)
 	data, err := os.ReadFile(logFile)
@@ -211,11 +200,12 @@ func TestHomelessGate_OtherResolutionFailuresRecordNothing(t *testing.T) {
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
-			cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
+			_, _, start := homelessDirs(t, `{"global_enable": true}`)
 			ctx := setup(t, start)
 			t.Chdir(start)
 			saved := defaultHomelessHookEnv
-			defaultHomelessHookEnv = stubEnv(t, start, false)
+			env, spawned := spyEnv(t, start)
+			defaultHomelessHookEnv = env
 			t.Cleanup(func() { defaultHomelessHookEnv = saved })
 
 			cmd := hookCmd(newReadSpy())
@@ -223,8 +213,8 @@ func TestHomelessGate_OtherResolutionFailuresRecordNothing(t *testing.T) {
 			if err := executeAgentHook(cmd, agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, false); err != nil {
 				t.Fatal(err)
 			}
-			if got := dirEntries(t, cfg); slices.Contains(got, homelessPointersDir) {
-				t.Errorf("homeless pointer recorded: %v", got)
+			if len(*spawned) != 0 {
+				t.Errorf("session ref write started: %+v", *spawned)
 			}
 		})
 	}
@@ -241,15 +231,10 @@ func TestHomelessGate_FolderRuleOff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, usersettings.FileName), rule, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	in := newReadSpy()
-	env := stubEnv(t, start, false)
-	env.resolveOwner = func() (proclive.Identity, bool) {
-		t.Error("owner resolved under a folder rule that is off")
-		return testOwner, true
-	}
-	recordHomelessHook(hookCmd(in), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, env)
-	if _, err := os.Stat(filepath.Join(cfg, homelessPointersDir)); !os.IsNotExist(err) {
-		t.Errorf("pointer directory created: %v", err)
+	env, spawned := spyEnv(t, start)
+	recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, env)
+	if len(*spawned) != 0 {
+		t.Errorf("session ref write started: %+v", *spawned)
 	}
 }
 
@@ -282,10 +267,10 @@ func TestHomelessGate_OrgRule(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(cfg, usersettings.FileName), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, stubEnv(t, start, false))
-			_, err = os.Stat(filepath.Join(cfg, homelessPointersDir))
-			if got := err == nil; got != tc.want {
-				t.Errorf("pointer directory exists = %v, want %v (%v)", got, tc.want, err)
+			env, spawned := spyEnv(t, start)
+			recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, claudecode.HookNameUserPromptSubmit, env)
+			if got := len(*spawned) == 1; got != tc.want {
+				t.Errorf("session ref write started = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -320,8 +305,8 @@ func TestHomelessGate_ParseWarningsGoToTheHomelessLog(t *testing.T) {
 }
 
 // A hook that is not a session lifecycle event (session intent here) stops
-// once its stdin is parsed: the folder rules (which list worktrees) and the
-// owner lookup are never reached, so it spawns no git, and nothing is
+// once its stdin is parsed: the folder rules (which list worktrees) are
+// never reached, so it spawns no git and starts no write, and nothing is
 // written (the logger, installed before parsing, creates no file until a
 // line is logged).
 func TestHomelessGate_NonLifecycleStopsAfterParse(t *testing.T) {
@@ -341,8 +326,8 @@ func TestHomelessGate_NonLifecycleStopsAfterParse(t *testing.T) {
 	}
 }
 
-// On Windows (no process introspection) the hook stops before anything else:
-// global enable is on, yet nothing is resolved, read or written.
+// On Windows (not supported yet) the hook stops before anything else: global
+// enable is on, yet nothing is resolved, read or written.
 func TestHomelessGate_WindowsNoIO(t *testing.T) {
 	cfg, cache, start := homelessDirs(t, `{"global_enable": true}`)
 	env := stubEnv(t, start, true)
@@ -362,70 +347,48 @@ func TestHomelessGate_WindowsNoIO(t *testing.T) {
 	}
 }
 
-// When the agent process cannot be identified, or the agent publishes no
-// session ID (OpenCode), nothing is recorded. An agent without a session ID
-// stops before its stdin is read.
-func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
-	cases := map[string]struct {
-		agent     string
-		noOwner   bool
-		readStdin bool
-	}{
-		"agent without a session ID": {agent: string(agent.AgentNameOpenCode)},
-		"owner not resolvable":       {agent: string(agent.AgentNameClaudeCode), noOwner: true, readStdin: true},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
-			env := stubEnv(t, start, false)
-			if tc.noOwner {
-				env.resolveOwner = func() (proclive.Identity, bool) { return proclive.Identity{}, false }
-			}
-			in := newReadSpy()
-			recordHomelessHook(hookCmd(in), types.AgentName(tc.agent), "session-start", env)
-			if read := in.reads != 0; read != tc.readStdin {
-				t.Errorf("stdin read = %v, want %v", read, tc.readStdin)
-			}
-			if _, err := os.Stat(filepath.Join(cfg, homelessPointersDir)); !os.IsNotExist(err) {
-				t.Errorf("pointer directory created: %v", err)
-			}
-		})
+// An agent that publishes no session ID (OpenCode) records nothing: no
+// commit could name its session. It stops before its stdin is read.
+func TestHomelessGate_SkipsAgentWithoutSessionVariable(t *testing.T) {
+	_, _, start := homelessDirs(t, `{"global_enable": true}`)
+	in := newReadSpy()
+	recordHomelessHook(hookCmd(in), agent.AgentNameOpenCode, "session-start", stubEnv(t, start, true))
+	if in.reads != 0 {
+		t.Error("the hook read its stdin")
 	}
 }
 
-// Only session end marks the pointer ended; every hook keeps one pointer per
-// session.
+// Each lifecycle hook starts one write carrying its event, the hook's time,
+// and paths and IDs only; other hooks start none. A session start removes
+// the pointers older binaries left.
 func TestHomelessGate_HookSequence(t *testing.T) {
 	cfg, _, start := homelessDirs(t, `{"global_enable": true}`)
-	steps := []struct {
-		hook      string
-		wantEnded bool
-	}{
-		{claudecode.HookNameSessionStart, false},
-		{claudecode.HookNameUserPromptSubmit, false},
-		{claudecode.HookNameSubagentStart, false},
-		{claudecode.HookNameStop, false},
-		{claudecode.HookNameSessionEnd, true},
+	legacy := filepath.Join(cfg, "session-owners-homeless")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	for _, step := range steps {
-		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, step.hook, stubEnv(t, start, false))
-		files := pointerFiles(t, cfg)
-		if len(files) != 1 {
-			t.Fatalf("%s: pointers = %v", step.hook, files)
+	if err := os.WriteFile(filepath.Join(legacy, "old.json"), []byte(`{"session_id":"s1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, spawned := spyEnv(t, start)
+	for _, hook := range []string{
+		claudecode.HookNameSessionStart, claudecode.HookNameUserPromptSubmit, claudecode.HookNameSubagentStart,
+		claudecode.HookNameStop, claudecode.HookNameSessionEnd,
+	} {
+		recordHomelessHook(hookCmd(newReadSpy()), agent.AgentNameClaudeCode, hook, env)
+	}
+	want := []strategy.SessionRefEvent{strategy.SessionRefSessionStart, strategy.SessionRefTurnStart, strategy.SessionRefTurnEnd, strategy.SessionRefSessionEnd}
+	if len(*spawned) != len(want) {
+		t.Fatalf("writes = %+v, want %v", *spawned, want)
+	}
+	for i, req := range *spawned {
+		if req.Event != want[i] || req.SessionID != "s1" || req.Agent != agent.AgentNameClaudeCode ||
+			req.TranscriptPath != "/nowhere/s1.jsonl" || req.StartDir != start || !req.StartedAt.Equal(t0Hook) {
+			t.Errorf("write %d = %+v, want event %s", i, req, want[i])
 		}
-		raw, err := os.ReadFile(filepath.Join(cfg, homelessPointersDir, files[0]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var p struct {
-			Ended bool `json:"ended"`
-		}
-		if err := json.Unmarshal(raw, &p); err != nil {
-			t.Fatal(err)
-		}
-		if p.Ended != step.wantEnded {
-			t.Errorf("%s: pointer %s", step.hook, raw)
-		}
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("legacy homeless pointers survived the session start: %v", err)
 	}
 	if got := dirEntries(t, start); len(got) != 0 {
 		t.Errorf("start directory written: %v", got)
@@ -447,11 +410,12 @@ func TestHomelessGate_PiTurnEndStagesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := &readSpy{r: strings.NewReader(string(payload))}
-	recordHomelessHook(hookCmd(in), agent.AgentNamePi, pi.HookNameAgentEnd, stubEnv(t, start, false))
+	env, spawned := spyEnv(t, start)
+	recordHomelessHook(hookCmd(in), agent.AgentNamePi, pi.HookNameAgentEnd, env)
 	if got := dirEntries(t, start); len(got) != 0 {
 		t.Errorf("start directory written: %v", got)
 	}
-	if got := pointerFiles(t, cfg); len(got) != 1 {
-		t.Errorf("pointers = %v, want one", got)
+	if len(*spawned) != 1 {
+		t.Errorf("writes = %+v, want one", *spawned)
 	}
 }
