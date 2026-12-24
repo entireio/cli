@@ -51,11 +51,12 @@ type attributionLineRange struct {
 }
 
 type rawBlameLine struct {
-	LineNumber int
-	CommitSHA  string
-	Author     string
-	AuthorTime *time.Time
-	Content    string
+	OriginalPath string
+	LineNumber   int
+	CommitSHA    string
+	Author       string
+	AuthorTime   *time.Time
+	Content      string
 }
 
 type attributionLine struct {
@@ -276,7 +277,7 @@ func runAttributionBlame(ctx context.Context, w io.Writer, file string, opts att
 	if lineRange != nil {
 		result.Lines = filterAttributionLines(result.Lines, *lineRange)
 		result.Summary = summarizeAttributionLines(result.Lines)
-		result.Checkpoints = checkpointContextsForLines(result.Lines, result.Checkpoints)
+		result.Checkpoints = checkpointContextsForLines(result.Lines)
 	}
 
 	if opts.JSON {
@@ -336,7 +337,7 @@ func runAttributionWhy(ctx context.Context, w io.Writer, target string, opts att
 		}{
 			File:        result.File,
 			Line:        *selected,
-			Checkpoints: checkpointContextsForLines([]attributionLine{*selected}, result.Checkpoints),
+			Checkpoints: checkpointContextsForLines([]attributionLine{*selected}),
 		}
 		return printJSON(w, payload)
 	}
@@ -366,27 +367,13 @@ func resolveFileAttribution(ctx context.Context, file string, fetchOnMiss bool) 
 	defer resolver.Close()
 
 	result := &fileAttributionResult{
-		File:        relFile,
-		Lines:       make([]attributionLine, 0, len(rawLines)),
-		Checkpoints: make(map[string]attributionCheckpointContext),
+		File:  relFile,
+		Lines: make([]attributionLine, 0, len(rawLines)),
 	}
 	for _, raw := range rawLines {
-		line := resolver.resolveLine(raw, relFile)
-		result.Lines = append(result.Lines, line)
-		for _, candidate := range line.Candidates {
-			if candidate.MetadataMissing {
-				result.Checkpoints[candidate.CheckpointID] = attributionCheckpointContext{
-					CheckpointID:          candidate.CheckpointID,
-					MetadataMissing:       true,
-					MetadataMissingReason: candidate.MetadataMissingReason,
-				}
-				continue
-			}
-			if checkpointCtx, ok := resolver.checkpointCache[candidate.CheckpointID]; ok {
-				result.Checkpoints[candidate.CheckpointID] = checkpointCtx
-			}
-		}
+		result.Lines = append(result.Lines, resolver.resolveLine(raw, relFile))
 	}
+	result.Checkpoints = checkpointContextsForLines(result.Lines)
 	result.Summary = summarizeAttributionLines(result.Lines)
 	return result, nil
 }
@@ -450,6 +437,9 @@ func (r *attributionResolver) resolveLine(raw rawBlameLine, file string) attribu
 		return line
 	}
 
+	if raw.OriginalPath != "" {
+		file = raw.OriginalPath
+	}
 	candidates := make([]attributionCandidate, 0, len(cpIDs))
 	for _, cpID := range cpIDs {
 		candidates = append(candidates, r.checkpointContext(cpID, file))
@@ -504,12 +494,22 @@ func (r *attributionResolver) linkedCheckpoints(commit *object.Commit) []id.Chec
 }
 
 func (r *attributionResolver) checkpointContext(cpID id.CheckpointID, file string) attributionCheckpointContext {
-	key := cpID.String()
+	checkpointKey := cpID.String()
+	key := checkpointKey + "\x00" + file
 	if ctx, ok := r.checkpointCache[key]; ok {
+		return ctx
+	}
+	// A failed summary lookup is independent of the path. Avoid retrying its
+	// remote fallback for every historical path in the file.
+	if ctx, ok := r.checkpointCache[checkpointKey]; ok {
 		return ctx
 	}
 
 	ctx := r.readCheckpointContext(cpID, file)
+	if ctx.MetadataMissingReason != "" {
+		// Only a failed summary lookup supplies a missing reason.
+		key = checkpointKey
+	}
 	r.checkpointCache[key] = ctx
 	return ctx
 }
@@ -744,6 +744,19 @@ func parseBlamePorcelain(output string) ([]rawBlameLine, error) {
 				t := time.Unix(seconds, 0).UTC()
 				current.AuthorTime = &t
 			}
+		case strings.HasPrefix(line, "filename "):
+			name := strings.TrimPrefix(line, "filename ")
+			if strings.HasPrefix(name, `"`) {
+				// Git C-quotes special bytes, including octal escapes for UTF-8.
+				unquoted, err := strconv.Unquote(name)
+				if err != nil {
+					continue // Keep the current path as the fallback.
+				}
+				name = unquoted
+			}
+			if !strings.ContainsRune(name, 0) {
+				current.OriginalPath = name
+			}
 		case strings.HasPrefix(line, "\t"):
 			current.Content = strings.TrimPrefix(line, "\t")
 			lines = append(lines, *current)
@@ -873,27 +886,26 @@ func filterAttributionLines(lines []attributionLine, lineRange attributionLineRa
 	return filtered
 }
 
-func checkpointContextsForLines(lines []attributionLine, contexts map[string]attributionCheckpointContext) map[string]attributionCheckpointContext {
-	if len(lines) == 0 || len(contexts) == 0 {
-		return nil
-	}
-	pruned := make(map[string]attributionCheckpointContext)
+// The aggregate has one entry per checkpoint. Use its first occurrence among
+// the returned lines so a single line or range has the matching context.
+func checkpointContextsForLines(lines []attributionLine) map[string]attributionCheckpointContext {
+	contexts := make(map[string]attributionCheckpointContext)
 	for _, line := range lines {
 		for _, candidate := range line.Candidates {
-			if ctx, ok := contexts[candidate.CheckpointID]; ok {
-				pruned[candidate.CheckpointID] = ctx
+			if _, ok := contexts[candidate.CheckpointID]; ok {
+				continue
 			}
-		}
-		if line.CheckpointID != "" {
-			if ctx, ok := contexts[line.CheckpointID]; ok {
-				pruned[line.CheckpointID] = ctx
+			if candidate.MetadataMissing {
+				candidate = attributionCheckpointContext{
+					CheckpointID:          candidate.CheckpointID,
+					MetadataMissing:       true,
+					MetadataMissingReason: candidate.MetadataMissingReason,
+				}
 			}
+			contexts[candidate.CheckpointID] = candidate
 		}
 	}
-	if len(pruned) == 0 {
-		return nil
-	}
-	return pruned
+	return contexts
 }
 
 func summarizeAttributionLines(lines []attributionLine) attributionSummary {
