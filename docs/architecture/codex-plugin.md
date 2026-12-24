@@ -1,0 +1,61 @@
+# Entire CLI plugin for Codex
+
+The [marketplace](../../.agents/plugins/marketplace.json) points to the
+[portable package](../../plugins/entire-cli/README.md). Its skill discovers
+CLI commands from the installed version. The local MCP server handles
+operations that benefit from filtered output, explicit host approval or
+ownership of a long-running process. The server has no network listener,
+separate login store or lifecycle hook that records prompts.
+
+## Startup and checkout selection
+
+Codex starts Node over stdio using the installed plugin root. The server
+advertises tools without executing repository commands. On each request
+it takes the workspace and thread ID from Codex tool metadata. Codex
+0.179.0 launches the server in the plugin cache and supplies workspace roots
+as keys in x-codex-turn-metadata. These fields are client-specific. Missing
+or ambiguous workspace metadata prevents execution. Stop needs only the
+owning thread so it still works after a checkout is removed.
+
+The server accepts no tool arguments. It passes the workspace as the
+subprocess working directory and the validated thread ID to the CLI.
+The CLI resolves the actual session. A worktree guess, different session,
+different agent, ended session or wrong checkout blocks automatic attach.
+
+The helper accepts an absolute ENTIRE_CODEX_BIN or searches absolute PATH
+entries followed by the normal local install directory. It filters checkout
+entries and resolves symlinks. A discovered CLI reports user_hooks_binary
+through status JSON so the helper can select a healthy global pin. An
+explicit override wins. A missing bootstrap CLI requires installation or
+an explicit path. The server never runs an installer on startup.
+
+## Approval and lifecycle
+
+Login, logout and streaming require MCP form elicitation. The server accepts
+only an affirmative reply to its outstanding request. Cancellation, timeout
+or missing form support prevents the action. Device approval links are
+filtered and passed to the local macOS browser without writing them to the
+MCP transport. Logout checks the active account again after confirmation.
+
+Streaming uses a private input pipe to the same controller as the interactive
+helper. A preview records the executable identity, CLI session, API origin,
+visibility, account, stream version and effective redaction settings.
+The host receives counts and scanner names. Full rules stay in memory for
+comparison. After approval the controller repeats the checks before spawn.
+Review the stream extension's redaction behavior and link format before
+adding another build to the supported list.
+
+One server owns at most one foreground attach. It publishes the validated
+link and keeps the child handle. A stop, stdin closure or handled shutdown
+signal interrupts that child through Entire's plugin dispatcher. The
+server never reads a PID from a file. Forced termination can bypass cleanup.
+Check remote state before retrying. The live list may still contain a
+resumable session after local uploading ends.
+
+## Verification
+
+The core CI job checks the marketplace, package paths, discovery, filtered
+responses and stdio protocol with isolated fake executables. Go tests check
+skill command examples against Cobra. A real Codex smoke test is separate
+because it requires a logged-in client. Follow the plugin README in an
+isolated profile and verify that diagnostics names the disposable checkout.

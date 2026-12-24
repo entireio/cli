@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
+import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const id = '11111111-aaaa-4aaa-8aaa-111111111111';
+const posix = {skip: process.platform === 'win32', timeout: 60000};
+const server = fileURLToPath(new URL('./skills/entire-cli/scripts/server.mjs', import.meta.url));
+
+async function setup(t, forms = true) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'entire-mcp-')));
+  const repo = join(home, 'test checkout');
+  const bin = join(home, 'bin');
+  mkdirSync(join(repo, '.git'), {recursive: true});
+  mkdirSync(bin);
+  const executable = join(bin, 'entire');
+  writeFileSync(executable, `#!${process.execPath}
+const fs = require('node:fs');
+const id = process.env.CODEX_THREAD_ID;
+const out = value => console.log(JSON.stringify(value));
+if (process.cwd() !== ${JSON.stringify(repo)}) process.exit(3);
+switch (process.argv.slice(2).join(' ')) {
+  case 'version': console.log('Entire CLI example'); break;
+  case 'status --json': out({enabled:true,agents:['Codex'],user_hooks_binary:process.env.PIN}); break;
+  case 'session current --json':
+    out({session_id:id,agent:'Codex',resolution:'caller-env',worktree_path:process.cwd(),status:'active'}); break;
+  case 'repo view --json':
+    out({repoId:'abc',repo:'gh/demo/widget',private:true,apiUrl:'https://api.entire.io'}); break;
+  case 'auth status --json':
+    out({logged_in:!fs.existsSync('out'),user:'demo',context:'demo',server:'auth.entire.io',token:'PRIVATE'}); break;
+  case 'logout': fs.writeFileSync('out',''); break;
+  case 'stream version': console.log('entire-stream 0.3.0 (b040ad2c6294)'); break;
+  case 'stream list --live --json': out({sessions:[]}); break;
+  case 'redaction-config --json':
+    out({scanners:{betterleaks:true},user_rules_checked:true,user_rules:['PRIVATE']}); break;
+  case 'stream attach codex:' + id:
+    process.on('SIGTERM', () => { fs.writeFileSync('stopped',''); process.exit(0); });
+    fs.writeFileSync('started','');
+    setInterval(() => {},1000);
+    console.log('entire stream: live: session ' + id + ' at https://entire.com/gh/demo/widget/live/' + id);
+    break;
+  default: process.exit(2);
+}
+`, {mode: 0o700});
+  const proc = spawn(process.execPath, [server], {cwd: home, env: {
+    PATH: bin, HOME: home, ENTIRE_CONFIG_DIR: home, ENTIRE_DATA_DIR: home, XDG_CACHE_HOME: home,
+    ENTIRE_TOKEN_STORE: 'file', ENTIRE_TOKEN_STORE_PATH: join(home, 'tokens'),
+    ENTIRE_TEST_AUTH_STORE_FILE: join(home, 'auth'), PIN: executable
+  }});
+  const exit = once(proc, 'close');
+  t.after(async () => {
+    proc.stdin.end();
+    await exit;
+    rmSync(home, {recursive: true, force: true});
+  });
+  const reader = createInterface({input: proc.stdout})[Symbol.asyncIterator]();
+  const write = value => proc.stdin.write(JSON.stringify({jsonrpc:'2.0', ...value}) + '\n');
+  async function read() {
+    const {value} = await reader.next();
+    assert.doesNotMatch(value, /PRIVATE/);
+    return JSON.parse(value);
+  }
+  let seq = 0;
+  const meta = {threadId: id, 'x-codex-turn-metadata': JSON.stringify({
+    thread_id: id, workspaces: {[repo]: {}}
+  })};
+  async function call(name, args = {}, _meta = meta) {
+    write({id: ++seq, method: 'tools/call', params: {name, arguments: args, _meta}});
+    return read();
+  }
+  async function answer(prompt, confirm) {
+    assert.equal(prompt.method, 'elicitation/create');
+    write({id: prompt.id, result: {action:'accept', content:{confirm}}});
+    return read();
+  }
+  write({id: 0, method: 'initialize', params: {protocolVersion: '2025-11-25',
+    capabilities: forms ? {elicitation: {form: {}}} : {}}});
+  assert.ok((await read()).result.capabilities.tools);
+  return {repo, proc, exit, call, answer, read, write, meta};
+}
+
+function result(response) {
+  assert.ok(!response.result.isError, response.result.content[0].text);
+  return JSON.parse(response.result.content[0].text);
+}
+
+test('portable server uses the host workspace and refuses untrusted arguments', posix, async t => {
+  const s = await setup(t);
+  s.write({id: 'list', method: 'tools/list'});
+  assert.equal((await s.read()).result.tools.length, 9);
+  assert.equal(result(await s.call('diagnostics')).checkout, s.repo);
+  assert.equal(result(await s.call('capture_status')).enabled, true);
+  assert.ok((await s.call('capture_status', {}, {})).result.isError);
+  assert.ok((await s.call('stream_start', {confirm: true})).result.isError);
+  assert.ok((await s.call('stream_start', {}, {...s.meta, threadId: id.replace('1','2')})).result.isError);
+});
+
+for (const forms of [true, false]) {
+  const reason = forms ? 'host refusal' : 'absent elicitation';
+  test(reason + ' prevents login, logout and streaming', posix, async t => {
+    const s = await setup(t, forms);
+    for (const name of ['login', 'logout', 'stream_start']) {
+      const response = await s.call(name);
+      if (forms) assert.equal(result(await s.answer(response, false)).cancelled, true);
+      else assert.ok(response.result.isError);
+    }
+    assert.equal(existsSync(join(s.repo, 'out')), false);
+    assert.equal(existsSync(join(s.repo, 'started')), false);
+  });
+}
+
+test('logout verifies the resulting account state', posix, async t => {
+  const s = await setup(t);
+  const prompt = await s.call('logout');
+  assert.match(prompt.params.message, /EVERY machine/);
+  assert.equal(result(await s.answer(prompt, true)).loggedIn, false);
+});
+
+for (const end of ['stream_stop', 'disconnect']) {
+  test('host-approved upload stops on ' + end, posix, async t => {
+    const s = await setup(t);
+    const prompt = await s.call('stream_start');
+    assert.match(prompt.params.message, /gh\/demo\/widget/);
+    assert.equal(result(await s.answer(prompt, true)).session, id);
+    assert.equal(result(await s.call('stream_status')).owned, true);
+    assert.ok((await s.call('stream_start')).result.isError);
+    if (end === 'disconnect') {
+      s.proc.stdin.end();
+      await s.exit;
+    } else {
+      assert.equal(result(await s.call(end)).localUploadStopped, id);
+    }
+    assert.ok(existsSync(join(s.repo, 'stopped')));
+  });
+}
