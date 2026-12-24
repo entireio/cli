@@ -42,13 +42,22 @@ helper. A preview records the executable identity, CLI session, API origin,
 visibility, account, stream version and effective redaction settings.
 The host receives counts and scanner names. Full rules stay in memory for
 comparison. After approval the controller repeats the checks before spawn.
-Review the stream extension's redaction behavior and link format before
+The Codex helper is a supported machine consumer of the same
+`redaction-config --json` plumbing schema used by entire-stream. This
+hidden command is not a user-facing agent-help topic. Preserve the
+`user_rules_checked`, scanners, warnings, PII, packs and rule fields when
+changing that schema. Missing positive coverage or an error in the public
+status response prevents attach. Review the stream extension's redaction behavior and link format before
 adding another build to the supported list.
 
-One server owns at most one foreground attach. It publishes the validated
+One server owns at most one foreground attach. A Node supervisor launches
+the dispatcher in a private POSIX process group. If the server dies, the
+supervisor observes IPC disconnection, sends SIGTERM and escalates to
+SIGKILL after three seconds. The stop tool waits at most five seconds and
+reports uncertain state after a forced stop. It publishes the validated
 link and keeps the child handle. A stop, stdin closure or handled shutdown
 signal interrupts that child through Entire's plugin dispatcher. The
-server never reads a PID from a file. Forced termination can bypass cleanup.
+server never reads a PID from a file. Simultaneous forced termination of server and supervisor can bypass cleanup.
 Check remote state before retrying. The live list may still contain a
 resumable session after local uploading ends.
 

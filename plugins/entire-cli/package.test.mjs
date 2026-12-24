@@ -11,7 +11,8 @@ test('marketplace installs the declared skill, icons and local runtime', () => {
   assert.deepEqual(entry.source, {source: 'local', path: './plugins/entire-cli'});
   assert.equal(entry.category, 'Developer Tools');
   const ui = manifest.extensions['com.openai'].interface;
-  for (const path of [ui.logo, ui.logoDark, 'skills/entire-cli/SKILL.md']) assert.ok(existsSync(file(path)));
+  for (const path of [ui.logo, ui.logoDark, 'skills/entire-cli/SKILL.md',
+    'skills/entire-cli/scripts/codex.mjs', 'skills/entire-cli/scripts/supervisor.mjs']) assert.ok(existsSync(file(path)));
   const server = json('mcp.json').mcpServers[manifest.name];
   assert.equal(server.type, 'stdio');
   assert.equal(server.command, 'node');

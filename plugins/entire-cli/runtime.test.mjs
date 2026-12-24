@@ -152,3 +152,13 @@ console.log(JSON.stringify({user_hooks_binary:process.env.TEST_PIN}));`, {mode: 
   assert.equal(installed({...env, PATH: ''}).binary.file, join(bin, 'entire'));
   assert.throws(() => installed({...env, PATH: '', TEST_PIN: './unsafe'}), /absolute/);
 });
+
+test('status errors block preview even with working redaction settings', posix, t => {
+  const cli = fixture(t);
+  for (const error of ['not set up', 'not a git repository', 'failed to load settings: PRIVATE']) {
+    cli.data.status = {error};
+    assert.ok(status(cli).error);
+    assert.doesNotMatch(status(cli).error, /PRIVATE/);
+    assert.throws(() => preview(cli), /Capture status unavailable/);
+  }
+});

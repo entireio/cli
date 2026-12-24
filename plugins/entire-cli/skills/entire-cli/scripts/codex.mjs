@@ -1,6 +1,6 @@
 // Local Codex companion. The CLI owns credentials, repository resolution,
 // redaction and capture. Never forward raw command output to the conversation.
-import {spawn, spawnSync} from 'node:child_process';
+import {fork, spawn, spawnSync} from 'node:child_process';
 import {accessSync, constants, existsSync, realpathSync, statSync} from 'node:fs';
 import {delimiter, dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -165,6 +165,12 @@ export function live(cli, id = caller(cli)) {
 
 export function status(cli) {
   const s = cli.json('status');
+  if (s.error || typeof s.enabled !== 'boolean') {
+    // CLI settings errors may include private file names or content.
+    const reason = ['not set up', 'not a git repository'].includes(s.error) ? s.error :
+      'failed to load settings or invalid status';
+    return {error: reason};
+  }
   return {enabled: s.enabled, enabledBy: s.enabled_by, agents: s.agents, backend: s.checkpoint_backend,
     uncovered: s.uncovered_agents, outdated: s.hooks_outdated,
     shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
@@ -180,7 +186,9 @@ export function preview(cli) {
   check(discover({...env, ENTIRE_CODEX_BIN: ''}, cli.binary.cwd).file === file,
     'Stream requires the selected Entire CLI first on PATH.');
   const id = caller(cli);
-  check(!status(cli).ignoredSettings, 'Resolve ignored settings before streaming.');
+  const capture = status(cli);
+  check(!capture.error, 'Capture status unavailable. Check settings before streaming.');
+  check(!capture.ignoredSettings, 'Resolve ignored settings before streaming.');
   const account = auth(cli);
   check(account.loggedIn && account.account && account.context && account.server, 'Verify your Entire login.');
   const repo = cli.json('repo', 'view');
@@ -226,9 +234,7 @@ export async function stream(cli, input = process.stdin, output = report) {
     if (stopped) return;
     stopped = true;
     clearTimeout(timeout);
-    // A targeted SIGINT in a foreground PTY looks like a Ctrl+C that
-    // already reached the plugin. SIGTERM makes Entire forward the signal.
-    if (child && child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
+    if (child?.connected) child.disconnect();
     lines.close();
   }
   process.once('SIGINT', stop);
@@ -255,8 +261,11 @@ export async function stream(cli, input = process.stdin, output = report) {
       'Stream scope changed or expired. Request fresh consent.');
     clearTimeout(timeout);
     const {id} = current.scope;
-    child = spawn(cli.binary.file, ['stream', 'attach', 'codex:' + id],
-      {env: cli.binary.env, cwd: cli.binary.cwd, stdio: ['ignore', 'pipe', 'ignore']});
+    child = fork(new URL('./supervisor.mjs', import.meta.url), [], {
+      env: cli.binary.env, cwd: cli.binary.cwd, execArgv: [],
+      stdio: ['ignore', 'pipe', 'ignore', 'ipc']
+    });
+    child.send({file: cli.binary.file, id}, error => { if (error) stop(); });
     timeout = setTimeout(stop, 30000);
     const messages = createInterface({input: child.stdout});
     messages.on('line', line => {
@@ -271,7 +280,7 @@ export async function stream(cli, input = process.stdin, output = report) {
     });
     const code = await new Promise(resolve => {
       child.once('error', () => resolve(null));
-      child.once('close', (status, signal) => resolve(['SIGINT', 'SIGTERM'].includes(signal) ? 0 : status));
+      child.once('exit', resolve);
     });
     check(ready && stopped && code === 0, 'Attach ended unexpectedly. Verify live status before retrying.');
     output({localUploadStopped: id, resumable: true});

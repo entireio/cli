@@ -146,8 +146,17 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
     const job = upload;
     if (!job) return {owned: false, lastUpload: lastThread === thread ? lastUpload : undefined};
     job.cancel();
-    await job.done;
-    return lastUpload;
+    let timer;
+    try {
+      return await Promise.race([
+        job.done.then(() => lastUpload),
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve({interrupted: true, verifyLiveStatus: true}), 5000);
+        })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   if (!forms && ['login', 'logout', 'stream_start'].includes(name)) {
     throw Error('Host confirmation unavailable. No action taken.');
