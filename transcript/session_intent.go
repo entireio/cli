@@ -91,15 +91,44 @@ func sessionIntentFromArgv(argv []string) (string, bool) {
 	return "", false
 }
 
-// sessionIntentFromToolInput reads the intent from a tool_use block's input.
-// Agents name their shell tools differently (Bash, bash, Execute,
-// run_shell_command, shell, exec_command), but all of them put the command in
-// a "command" or "cmd" field, as a string or an argument vector.
-func sessionIntentFromToolInput(input json.RawMessage) (string, bool) {
+// SessionIntentFromToolInput returns the intent a tool_use block publishes,
+// given the block's tool name and input, and whether it publishes one. Agents
+// name their shell tools differently (Bash, bash, Execute, run_shell_command,
+// shell, exec_command), but all of them put the command in a "command" or
+// "cmd" field, as a string or an argument vector. Codex's code mode, its
+// "exec" tool, records its shell commands as JavaScript in an "input" string
+// instead, as tools.exec_command({...}) calls whose argument is a JavaScript
+// object literal (bare or quoted keys, single- or double-quoted strings); a
+// call whose cmd or command property is a string literal is read like a shell
+// tool's command, and the last intent among them wins. Only the exec tool's input is read that way: other
+// tools with an "input" string, such as Codex's apply_patch, carry text that
+// is never run. Any other input, or one that isn't a JSON object, publishes
+// none.
+func SessionIntentFromToolInput(toolName string, input json.RawMessage) (string, bool) {
+	// Most tool inputs hold no marker; skip decoding them, as a large file
+	// write would otherwise be decoded in full.
+	if !bytes.Contains(input, sessionIntentMarkerBytes) {
+		return "", false
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(input, &fields) != nil {
 		return "", false
 	}
+	_, hasCommand := fields["command"]
+	_, hasCmd := fields["cmd"]
+	if !hasCommand && !hasCmd {
+		var code string
+		if raw, ok := fields["input"]; ok && toolName == codexCodeModeTool && json.Unmarshal(raw, &code) == nil {
+			return sessionIntentFromCodeMode(code)
+		}
+		return "", false
+	}
+	return sessionIntentFromCommandFields(fields)
+}
+
+// sessionIntentFromCommandFields reads the intent from the "command" or "cmd"
+// field of a shell tool's input object.
+func sessionIntentFromCommandFields(fields map[string]json.RawMessage) (string, bool) {
 	for _, key := range []string{"command", "cmd"} {
 		raw, ok := fields[key]
 		if !ok {
@@ -248,12 +277,13 @@ func annotateSessionIntents(content json.RawMessage) json.RawMessage {
 		out = append(out, raw)
 		var b struct {
 			Type  string          `json:"type"`
+			Name  string          `json:"name"`
 			Input json.RawMessage `json:"input"`
 		}
 		if json.Unmarshal(raw, &b) != nil || b.Type != ContentTypeToolUse || len(b.Input) == 0 {
 			continue
 		}
-		intent, ok := sessionIntentFromToolInput(b.Input)
+		intent, ok := SessionIntentFromToolInput(b.Name, b.Input)
 		if !ok || (i+1 < len(blocks) && blockTypeOf(blocks[i+1]) == BlockSessionIntent) {
 			continue
 		}
