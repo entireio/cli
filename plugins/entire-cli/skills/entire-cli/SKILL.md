@@ -68,7 +68,7 @@ number or the parent number for the change. Use the project flag when
 targeting another namespace, as described by installed help.
 
 Use `entire trail show 42 --json` for parent intent and change links.
-For that change, check `entire trail finding list widget/7 --freshness any --status any --json`
+For that change, check `entire trail finding list widget/7 --freshness any --status any --include-dismissed --json`
 when supported. Follow pagination for totals or label the result partial.
 Group open current findings by severity, then separate stale, resolved and
 dismissed items. Freshness and resolution are independent. Check corrections
