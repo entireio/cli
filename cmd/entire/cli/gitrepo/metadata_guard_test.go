@@ -32,6 +32,8 @@ func TestGitMetadataTraversalHasCanonicalOwner(t *testing.T) {
 		"dispatch_wizard.go:discoverLocalRepoRoots": "dispatch discovery filters sibling repository candidates",
 		"gitrepo/status.go:insideNestedCheckout":    "status walking stops at nested checkout boundaries",
 		"plugin_index.go:SyncPluginIndex":           "plugin index sync checks whether Entire's cache directory contains its clone",
+		"repo_clone_git.go:emptyGitDir":             "repo clone resets the .git it created for a new clone, keeping the directory as its claim on the target",
+		"repo_clone_git.go:adoptEmptyClone":         "repo clone moves a staged clone's repository into the .git it created for a new clone",
 	}
 	allowedMetadataQueries := map[guardMetadataQuery]string{
 		{source: "dispatch/mode_local.go:resolveRepoRoots", flag: "--show-toplevel"}:                    "local dispatch resolves explicit repository candidates",
