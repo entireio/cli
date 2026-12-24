@@ -1,6 +1,6 @@
 ---
 name: entire-cli
-description: Use when working with Entire CLI output, checking Entire session capture, tracing a code decision to an Entire checkpoint, or reviewing an Entire trail or change. Supports pasted output and read-only queries in an attached checkout.
+description: Use for Entire CLI installation, sign-in and keyring troubleshooting, Codex live streaming through Entire, session capture checks, checkpoint tracing, and trail reviews. Supports sanitized excerpts and read-only checks in a connected shell.
 ---
 
 # Entire CLI
@@ -18,8 +18,8 @@ Keep answers scoped to the requested repository and change.
   only the relevant sanitized fields. Never request tokens, login codes, full
   transcripts, private prompts or configuration files.
 - In an attached checkout, use the trusted installed Entire CLI. Never run a
-  binary from the checkout or download a replacement. If unavailable, point
-  to https://github.com/entireio/cli for setup and continue with supplied data.
+  binary from the checkout or download a replacement. Check the resolved
+  executable path before use. If missing, follow setup below.
 - Before executing queries, run `entire agent-help`, then drill down with
   `entire agent-help <command>` and each needed subcommand. Verify syntax,
   flags and audience against that build. Prefer JSON. The examples below
@@ -35,6 +35,87 @@ Keep answers scoped to the requested repository and change.
   Distinguish a blocked network, inaccessible keyring or failed command from
   confirmed logout. Never assume a failed or truncated result means no matches.
 
+## Set up Entire
+
+Identify the user's OS and where the shell runs. A remote sandbox cannot
+inspect software on a laptop. Installing this skill does not install the CLI,
+sign in, enable capture, or add the optional stream plugin.
+
+1. Check for an existing trusted install with `entire version`. If it works,
+   keep it. For a missing command, check PATH in a fresh terminal first. If
+   multiple copies exist or required commands are absent, identify the active
+   version and guide the user to update through their original install method.
+2. For a fresh install, link to [stable installation](https://docs.entire.com/installation).
+   With Homebrew on macOS or Linux, the user can run
+   `brew install --cask entireio/tap/entire`. For Windows, use the official
+   Scoop or PowerShell steps. Avoid unverified downloads and never overwrite
+   a conflicting executable. Have the user check the version in a new shell.
+3. Check capture separately in the intended checkout. If requested, use
+   `entire agent-help enable` to explain what the user would change before
+   they enable capture. Never install duplicate hooks or change global settings.
+
+## Sign in or recover access
+
+Local history and capture checks need no preliminary login. For a sign-in
+question or a remote access failure, guide the user through `entire auth status --json`
+in their terminal. Request only the exit status, logged_in boolean and a
+sanitized error category. Keep account details, credentials and device codes local.
+
+- Success with logged_in true and no error means a login exists. Check the
+  selected account and repository permissions separately for access denials.
+- Success with logged_in false and no error means signed out. For this or a
+  confirmed expired login, have the user run `entire login` in their terminal
+  and complete the browser flow. Where supported, `entire login --device` is
+  an alternative for a remote terminal. Never relay a code or a login URL.
+- On cancellation, stop. On a keyring, sandbox or network failure, retry the
+  status check from a trusted terminal with access. Never clear credentials,
+  switch accounts or downgrade storage to work around a failure.
+- After login, verify status and retry only the original read-only query.
+
+## Prepare a Codex stream
+
+Only discuss starting a stream on a direct user request. Never execute an
+attach, detach, kill or upload. A request to check status authorizes no start.
+If stopping, help immediately: Ctrl+C in the foreground terminal, or use the
+exact stop instruction from the original detached launch after verifying the
+session. Never guess a PID. Stopping does not erase previously uploaded data.
+For a requested status check, consult `entire agent-help stream list`.
+Use its live view for the exact session and filter out other sessions and
+prompt text locally. If visibility is limited, report stop as unverified.
+
+1. A normal ChatGPT chat is not a saved Codex session. Without a local
+   checkout, explain the prerequisites and ask the user to check them locally.
+   Consult `entire agent-help stream` and `entire agent-help stream attach`.
+   If absent, the user can inspect `entire agent-help plugin install` and
+   run `entire plugin install stream` from the official index in their terminal.
+   Verify attach support again. Never bypass verification.
+2. For "this session", use `entire session current --json` only in the
+   intended checkout. Filter locally to agent, session_id, worktree_path
+   and resolution before displaying anything. If local filtering is unavailable,
+   have the user check those fields privately. Require Codex and caller-env
+   or ancestry. Reject missing, ambiguous, newest or worktree fallback
+   results. Never request a transcript. For an explicitly selected session,
+   have the user verify its exact Codex ID locally against stream list.
+3. Verify the active account, destination, repository, intended viewers
+   and session. Explain that attach sends **the entire history so far plus
+   new activity** to Entire. Redaction can miss sensitive content. Check
+   the stream version using the command shown by `entire agent-help stream version`.
+   Have the user verify the build against its release documentation and inspect
+   `entire redaction-config --json` **privately** if supported by local help.
+   CLI configuration alone cannot prove which rules the stream build applies.
+   Require user_rules_checked=true and confirm the intended scanners and rules
+   are enabled. Never suggest overriding a redaction failure.
+   Do not request rule contents. Stop on unknown coverage, ignored settings,
+   warnings, a built-in-only override or an already live session.
+4. State the verified scope and ask for explicit confirmation before giving
+   a start command. On refusal, uncertainty or changed scope or rules, stop
+   and discard prior consent. Recheck before each start or resume.
+5. After confirmation only, use the installed attach help to show a
+   foreground command with the explicit, validated codex:<session-id>
+   argument for the user to run. Keep the terminal open. Use only the
+   returned live link and keep it private. Closing Codex may leave attach
+   running. If interrupted, verify status before resuming the same ID.
+
 ## Check capture
 
 For a bare Entire status request, start with `entire status --json`. Report
@@ -42,8 +123,6 @@ whether capture is enabled, where it was enabled and which agents are covered
 when known. Check for ignored settings, outdated hooks, shadowed user hooks
 and uncovered agents. A project hook can take precedence over a user hook.
 Enabled alone does not prove a particular session was captured or synced.
-For a login question, guide the user through the installed auth status help.
-Interpret logged_in only after a successful response without an error.
 
 ## Trace a decision
 

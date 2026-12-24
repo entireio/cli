@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.1.0",
-  "description": "Use Entire CLI to trace code decisions, check session capture and review trail findings.",
+  "version": "0.2.0",
+  "description": "Trace code decisions, check capture, review findings and get help with Entire CLI setup, sign-in and Codex streaming.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
   "extensions": {
@@ -10,7 +10,7 @@
       "interface": {
         "displayName": "Entire CLI",
         "shortDescription": "Trace why code changed",
-        "longDescription": "Find the checkpoint behind a line of code, check which agents Entire records, or sort review findings by severity and freshness. In ChatGPT, share a sanitized excerpt of Entire CLI output to get an explanation and the next command to run. In a connected shell with Entire installed, the skill can run read-only checks in your checkout. Remote queries use your existing Entire login and permissions. The plugin does not install software, record sessions, start streams or change repositories. The CLI is free.",
+        "longDescription": "Find the checkpoint behind a line of code, check which agents Entire records, or sort review findings by severity and freshness. Get help installing the free Entire CLI, troubleshooting sign-in and preparing to stream a Codex session. You run setup, login and streaming commands in your own terminal. Starting a stream uploads prior session history and new activity to Entire. In a connected shell the skill can run read-only checks using your existing access. Without a shell, share only sanitized excerpts for guidance.",
         "developerName": "Entire",
         "category": "Developer Tools",
         "defaultPrompt": [
@@ -35,7 +35,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Initial release with CLI status diagnostics, checkpoint tracing and trail finding summaries."
+        "release_notes": "Adds guided CLI setup, sign-in troubleshooting and Codex streaming checks. Trail reviews now include dismissed findings."
       }
     }
   }
