@@ -598,15 +598,7 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, rep
 		if onlyByGlobal && includeDisabled {
 			return false, nil // the regular path runs, and the claim after it says so
 		}
-		state := "enabled here only through global enable"
-		if rule.Source == settings.RuleFolder {
-			state = "enabled here only through a folder rule"
-		}
-		if off {
-			state = "disabled here"
-		}
-		fmt.Fprintf(w, "Entire stays %s: %s cannot enable a repository for the user; ask the user to run `entire enable` here themselves.\n",
-			state, caller)
+		printAgentCannotEnable(w, caller, rule, off)
 		return true, nil
 	}
 	keys, err := setRepoEnabledHere(ctx, true)
@@ -615,6 +607,31 @@ func enableInUserSettings(ctx context.Context, w io.Writer, includeDisabled, rep
 	}
 	fmt.Fprintf(w, "Entire is now enabled in %s (repos in %s).\n", describeRepoKeys(keys), usersettings.Path())
 	return true, nil
+}
+
+// printAgentCannotEnable explains that enableInUserSettings did not claim or
+// turn on the repository because an agent session ran it. Its two readers
+// are the agent, told first not to act for the user, and a person whose
+// command the session ran (Claude Code's `!` prefix runs it there too), told
+// to run it again themselves. It names neither the variable that identified
+// the session nor the repository's path: the agent reads this too, and
+// neither is a way around the guard it should be handed.
+func printAgentCannotEnable(w io.Writer, caller string, rule settings.RepoRule, off bool) {
+	if off {
+		fmt.Fprintf(w, "Entire stays off here: `entire enable` ran inside %s, and a session cannot turn on a repository for the user.\n", caller)
+	} else {
+		broadRule := "global enable"
+		if rule.Source == settings.RuleFolder {
+			broadRule = fmt.Sprintf("the folder rule %q", tuiutil.SanitizeDisplayText(rule.Key))
+		}
+		fmt.Fprintf(w, "Entire is on here only through %s, not claimed by the user: `entire enable` ran inside %s, and a session cannot claim a repository for the user.\n", broadRule, caller)
+	}
+	fmt.Fprintln(w, "Ask the user to run `entire enable` here themselves; do not run it on their behalf.")
+	if review.DetectClaudeCodeSession() {
+		fmt.Fprintln(w, "If you are the user and typed this with `!`, Claude Code ran it in its session, so run `entire enable` again in your own terminal.")
+		return
+	}
+	fmt.Fprintf(w, "If you are the user, run `entire enable` again outside %s.\n", caller)
 }
 
 // setRepoEnabledHere writes `enabled` to this repository's `repos` entries in

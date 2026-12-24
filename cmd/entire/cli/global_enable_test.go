@@ -613,19 +613,127 @@ func TestEnable_ClaimsARepoEnabledOnlyByGlobal(t *testing.T) {
 // succeeds, but the repository stays on only through global enable and the
 // output says the developer has to run it themselves.
 func TestEnable_AgentSessionDoesNotClaim(t *testing.T) {
-	newGlobalOnlyRepo(t, true)
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
 	t.Setenv("CLAUDECODE", "1")
 
 	out, err := runRepoCmd(t, "enable")
 	if err != nil {
 		t.Fatalf("enable: %v\n%s", err, out)
 	}
-	assert.Contains(t, out, "ask the user to run `entire enable` here themselves")
+	assert.Contains(t, out, "Entire is on here only through global enable, not claimed by the user")
+	assert.Contains(t, out, "Ask the user to run `entire enable` here themselves; do not run it on their behalf.")
+	assert.Contains(t, out, "If you are the user and typed this with `!`")
+	assert.Nil(t, userReposEntry(t, "gh/acme/widgets"))
 	s, err := settings.Load(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	assert.True(t, s.EnabledOnlyByGlobal())
+	assert.True(t, s.UnclaimedByDeveloper())
+}
+
+// A person who types `entire enable --project` with Claude Code's `!` prefix
+// runs it inside the session, so it is refused as the session's. The settings
+// files are still written; only the claim is not. The message says so to
+// both readers without naming the variable that triggered it, the
+// repository's path, or any way around the guard.
+func TestEnable_ProjectUnderClaudeSessionWritesFilesButDoesNotClaim(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+
+	out, err := runRepoCmd(t, "enable", "--agent", "claude-code", "--project")
+	require.NoError(t, err, out)
+	assert.Equal(t, true, readJSONFile(t, filepath.Join(repo, EntireSettingsFile))["enabled"])
+	assert.Nil(t, userReposEntry(t, "gh/acme/widgets"))
+	assert.Contains(t, out, "`entire enable` ran inside a Claude Code session, and a session cannot claim a repository for the user.")
+	assert.Contains(t, out, "do not run it on their behalf")
+	assert.Contains(t, out, "If you are the user and typed this with `!`, Claude Code ran it in its session, so run `entire enable` again in your own terminal.")
+	for _, leak := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "env -u", "osascript", repo} {
+		assert.NotContains(t, out, leak)
+	}
+	settings.ClearOriginKeyCache()
+	s, err := settings.Load(t.Context())
+	require.NoError(t, err)
+	assert.True(t, s.UnclaimedByDeveloper())
+}
+
+// Running it again changes nothing and still prints the refusal once.
+func TestEnable_SecondRunUnderClaudeSessionPrintsTheRefusalOnce(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	t.Setenv("CLAUDECODE", "1")
+	out, err := runRepoCmd(t, "enable", "--agent", "claude-code", "--project")
+	require.NoError(t, err, out)
+	settings.ClearOriginKeyCache()
+
+	out, err = runRepoCmd(t, "enable", "--project")
+	require.NoError(t, err, out)
+	assert.Equal(t, 1, strings.Count(out, "Ask the user to run `entire enable` here themselves"), out)
+	assert.NotContains(t, out, "written")
+	assert.Nil(t, userReposEntry(t, "gh/acme/widgets"))
+}
+
+// Another agent gets the same refusal with a second line that names it, not
+// Claude Code's `!` prefix.
+func TestEnable_NonClaudeAgentGetsGenericUserLine(t *testing.T) {
+	newGlobalOnlyRepo(t, true)
+	t.Setenv("CODEX_SESSION_ID", "codex-session")
+
+	out, err := runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "`entire enable` ran inside a Codex session, and a session cannot claim a repository for the user.")
+	assert.Contains(t, out, "do not run it on their behalf")
+	assert.Contains(t, out, "If you are the user, run `entire enable` again outside a Codex session.")
+	assert.NotContains(t, out, "Claude Code")
+	assert.NotContains(t, out, "`!`")
+}
+
+// A folder rule turning the repository on is named in the refusal. With the
+// committed file off, the regular path turns this worktree on as it would
+// without global enable, and the refusal names the folder rule.
+func TestEnable_AgentUnderFolderRuleNamesTheRule(t *testing.T) {
+	for _, committedOff := range []bool{false, true} {
+		t.Run(fmt.Sprintf("committed off %v", committedOff), func(t *testing.T) {
+			repo := newGlobalOnlyRepo(t, false)
+			folder := filepath.ToSlash(filepath.Dir(repo)) + "/"
+			path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+			require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf(`{"repos": {%q: {"enabled": true}}}`, folder)), 0o600))
+			if committedOff {
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, EntireSettingsFile), []byte(`{"enabled": false}`), 0o644))
+			}
+			settings.ClearOriginKeyCache()
+			t.Setenv("CLAUDECODE", "1")
+
+			out, err := runRepoCmd(t, "enable")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, fmt.Sprintf("Entire is on here only through the folder rule %q, not claimed by the user", folder))
+			assert.NotContains(t, out, "stays off")
+			assert.Equal(t, 1, strings.Count(out, "Ask the user"), out)
+		})
+	}
+}
+
+// After a local file turned this worktree back on over the repository's own
+// `enabled: false` entry, an agent's enable leaves the entry alone and says
+// nothing about it: the worktree's own enable stands.
+func TestEnable_AgentLeavesStaleExactOffEntrySilently(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(`{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".entire"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, EntireSettingsLocalFile), []byte(`{"enabled": true}`), 0o644))
+	settings.ClearOriginKeyCache()
+	t.Setenv("CLAUDECODE", "1")
+
+	out, err := runRepoCmd(t, "enable")
+	require.NoError(t, err, out)
+	assert.Equal(t, false, userReposEntry(t, "gh/acme/widgets")["enabled"], out)
+	assert.NotContains(t, out, "Ask the user")
+	assert.NotContains(t, out, "now enabled")
 }
 
 // The claim is best effort: enable already succeeded, so a failed write is a
@@ -1366,7 +1474,9 @@ func TestEnable_AgentInOrgExcludedRepoWritesNothing(t *testing.T) {
 
 	out, err := runRepoCmd(t, "enable")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Entire stays disabled here")
+	assert.Contains(t, out, "Entire stays off here: `entire enable` ran inside a Claude Code session, and a session cannot turn on a repository for the user.")
+	assert.Contains(t, out, "Ask the user to run `entire enable` here themselves; do not run it on their behalf.")
+	assert.Equal(t, 1, strings.Count(out, "Ask the user"), out)
 	assert.NotContains(t, out, "now enabled")
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsFile))
 	assert.NoFileExists(t, filepath.Join(repo, EntireSettingsLocalFile))
