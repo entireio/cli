@@ -1,0 +1,12 @@
+{
+  "name": "entire-cli",
+  "interface": { "displayName": "Entire CLI" },
+  "plugins": [
+    {
+      "name": "entire-cli",
+      "source": { "source": "local", "path": "./plugins/entire-cli" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

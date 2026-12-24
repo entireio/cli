@@ -31,6 +31,8 @@ jobs:
             sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends openssh-client gnupg gpgsm
           fi
+      - name: Codex plugin runtime and package tests
+        run: node --test plugins/entire-cli/*.test.mjs
       - name: Core Tests
         env:
           GO_TEST_PARALLEL: "16"

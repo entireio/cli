@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.2.0",
-  "description": "Trace code decisions, check capture, review findings and get help with Entire CLI setup, sign-in and Codex streaming.",
+  "version": "0.5.0",
+  "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
   "extensions": {
@@ -10,7 +10,7 @@
       "interface": {
         "displayName": "Entire CLI",
         "shortDescription": "Trace why code changed",
-        "longDescription": "Find the checkpoint behind a line of code, check which agents Entire records, or sort review findings by severity and freshness. Get help installing the free Entire CLI, troubleshooting sign-in and preparing to stream a Codex session. You run setup, login and streaming commands in your own terminal. Starting a stream uploads prior session history and new activity to Entire. In a connected shell the skill can run read-only checks using your existing access. Without a shell, share only sanitized excerpts for guidance.",
+        "longDescription": "Use the installed Entire CLI in a Codex checkout to trace decisions, inspect capture, update trails, resolve findings and manage sessions. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in requires macOS. Managed streams support macOS and Linux.",
         "developerName": "Entire",
         "category": "Developer Tools",
         "defaultPrompt": [
@@ -35,7 +35,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Adds guided CLI setup, sign-in troubleshooting and Codex streaming checks. Trail reviews now include dismissed findings."
+        "release_notes": "Adds nine local Codex tools for diagnostics, capture, account access and streaming with host confirmation."
       }
     }
   }

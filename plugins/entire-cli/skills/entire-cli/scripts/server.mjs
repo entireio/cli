@@ -1,0 +1,227 @@
+// Local stdio transport. Keep the checkout, executable, scope and approval
+// outside tool arguments. Never accept an arbitrary command, PID or path.
+import {isAbsolute, join} from 'node:path';
+import {existsSync, realpathSync} from 'node:fs';
+import {createInterface} from 'node:readline';
+import {PassThrough} from 'node:stream';
+import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {auth, installed, live, login, preview, status, stream} from './codex.mjs';
+
+const descriptions = {
+  diagnostics: 'Check Entire CLI installation, selected binary, checkout and optional stream extension.',
+  capture_status: 'Inspect Entire capture and Codex hook health without exposing session prompts.',
+  account_status: 'Check the current Entire login without returning credentials.',
+  login: 'Request local macOS browser sign-in to Entire. Requires approval.',
+  logout: 'Revoke all saved Entire CLI logins across machines. Requires approval.',
+  stream_check: 'Check readiness and redaction coverage for this Codex session without uploading.',
+  stream_status: 'Check this session on Entire and whether this server owns an upload.',
+  stream_start: 'Request approval to upload prior and future activity of this Codex session to Entire.',
+  stream_stop: 'Stop only the upload owned by this server. Does not erase uploaded history.'
+};
+const tools = Object.entries(descriptions).map(([name, description]) => ({
+  name, description, inputSchema: {type: 'object', properties: {}, additionalProperties: false},
+  annotations: {readOnlyHint: name.endsWith('_status') || name.endsWith('_check') || name === 'diagnostics',
+    destructiveHint: name === 'logout'}
+}));
+
+function send(data) {
+  process.stdout.write(JSON.stringify({jsonrpc: '2.0', ...data}) + '\n');
+}
+
+let forms = false;
+let closed = false;
+let upload;
+let lastUpload;
+let lastThread;
+const pending = new Map();
+const calls = new Map();
+
+function approve(message, signal) {
+  if (!forms || closed || signal.aborted) throw Error('Host confirmation unavailable. No action taken.');
+  const id = randomUUID();
+  return new Promise(resolve => {
+    function finish(result) {
+      clearTimeout(timer);
+      pending.delete(id);
+      signal.removeEventListener('abort', cancel);
+      resolve(result?.action === 'accept' && result.content?.confirm === true);
+    }
+    const cancel = () => finish(null);
+    const timer = setTimeout(cancel, 110000);
+    pending.set(id, finish);
+    signal.addEventListener('abort', cancel, {once: true});
+    send({id, method: 'elicitation/create', params: {message, requestedSchema: {
+      type: 'object', properties: {confirm: {type: 'boolean', title: 'Confirm this action', default: false}},
+      required: ['confirm']
+    }}});
+  });
+}
+
+function start(cli, signal) {
+  if (upload) throw Error('Already starting or streaming.');
+  const input = new PassThrough();
+  const controller = new AbortController();
+  const cancel = () => { controller.abort(); input.end(); };
+  const job = {cancel, thread: cli.binary.env.CODEX_THREAD_ID};
+  upload = job;
+  lastThread = job.thread;
+  lastUpload = undefined;
+  signal.addEventListener('abort', cancel, {once: true});
+  return new Promise((resolve, reject) => {
+    job.done = stream(cli, input, event => {
+      if (event.preview) {
+        approve(event.notice + ' Stopping leaves data on Entire. Scope: ' +
+          JSON.stringify(event.preview), controller.signal).then(ok => {
+          if (!controller.signal.aborted) input.write((ok ? event.confirm : 'cancel') + '\n');
+        }, cancel);
+      } else if (event.streaming) {
+        job.link = event.link;
+        resolve({link: job.link, session: event.streaming});
+      } else {
+        lastUpload = event;
+        resolve(event);
+      }
+    }).catch(error => {
+      lastUpload = {interrupted: true, verifyLiveStatus: true};
+      reject(error);
+    }).finally(() => {
+      controller.abort();
+      input.destroy();
+      signal.removeEventListener('abort', cancel);
+      upload = undefined;
+    });
+  });
+}
+
+let changingAccount = false;
+async function accountAction(name, cli, signal) {
+  if (upload || changingAccount) throw Error('Finish the active stream or account operation first.');
+  changingAccount = true;
+  try {
+    if (name === 'login') {
+      if (!await approve('Open Entire sign-in in your local browser?', signal)) return {cancelled: true};
+      let result;
+      await login(cli, undefined, event => { result = event; }, signal);
+      return result;
+    }
+    if (cli.binary.env.ENTIRE_TOKEN) throw Error('Environment token overrides saved logins.');
+    const before = auth(cli);
+    if (!before.loggedIn) return before;
+    if (!await approve('Revoke ALL saved Entire CLI logins on EVERY machine, including ' +
+      before.account + '? Browser logins remain.', signal)) return {cancelled: true};
+    if (signal.aborted || !isDeepStrictEqual(auth(cli), before)) throw Error('Account changed or cancelled.');
+    cli.run(['logout']);
+    return auth(cli);
+  } finally {
+    changingAccount = false;
+  }
+}
+
+// Codex launches portable plugin servers in the plugin cache. Bind each
+// request to the host's single Git workspace, never the server's own cwd.
+function context(meta, stopping) {
+  const raw = meta?.['x-codex-turn-metadata'];
+  let turn;
+  try { turn = typeof raw === 'string' ? JSON.parse(raw) : raw; }
+  catch { throw Error('Invalid Codex turn metadata.'); }
+  const thread = meta?.threadId;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(thread) ||
+      (turn?.thread_id && thread !== turn.thread_id)) throw Error('Cannot verify Codex thread.');
+  // A removed checkout must not prevent an owner from stopping an upload.
+  if (stopping) return {thread};
+  const roots = Object.keys(turn?.workspaces ?? {});
+  if (roots.length !== 1 || !isAbsolute(roots[0]) || !existsSync(join(roots[0], '.git'))) {
+    throw Error('Open a single Git checkout in Codex or use the CLI in the target checkout.');
+  }
+  return {thread, cwd: realpathSync(roots[0])};
+}
+
+async function invoke({name, arguments: args = {}, _meta}, signal) {
+  if (!Object.hasOwn(descriptions, name) || !args || Array.isArray(args) ||
+      typeof args !== 'object' || Object.keys(args).length) throw Error('Unsupported tool or arguments.');
+  const {thread, cwd} = context(_meta, name === 'stream_stop');
+  if (upload && upload.thread !== thread) throw Error('Another thread owns the upload.');
+  if (name === 'stream_stop') {
+    const job = upload;
+    if (!job) return {owned: false, lastUpload: lastThread === thread ? lastUpload : undefined};
+    job.cancel();
+    await job.done;
+    return lastUpload;
+  }
+  if (!forms && ['login', 'logout', 'stream_start'].includes(name)) {
+    throw Error('Host confirmation unavailable. No action taken.');
+  }
+  const cli = installed({...process.env, CODEX_THREAD_ID: thread}, cwd);
+  switch (name) {
+    case 'diagnostics': {
+      let extension;
+      try { extension = cli.run(['stream', 'version']).split('\n')[0]; }
+      catch { extension = 'unavailable'; }
+      return {checkout: cwd, executable: cli.binary.file,
+        version: cli.run(['version']).split('\n')[0], extension,
+        callerAvailable: Boolean(cli.binary.env.CODEX_THREAD_ID), forms};
+    }
+    case 'capture_status': return status(cli);
+    case 'account_status': return auth(cli);
+    case 'login':
+    case 'logout': return accountAction(name, cli, signal);
+    case 'stream_check': return preview(cli).scope;
+    case 'stream_status': return {owned: Boolean(upload), link: upload?.link, live: live(cli),
+      lastUpload: lastThread === thread ? lastUpload : undefined};
+    case 'stream_start':
+      if (changingAccount) throw Error('Account change pending.');
+      return start(cli, signal);
+  }
+}
+
+async function receive({id, method, params, result}) {
+  if (!method) return pending.get(id)?.(result);
+  if (method === 'notifications/cancelled') return calls.get(params?.requestId)?.abort();
+  if (id === undefined) return;
+  if (method === 'initialize') {
+    const elicit = params?.capabilities?.elicitation;
+    forms = Boolean(elicit && (elicit.form || !Object.keys(elicit).length));
+    const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+    return send({id, result: {
+      protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.5.0'}
+    }});
+  }
+  if (method === 'ping') return send({id, result: {}});
+  if (method === 'tools/list') return send({id, result: {tools}});
+  if (method !== 'tools/call') return send({id, error: {code: -32601, message: 'Method not found'}});
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const value = await invoke(params, controller.signal);
+    send({id, result: {content: [{type: 'text', text: JSON.stringify(value)}]}});
+  } catch (error) {
+    const text = error.code || error instanceof TypeError ? 'Entire tool failed. Check installation.' : error.message;
+    send({id, result: {isError: true, content: [{type: 'text', text}]}});
+  } finally {
+    calls.delete(id);
+  }
+}
+
+const lines = createInterface({input: process.stdin});
+lines.on('line', line => {
+  try {
+    const message = JSON.parse(line);
+    if (!message || typeof message !== 'object' || Array.isArray(message)) throw Error();
+    void receive(message);
+  }
+  catch { send({id: null, error: {code: -32700, message: 'Parse error'}}); }
+});
+function shutdown() {
+  if (closed) return;
+  closed = true;
+  for (const controller of calls.values()) controller.abort();
+  upload?.cancel();
+  lines.close();
+  process.stdin.pause();
+}
+lines.on('close', shutdown);
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+process.on('SIGHUP', shutdown);
