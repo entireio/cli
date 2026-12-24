@@ -80,7 +80,7 @@ unverified coverage. Review the audience before confirming. Prior history
 and new activity are shared. Redaction can miss secrets.
 
 Ask Codex to stop the stream before closing the session. Normal shutdown
-also interrupts the server's child. A crash can leave upload state unknown.
+also interrupts the server's child. A supervisor also stops the process group on server disconnect. Verify status after a crash or forced stop.
 The standalone helper's interactive stream mode requires a terminal with
 the verified Codex thread environment. Only use it directly. It waits two
 minutes for your confirmation line and accepts `stop` to interrupt upload.
@@ -93,7 +93,7 @@ tests. The runtime tests simulate authentication and uploads on Unix.
 
 ```sh
 go test -race ./plugins/entire-cli
-node --test plugins/entire-cli/*.test.mjs
+mise run test:codex-plugin
 ```
 
 For a smoke test, install with a temporary CODEX_HOME and use a disposable

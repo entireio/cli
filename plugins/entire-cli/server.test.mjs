@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync} from 'node:fs';
@@ -39,7 +40,10 @@ switch (process.argv.slice(2).join(' ')) {
   case 'redaction-config --json':
     out({scanners:{betterleaks:true},user_rules_checked:true,user_rules:['PRIVATE']}); break;
   case 'stream attach codex:' + id:
-    process.on('SIGTERM', () => { fs.writeFileSync('stopped',''); process.exit(0); });
+    process.on('SIGTERM', () => {
+      fs.writeFileSync('stopped','');
+      if (!fs.existsSync('ignore-term')) process.exit(0);
+    });
     fs.writeFileSync('started','');
     setInterval(() => {},1000);
     console.log('entire stream: live: session ' + id + ' at https://entire.com/gh/demo/widget/live/' + id);
@@ -121,15 +125,23 @@ test('logout verifies the resulting account state', posix, async t => {
   assert.equal(result(await s.answer(prompt, true)).loggedIn, false);
 });
 
-for (const end of ['stream_stop', 'disconnect']) {
+for (const end of ['stream_stop', 'disconnect', 'server crash', 'stalled worker']) {
   test('host-approved upload stops on ' + end, posix, async t => {
     const s = await setup(t);
+    if (end === 'stalled worker') writeFileSync(join(s.repo, 'ignore-term'), '');
     const prompt = await s.call('stream_start');
     assert.match(prompt.params.message, /gh\/demo\/widget/);
     assert.equal(result(await s.answer(prompt, true)).session, id);
     assert.equal(result(await s.call('stream_status')).owned, true);
     assert.ok((await s.call('stream_start')).result.isError);
-    if (end === 'disconnect') {
+    if (end === 'server crash') {
+      s.proc.kill('SIGKILL');
+      await s.exit;
+      for (let i = 0; i < 100 && !existsSync(join(s.repo, 'stopped')); i++) await delay(50);
+    } else if (end === 'stalled worker') {
+      assert.deepEqual(result(await s.call('stream_stop')), {interrupted: true, verifyLiveStatus: true});
+      assert.equal(result(await s.call('stream_status')).owned, false);
+    } else if (end === 'disconnect') {
       s.proc.stdin.end();
       await s.exit;
     } else {

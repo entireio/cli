@@ -171,6 +171,10 @@ If missing, check `entire agent-help plugin install`. On an explicit
 installation request, install the official extension with
 `entire plugin install stream` and verify its version.
 
+The helper consumes the CLI's private redaction configuration protocol
+internally. Never run that plumbing command as a skill instruction. If
+capture settings or scanner coverage cannot be verified, stop.
+
 Before starting, explain that all prior history and future activity go
 to Entire, redaction can miss secrets and stopping leaves prior data on
 Entire. Confirm the intended viewers, account, destination and session.
