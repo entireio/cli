@@ -224,7 +224,7 @@ func (s *ManualCommitStrategy) CommitMsg(ctx context.Context, commitMsgFile stri
 
 	// Check if our trailer is present (ParseCheckpoint validates format, so found==true means valid)
 	if _, found := trailers.ParseCheckpoint(message); !found {
-		// No trailer, nothing to do
+		noticeFirstCommitHasNoCheckpoint(ctx)
 		return nil
 	}
 
@@ -238,6 +238,35 @@ func (s *ManualCommitStrategy) CommitMsg(ctx context.Context, commitMsgFile stri
 	}
 
 	return nil
+}
+
+// firstCommitNotice tells an agent's user why the repository's first commit
+// carries no checkpoint.
+const firstCommitNotice = "[entire] This is the repository's first commit, so it has no checkpoint. " +
+	"Checkpoints start with the next commit."
+
+// noticeFirstCommitHasNoCheckpoint prints firstCommitNotice when an agent
+// session makes the first commit of an empty repository. Entire records no
+// session work until a repository has a commit, so that commit never gets a
+// checkpoint. The session-start banner says so, but it can come hours before
+// the commit, and a person driving the session from the web console never
+// sees it. This runs in commit-msg because that is the only installed git hook
+// whose stderr is kept (see buildHookSpecs), so the agent, and through it the
+// person, sees the note.
+func noticeFirstCommitHasNoCheckpoint(ctx context.Context) {
+	if len(agent.CallerSessionCandidates()) == 0 {
+		return
+	}
+	repo, err := OpenRepository(ctx)
+	if err != nil {
+		return
+	}
+	defer repo.Close()
+	// commit-msg runs before the commit exists, so an empty repository here
+	// means this commit is its first.
+	if IsEmptyRepository(repo) {
+		fmt.Fprintln(stderrWriter, firstCommitNotice)
+	}
 }
 
 // PostRewrite is called by the git post-rewrite hook after amend/rebase
