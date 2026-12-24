@@ -642,6 +642,11 @@ func loadEnableTarget(ctx context.Context, targetFile, configDisplay string) (*E
 }
 
 func saveSettingsToTarget(ctx context.Context, s *EntireSettings, targetFile string) error {
+	if s.Enabled {
+		if err := checkAgentMayWriteEnabled(ctx); err != nil {
+			return err
+		}
+	}
 	switch targetFile {
 	case settings.EntireSettingsLocalFile:
 		return SaveEntireSettingsLocal(ctx, s)
@@ -1294,8 +1299,7 @@ backend for repositories with no .entire settings file (those Entire is on in
 only through global enable); without it, such a repository keeps the legacy
 branch if it already has one and uses refs otherwise.`,
 		Annotations: map[string]string{skipGlobalEnableHooksAnnotation: skipGlobalEnableHooksEnabled},
-		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, func(cmd *cobra.Command, _ []string) (runErr error) {
-			ctx := cmd.Context()
+		RunE: runEnableGlobalOr(&enableGlobal, &opts.Yes, &opts.CheckpointBackend, agentRefusalIsNotAnError(func(cmd *cobra.Command, _ []string) (runErr error) {
 			// The destination report needs the choice pointer, not the answer,
 			// so it can be registered here (first, therefore run last) while
 			// the picker itself waits until every flag has been accepted.
@@ -1307,11 +1311,7 @@ branch if it already has one and uses refs otherwise.`,
 			// are enabled for the repo. A freshly bootstrapped repo has no
 			// origin yet, so the probe does nothing until the user adds one.
 			defer func() {
-				if runErr != nil {
-					return
-				}
-				claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.namesSettingsFile())
-				cacheTrailsEnablementAfterEnable(ctx, insecureHTTPAuth)
+				runErr = finishEnableRun(cmd, opts.namesSettingsFile(), insecureHTTPAuth, runErr)
 			}()
 
 			// Validate --checkpoint-backend up front so a bad value fails before we
@@ -1333,7 +1333,7 @@ branch if it already has one and uses refs otherwise.`,
 			if err := prepareEnableCheckpointRemoteCommand(cmd, &opts); err != nil {
 				return err
 			}
-			ctx = cmd.Context()
+			ctx := cmd.Context()
 
 			// Check if we're in a git repository first. If not, offer to
 			// bootstrap one (git init, local only). If the user declines,
@@ -1420,7 +1420,7 @@ branch if it already has one and uses refs otherwise.`,
 			needsIdentity := repoExisted || (bootstrap != nil && bootstrap.commit)
 			return continueEnableAfterAgentValidation(ctx, cmd, opts, selectedAgent, repoRoot, needsIdentity,
 				identityFactory(cmd.OutOrStdout(), cmd.ErrOrStderr(), insecureHTTPAuth))
-		}),
+		})),
 	}
 
 	cmd.Flags().StringSlice(flagRecordOrg, nil, "With --global, record only repositories in this org (host/org, e.g. github.com/entireio; repeatable)")
@@ -1466,6 +1466,18 @@ branch if it already has one and uses refs otherwise.`,
 	return cmd
 }
 
+// finishEnableRun runs after `entire enable`, whichever path it took. After
+// a successful enable it claims the repository from global enable and probes
+// trails; after a failed or refused one it does nothing.
+func finishEnableRun(cmd *cobra.Command, scoped, insecureHTTPAuth bool, runErr error) error {
+	if runErr != nil {
+		return runErr
+	}
+	claimRepoFromGlobalEnable(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), scoped)
+	cacheTrailsEnablementAfterEnable(cmd.Context(), insecureHTTPAuth)
+	return nil
+}
+
 func continueEnableAfterAgentValidation(
 	ctx context.Context,
 	cmd *cobra.Command,
@@ -1476,6 +1488,12 @@ func continueEnableAfterAgentValidation(
 	resolveIdentity gitIdentityResolver,
 ) error {
 	opts.errOut = cmd.ErrOrStderr()
+	// Before every path below, so a refused agent session writes nothing:
+	// not the settings, hooks or checkpoint remote of the configured-repo
+	// path, nor the first-run setup's.
+	if err := refuseAgentEnable(ctx, cmd.OutOrStdout()); err != nil {
+		return err
+	}
 	if selectedAgent != nil {
 		if err := runEnableIdentityPreflight(ctx, cmd, repoRoot, needsIdentity, resolveIdentity); err != nil {
 			return err
@@ -2174,6 +2192,11 @@ func disableInUserSettings(ctx context.Context, w io.Writer, globalOnly bool) er
 // sibling saveEnabledState applies the same rule to a caller-provided,
 // already-target-scoped struct.
 func setEnabledFlag(ctx context.Context, enabled, useProjectSettings bool) error {
+	if enabled {
+		if err := checkAgentMayWriteEnabled(ctx); err != nil {
+			return err
+		}
+	}
 	if useProjectSettings {
 		if err := setRawBool(ctx, settings.LoadProjectRaw, settings.SaveProjectRaw, "enabled", enabled); err != nil {
 			return fmt.Errorf("failed to save settings: %w", err)
@@ -2222,6 +2245,11 @@ func setRawBool(
 // strategy_options, ...) — the same leak this rule prevents, in the other
 // direction.
 func saveEnabledState(ctx context.Context, s *EntireSettings, useProjectSettings bool) error {
+	if s.Enabled {
+		if err := checkAgentMayWriteEnabled(ctx); err != nil {
+			return err
+		}
+	}
 	if useProjectSettings {
 		if err := SaveEntireSettings(ctx, s); err != nil {
 			return fmt.Errorf("failed to save settings: %w", err)
@@ -2682,6 +2710,12 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	// Check if agent supports hooks
 	if _, ok := agent.AsHookSupport(ag); !ok {
 		return fmt.Errorf("agent %s does not support hooks", agentName)
+	}
+
+	// Also reached through `entire agent add`, which does not pass through
+	// continueEnableAfterAgentValidation.
+	if err := refuseAgentEnable(ctx, w); err != nil {
+		return err
 	}
 
 	// Checked before any hook is installed, so a refused target changes
