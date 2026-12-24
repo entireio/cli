@@ -27,6 +27,9 @@ type openCodeCLI struct {
 	// guessed is set when the version could not be read, so legacy is a
 	// guess: an export that fails is retried with the other command.
 	guessed bool
+	// version is the canonical semver the binary reported ("v2.4.3"), ""
+	// when it could not be read.
+	version string
 }
 
 func (c openCodeCLI) exportArgs(sessionID string) []string {
@@ -38,22 +41,23 @@ func (c openCodeCLI) exportArgs(sessionID string) []string {
 
 var (
 	openCodeCLIMu     sync.Mutex
-	openCodeCLICached *openCodeCLI
+	openCodeCLICached = map[string]openCodeCLI{}
 )
 
-// detectOpenCodeCLI probes `opencode --version` once per process. Only a
-// version that parses as 0.x or 1.x selects the legacy commands; OpenCode 2,
-// an unreadable version or a failed probe use the OpenCode 2 commands. A
-// missing binary fails either way, with the command's own not-found error.
-var detectOpenCodeCLI = func(ctx context.Context) openCodeCLI {
+// detectOpenCodeCLI probes `<bin> --version` once per binary per process.
+// Only a version that parses as 0.x or 1.x selects the legacy commands;
+// OpenCode 2, an unreadable version or a failed probe use the OpenCode 2
+// commands. A missing binary fails either way, with the command's own
+// not-found error.
+var detectOpenCodeCLI = func(ctx context.Context, bin string) openCodeCLI {
 	openCodeCLIMu.Lock()
 	defer openCodeCLIMu.Unlock()
-	if openCodeCLICached != nil {
-		return *openCodeCLICached
+	if cli, ok := openCodeCLICached[bin]; ok {
+		return cli
 	}
-	cli, ok := probeOpenCodeCLI(ctx)
+	cli, ok := probeOpenCodeCLI(ctx, bin)
 	if ok {
-		openCodeCLICached = &cli
+		openCodeCLICached[bin] = cli
 	}
 	return cli
 }
@@ -61,10 +65,10 @@ var detectOpenCodeCLI = func(ctx context.Context) openCodeCLI {
 // probeOpenCodeCLI reports the selected commands and whether the answer is
 // worth caching: a cancelled caller or a failed probe is not evidence about
 // the binary.
-func probeOpenCodeCLI(ctx context.Context) (openCodeCLI, bool) {
+func probeOpenCodeCLI(ctx context.Context, bin string) (openCodeCLI, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, openCodeCLIProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, "opencode", "--version")
+	cmd := exec.CommandContext(probeCtx, bin, "--version")
 	cmd.Env = gitrepo.EnvWithoutRepoOverrides()
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -76,15 +80,17 @@ func probeOpenCodeCLI(ctx context.Context) (openCodeCLI, bool) {
 		// binary, and a wrong guess would fail every export in this process.
 		logging.Warn(logging.WithComponent(ctx, "opencode"),
 			"opencode version probe failed; using OpenCode 2 session commands",
+			slog.String("binary", bin),
 			slog.String("error", err.Error()))
 		return openCodeCLI{guessed: true}, false
 	}
 	version := openCodeVersion(string(out))
 	if version == "" {
 		logging.Debug(logging.WithComponent(ctx, "opencode"),
-			"opencode version unreadable; using OpenCode 2 session commands")
+			"opencode version unreadable; using OpenCode 2 session commands",
+			slog.String("binary", bin))
 		return openCodeCLI{guessed: true}, true
 	}
 	major := semver.Major(version)
-	return openCodeCLI{legacy: major == "v0" || major == "v1"}, true
+	return openCodeCLI{legacy: major == "v0" || major == "v1", version: version}, true
 }
