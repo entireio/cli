@@ -1,0 +1,42 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "entire-cli",
+  "version": "0.1.0",
+  "description": "Use Entire CLI to trace code decisions, check session capture and review trail findings.",
+  "author": { "name": "Entire" },
+  "repository": "https://github.com/entireio/cli",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Entire CLI",
+        "shortDescription": "Trace why code changed",
+        "longDescription": "Find the checkpoint behind a line of code, check which agents Entire records, or sort review findings by severity and freshness. In ChatGPT, share a sanitized excerpt of Entire CLI output to get an explanation and the next command to run. In a connected shell with Entire installed, the skill can run read-only checks in your checkout. Remote queries use your existing Entire login and permissions. The plugin does not install software, record sessions, start streams or change repositories. The CLI is free.",
+        "developerName": "Entire",
+        "category": "Developer Tools",
+        "defaultPrompt": [
+          "Help me trace a line of code to the Entire checkpoint that explains it.",
+          "Which agents are recorded according to this Entire status output?",
+          "Summarize the open findings on this Entire change and flag anything stale."
+        ],
+        "websiteURL": "https://github.com/entireio/cli",
+        "supportURL": "https://github.com/entireio/cli/issues",
+        "privacyPolicyURL": "https://entire.com/privacy",
+        "termsOfServiceURL": "https://entire.com/terms",
+        "logo": "./assets/light.png",
+        "composerIcon": "./assets/light.png",
+        "logoDark": "./assets/dark.png",
+        "composerIconDark": "./assets/dark.png",
+        "brandColor": "#1C1917",
+        "brandColorDark": "#FFFFFF"
+      },
+      "review": {
+        "commerce": false,
+        "commerce_description": "The CLI is free. The plugin does not sell or process purchases. Optional paid plans on entire.com are separate."
+      },
+      "publication": {
+        "countries": [],
+        "release_notes": "Initial release with CLI status diagnostics, checkpoint tracing and trail finding summaries."
+      }
+    }
+  }
+}
