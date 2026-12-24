@@ -100,11 +100,11 @@ prompt text locally. If visibility is limited, report stop as unverified.
    and session. Explain that attach sends **the entire history so far plus
    new activity** to Entire. Redaction can miss sensitive content. Check
    the stream version using the command shown by `entire agent-help stream version`.
-   Have the user verify the build against its release documentation and inspect
-   `entire redaction-config --json` **privately** if supported by local help.
-   CLI configuration alone cannot prove which rules the stream build applies.
-   Require user_rules_checked=true and confirm the intended scanners and rules
-   are enabled. Never suggest overriding a redaction failure.
+   Have the user review `entire status --detailed` privately for ignored settings
+   and scanner information. Verify that the installed stream build documents
+   applying repository and user rules to attach. CLI settings alone cannot
+   establish what that build applies. If either source lacks enough information
+   to confirm the intended coverage, stop. Never bypass a redaction failure.
    Do not request rule contents. Stop on unknown coverage, ignored settings,
    warnings, a built-in-only override or an already live session.
 4. State the verified scope and ask for explicit confirmation before giving
