@@ -1905,12 +1905,19 @@ func liveSubagentsDir(ag agent.Agent, state *SessionState, transcriptPath string
 	if state.SessionID == "" || (state.CheckpointTokenUsage != nil && state.CheckpointTokenUsage.SubagentTokens != nil) {
 		return ""
 	}
+	return storedSubagentsDir(ag, state.SessionID, transcriptPath)
+}
+
+// storedSubagentsDir returns the directory holding the subagent transcripts
+// of the session whose transcript is at transcriptPath, or "" when the agent
+// reads none or no real directory exists.
+func storedSubagentsDir(ag agent.Agent, sessionID, transcriptPath string) string {
 	if _, ok := agent.AsSubagentAwareExtractor(ag); !ok {
 		return ""
 	}
 
 	sessionDir := filepath.Dir(transcriptPath)
-	subagentsDir := paths.SubagentsDir(sessionDir, state.SessionID)
+	subagentsDir := paths.SubagentsDir(sessionDir, sessionID)
 	store, err := agent.OpenSessionStoreAt(ag, sessionDir)
 	if err != nil {
 		return ""
