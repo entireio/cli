@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -102,6 +103,46 @@ func TestWriteSessionRefFor_WritesSessionRef(t *testing.T) {
 	// The same transcript again commits nothing.
 	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || wrote {
 		t.Fatalf("unchanged rewrite: wrote=%v err=%v", wrote, err)
+	}
+}
+
+// The session's token usage includes its subagents', whose transcripts are
+// beside the session's own, whether or not the hook named that one.
+func TestWriteSessionRefFor_CountsSubagentTokens(t *testing.T) {
+	const body = userLine +
+		`{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Agent","input":{"prompt":"look"}}],"usage":{"input_tokens":10,"output_tokens":20}}}` + "\n" +
+		`{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"agentId: abc123"}]}}` + "\n"
+	for name, named := range map[string]bool{"transcript named": true, "transcript found": false} {
+		t.Run(name, func(t *testing.T) {
+			req := sessionRefEnv(t, body)
+			subagents := paths.SubagentsDir(filepath.Dir(req.TranscriptPath), req.SessionID)
+			if err := os.MkdirAll(subagents, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const child = `{"type":"assistant","isSidechain":true,"agentId":"abc123","message":{"id":"m2","role":"assistant","content":[],"usage":{"input_tokens":3,"output_tokens":4}}}` + "\n"
+			if err := os.WriteFile(filepath.Join(subagents, paths.AgentTranscriptFileName("abc123")), []byte(child), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !named {
+				req.TranscriptPath = ""
+			}
+			if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+				t.Fatalf("wrote=%v err=%v", wrote, err)
+			}
+			for ref := range storeRefs(t) {
+				var meta cpkg.SessionRefMetadata
+				if err := json.Unmarshal([]byte(readStoreFile(t, ref, "metadata.json")), &meta); err != nil {
+					t.Fatal(err)
+				}
+				u := meta.TokenUsage
+				if u == nil || u.InputTokens != 10 || u.OutputTokens != 20 {
+					t.Fatalf("token usage = %+v, want the session's own 10 in, 20 out", u)
+				}
+				if u.SubagentTokens == nil || u.SubagentTokens.InputTokens != 3 || u.SubagentTokens.OutputTokens != 4 {
+					t.Fatalf("subagent tokens = %+v, want 3 in, 4 out", u.SubagentTokens)
+				}
+			}
+		})
 	}
 }
 

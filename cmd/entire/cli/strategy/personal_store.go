@@ -253,7 +253,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("agent: %w", err)
 	}
-	raw, err := readSessionTranscript(ctx, ag, req)
+	raw, transcriptPath, err := readSessionTranscript(ctx, ag, req)
 	if err != nil {
 		return false, err
 	}
@@ -271,6 +271,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, fmt.Errorf("redact the transcript: %w", err)
 	}
 	prompts := sessionPrompts(ctx, ag, content)
+	usage := agent.CalculateTokenUsage(ctx, ag, content, 0, paths.SubagentsDir(filepath.Dir(transcriptPath), req.SessionID))
 	// Under the session's run lock (WriteSessionRefFor), so the logID a
 	// first write mints is the one its ref is written under.
 	ref, logID, err := cpkg.ResolveSessionRef(ctx, dir, req.Agent, req.SessionID)
@@ -280,7 +281,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	wrote, err := cpkg.WriteSessionRef(ctx, repo, ref, cpkg.SessionRefContent{
 		SessionID: req.SessionID, Agent: ag.Type(), AgentName: req.Agent, LogID: logID,
 		StartedAt: req.StartedAt, Ended: req.Ended,
-		Turns: len(prompts), TokenUsage: agent.CalculateTokenUsage(ctx, ag, content, 0, ""),
+		Turns: len(prompts), TokenUsage: usage,
 		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
 	})
 	if err != nil {
@@ -298,32 +299,34 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 // only: the agent may be writing the last one. A transcript with no newline
 // at all is one document, read whole. An agent that writes its transcript
 // asynchronously (agent.TranscriptPreparer, such as Cursor) is waited for
-// first, on the path inside the store, as turn end does in a repository.
-func readSessionTranscript(ctx context.Context, ag agent.Agent, req SessionRefRequest) ([]byte, error) {
+// first, on the path inside the store, as turn end does in a repository. It
+// also returns the transcript's path.
+func readSessionTranscript(ctx context.Context, ag agent.Agent, req SessionRefRequest) (raw []byte, path string, err error) {
 	store, err := agent.OpenSessionStore(ag, req.StartDir)
 	if err != nil {
-		return nil, fmt.Errorf("open the agent's session store: %w", err)
+		return nil, "", fmt.Errorf("open the agent's session store: %w", err)
 	}
 	name, err := sessionTranscriptName(store, req)
 	if err != nil {
-		return nil, fmt.Errorf("read the transcript: %w", err)
+		return nil, "", fmt.Errorf("read the transcript: %w", err)
 	}
+	path = filepath.Join(store.Dir(), filepath.FromSlash(name))
 	if preparer, ok := agent.AsTranscriptPreparer(ag); ok {
-		if err := preparer.PrepareTranscript(ctx, filepath.Join(store.Dir(), filepath.FromSlash(name))); err != nil {
+		if err := preparer.PrepareTranscript(ctx, path); err != nil {
 			logging.Debug(ctx, "could not prepare the transcript for a session ref", slog.String("error", err.Error()))
 		}
 	}
-	raw, err := store.ReadFile(name)
+	raw, err = store.ReadFile(name)
 	if err != nil {
-		return nil, fmt.Errorf("read the transcript: %w", err)
+		return nil, "", fmt.Errorf("read the transcript: %w", err)
 	}
 	if upTo := bytes.LastIndexByte(raw, '\n') + 1; upTo > 0 {
 		raw = raw[:upTo]
 	}
 	if len(raw) == 0 {
-		return nil, errors.New("empty transcript")
+		return nil, "", errors.New("empty transcript")
 	}
-	return raw, nil
+	return raw, path, nil
 }
 
 // sessionTranscriptName returns req's transcript as a name in store: the
