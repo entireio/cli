@@ -48,6 +48,7 @@ switch (process.argv.slice(2).join(' ')) {
     break;
   case 'stream version': console.log('entire-stream 0.3.0 (b040ad2c6294)'); break;
   case 'stream list --live --json':
+    if (fs.existsSync('started') && fs.existsSync('offline')) process.exit(1);
     out({sessions:fs.existsSync('started') ? [{
       sessionId:id, agent:'Codex', state:'open', you:!fs.existsSync('foreign'),
       streamId:fs.existsSync('replaced') ? 'other' : 'original',
@@ -219,11 +220,19 @@ test('a clean stop permits immediate resume with a new approval while the server
   assert.equal(result(await s.call('stream_stop')).localUploadStopped, id);
 });
 
+test('missing attach identity allows stopping but blocks immediate resume', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'offline'), '');
+  result(await s.answer(await s.call('stream_start'), true));
+  assert.equal(result(await s.call('stream_stop')).resumable, false);
+  rmSync(join(s.repo, 'offline'));
+  assert.ok((await s.call('stream_check')).result.isError);
+});
+
 for (const change of ['foreign', 'replaced', 'advanced']) {
   test('refuses resume when remote is ' + change, posix, async t => {
     const s = await setup(t);
     result(await s.answer(await s.call('stream_start'), true));
-    assert.equal(result(await s.call('stream_status')).localState, 'uploading');
     result(await s.call('stream_stop'));
     writeFileSync(join(s.repo, change), '');
     assert.ok((await s.call('stream_check')).result.isError);

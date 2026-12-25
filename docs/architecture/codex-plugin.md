@@ -72,7 +72,9 @@ The remote live list includes open sessions after attach exits. Only a
 verified clean exit records a stop in server memory. A new attach to an
 open session must match the previous workspace, thread, account, repository
 and destination. The listing must identify the owner as the caller, match
-the known stream ID when available and show no events after the stop.
+the stream ID captured at attach and show no events after the stop.
+If the initial lookup fails, the upload can still be stopped, but the
+plugin refuses to resume an open record without a verified ID.
 Clock skew or a late event can conservatively block resume. The plugin
 rechecks the remote record and redaction settings around fresh consent.
 The extension claims its per-session state lock before announcing the link

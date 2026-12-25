@@ -246,7 +246,7 @@ export function preview(cli, stopped) {
   if (remote) {
     check(stopped?.cwd === cli.binary.cwd && isDeepStrictEqual(stopped.target, target) &&
       remote.you === true && remote.state === 'open' && typeof remote.streamId === 'string' &&
-      remote.streamId.length > 0 && (!stopped.streamId || stopped.streamId === remote.streamId) &&
+      remote.streamId.length > 0 && stopped.streamId === remote.streamId &&
       typeof remote.lastEventAt === 'string' && Date.parse(remote.lastEventAt) <= stopped.at,
       'Open session without a matching clean stop. Check for another uploader.');
   }
@@ -314,6 +314,7 @@ export async function stream(cli, input = process.stdin, output = report, previo
     });
     child.send({file: cli.binary.file, id}, error => { if (error) stop(); });
     timeout = setTimeout(stop, 30000);
+    let streamId = current.remote?.streamId;
     const messages = createInterface({input: child.stdout});
     messages.on('line', line => {
       if (ready || stopped) return;
@@ -322,6 +323,16 @@ export async function stream(cli, input = process.stdin, output = report, previo
       const link = line.slice(prefix.length).split(' ')[0];
       if (link !== 'https://entire.com/' + current.scope.repo + '/live/' + id) return stop();
       clearTimeout(timeout);
+      // Bind a new upload to its remote record before returning the link.
+      // A missing listing must not prevent stopping the foreground upload.
+      if (!streamId) {
+        try {
+          const attached = remoteSession(cli, id);
+          if (attached?.you === true && attached.state === 'open') streamId = attached.streamId;
+        } catch {
+          // Keep immediate resume disabled when the identity is unavailable.
+        }
+      }
       ready = true;
       output({streaming: id, link, stop: 'Send stop and a newline to this same terminal.'});
     });
@@ -330,8 +341,8 @@ export async function stream(cli, input = process.stdin, output = report, previo
       child.once('exit', resolve);
     });
     check(ready && stopped && code === 0, 'Attach ended unexpectedly. Verify live status before retrying.');
-    output({localUploadStopped: id, resumable: true}, {
-      cwd: cli.binary.cwd, target: current.target, at: Date.now(), streamId: current.remote?.streamId
+    output({localUploadStopped: id, resumable: Boolean(streamId)}, {
+      cwd: cli.binary.cwd, target: current.target, at: Date.now(), streamId
     });
   } finally {
     stop();
