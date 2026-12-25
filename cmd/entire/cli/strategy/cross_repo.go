@@ -710,7 +710,9 @@ func (s *ManualCommitStrategy) postCommitCrossRepo(ctx context.Context, repo *gi
 	if err := s.writeCrossRepoMarker(ctx, repo, cpID, src, commit, worktreePath); err != nil {
 		logging.Warn(logging.WithComponent(ctx, "cross-repo"), "post-commit: could not link a session from outside this repository",
 			slog.String("session_id", src.SessionID), slog.String("error", err.Error()))
+		return true
 	}
+	linkSessionCopy(ctx, worktreePath, src, cpID)
 	return true
 }
 

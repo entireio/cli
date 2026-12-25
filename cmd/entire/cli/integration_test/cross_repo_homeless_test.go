@@ -54,7 +54,14 @@ func newHomelessEnv(t *testing.T) *homelessEnv {
 // any repository.
 func (h *homelessEnv) hook(t *testing.T, name, sessionID, transcript string) {
 	t.Helper()
-	r := NewHookRunner(h.startDir, h.claudeDir, t)
+	h.hookIn(t, h.startDir, name, sessionID, transcript)
+}
+
+// hookIn runs a Claude Code hook for sessionID in dir, as when the agent has
+// moved there.
+func (h *homelessEnv) hookIn(t *testing.T, dir, name, sessionID, transcript string) {
+	t.Helper()
+	r := NewHookRunner(dir, h.claudeDir, t)
 	r.ExtraEnv = h.extra
 	input, err := json.Marshal(map[string]string{"session_id": sessionID, "transcript_path": transcript, "prompt": "commit in a and b"})
 	if err != nil {
@@ -113,10 +120,10 @@ func assertHomelessMarker(t *testing.T, env *TestEnv, cpID, sha, sessionID strin
 	if strings.Contains(raw, "home_repo_id") {
 		t.Errorf("marker metadata names a home: %s", raw)
 	}
-	if out := env.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)") {
+	if out := env.RunCLI("checkpoint", "explain", cpID); !strings.Contains(out, "session started outside a repository; this checkpoint stores no log (it is in its owner's personal store, and in this repository's copy of the session if one was made)") {
 		t.Errorf("explain does not say the session has no stored log:\n%s", out)
 	}
-	if out := env.RunCLI("checkpoint", "explain", cpID, "--json"); !strings.Contains(out, `"cross_repo_note": "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)"`) {
+	if out := env.RunCLI("checkpoint", "explain", cpID, "--json"); !strings.Contains(out, `"cross_repo_note": "session started outside a repository; this checkpoint stores no log (it is in its owner's personal store, and in this repository's copy of the session if one was made)"`) {
 		t.Errorf("explain --json has no cross_repo_note:\n%s", out)
 	}
 }

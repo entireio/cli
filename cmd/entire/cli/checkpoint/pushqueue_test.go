@@ -285,7 +285,7 @@ func TestPushQueue_LegacyEntryCannotRemoveKnownGeneration(t *testing.T) {
 	require.NoError(t, err)
 	legacyLine, err := json.Marshal(pushQueueEntry{Ref: ref.String()})
 	require.NoError(t, err)
-	require.NoError(t, writeQueueAtomic(root, append(legacyLine, '\n')))
+	require.NoError(t, writeQueueAtomic(root, pushQueueFileName, append(legacyLine, '\n')))
 	release()
 
 	require.NoError(t, q.EnqueueEntry(known))

@@ -109,7 +109,18 @@ type SessionRefContent struct {
 	Ruleset string
 	// Now is the write time; zero means time.Now.
 	Now time.Time
+	// Writer, when set, is recorded in each commit's Entire-Writer trailer:
+	// who wrote the ref, so a writer can tell its own history from another's.
+	Writer string
+	// ParentlessRewrite makes a rewrite (changed prefix, rule set or chunk
+	// cap) a commit with no parent, so the content it replaces stops being
+	// reachable from the ref. Appends keep their parent either way. Copies
+	// in linked repositories set it; the personal store does not.
+	ParentlessRewrite bool
 }
+
+// SessionWriterTrailer is the commit trailer naming a session ref's writer.
+const SessionWriterTrailer = "Entire-Writer"
 
 // SessionRefKey is the session's key, "<agent name>:<session ID>", after
 // validating both: the agent name is path-safe (no ":"), the session ID a
@@ -134,8 +145,28 @@ func sessionRefDir(agentName types.AgentName, sessionID string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	hash := hashBytes([]byte(key))
-	return SessionRefPrefix + hash[:2] + "/" + hash + "/", nil
+	return SessionRefDirForHash(SessionKeyHash(key)), nil
+}
+
+// SessionKeyHash is the hex sha256 of a session key (SessionRefKey): the
+// directory its refs live under.
+func SessionKeyHash(key string) string {
+	return hashBytes([]byte(key))
+}
+
+// SessionRefDirForHash is the ref directory of the session whose key hashes
+// to hash, ending in "/".
+func SessionRefDirForHash(hash string) string {
+	return SessionRefPrefix + hash[:2] + "/" + hash + "/"
+}
+
+// SessionRefKeyHash returns the key hash in a session ref's name, if name is
+// one.
+func SessionRefKeyHash(name plumbing.ReferenceName) (string, bool) {
+	if !IsSessionRefName(name) {
+		return "", false
+	}
+	return strings.Split(strings.TrimPrefix(name.String(), SessionRefPrefix), "/")[1], true
 }
 
 // SessionRefName is the ref of the session's writer logID, a canonical
@@ -204,6 +235,118 @@ func ResolveSessionRef(ctx context.Context, repoPath string, agentName types.Age
 	logID := ulid.Make().String()
 	ref, err := SessionRefName(agentName, sessionID, logID)
 	return ref, logID, err
+}
+
+// FindSessionRef returns the store's existing ref for the session and its
+// logID, or found false. Unlike ResolveSessionRef it never mints a logID: a
+// reader of a store must not invent a writer.
+func FindSessionRef(ctx context.Context, repoPath string, agentName types.AgentName, sessionID string) (ref plumbing.ReferenceName, logID string, found bool, err error) {
+	dir, err := sessionRefDir(agentName, sessionID)
+	if err != nil {
+		return "", "", false, err
+	}
+	refs, err := gitrepo.ListRefs(ctx, repoPath, dir)
+	if err != nil {
+		return "", "", false, fmt.Errorf("look up the session ref: %w", err)
+	}
+	for name := range refs {
+		if IsSessionRefName(name) && (ref == "" || name < ref) {
+			ref = name
+		}
+	}
+	if ref == "" {
+		return "", "", false, nil
+	}
+	return ref, strings.TrimPrefix(ref.String(), dir), true, nil
+}
+
+// SessionRefSnapshot is a session ref's content at one commit.
+type SessionRefSnapshot struct {
+	Commit     plumbing.Hash
+	Meta       SessionRefMetadata
+	Prompt     string
+	Transcript []byte
+	// Writer is the commit's Entire-Writer trailer, or "".
+	Writer string
+}
+
+// ReadSessionRefTip reads ref's tip: its metadata, prompts and the stored
+// transcript, its chunks concatenated in order. ok is false when the ref
+// does not exist.
+func ReadSessionRefTip(repo *git.Repository, ref plumbing.ReferenceName) (snap SessionRefSnapshot, ok bool, err error) {
+	r, err := repo.Reference(ref, true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return SessionRefSnapshot{}, false, nil
+	}
+	if err != nil {
+		return SessionRefSnapshot{}, false, fmt.Errorf("read %s: %w", ref, err)
+	}
+	snap, err = ReadSessionRefCommit(repo, r.Hash())
+	return snap, err == nil, err
+}
+
+// ReadSessionRefCommit reads a session ref's content at commit hash.
+func ReadSessionRefCommit(repo *git.Repository, hash plumbing.Hash) (SessionRefSnapshot, error) {
+	commit, err := repo.CommitObject(hash)
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session commit %s: %w", hash, err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session commit %s's tree: %w", hash, err)
+	}
+	snap := SessionRefSnapshot{Commit: hash, Writer: SessionRefWriter(commit.Message)}
+	f, err := tree.File(sessionMetadataFile)
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session metadata: %w", err)
+	}
+	raw, err := f.Contents()
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session metadata: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &snap.Meta); err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("decode session metadata: %w", err)
+	}
+	if f, err := tree.File(sessionPromptFile); err == nil {
+		if snap.Prompt, err = f.Contents(); err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read session prompts: %w", err)
+		}
+	}
+	sub, err := tree.Tree(sessionTranscriptDir)
+	if err != nil {
+		return SessionRefSnapshot{}, fmt.Errorf("read session transcript: %w", err)
+	}
+	// Tree entries are sorted by name, and chunk names are zero-padded, so
+	// this is transcript order.
+	var buf bytes.Buffer
+	for _, e := range sub.Entries {
+		f, err := sub.TreeEntryFile(&e)
+		if err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read transcript chunk %s: %w", e.Name, err)
+		}
+		r, err := f.Reader()
+		if err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read transcript chunk %s: %w", e.Name, err)
+		}
+		_, err = buf.ReadFrom(r)
+		_ = r.Close() // read-only blob reader
+		if err != nil {
+			return SessionRefSnapshot{}, fmt.Errorf("read transcript chunk %s: %w", e.Name, err)
+		}
+	}
+	snap.Transcript = buf.Bytes()
+	return snap, nil
+}
+
+// SessionRefWriter returns a session commit message's Entire-Writer trailer,
+// or "".
+func SessionRefWriter(message string) string {
+	for _, line := range strings.Split(message, "\n") {
+		if v, ok := strings.CutPrefix(line, SessionWriterTrailer+": "); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // WriteSessionRef writes c to ref in repo and reports whether it committed:
@@ -281,7 +424,15 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 		return plumbing.ZeroHash, plumbing.ZeroHash, err
 	}
 	name, email := GetGitAuthorFromRepo(repo)
-	commit, err = CreateCommit(ctx, repo, tree, tip.commit, "Session "+c.SessionID+"\n", name, email)
+	parentHash := tip.commit
+	if rewrote && c.ParentlessRewrite {
+		parentHash = plumbing.ZeroHash
+	}
+	message := "Session " + c.SessionID + "\n"
+	if c.Writer != "" {
+		message += "\n" + SessionWriterTrailer + ": " + c.Writer + "\n"
+	}
+	commit, err = CreateCommit(ctx, repo, tree, parentHash, message, name, email)
 	return commit, tip.commit, err
 }
 

@@ -62,17 +62,18 @@ func newSessionRefCmd() *cobra.Command {
 				if wrote, err = strategy.WriteSessionRefFor(ctx, req); wrote && err == nil {
 					startPersonalRepoDrainIfSet(ctx, spawnPersonalRepoDrain)
 				}
+				if err == nil {
+					// Every write, or a run a waiting one superseded: each
+					// copy child reads the newest personal tip itself.
+					strategy.StartSessionCopies(ctx, req.Agent, req.SessionID)
+				}
 			}
 			if err != nil {
-				msg := err.Error()
-				if len(msg) > sessionRefLogCap {
-					msg = msg[:sessionRefLogCap] + "…(truncated)"
-				}
 				what := "session ref not written"
 				if wrote {
 					what = "session ref written but not queued for upload"
 				}
-				logging.Warn(ctx, what, slog.String("session_id", req.SessionID), slog.String("error", msg))
+				logging.Warn(ctx, what, slog.String("session_id", req.SessionID), slog.String("error", capLogMessage(err.Error())))
 			}
 			return err //nolint:wrapcheck // strategy names the step; logged above
 		},

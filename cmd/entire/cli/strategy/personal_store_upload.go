@@ -295,7 +295,8 @@ func parsePorcelainPush(output string) map[plumbing.ReferenceName]refPushStatus 
 		}
 		ref := plumbing.ReferenceName(to)
 		switch fields[0] {
-		case " ", "*", "=":
+		// "+" is a forced update: only a session copy's lease push makes one.
+		case " ", "*", "=", "+":
 			status[ref] = refPushStatus{landed: true}
 		case "!":
 			status[ref] = refPushStatus{summary: strings.TrimSpace(fields[2])}
