@@ -170,12 +170,13 @@ test('stream compatibility checks the stable release and installed attach guidan
   cli.run = args => args[0] === 'stream' ? 'entire-stream 0.3.1 (1234abcd5678)' : help;
   assert.equal(preview(cli).scope.version, 'entire-stream 0.3.1 (1234abcd5678)');
   for (const missing of ['Codex', 'and user', 'in the foreground', '<agent>:<session-id>']) {
-    cli.run = args => args[0] === 'stream' ? 'entire-stream 0.3.1' : help.replace(missing, '');
+    cli.run = args => args[0] === 'stream' ? 'entire-stream 0.3.1 (1234abcd5678)' : help.replace(missing, '');
     assert.throws(() => preview(cli), /attach and redaction/);
   }
-  for (const version of ['0.2.9', 'dev', '0.3.1-rc1']) {
+  for (const version of ['0.2.9 (1234abcd5678)', 'dev', '0.3.1-rc1 (1234abcd5678)',
+    '0.3.1', '0.3.1 (1234)', '0.4.0 (1234abcd5678)', '1.0.0 (1234abcd5678)']) {
     cli.run = args => args[0] === 'stream' ? 'entire-stream ' + version : help;
-    assert.throws(() => preview(cli), /Unsupported stream version/);
+    assert.throws(() => preview(cli), /stable entire-stream/);
   }
 });
 
