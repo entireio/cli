@@ -177,11 +177,20 @@ function caller(cli) {
   return id;
 }
 
-export function live(cli, id = caller(cli)) {
+export function remoteSession(cli, id = caller(cli)) {
   const {sessions} = cli.json('stream', 'list', '--live');
   check(Array.isArray(sessions) && sessions.every(s => typeof s?.sessionId === 'string' &&
     typeof s.agent === 'string'), 'Live status unknown.');
-  return sessions.some(s => s.sessionId === id && s.agent?.toLowerCase() === 'codex');
+  const matches = sessions.filter(s => s.sessionId === id);
+  check(matches.length <= 1 && (!matches.length || matches[0].agent.toLowerCase() === 'codex'),
+    'Ambiguous remote session.');
+  if (!matches.length) return null;
+  const {streamId, state, you, lastEventAt, messageCount} = matches[0];
+  return {streamId, state, you, lastEventAt, messageCount};
+}
+
+export function live(cli) {
+  return Boolean(remoteSession(cli));
 }
 
 export function status(cli) {
@@ -198,7 +207,7 @@ export function status(cli) {
     ignoredSettings: Boolean(s.user_settings_error || s.user_settings_ignored?.length)};
 }
 
-export function preview(cli) {
+export function preview(cli, stopped) {
   const {env, file} = cli.binary;
   for (const key of ['ENTIRE_TOKEN', 'ENTIRE_STREAM_ALLOW_BUILTIN_REDACTION', 'ENTIRE_STREAM_API',
     'ENTIRE_STREAM_REPO_ID', 'ENTIRE_STREAM_ATTACH_DETACHED', 'ENTIRE_WEB_BASE_URL']) {
@@ -229,28 +238,37 @@ export function preview(cli) {
   check(help.includes('<agent>:<session-id>') && /\bCodex\b/.test(help) &&
     help.includes('whole session so far with built-in, repository, and user redaction rules applied') &&
     help.includes('runs in the foreground'), 'Cannot verify Codex attach and redaction support.');
-  check(!live(cli, id), 'Session already live. Check status before resuming.');
+  // An attach stop deliberately leaves a resumable server record. Only this
+  // server's clean stop for the same target can explain an open record.
+  const remote = remoteSession(cli, id);
+  const target = {id, ...account, repo: repo.repo, repoId: repo.repoId,
+    visibility: repo.private ? 'private' : 'public', destination: destination.origin};
+  if (remote) {
+    check(stopped?.cwd === cli.binary.cwd && isDeepStrictEqual(stopped.target, target) &&
+      remote.you === true && remote.state === 'open' && typeof remote.streamId === 'string' &&
+      remote.streamId.length > 0 && (!stopped.streamId || stopped.streamId === remote.streamId) &&
+      typeof remote.lastEventAt === 'string' && Date.parse(remote.lastEventAt) <= stopped.at,
+      'Open session without a matching clean stop. Check for another uploader.');
+  }
   // Use the same machine interface as entire-stream. Retain all rule contents
   // in memory for comparison, never print them or put them in command arguments.
   const rules = cli.json('redaction-config');
   const scanners = ['betterleaks', 'goredact'].filter(k => rules.scanners?.[k] === true);
   check(rules.user_rules_checked === true && !rules.warnings?.length && scanners.length,
     'Redaction coverage incomplete. Resolve warnings before streaming.');
-  const scope = {id, ...account, repo: repo.repo, repoId: repo.repoId,
-    visibility: repo.private ? 'private' : 'public', destination: destination.origin,
-    version, scanners, pii: rules.pii?.enabled === true, packs: rules.packs?.length ?? 0,
+  const scope = {...target, resume: Boolean(remote), version, scanners, pii: rules.pii?.enabled === true, packs: rules.packs?.length ?? 0,
     repositoryRules: Object.keys(rules.inline ?? {}).length, userRules: rules.user_rules?.length ?? 0};
   const stat = statSync(file);
-  return {scope, rules, executable: [file, stat.dev, stat.ino, stat.mtimeMs]};
+  return {scope, target, remote, rules, executable: [file, stat.dev, stat.ino, stat.mtimeMs]};
 }
 
 function report(data) {
   console.log(JSON.stringify(data));
 }
 
-export async function stream(cli, input = process.stdin, output = report) {
+export async function stream(cli, input = process.stdin, output = report, previousStop) {
   check(process.platform !== 'win32', 'Use foreground attach in your own terminal on Windows.');
-  const initial = preview(cli);
+  const initial = preview(cli, previousStop);
   const nonce = randomUUID();
   const lines = createInterface({input, terminal: false});
   let child;
@@ -270,7 +288,9 @@ export async function stream(cli, input = process.stdin, output = report) {
   const expires = Date.now() + 120000;
   timeout = setTimeout(stop, 120000);
   try {
-    const request = {preview: initial.scope, notice: 'Shares prior history and future activity. Redaction may miss secrets.',
+    const action = initial.remote ? 'Resume this stopped stream?' : 'Start streaming?';
+    const request = {preview: initial.scope,
+      notice: action + ' Shares prior history and future activity. Redaction may miss secrets.',
       confirm: 'start ' + nonce, cancel: 'cancel', expires};
     const answer = await new Promise(resolve => {
       lines.once('line', line => {
@@ -282,7 +302,7 @@ export async function stream(cli, input = process.stdin, output = report) {
       output(request);
     });
     if (stopped || answer !== 'start ' + nonce) return output({cancelled: true});
-    const current = preview(cli);
+    const current = preview(cli, previousStop);
     await new Promise(resolve => setImmediate(resolve));
     check(!stopped && Date.now() < expires && isDeepStrictEqual(initial, current),
       'Stream scope changed or expired. Request fresh consent.');
@@ -310,7 +330,9 @@ export async function stream(cli, input = process.stdin, output = report) {
       child.once('exit', resolve);
     });
     check(ready && stopped && code === 0, 'Attach ended unexpectedly. Verify live status before retrying.');
-    output({localUploadStopped: id, resumable: true});
+    output({localUploadStopped: id, resumable: true}, {
+      cwd: cli.binary.cwd, target: current.target, at: Date.now(), streamId: current.remote?.streamId
+    });
   } finally {
     stop();
     process.off('SIGINT', stop);

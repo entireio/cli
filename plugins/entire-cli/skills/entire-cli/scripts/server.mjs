@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline';
 import {PassThrough} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {auth, installed, live, login, preview, status, stream} from './codex.mjs';
+import {auth, installed, login, preview, remoteSession, status, stream} from './codex.mjs';
 
 const descriptions = {
   diagnostics: 'Check Entire CLI installation, selected binary, checkout and optional stream extension.',
@@ -15,8 +15,8 @@ const descriptions = {
   login: 'Request browser sign-in to Entire. Requires approval.',
   logout: 'Revoke all saved Entire CLI logins across machines. Requires approval.',
   stream_check: 'Check readiness and redaction coverage for this Codex session without uploading.',
-  stream_status: 'Check this session on Entire and whether this server owns an upload.',
-  stream_start: 'Request approval to upload prior and future activity of this Codex session to Entire.',
+  stream_status: 'Check localState for this uploader. live means Entire lists an open session, including stopped resumable sessions.',
+  stream_start: 'Request approval to start or resume uploading prior and future activity of this Codex session to Entire.',
   stream_stop: 'Stop only the upload owned by this server. Does not erase uploaded history.'
 };
 const tools = Object.entries(descriptions).map(([name, description]) => ({
@@ -35,6 +35,7 @@ let closed = false;
 let upload;
 let lastUpload;
 let lastThread;
+let cleanStop;
 const pending = new Map();
 const calls = new Map();
 
@@ -74,20 +75,26 @@ function start(cli, signal) {
   lastUpload = undefined;
   signal.addEventListener('abort', cancel, {once: true});
   return new Promise((resolve, reject) => {
-    job.done = stream(cli, input, event => {
+    job.done = stream(cli, input, (event, receipt) => {
       if (event.preview) {
         approve(event.notice + ' Stopping leaves data on Entire. Scope: ' +
           JSON.stringify(event.preview), controller.signal).then(ok => {
           if (!controller.signal.aborted) input.write((ok ? event.confirm : 'cancel') + '\n');
         }, cancel);
       } else if (event.streaming) {
+        cleanStop = undefined;
         job.link = event.link;
         resolve({link: job.link, session: event.streaming});
       } else {
+        if (receipt) {
+          receipt.streamId ??= job.streamId;
+          cleanStop = receipt;
+        }
         lastUpload = event;
         resolve(event);
       }
-    }).catch(error => {
+    }, cleanStop).catch(error => {
+      cleanStop = undefined;
       lastUpload = {interrupted: true, verifyLiveStatus: true};
       reject(error);
     }).finally(() => {
@@ -187,9 +194,17 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
     case 'account_status': return auth(cli);
     case 'login':
     case 'logout': return accountAction(name, cli, signal);
-    case 'stream_check': return preview(cli).scope;
-    case 'stream_status': return {owned: Boolean(upload), link: upload?.link, live: live(cli),
-      lastUpload: lastThread === thread ? lastUpload : undefined};
+    case 'stream_check':
+      if (upload) throw Error('Already starting or streaming.');
+      return preview(cli, cleanStop).scope;
+    case 'stream_status': {
+      const remote = remoteSession(cli);
+      if (upload?.link && remote?.you === true) upload.streamId ??= remote.streamId;
+      const stopped = cleanStop?.target.id === thread && cleanStop.cwd === cwd;
+      return {owned: Boolean(upload), link: upload?.link, live: Boolean(remote),
+        localState: upload ? (upload.link ? 'uploading' : 'starting') : stopped ? 'stopped' : 'unowned',
+        lastUpload: lastThread === thread ? lastUpload : undefined};
+    }
     case 'stream_start':
       if (changingAccount) throw Error('Account change pending.');
       return start(cli, signal);
@@ -208,7 +223,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.6.0'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.6.1'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

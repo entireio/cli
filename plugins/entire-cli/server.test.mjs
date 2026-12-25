@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -47,7 +47,13 @@ switch (process.argv.slice(2).join(' ')) {
     console.log('Codex <agent>:<session-id> whole session so far with built-in, repository, and user redaction rules applied. It runs in the foreground.');
     break;
   case 'stream version': console.log('entire-stream 0.3.0 (b040ad2c6294)'); break;
-  case 'stream list --live --json': out({sessions:[]}); break;
+  case 'stream list --live --json':
+    out({sessions:fs.existsSync('started') ? [{
+      sessionId:id, agent:'Codex', state:'open', you:!fs.existsSync('foreign'),
+      streamId:fs.existsSync('replaced') ? 'other' : 'original',
+      lastEventAt:fs.existsSync('advanced') ? '2099-01-01T00:00:00Z' : '2020-01-01T00:00:00Z'
+    }] : []});
+    break;
   case 'redaction-config --json':
     out({scanners:{betterleaks:true},user_rules_checked:true,user_rules:['PRIVATE']}); break;
   case 'stream attach codex:' + id:
@@ -55,7 +61,7 @@ switch (process.argv.slice(2).join(' ')) {
       fs.writeFileSync('stopped','');
       if (!fs.existsSync('ignore-term')) process.exit(0);
     });
-    fs.writeFileSync('started','');
+    fs.appendFileSync('started','x');
     setInterval(() => {},1000);
     console.log('entire stream: live: session ' + id + ' at https://entire.com/gh/demo/widget/live/' + id);
     break;
@@ -191,4 +197,48 @@ test('explicit URL support works independently of the client protocol date', pos
   assert.equal(prompt.params.mode, 'url');
   s.write({id: prompt.id, result: {action:'cancel'}});
   assert.equal((await s.read()).result.isError, true);
+});
+
+test('a clean stop permits immediate resume with a new approval while the server stays open', posix, async t => {
+  const s = await setup(t);
+  const first = result(await s.answer(await s.call('stream_start'), true));
+  assert.equal(result(await s.call('stream_status')).live, true);
+  assert.equal(result(await s.call('stream_stop')).localUploadStopped, id);
+  const stopped = result(await s.call('stream_status'));
+  assert.equal(stopped.owned, false);
+  assert.equal(stopped.live, true);
+  assert.equal(stopped.localState, 'stopped');
+  assert.equal(result(await s.call('stream_check')).resume, true);
+  const prompt = await s.call('stream_start');
+  assert.match(prompt.params.message, /resume/i);
+  assert.equal(result(await s.answer(prompt, false)).cancelled, true);
+  const resumed = result(await s.answer(await s.call('stream_start'), true));
+  assert.equal(resumed.link, first.link);
+  assert.equal(readFileSync(join(s.repo, 'started'), 'utf8'), 'xx');
+  assert.ok((await s.call('stream_start')).result.isError);
+  assert.equal(result(await s.call('stream_stop')).localUploadStopped, id);
+});
+
+for (const change of ['foreign', 'replaced', 'advanced']) {
+  test('refuses resume when remote is ' + change, posix, async t => {
+    const s = await setup(t);
+    result(await s.answer(await s.call('stream_start'), true));
+    assert.equal(result(await s.call('stream_status')).localState, 'uploading');
+    result(await s.call('stream_stop'));
+    writeFileSync(join(s.repo, change), '');
+    assert.ok((await s.call('stream_check')).result.isError);
+    assert.ok((await s.call('stream_start')).result.isError);
+    assert.equal(readFileSync(join(s.repo, 'started'), 'utf8'), 'x');
+  });
+}
+
+test('rechecks the remote after approval even without an intervening status call', posix, async t => {
+  const s = await setup(t);
+  result(await s.answer(await s.call('stream_start'), true));
+  result(await s.call('stream_stop'));
+  const prompt = await s.call('stream_start');
+  assert.match(prompt.params.message, /Resume/);
+  writeFileSync(join(s.repo, 'replaced'), '');
+  assert.ok((await s.answer(prompt, true)).result.isError);
+  assert.equal(readFileSync(join(s.repo, 'started'), 'utf8'), 'x');
 });

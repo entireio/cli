@@ -90,6 +90,10 @@ Never supply fabricated host metadata or bypass a declined approval.
   sharing prior history and future activity. Verify the link and status.
   On stop or failed verification, use stream_stop immediately. Only the
   owning server can stop that upload. Closing it interrupts its child.
+  When localState is stopped, report that local upload ended. The server
+  can still list the session as live so it can resume. Do not poll for
+  removal. For an explicit resume in the same thread use stream_check
+  followed by stream_start and fresh approval. Never auto-resume.
   If host confirmation is unavailable, leave the start to the user's
   terminal. Never fall back to an automated shell start after refusal.
 
