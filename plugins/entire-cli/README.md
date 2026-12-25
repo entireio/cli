@@ -83,6 +83,13 @@ and repository and user redaction. Changed help can block automatic attach. It r
 unverified coverage. Review the audience before confirming. Prior history
 and new activity are shared. Redaction can miss secrets.
 
+To resume after a clean stop, ask “Resume this stream” in the same Codex
+thread while its plugin server is running. Review the new approval prompt.
+The extension resumes from the last acknowledged event. A remote session
+can remain listed as `live` while `localState` is `stopped`. The latter
+describes the local uploader. A server restart loses the in-memory stop
+record and the plugin will refuse an unrecognized open stream.
+
 Ask Codex to stop the stream before closing the session. Normal shutdown
 also interrupts the server's child. A supervisor also stops the process group on server disconnect. Verify status after a crash or forced stop.
 The standalone helper's interactive stream mode requires a terminal with
