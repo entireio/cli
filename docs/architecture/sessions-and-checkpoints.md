@@ -752,14 +752,27 @@ marker-only checkpoints.
     untouched for 30 days are removed. States: `active`;
     `skipped_branch_backend` (git-branch repositories get the marker only, and
     their next push warns once, recommending refs); `skipped_checkpoint_remote`
-    (any configured or malformed `checkpoint_remote`: not supported in this
-    version); `shared_destination` (a second clone pushing to the same forge
-    repository, keyed `repo:<forge>/<owner>/<repo>` from the sync remote's
-    first push URL, else `dir:<common dir>:<hash of that URL>` (so pointing
-    a remote no forge names elsewhere is `dest_changed` too), else, with no
-    push URL, `dir:<common dir>`: one writer per destination, so
-    the copy carries the first clone's redaction rules); `dest_changed`;
-    `rejected`; `dropped`.
+    (a withheld `checkpoint_remote`: checkpoints stay local, so the marker
+    only); `shared_destination` (a second repository whose copy would go to
+    the same place: one writer per destination, so the copy carries the first
+    repository's rules for its own turns); `dest_changed`; `rejected`;
+    `dropped`.
+  - *Destination*: the copy goes where the repository's checkpoints go
+    (`resolvePushSettings` for the sync remote): a dedicated, non-inherited
+    `checkpoint_remote` keys as `cr:<forge>/<owner>/<repo>` of its derived URL
+    (else `cr:<common dir>:<redacted URL>`, never shared); otherwise the sync
+    remote's first push URL keys as `repo:<forge>/<owner>/<repo>`, else
+    `dir:<common dir>:<hash of that URL>` (so pointing a remote no forge
+    names elsewhere is `dest_changed` too), else, with no push URL,
+    `dir:<common dir>`. Keys ignore protocol and spelling (`ssh`, `https`,
+    `entire://` mirrors), and `shared_destination` compares them without the
+    `cr:`/`repo:` prefix, so a store that is another repository's push remote
+    is the same place. An inherited store is not used for checkpoints, so
+    copies follow the push remote too. The worker recomputes the key from the
+    settings it pushes with; a different key pushes nothing and marks
+    `dest_changed`, except that a `dir:<common dir>` key (no push URL) moves to the `repo:`
+    key once the repository has a forge remote. A newly configured `checkpoint_remote` is
+    a changed destination: the next commit from the session re-keys it.
   - *Write*: post-commit and each personal write start the detached
     `entire __session_ref_copy` child in the target's worktree (argv: agent,
     session ID, common dir). The child refuses unless its repository is that
@@ -812,8 +825,18 @@ marker-only checkpoints.
     entries), then, if copies are queued, asks once (on a terminal; otherwise
     prints `entire personal-repo share-copies --yes` and holds them) and
     starts the detached `entire __session_ref_push --remote <name>` worker.
-    The worker pushes through the checkpoint sync remote with non-interactive
-    credentials and no `GIT_CONFIG_*`, one at a time under
+    The worker resolves the destination once (`sessionCopyPushTarget`: the
+    checkpoint refs' `resolveRefsPushDestination`, a remote name turned into
+    its first push URL, read in the worktree as the key reads it; no URL
+    holds the copies) and uses that URL for the push, the takeover fetch
+    and the lease. With a `checkpoint_remote` the sync-remote gate does not
+    apply, as for checkpoints; a push through a remote whose checkpoints go
+    elsewhere than the sync remote's (its `checkpoint_remote` verdict
+    differs) holds the copies for a push through the sync remote, leaving
+    the target active. The store's auth is the checkpoint refs'
+    (`ENTIRE_CHECKPOINT_TOKEN` is kept on purpose). It runs with
+    non-interactive credentials, without `GIT_CONFIG_*` or store selectors
+    (`GIT_OBJECT_DIRECTORY`, `GIT_NAMESPACE`, …), one at a time under
     `entire-session-ref-push.lock` (one waiter). A non-fast-forward rejection
     fetches the remote tip to a temporary ref: if its `Entire-Writer` is one
     of this session's writer IDs on this machine, it pushes again with

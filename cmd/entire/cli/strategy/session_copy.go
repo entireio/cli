@@ -19,6 +19,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
@@ -49,10 +50,10 @@ import (
 //   - B's ref has one writer, this machine's copy child for B. A rewrite is
 //     a parentless commit; its push needs a lease (session_copy_push.go).
 //
-// Only repositories whose checkpoints go to their own push remote on the
-// git-refs backend get a copy in this version: a git-branch backend repository
-// is recorded as skipped and warned about on push, and a repository with a
-// dedicated checkpoint_remote gets its marker only.
+// Only repositories on the git-refs backend get a copy, pushed where their
+// checkpoints go (the sync remote or a dedicated checkpoint_remote): a
+// git-branch backend repository is recorded as skipped and warned about on
+// push, and one whose checkpoint_remote is withheld gets its marker only.
 
 // SessionCopyCmdName is the hidden command that writes one session copy.
 const SessionCopyCmdName = "__session_ref_copy"
@@ -154,7 +155,7 @@ func linkSessionCopy(ctx context.Context, worktreePath string, src *crossRepoSou
 			now, verdict.state, verdict.reason, verdict.dest, "", 0, false
 		if t.State == copyActive {
 			for _, other := range f.Targets {
-				if other.CommonDir != commonDir && other.State == copyActive && other.Dest == t.Dest {
+				if other.CommonDir != commonDir && other.State == copyActive && sameSessionCopyDest(other.Dest, t.Dest) {
 					t.State, t.DestOwner = copySharedDestination, other.CommonDir
 					t.Reason = "another repository already writes this session's copy to the same destination"
 					break
@@ -188,7 +189,7 @@ type sessionCopyVerdict struct {
 // sessionCopyRepoVerdict applies the repository's gates, read without the
 // network: its settings must be readable and must not refuse copies or turn
 // checkpoint pushes off (its own transcripts must already reach its remote);
-// a git-branch backend or a dedicated checkpoint_remote is recorded as
+// a git-branch backend or a withheld checkpoint_remote is recorded as
 // skipped. Push-time gates (the sync remote, the push policy, OPF, the
 // acknowledgement) are checked by the push.
 func sessionCopyRepoVerdict(ctx context.Context, worktree, commonDir string) (sessionCopyVerdict, error) {
@@ -207,32 +208,46 @@ func sessionCopyRepoVerdict(ctx context.Context, worktree, commonDir string) (se
 		return sessionCopyVerdict{state: copySkippedBranchBackend,
 			reason: "this repository stores checkpoints on the git-branch backend"}, nil
 	}
-	if s.GetCheckpointRemote() != nil || s.MalformedCheckpointRemote() != "" {
-		return sessionCopyVerdict{state: copySkippedCheckpointRemote,
-			reason: "copies to a dedicated checkpoint_remote are not supported yet"}, nil
-	}
 	sync, err := ResolveCheckpointSyncRemote(ctx)
 	if err != nil {
 		return sessionCopyVerdict{}, fmt.Errorf("resolve the checkpoint sync remote: %w", err)
 	}
-	return sessionCopyVerdict{state: copyActive, dest: sessionCopyDestKey(ctx, worktree, sync.Name, commonDir)}, nil
+	// The copy goes where this repository's checkpoints go: a dedicated
+	// checkpoint_remote when one applies (not inherited), else the sync
+	// remote. Offline: no network and no ssh.
+	ps := resolvePushSettings(ctx, sync.Name)
+	if ps.withheld != nil {
+		return sessionCopyVerdict{state: copySkippedCheckpointRemote, //nolint:nilerr // a withheld store is a verdict about the repository, not a read failure
+			reason: "the checkpoint_remote cannot be used, so checkpoints stay on this machine"}, nil
+	}
+	return sessionCopyVerdict{state: copyActive, dest: sessionCopyDestKey(ctx, worktree, ps, sync.Name, commonDir)}, nil
 }
 
-// sessionCopyDestKey names where a copy pushed through remoteName goes,
-// without the network or ssh: the forge repository its first push URL names;
-// else the repository's own common directory (never shared, so never
-// deduplicated) with a hash of that URL, so pointing the remote elsewhere is
-// a different destination; with no push URL, the common directory alone.
-// Two clones of one forge repository share a key, so only one of them
-// writes the session's copy there.
-func sessionCopyDestKey(ctx context.Context, worktree, remoteName, commonDir string) string {
+// sessionCopyDestKey names where a copy goes, without the network or ssh:
+// the forge repository of the dedicated checkpoint_remote ps pushes
+// checkpoints to, else of remoteName's first push URL; else the
+// repository's own common directory (never shared, so never deduplicated)
+// with a hash of that URL, so pointing the remote elsewhere is a different
+// destination; with no push URL, the common directory alone. Two
+// repositories with one destination share a key, so only one of them writes
+// the session's copy there.
+func sessionCopyDestKey(ctx context.Context, worktree string, ps pushSettings, remoteName, commonDir string) string {
+	// A checkpoint_remote keys as "cr:", never as a sync remote's "repo:",
+	// so configuring one is a changed destination, not a key move
+	// (sessionCopyDestStill moves only "dir:" to "repo:").
+	if ps.hasCheckpointURL() {
+		if repo, ok := forgeRepository(ps.checkpointURL); ok {
+			return "cr:" + repo
+		}
+		// A store with no forge key is never shared: keyed by repository
+		// and store URL, so a changed store is a changed destination.
+		return "cr:" + commonDir + ":" + remote.RedactURLOrPath(ps.checkpointURL)
+	}
 	if remoteName != "" {
 		urls, err := gitremote.GetPushURLsInDir(ctx, worktree, gitrepo.EnvWithoutRepoOverrides(), remoteName)
 		if err == nil && len(urls) > 0 {
-			if info, err := gitremote.ParseURL(urls[0]); err == nil {
-				if r, ok := info.Repository(); ok {
-					return "repo:" + strings.ToLower(r.Forge+"/"+r.Owner+"/"+r.Repo)
-				}
+			if repo, ok := forgeRepository(urls[0]); ok {
+				return "repo:" + repo
 			}
 			// Hashed: a URL can carry credentials.
 			sum := sha256.Sum256([]byte(urls[0]))
@@ -240,6 +255,38 @@ func sessionCopyDestKey(ctx context.Context, worktree, remoteName, commonDir str
 		}
 	}
 	return "dir:" + commonDir
+}
+
+// sameSessionCopyDest reports whether destination keys a and b name the
+// same place, for the one-writer rule: a checkpoint_remote ("cr:") and a
+// sync remote ("repo:") on the same forge repository do. The prefix still
+// matters elsewhere: configuring a checkpoint_remote is a changed
+// destination (sessionCopyDestStill compares whole keys).
+func sameSessionCopyDest(a, b string) bool {
+	return sessionCopyDestPlace(a) == sessionCopyDestPlace(b)
+}
+
+func sessionCopyDestPlace(key string) string {
+	for _, prefix := range []string{"cr:", "repo:"} {
+		if rest, ok := strings.CutPrefix(key, prefix); ok {
+			return "forge:" + rest
+		}
+	}
+	return key
+}
+
+// forgeRepository names the forge repository url names, the same for every
+// protocol and spelling of it (an entire:// mirror names its upstream).
+func forgeRepository(url string) (string, bool) {
+	info, err := gitremote.ParseURL(url)
+	if err != nil {
+		return "", false
+	}
+	r, ok := info.Repository()
+	if !ok {
+		return "", false
+	}
+	return strings.ToLower(r.Forge + "/" + r.Owner + "/" + r.Repo), true
 }
 
 // sessionCopyDestStill reports whether a target recorded with destination
@@ -262,7 +309,7 @@ func sessionCopyDestStill(ctx context.Context, keySHA, commonDir, recorded, curr
 			return false, nil
 		}
 		for _, other := range f.Targets {
-			if other.CommonDir != commonDir && other.State == copyActive && other.Dest == current {
+			if other.CommonDir != commonDir && other.State == copyActive && sameSessionCopyDest(other.Dest, current) {
 				return false, nil
 			}
 		}

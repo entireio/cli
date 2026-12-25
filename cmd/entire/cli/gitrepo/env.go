@@ -48,13 +48,27 @@ func NativeReadSelectorEnvVars() []string {
 // a GIT_DIR the user exported in their own shell is an instruction, not
 // contamination.
 func EnvWithoutRepoOverrides() []string {
+	return envWithout(repoOverrideEnvVars)
+}
+
+// EnvWithoutRepoOrStoreOverrides is EnvWithoutRepoOverrides that also drops
+// the store selectors (GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
+// GIT_NAMESPACE, GIT_REPLACE_REF_BASE), for a detached process that must see
+// its repository's own objects and refs, never the ones a hook's caller
+// pointed git at.
+func EnvWithoutRepoOrStoreOverrides() []string {
+	return envWithout(append(slices.Clone(repoOverrideEnvVars), storeSelectorEnvVars...))
+}
+
+// envWithout returns the current environment minus names, matched
+// case-insensitively: Windows environment names are, so git there honours
+// Git_Dir as GIT_DIR.
+func envWithout(names []string) []string {
 	env := os.Environ()
 	filtered := make([]string, 0, len(env))
 	for _, kv := range env {
-		// Windows environment names are case-insensitive, so git there
-		// honours Git_Dir as GIT_DIR.
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.ContainsFunc(repoOverrideEnvVars, func(v string) bool { return strings.EqualFold(v, name) }) {
+		if slices.ContainsFunc(names, func(v string) bool { return strings.EqualFold(v, name) }) {
 			continue
 		}
 		filtered = append(filtered, kv)
