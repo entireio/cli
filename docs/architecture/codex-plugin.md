@@ -33,9 +33,11 @@ an explicit path. The server never runs an installer on startup.
 
 Login, logout and streaming require MCP form elicitation. The server accepts
 only an affirmative reply to its outstanding request. Cancellation, timeout
-or missing form support prevents the action. Device approval links are
-filtered and passed to the local macOS browser without writing them to the
-MCP transport. Logout checks the active account again after confirmation.
+or missing form support prevents the action. When the client advertises MCP URL elicitation,
+the server sends a validated Entire approval link to the host URL prompt.
+The short-lived user code in that URL must match the CLI challenge.
+The link stays out of tool results. Clients without URL support can use
+a local macOS browser. Only the CLI polls for tokens and saves credentials. Logout checks the active account again after confirmation.
 
 Streaming uses a private input pipe to the same controller as the interactive
 helper. A preview records the executable identity, CLI session, API origin,
@@ -47,8 +49,10 @@ The Codex helper is a supported machine consumer of the same
 hidden command is not a user-facing agent-help topic. Preserve the
 `user_rules_checked`, scanners, warnings, PII, packs and rule fields when
 changing that schema. Missing positive coverage or an error in the public
-status response prevents attach. Review the stream extension's redaction behavior and link format before
-adding another build to the supported list.
+status response prevents attach. The helper checks for a stable extension release at least
+0.3.0 and the documented foreground Codex attach and redaction contract.
+Help is a compatibility check, not cryptographic attestation. The exact
+version remains part of the preview comparison before upload.
 
 One server owns at most one foreground attach. A Node supervisor launches
 the dispatcher in a private POSIX process group. If the server dies, the

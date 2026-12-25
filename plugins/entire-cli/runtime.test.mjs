@@ -41,7 +41,8 @@ if (args === 'login --device') {
     'redaction-config': {user_rules_checked: true, scanners: {betterleaks: true}, user_rules: ['PRIVATE']}
   };
   return {binary, data, json: key => structuredClone(data[key]),
-    run: () => 'entire-stream 0.3.0 (b040ad2c6294)'};
+    run: args => args[0] === 'stream' ? 'entire-stream 0.3.0 (b040ad2c6294)' :
+      'Codex <agent>:<session-id> whole session so far with built-in, repository, and user redaction rules applied. It runs in the foreground.'};
 }
 
 test('rejects checkout executables, relative overrides and symlink aliases', posix, t => {
@@ -161,4 +162,29 @@ test('status errors block preview even with working redaction settings', posix, 
     assert.doesNotMatch(status(cli).error, /PRIVATE/);
     assert.throws(() => preview(cli), /Capture status unavailable/);
   }
+});
+
+test('stream compatibility checks the stable release and installed attach guidance', posix, t => {
+  const cli = fixture(t);
+  const help = cli.run(['agent-help']);
+  cli.run = args => args[0] === 'stream' ? 'entire-stream 0.3.1 (1234abcd5678)' : help;
+  assert.equal(preview(cli).scope.version, 'entire-stream 0.3.1 (1234abcd5678)');
+  for (const missing of ['Codex', 'and user', 'in the foreground', '<agent>:<session-id>']) {
+    cli.run = args => args[0] === 'stream' ? 'entire-stream 0.3.1' : help.replace(missing, '');
+    assert.throws(() => preview(cli), /attach and redaction/);
+  }
+  for (const version of ['0.2.9', 'dev', '0.3.1-rc1']) {
+    cli.run = args => args[0] === 'stream' ? 'entire-stream ' + version : help;
+    assert.throws(() => preview(cli), /Unsupported stream version/);
+  }
+});
+
+test('device login binds the approval link to its own challenge', posix, async t => {
+  const cli = fixture(t);
+  cli.binary.env.TEST_URL = 'https://entire.com/cli/auth?user_code=DIFFERENT';
+  let prompted = false;
+  await assert.rejects(login(cli, () => { prompted = true; }), /incomplete/);
+  assert.equal(prompted, false);
+  cli.binary.env.TEST_URL = 'https://entire.com/cli/auth';
+  await login(cli, async value => value === 'https://entire.com/cli/auth?user_code=PRIVATE', () => {});
 });

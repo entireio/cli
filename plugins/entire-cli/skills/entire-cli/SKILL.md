@@ -81,7 +81,8 @@ Never supply fabricated host metadata or bypass a declined approval.
 - diagnostics checks the binary and optional stream extension. capture_status
   checks recording and hook health. account_status filters login information.
 - For explicit sign-in or sign-out, use login or logout. The host asks for
-  confirmation. Login opens a local browser on macOS. Logout affects every
+  confirmation. Login uses the Codex browser prompt where available.
+  Logout affects every
   saved CLI login on every machine. Verify with account_status afterward.
 - stream_check previews coverage. stream_status distinguishes server visibility
   from a locally owned upload. For a direct start request, review the preview
@@ -124,13 +125,15 @@ Local tracing needs no login. Check `entire agent-help auth status` and use
 even if it mentions logged_in=false. A valid login can still lack repo access.
 ENTIRE_TOKEN overrides saved logins. Never display its value or dump the environment.
 
-On explicit login requests, consult `entire agent-help login`. On local macOS
+On explicit login requests, consult `entire agent-help login`. Prefer the
+login tool and let the user approve in the Codex browser prompt. If the
+host lacks URL prompts and the user is on local macOS,
 run `node "$HELPER" login` in a terminal that can stay open. It opens a
 validated Entire device approval URL in the default browser. Ask the user to
 approve in the browser, wait for exit and verify account status. On other
 hosts or an unsupported approval URL, use `entire login --device` in the
 user's private terminal. Never relay codes or URLs. Respect cancellation.
-Retry only the original read after login. Before logout, check installed help
+Never retry a declined prompt through another channel. Retry only the original read after login. Before logout, check installed help
 and confirm the scope explicitly. Logout can revoke CLI sessions on every
 machine for all saved logins. Browser logout requires separate authorization.
 
