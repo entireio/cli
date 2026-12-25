@@ -5,10 +5,34 @@ type AcceptInvitationRes interface {
 	acceptInvitationRes()
 }
 
+type AcceptMeInvitationRes interface {
+	acceptMeInvitationRes()
+}
+
+type AddOrgMemberRes interface {
+	addOrgMemberRes()
+}
+
 type CreateOrgInvitationRes interface {
 	createOrgInvitationRes()
 }
 
+type CreateProjectInvitationRes interface {
+	createProjectInvitationRes()
+}
+
+type CreateRepoInvitationRes interface {
+	createRepoInvitationRes()
+}
+
 type DeleteRepoRes interface {
 	deleteRepoRes()
+}
+
+type GrantProjectAccessRes interface {
+	grantProjectAccessRes()
+}
+
+type GrantRepoAccessRes interface {
+	grantRepoAccessRes()
 }

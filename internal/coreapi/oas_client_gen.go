@@ -23,46 +23,126 @@ func trimTrailingSlashes(u *url.URL) {
 type Invoker interface {
 	// AcceptInvitation invokes acceptInvitation operation.
 	//
-	// Accept an organization invitation.
+	// Accept an invitation.
 	//
 	// POST /invitations/accept
 	AcceptInvitation(ctx context.Context, request *AcceptInvitationInputBody) (AcceptInvitationRes, error)
+	// AcceptMeInvitation invokes acceptMeInvitation operation.
+	//
+	// Accept one of the calling account's invitations.
+	//
+	// POST /me/invitations/{id}/accept
+	AcceptMeInvitation(ctx context.Context, params AcceptMeInvitationParams) (AcceptMeInvitationRes, error)
 	// AddOrgMember invokes addOrgMember operation.
 	//
-	// Add a member to an organization.
+	// The add is direct, and answers 201, when no invitation is needed. On /api/v1 no add to an
+	// organization is direct. Any other account is outside this organization and joins only by an
+	// invitation that it accepts. Set allow_invitation to create that invitation: the add then answers
+	// 202 with invitation_id and expires_at, and the account holds no access until it accepts. Without
+	// allow_invitation, that add answers 409 with type https://entire.com/errors/invitation/required and
+	// writes nothing. The add checks allow_invitation before the refusals that apply only to an
+	// invitation. A retry with allow_invitation therefore invites the account unless this organization
+	// refuses invitations; the sentences below name those refusals. 201 never carries an invitation. A
+	// repeat add reuses an open invitation for the same role and sends no second mail; another role
+	// answers 409 with type https://entire.com/errors/invitation/role-mismatch until the invitation is
+	// revoked. An organization that enforces single sign-on admits no account by invitation unless its
+	// allow_external_invitations setting is true: an add that would invite into it answers 403 with type
+	// https://entire.com/errors/invitation/sso-required, and the account joins by signing in through
+	// that single sign-on. Invitation mail to one account is limited: 429 carries Retry-After. The
+	// invitation is created on the organization's home core: another core answers 421.
 	//
 	// POST /orgs/{orgId}/members
-	AddOrgMember(ctx context.Context, request *AddOrgMemberInputBody, params AddOrgMemberParams) (*Membership, error)
-	// BeginPluginInstallationDeletion invokes beginPluginInstallationDeletion operation.
+	AddOrgMember(ctx context.Context, request *AddOrgMemberInputBody, params AddOrgMemberParams) (AddOrgMemberRes, error)
+	// AddTeamMember invokes addTeamMember operation.
 	//
-	// Requires org#manage on the installation's org. New provider access is denied before the response.
+	// Requires organization management permission. The add is idempotent and answers 204. Only an active
+	// member of the organization can be added: any other account answers 409 with type https://entire.
+	// com/errors/invitation/required and nothing is written. A service account answers 403. A team that
+	// directory sync owns is read-only here: the write answers 409 with type https://entire.
+	// com/errors/team/directory-managed.
 	//
-	// POST /plugins/{plugin}/installations/{id}/deletion
-	BeginPluginInstallationDeletion(ctx context.Context, params BeginPluginInstallationDeletionParams) error
+	// PUT /orgs/{orgId}/teams/{team_id}/members/{account_id}
+	AddTeamMember(ctx context.Context, params AddTeamMemberParams) error
+	// CancelAccountBillingPurchase invokes cancelAccountBillingPurchase operation.
+	//
+	// DELETE /me/billing/purchases/{purchase_id}
+	CancelAccountBillingPurchase(ctx context.Context, params CancelAccountBillingPurchaseParams) error
 	// CancelDeletion invokes cancelDeletion operation.
 	//
 	// Cancel a pending deletion request for the calling account.
 	//
 	// POST /me/cancel-deletion
 	CancelDeletion(ctx context.Context) error
+	// CancelOrgBillingPurchase invokes cancelOrgBillingPurchase operation.
+	//
+	// DELETE /orgs/{org_id}/billing/purchases/{purchase_id}
+	CancelOrgBillingPurchase(ctx context.Context, params CancelOrgBillingPurchaseParams) error
+	// CompleteAccountBillingSignup invokes completeAccountBillingSignup operation.
+	//
+	// POST /me/billing/complete
+	CompleteAccountBillingSignup(ctx context.Context, request *BillingCompleteRequest) (*BillingStatus, error)
 	// CompleteOnboarding invokes completeOnboarding operation.
 	//
 	// Record that the calling account completed web onboarding.
 	//
 	// POST /me/onboarding/complete
 	CompleteOnboarding(ctx context.Context) (*CompleteOnboardingOutputBody, error)
-	// ConnectOrgCIDepotOrganization invokes connectOrgCIDepotOrganization operation.
+	// CompleteOrgBillingSignup invokes completeOrgBillingSignup operation.
 	//
-	// Operator-only: requires platform#admin because nothing can verify a Depot organization ID. Depot
-	// gives Entire no credential, so the operator vouches for the connection. Repositories subscribe
-	// through the connected Depot organization. Returns 201 for a new connection and 200 when the same
-	// pair is already connected.
+	// POST /orgs/{org_id}/billing/complete
+	CompleteOrgBillingSignup(ctx context.Context, request *BillingCompleteRequest, params CompleteOrgBillingSignupParams) (*BillingStatus, error)
+	// ConnectPluginTemplate invokes connectPluginTemplate operation.
 	//
-	// POST /orgs/{orgId}/ci/depot/connection
-	ConnectOrgCIDepotOrganization(ctx context.Context, request *ConnectOrgCIDepotOrganizationInputBody, params ConnectOrgCIDepotOrganizationParams) (*OrgCIDepotConnectionView, error)
+	// Requires project#manage on project_id. A mirrored project may own an instance. Creates an instance
+	// plugin that the project owns, from the template and the connect token, and installs it in the
+	// project. The profile output carries the install receipt, and redirect_to when the server registers
+	// a post-install URL. The receipt's template claim names the template, and its plugin_id names the
+	// instance. Every connect creates a new instance: a key connects once. A key that any plugin holds
+	// answers 409 with key_in_use; the server starts again with a new key. A failed install leaves the
+	// key free to retry, unless the installation was written: then the answer is 503, and the server
+	// starts again with a new key. A core outside the project's jurisdiction answers 421 with the
+	// project's home core; retry there.
+	//
+	// POST /plugin-templates/{template}/instances
+	ConnectPluginTemplate(ctx context.Context, request *ConnectPluginTemplateInputBody, params ConnectPluginTemplateParams) (*ConnectPluginTemplateOutputBody, error)
+	// CreateAccountBillingCheckoutPurchase invokes createAccountBillingCheckoutPurchase operation.
+	//
+	// POST /me/billing/checkout-purchases
+	CreateAccountBillingCheckoutPurchase(ctx context.Context, request *CreateBillingCheckoutPurchaseRequest, params CreateAccountBillingCheckoutPurchaseParams) (*BillingPurchase, error)
+	// CreateAccountBillingPromoRedemption invokes createAccountBillingPromoRedemption operation.
+	//
+	// Adds the code's credit at once, with no sign-up needed. The code must be a fixed USD amount. A
+	// billing account redeems a code once. An unknown, inactive or expired code gets the same 404.
+	// Idempotency-Key is required. Each caller has a burst of 10 attempts, then one every 6 minutes,
+	// whatever the outcome.
+	//
+	// POST /me/billing/promo-redemptions
+	CreateAccountBillingPromoRedemption(ctx context.Context, request *CreateBillingPromoRedemptionRequest, params CreateAccountBillingPromoRedemptionParams) (*BillingPromoRedemption, error)
+	// CreateAccountBillingPurchase invokes createAccountBillingPurchase operation.
+	//
+	// POST /me/billing/purchases
+	CreateAccountBillingPurchase(ctx context.Context, request *CreateBillingPurchaseRequest, params CreateAccountBillingPurchaseParams) (*BillingPurchase, error)
+	// CreateAccountBillingSettingsSession invokes createAccountBillingSettingsSession operation.
+	//
+	// Opens billing settings for an active subject's existing Stripe customer, using Stripe's default
+	// configuration. A missing or expired card does not prevent access. The caller supplies a
+	// first-party return_url. Stripe returns only when the user follows its return link; this does not
+	// prove an edit. After return, make the first billing read with refresh=card. Return-URL,
+	// eligibility, and Stripe failures carry invalid_return_url, billing_not_active, and
+	// billing_provider_unavailable codes. Authorization, request-validation, and infrastructure errors
+	// retain their existing responses.
+	//
+	// POST /me/billing/settings-sessions
+	CreateAccountBillingSettingsSession(ctx context.Context, request *BillingSettingsSessionRequest) (*BillingSettingsSession, error)
 	// CreateBinding invokes createBinding operation.
 	//
-	// Create OIDC binding.
+	// **Accepted credentials:** User token.
+	// Lets workloads that hold a token from an OIDC identity provider sign in as the service account.
+	// The attribute filter must pin the attributes that the provider requires. A provider without
+	// self_serve set returns 403. A token issued from a service account secret cannot create a binding.
+	// On a project that comes from GitHub, the caller must also own the GitHub organization, or the call
+	// returns 403. A project that comes from another external forge holds no service accounts and
+	// returns 409.
 	//
 	// POST /service-accounts/{accountId}/bindings
 	CreateBinding(ctx context.Context, request *CreateBindingInputBody, params CreateBindingParams) (*Binding, error)
@@ -85,6 +165,36 @@ type Invoker interface {
 	//
 	// POST /orgs
 	CreateOrg(ctx context.Context, request *CreateOrgInputBody) (*CreatedOrgHeaders, error)
+	// CreateOrgBillingCheckoutPurchase invokes createOrgBillingCheckoutPurchase operation.
+	//
+	// POST /orgs/{org_id}/billing/checkout-purchases
+	CreateOrgBillingCheckoutPurchase(ctx context.Context, request *CreateBillingCheckoutPurchaseRequest, params CreateOrgBillingCheckoutPurchaseParams) (*BillingPurchase, error)
+	// CreateOrgBillingPromoRedemption invokes createOrgBillingPromoRedemption operation.
+	//
+	// Requires org#manage_billing, and GitHub organization admin for a GitHub org. Adds the code's
+	// credit at once, with no sign-up needed. The code must be a fixed USD amount. A billing account
+	// redeems a code once. An unknown, inactive or expired code gets the same 404. Idempotency-Key is
+	// required. Each caller has a burst of 10 attempts, then one every 6 minutes, whatever the outcome.
+	//
+	// POST /orgs/{org_id}/billing/promo-redemptions
+	CreateOrgBillingPromoRedemption(ctx context.Context, request *CreateBillingPromoRedemptionRequest, params CreateOrgBillingPromoRedemptionParams) (*BillingPromoRedemption, error)
+	// CreateOrgBillingPurchase invokes createOrgBillingPurchase operation.
+	//
+	// POST /orgs/{org_id}/billing/purchases
+	CreateOrgBillingPurchase(ctx context.Context, request *CreateBillingPurchaseRequest, params CreateOrgBillingPurchaseParams) (*BillingPurchase, error)
+	// CreateOrgBillingSettingsSession invokes createOrgBillingSettingsSession operation.
+	//
+	// Requires org#manage_billing and a live administrator check for GitHub-linked organizations. Opens
+	// billing settings for an active subject's existing Stripe customer, using Stripe's default
+	// configuration. A missing or expired card does not prevent access. The caller supplies a
+	// first-party return_url. Stripe returns only when the user follows its return link; this does not
+	// prove an edit. After return, make the first billing read with refresh=card. Return-URL,
+	// eligibility, and Stripe failures carry invalid_return_url, billing_not_active, and
+	// billing_provider_unavailable codes. Authorization, request-validation, and infrastructure errors
+	// retain their existing responses.
+	//
+	// POST /orgs/{org_id}/billing/settings-sessions
+	CreateOrgBillingSettingsSession(ctx context.Context, request *BillingSettingsSessionRequest, params CreateOrgBillingSettingsSessionParams) (*BillingSettingsSession, error)
 	// CreateOrgInvitation invokes createOrgInvitation operation.
 	//
 	// Invite an address into an organization.
@@ -93,46 +203,114 @@ type Invoker interface {
 	CreateOrgInvitation(ctx context.Context, request *CreateOrgInvitationInputBody, params CreateOrgInvitationParams) (CreateOrgInvitationRes, error)
 	// CreatePluginInstallation invokes createPluginInstallation operation.
 	//
-	// Requires project#manage with project_id, or org#manage with org_id. Without installation_id,
-	// creates an installation (201). With one the project or org owns on this core, refreshes the
-	// selected static profile output (200).
+	// Requires project#manage with project_id. Without installation_id, creates a project installation
+	// (201). A project holds one installation of each plugin: a second create answers 409, and the error
+	// whose location is installation_id carries the existing installation's id. Update that installation
+	// with updatePluginInstallation. With an installation_id the project owns, refreshes the selected
+	// static profile output (200). A core outside the project's jurisdiction answers 421 with the
+	// project's home core; retry there.
 	//
 	// POST /plugins/{plugin}/installations
 	CreatePluginInstallation(ctx context.Context, request *CreatePluginInstallationInputBody, params CreatePluginInstallationParams) (*PluginInstallation, error)
+	// CreatePluginRegistration invokes createPluginRegistration operation.
+	//
+	// Requires project#manage on owner_project_id. Any other caller gets 404, as for a project that does
+	// not exist. owner_project_id must name a native Entire project; a mirrored project is refused with
+	// owner_project_not_native. The plugin starts unlisted. A project owns at most 100 plugins; more is
+	// refused with plugin_limit_reached. A project whose owning account has requested deletion is
+	// refused with owner_deletion_pending. Entire sets the listing level and repo_create_daily_limit;
+	// the plugin's owner reads them. Core fetches a jwks_url once before saving it. event_groups names
+	// groups from GET /api/v1/plugin-permissions, and the permissions must admit each one. A create that
+	// omits it receives installation events only. A replace that omits it keeps the stored groups the
+	// new permissions admit. An empty list receives installation events only, which every plugin
+	// receives. A save can keep a deprecated group that the plugin holds, but no save can add one. A
+	// group can gain event types, so a webhook answers 2xx to a type it does not handle. logo_url and a
+	// non-empty logo_dark_url must name an image the caller uploaded with an entire.com session to PUT
+	// /api/v1/plugin-images on the web app origin; a replace may also keep the plugin's current logo. A
+	// save that sets a new upload publishes it, and a replace deletes each uploaded logo it no longer
+	// names. An expired upload is refused with logo_upload_expired. A create whose logo is refused still
+	// creates the plugin, without a published logo.
+	//
+	// POST /plugin-registrations
+	CreatePluginRegistration(ctx context.Context, request *PluginRegistrationOwnerFields) (*PluginRegistration, error)
 	// CreateProject invokes createProject operation.
 	//
 	// Create project.
 	//
 	// POST /projects
 	CreateProject(ctx context.Context, request *CreateProjectInputBody) (*CreatedProjectHeaders, error)
+	// CreateProjectInvitation invokes createProjectInvitation operation.
+	//
+	// Invite an address into a project.
+	//
+	// POST /projects/{projectId}/invitations
+	CreateProjectInvitation(ctx context.Context, request *ResourceInvitationBody, params CreateProjectInvitationParams) (CreateProjectInvitationRes, error)
 	// CreateRepo invokes createRepo operation.
 	//
-	// Create repository.
+	// **Accepted credentials:** User token, Plugin installation token.
+	// An account needs create permission on the project. A plugin installation's access token needs
+	// repositories:create. The repository goes in the installation's project and joins its coverage. A
+	// successful create does not guarantee token readiness. A failed grant reconciliation leaves the
+	// repository created and can delay token minting. An installation token cannot set clusterHost or
+	// mirrorClusterSlugs. An installation creates at most its plugin's daily limit of repositories in a
+	// rolling 24 hours (100 by default). Exceeding this limit returns 429 with Retry-After.
 	//
 	// POST /repos
 	CreateRepo(ctx context.Context, request *CreateRepoInputBody) (*CreatedRepoHeaders, error)
+	// CreateRepoInvitation invokes createRepoInvitation operation.
+	//
+	// Invite an address into a repository.
+	//
+	// POST /repos/{repoId}/invitations
+	CreateRepoInvitation(ctx context.Context, request *ResourceInvitationBody, params CreateRepoInvitationParams) (CreateRepoInvitationRes, error)
 	// CreateServiceAccount invokes createServiceAccount operation.
 	//
-	// Create service account.
+	// **Accepted credentials:** User token.
+	// Creates a service account in a project. Requires permission to manage the project. A project that
+	// does not exist or that the caller cannot manage returns 403. On a project that comes from GitHub,
+	// the caller must also own the GitHub organization, or the call returns 403. A project that comes
+	// from another external forge holds no service accounts and returns 409.
 	//
 	// POST /service-accounts
 	CreateServiceAccount(ctx context.Context, request *CreateServiceAccountInputBody) (*ServiceAccount, error)
 	// CreateServiceAccountSecret invokes createServiceAccountSecret operation.
 	//
-	// Returns the secret once. Exchange it at /oauth/token for a short-lived service account token.
-	// Answers 421 with the home core URL outside the service account's jurisdiction.
+	// **Accepted credentials:** User token.
+	// Returns the secret once. Exchange it at /oauth/token for a short-lived service account token. Only
+	// a person's own login session can create a secret. Any other token returns 403. A request to a
+	// region other than the service account's home region returns 421 with the home region's URL. On a
+	// project that comes from GitHub, the caller must also own the GitHub organization, or the call
+	// returns 403. A project that comes from another external forge holds no service accounts and
+	// returns 409.
 	//
 	// POST /service-accounts/{accountId}/secrets
 	CreateServiceAccountSecret(ctx context.Context, request OptCreateServiceAccountSecretBody, params CreateServiceAccountSecretParams) (*CreateServiceAccountSecretOutputBody, error)
+	// CreateTeam invokes createTeam operation.
+	//
+	// Requires organization management permission. The name holds lowercase letters, digits, and '-',
+	// and is unique in the organization: a taken name answers 409 with type https://entire.
+	// com/errors/team/name-in-use.
+	//
+	// POST /orgs/{orgId}/teams
+	CreateTeam(ctx context.Context, request *CreateTeamInputBody, params CreateTeamParams) (*Team, error)
 	// DeclineInvitation invokes declineInvitation operation.
 	//
-	// Decline an organization invitation.
+	// Decline an invitation.
 	//
 	// POST /invitations/decline
 	DeclineInvitation(ctx context.Context, request *DeclineInvitationInputBody) error
+	// DeclineMeInvitation invokes declineMeInvitation operation.
+	//
+	// Decline one of the calling account's invitations.
+	//
+	// POST /me/invitations/{id}/decline
+	DeclineMeInvitation(ctx context.Context, params DeclineMeInvitationParams) error
 	// DeleteBinding invokes deleteBinding operation.
 	//
-	// Delete OIDC binding.
+	// **Accepted credentials:** User token.
+	// Removes an OIDC binding. A binding that does not exist answers 404. On a project that comes from
+	// GitHub, the caller must also own the GitHub organization, or the call returns 403. A project that
+	// comes from another external forge holds no service accounts and returns 409.
 	//
 	// DELETE /service-accounts/{accountId}/bindings/{bindingId}
 	DeleteBinding(ctx context.Context, params DeleteBindingParams) error
@@ -162,10 +340,20 @@ type Invoker interface {
 	DeleteOrg(ctx context.Context, params DeleteOrgParams) (*DeleteOrgNoContent, error)
 	// DeletePluginInstallation invokes deletePluginInstallation operation.
 	//
-	// Requires project#manage or org#manage on the installation owner. Org deletion must begin first.
+	// Requires project#manage on the installation's project.
 	//
 	// DELETE /plugins/{plugin}/installations/{id}
 	DeletePluginInstallation(ctx context.Context, params DeletePluginInstallationParams) error
+	// DeletePluginRegistration invokes deletePluginRegistration operation.
+	//
+	// Requires project#manage on the plugin's owner project. A GitHub namespace admin of a mirrored
+	// owner project also manages the plugins it owns. Any other caller gets 404. Refused with
+	// plugin_listed while the plugin is listed. The plugin is gone from every read, install and token
+	// mint at once, and core deletes its uploaded logo. Core then uninstalls each installation, as its
+	// project's manager would, and then removes the plugin.
+	//
+	// DELETE /plugin-registrations/{plugin_id}
+	DeletePluginRegistration(ctx context.Context, params DeletePluginRegistrationParams) error
 	// DeleteProject invokes deleteProject operation.
 	//
 	// Delete a project.
@@ -174,32 +362,42 @@ type Invoker interface {
 	DeleteProject(ctx context.Context, params DeleteProjectParams) (*DeleteProjectNoContent, error)
 	// DeleteRepo invokes deleteRepo operation.
 	//
-	// Delete repository.
+	// Deleting a native repository needs manage access on it. Deleting a GitHub mirror needs admin
+	// access to the upstream GitHub repository. For a user-owned upstream, the GitHub user who owns it
+	// may delete the mirror. Entire access, including platform authority, does not grant a mirror delete,
+	//  and service accounts cannot delete a mirror.
 	//
 	// DELETE /repos/{repoId}
 	DeleteRepo(ctx context.Context, params DeleteRepoParams) (DeleteRepoRes, error)
-	// DeleteRepoCIWebhook invokes deleteRepoCIWebhook operation.
-	//
-	// Deletes the subscription and clears this repo's own enrolment marker. This does NOT immediately
-	// revoke the automation's access to the repo: that access normally continues, on its existing expiry,
-	//  in the background. Pass keep_identity=true to leave the marker untouched too — for an immediate
-	// re-enroll, which always resumes the same automation_id either way. The Buildkite pipeline is
-	// always kept.
-	//
-	// DELETE /repos/{repoId}/ci-webhooks/{id}
-	DeleteRepoCIWebhook(ctx context.Context, params DeleteRepoCIWebhookParams) error
 	// DeleteServiceAccount invokes deleteServiceAccount operation.
 	//
-	// Delete service account.
+	// **Accepted credentials:** User token.
+	// Deletes the service account and revokes its repo and project grants. Its secrets and OIDC bindings
+	// stop working. Requires permission to manage the service account's project. On a project that comes
+	// from GitHub, the caller must also own the GitHub organization, or the call returns 403. A project
+	// that comes from another external forge holds no service accounts and returns 409.
 	//
 	// DELETE /service-accounts/{accountId}
 	DeleteServiceAccount(ctx context.Context, params DeleteServiceAccountParams) error
 	// DeleteServiceAccountSecret invokes deleteServiceAccountSecret operation.
 	//
-	// Delete service account secret.
+	// **Accepted credentials:** User token.
+	// Revokes one secret. Access tokens already issued from the secret stay valid until they expire. A
+	// secret that does not exist answers 404. A request to a region other than the service account's
+	// home region returns 421 with the home region's URL. On a project that comes from GitHub, the
+	// caller must also own the GitHub organization, or the call returns 403. A project that comes from
+	// another external forge holds no service accounts and returns 409.
 	//
 	// DELETE /service-accounts/{accountId}/secrets/{secret_id}
 	DeleteServiceAccountSecret(ctx context.Context, params DeleteServiceAccountSecretParams) error
+	// DeleteTeam invokes deleteTeam operation.
+	//
+	// Requires organization management permission. Removes the team's members with the team. A team that
+	// directory sync owns is read-only here: the write answers 409 with type https://entire.
+	// com/errors/team/directory-managed.
+	//
+	// DELETE /orgs/{orgId}/teams/{team_id}
+	DeleteTeam(ctx context.Context, params DeleteTeamParams) error
 	// DetachMyHandle invokes detachMyHandle operation.
 	//
 	// Detach a linked sign-in method from the calling account.
@@ -212,27 +410,44 @@ type Invoker interface {
 	// checks apply to the caller. Only a platform admin with an undelegated credential may set
 	// requestedBy to run them for another account. A dry run changes nothing and returns a snapshot: the
 	// detach checks every precondition again. A real detach freezes writes, waits for the mirror to
-	// match GitHub's refs, and rewires the repository. It answers complete, in_progress while the rewire
-	// runs on, or stalled when the rewire stopped; the repository stays frozen until it finishes. An
-	// in_progress or stalled answer carries statusUrl, the path of GET /repos/{repoId}/detach. Poll it
-	// until it reads complete. A stalled detach reads in_progress again once the sweep or a call resumes
-	// it. A call on a detach that stopped after its group rewrite resumes it and skips the preconditions.
-	//  A requester who fails the authorization rule, or a repo whose GitHub App is not installed, gets a
-	// refusal instead of a plan, so the github-app-installed and requester-authorized results always
-	// pass in a returned plan. import-complete fails until the placement's data plane marks its initial
-	// import complete. A mirror with no completed sync since the mark was introduced needs a resync
-	// first; if the check still fails after the sync, ask support.
+	// match GitHub's refs, and rewires the repository. After the detach, only the target project grants
+	// member access. A public repository stays public, and platform admins keep access. A real detach
+	// answers in_progress with statusUrl, the path of GET /repos/{repoId}/detach, once the group is
+	// rewritten. The rewire runs in the background and the repository stays frozen until it finishes.
+	// Poll statusUrl until it reads complete. A detach that stalls reads stalled, and reads in_progress
+	// again once the sweep or a call resumes it. A call on a detach that stopped after its group rewrite
+	// resumes it and skips the preconditions. A requester who fails the authorization rule, or a repo
+	// whose GitHub App is not installed, gets a refusal instead of a plan, so the github-app-installed
+	// and requester-authorized results always pass in a returned plan. import-complete fails until the
+	// placement's data plane marks its initial import complete. A mirror with no completed sync since
+	// the mark was introduced needs a resync first; if the check still fails after the sync, ask support.
 	//
 	// POST /repos/{repoId}/detach
 	DetachRepo(ctx context.Context, request *DetachRepoBody, params DetachRepoParams) (*DetachRepoResult, error)
-	// DisconnectOrgCIDepotOrganization invokes disconnectOrgCIDepotOrganization operation.
+	// GetAccountBilling invokes getAccountBilling operation.
 	//
-	// Operator-only: requires platform#admin. The operation removes only the Depot connection and never
-	// a Buildkite credential with the same name. Repositories subscribe through the connected Depot
-	// organization. Active subscriptions stop dispatching when the connection is removed.
+	// GET /me/billing
+	GetAccountBilling(ctx context.Context, params GetAccountBillingParams) (*BillingStatus, error)
+	// GetAccountBillingChargeInvoice invokes getAccountBillingChargeInvoice operation.
 	//
-	// DELETE /orgs/{orgId}/ci/depot/connection/{account}
-	DisconnectOrgCIDepotOrganization(ctx context.Context, params DisconnectOrgCIDepotOrganizationParams) error
+	// Needs the same access as the charges list. Answers 404 for a charge without a Stripe invoice.
+	//
+	// GET /me/billing/charges/{charge_id}/invoice
+	GetAccountBillingChargeInvoice(ctx context.Context, params GetAccountBillingChargeInvoiceParams) (*BillingChargeInvoiceBody, error)
+	// GetAccountBillingPurchase invokes getAccountBillingPurchase operation.
+	//
+	// GET /me/billing/purchases/{purchase_id}
+	GetAccountBillingPurchase(ctx context.Context, params GetAccountBillingPurchaseParams) (*BillingPurchase, error)
+	// GetAccountBillingSpend invokes getAccountBillingSpend operation.
+	//
+	// GET /me/billing/spend
+	GetAccountBillingSpend(ctx context.Context, params GetAccountBillingSpendParams) (*BillingSpend, error)
+	// GetAccountByUsername invokes getAccountByUsername operation.
+	//
+	// Resolve an Entire username to its account.
+	//
+	// GET /accounts/by-username/{username}
+	GetAccountByUsername(ctx context.Context, params GetAccountByUsernameParams) (*AccountByUsernameHeaders, error)
 	// GetAccountProfile invokes getAccountProfile operation.
 	//
 	// Get the viewer-scoped profile of an account.
@@ -253,7 +468,7 @@ type Invoker interface {
 	GetDeletionPreview(ctx context.Context) (*GetDeletionPreviewOutputBody, error)
 	// GetMe invokes getMe operation.
 	//
-	// Get the calling account's identity and profile.
+	// **Accepted credentials:** User token.
 	//
 	// GET /me
 	GetMe(ctx context.Context) (*GetMeOutputBody, error)
@@ -277,10 +492,28 @@ type Invoker interface {
 	GetOnboardingStatus(ctx context.Context) (*GetOnboardingStatusOutputBody, error)
 	// GetOrg invokes getOrg operation.
 	//
-	// Get an organization.
+	// **Accepted credentials:** User token.
 	//
 	// GET /orgs/{orgId}
 	GetOrg(ctx context.Context, params GetOrgParams) (*Org, error)
+	// GetOrgBilling invokes getOrgBilling operation.
+	//
+	// GET /orgs/{org_id}/billing
+	GetOrgBilling(ctx context.Context, params GetOrgBillingParams) (*BillingStatus, error)
+	// GetOrgBillingChargeInvoice invokes getOrgBillingChargeInvoice operation.
+	//
+	// Needs the same access as the charges list. Answers 404 for a charge without a Stripe invoice.
+	//
+	// GET /orgs/{org_id}/billing/charges/{charge_id}/invoice
+	GetOrgBillingChargeInvoice(ctx context.Context, params GetOrgBillingChargeInvoiceParams) (*BillingChargeInvoiceBody, error)
+	// GetOrgBillingPurchase invokes getOrgBillingPurchase operation.
+	//
+	// GET /orgs/{org_id}/billing/purchases/{purchase_id}
+	GetOrgBillingPurchase(ctx context.Context, params GetOrgBillingPurchaseParams) (*BillingPurchase, error)
+	// GetOrgBillingSpend invokes getOrgBillingSpend operation.
+	//
+	// GET /orgs/{org_id}/billing/spend
+	GetOrgBillingSpend(ctx context.Context, params GetOrgBillingSpendParams) (*BillingSpend, error)
 	// GetOrgPersonAccess invokes getOrgPersonAccess operation.
 	//
 	// Requires organization management permission. Selects the exact account within this organization's
@@ -290,40 +523,80 @@ type Invoker interface {
 	//
 	// GET /orgs/{orgId}/people/{accountId}/access
 	GetOrgPersonAccess(ctx context.Context, params GetOrgPersonAccessParams) (*OrgPersonHeaders, error)
+	// GetOrgTeamAccess invokes getOrgTeamAccess operation.
+	//
+	// Requires organization management permission. Returns the team's direct grants on projects and
+	// repositories in the organization, with caller-specific editing capabilities. A team outside the
+	// organization returns 404.
+	//
+	// GET /orgs/{orgId}/teams/{team_id}/access
+	GetOrgTeamAccess(ctx context.Context, params GetOrgTeamAccessParams) (*TeamAccessGrantsOutputBodyHeaders, error)
+	// GetPlugin invokes getPlugin operation.
+	//
+	// Get a plugin's catalog entry.
+	//
+	// GET /plugins/{plugin}
+	GetPlugin(ctx context.Context, params GetPluginParams) (*Plugin, error)
 	// GetPluginInstallation invokes getPluginInstallation operation.
 	//
-	// Requires project#manage on the installation's project. Org installations are not served. A cursor
-	// from an earlier revision answers 409; restart from the first page.
+	// Requires project#manage on the installation's project. A cursor from an earlier revision answers
+	// 409; restart from the first page.
 	//
 	// GET /plugins/{plugin}/installations/{id}
 	GetPluginInstallation(ctx context.Context, params GetPluginInstallationParams) (*GetPluginInstallationOutputBody, error)
+	// GetPluginRegistration invokes getPluginRegistration operation.
+	//
+	// Requires project#manage on the plugin's owner project. A GitHub namespace admin of a mirrored
+	// owner project also manages the plugins it owns. Any other caller gets 404.
+	//
+	// GET /plugin-registrations/{plugin_id}
+	GetPluginRegistration(ctx context.Context, params GetPluginRegistrationParams) (*PluginRegistration, error)
 	// GetProject invokes getProject operation.
 	//
-	// Get a project by id.
+	// **Accepted credentials:** User token.
 	//
 	// GET /projects/{projectId}
 	GetProject(ctx context.Context, params GetProjectParams) (*Project, error)
+	// GetProjectPersonAccess invokes getProjectPersonAccess operation.
+	//
+	// Requires project management permission, not organization management. Returns the account's grants
+	// on repositories of the project, one row per role and source, with caller-specific editing
+	// capabilities. Source direct is a grant to the account and can be edited with the repository grant
+	// operations. Source team names the team that gives the role; each team has its own row. Source
+	// github is read-only. Grants on the project itself and access inherited from the organization are
+	// not repeated here; read them from the project people list. An account with no repository grants
+	// returns an empty page. A cursor continues only the same project and account.
+	//
+	// GET /projects/{projectId}/people/{accountId}/access
+	GetProjectPersonAccess(ctx context.Context, params GetProjectPersonAccessParams) (*GetProjectPersonAccessOutputBodyHeaders, error)
+	// GetProjectPluginInstallation invokes getProjectPluginInstallation operation.
+	//
+	// Requires project#manage. Answers 404 when the project has no installation of the plugin.
+	//
+	// GET /projects/{projectId}/plugin-installations/{plugin}/id
+	GetProjectPluginInstallation(ctx context.Context, params GetProjectPluginInstallationParams) (*GetProjectPluginInstallationOutputBody, error)
+	// GetProjectTeamAccess invokes getProjectTeamAccess operation.
+	//
+	// Requires project management permission. Returns the team's direct grants on the project and its
+	// repositories, with caller-specific editing capabilities. A team outside the project's organization
+	// returns 404.
+	//
+	// GET /projects/{projectId}/teams/{team_id}/access
+	GetProjectTeamAccess(ctx context.Context, params GetProjectTeamAccessParams) (*TeamAccessGrantsOutputBodyHeaders, error)
 	// GetRepo invokes getRepo operation.
 	//
-	// Get repository.
+	// **Accepted credentials:** User token.
 	//
 	// GET /repos/{repoId}
 	GetRepo(ctx context.Context, params GetRepoParams) (*RepoHeaders, error)
-	// GetRepoCIDelivery invokes getRepoCIDelivery operation.
-	//
-	// The id is the opaque value from a list response. A payload is absent once its day has been swept
-	// (payload_absent=swept) or when no request was ever built (payload_absent=no_request).
-	//
-	// GET /repos/{repoId}/ci-deliveries/{id}
-	GetRepoCIDelivery(ctx context.Context, params GetRepoCIDeliveryParams) (*CIDeliveryDetailView, error)
 	// GetRepoDetach invokes getRepoDetach operation.
 	//
 	// Reports whether a detach of the repository is recorded, in progress, stalled, or complete, and its
-	// last finished step. Poll it after a detach answers in_progress or stalled: in_progress turns into
-	// complete when step 9 finishes. A stalled detach with resumable true reads in_progress again once
-	// the core's sweep resumes it. The sweep skips one with resumable false; a call to the detach from
-	// an admin of the repo's project or a platform admin resumes it. A requester who cannot see the
-	// repository gets 404. No other permission is needed.
+	// last finished step. Poll it after a detach answers in_progress: in_progress turns into complete
+	// when step 9 finishes. A stalled detach with resumable true reads in_progress again once the core's
+	// sweep resumes it. The sweep skips one with resumable false; a call to the detach from an admin of
+	// the repo's project or a platform admin resumes it. A requester who cannot see the repository gets
+	// 404. No other permission is needed.
 	//
 	// GET /repos/{repoId}/detach
 	GetRepoDetach(ctx context.Context, params GetRepoDetachParams) (*RepoDetachState, error)
@@ -335,10 +608,17 @@ type Invoker interface {
 	GetRepoVisibility(ctx context.Context, params GetRepoVisibilityParams) (*GetRepoVisibilityOutputBody, error)
 	// GetServiceAccount invokes getServiceAccount operation.
 	//
-	// Get service account.
+	// **Accepted credentials:** User token.
 	//
 	// GET /service-accounts/{accountId}
 	GetServiceAccount(ctx context.Context, params GetServiceAccountParams) (*ServiceAccount, error)
+	// GetTeam invokes getTeam operation.
+	//
+	// Requires team view permission, or organization view permission. A team of another organization
+	// answers 404.
+	//
+	// GET /orgs/{orgId}/teams/{team_id}
+	GetTeam(ctx context.Context, params GetTeamParams) (*Team, error)
 	// GetTopology invokes getTopology operation.
 	//
 	// Get the cluster topology as a jurisdiction → region → cluster tree.
@@ -353,22 +633,60 @@ type Invoker interface {
 	GetVersion(ctx context.Context) (*GetVersionOutputBody, error)
 	// GrantProjectAccess invokes grantProjectAccess operation.
 	//
-	// Grant project access to an identity.
+	// The add is direct, and answers 201, when no invitation is needed. On /api/v1 the grant is direct
+	// for an active member of the owning organization, an account that already holds a grant on the
+	// project, and a service account. A team grant (granteeType team with team_id) is always direct: the
+	// team must belong to the organization that owns the project. Any other account is outside this
+	// project and joins only by an invitation that it accepts. Set allow_invitation to create that
+	// invitation: the add then answers 202 with invitation_id and expires_at, and the account holds no
+	// access until it accepts. Without allow_invitation, that add answers 409 with type https://entire.
+	// com/errors/invitation/required and writes nothing. The add checks allow_invitation before the
+	// refusals that apply only to an invitation. A retry with allow_invitation therefore invites the
+	// account. 201 never carries an invitation. A repeat add reuses an open invitation for the same role
+	// and sends no second mail; another role answers 409 with type https://entire.
+	// com/errors/invitation/role-mismatch until the invitation is revoked. Invitation mail to one
+	// account is limited: 429 carries Retry-After. The invitation is created on the project's home core:
+	// another core answers 421.
 	//
 	// POST /projects/{projectId}/grants
-	GrantProjectAccess(ctx context.Context, request *GrantAccessBody, params GrantProjectAccessParams) (*GrantProjectAccessOutputBody, error)
+	GrantProjectAccess(ctx context.Context, request *GrantAccessBody, params GrantProjectAccessParams) (GrantProjectAccessRes, error)
 	// GrantRepoAccess invokes grantRepoAccess operation.
 	//
-	// Grant repo access to an identity.
+	// The add is direct, and answers 201, when no invitation is needed. On /api/v1 the grant is direct
+	// for an account with a grant on the owning project, an active member of the owning organization, an
+	// account that already holds a grant on the repository, and a service account. A team grant
+	// (granteeType team with team_id) is always direct: the team must belong to the organization that
+	// owns the repository's project. Any other account is outside this repository and joins only by an
+	// invitation that it accepts. Set allow_invitation to create that invitation: the add then answers
+	// 202 with invitation_id and expires_at, and the account holds no access until it accepts. Without
+	// allow_invitation, that add answers 409 with type https://entire.com/errors/invitation/required and
+	// writes nothing. The add checks allow_invitation before the refusals that apply only to an
+	// invitation. A retry with allow_invitation therefore invites the account unless this repository
+	// refuses invitations; the sentences below name those refusals. 201 never carries an invitation. A
+	// repeat add reuses an open invitation for the same role and sends no second mail; another role
+	// answers 409 with type https://entire.com/errors/invitation/role-mismatch until the invitation is
+	// revoked. The add also answers 409, with no type, for a repository of an organization linked to
+	// GitHub or outside its project's region: such a repository admits no account by invitation.
+	// Invitation mail to one account is limited: 429 carries Retry-After. The invitation is created on
+	// the repository's home core: another core answers 421.
 	//
 	// POST /repos/{repoId}/grants
-	GrantRepoAccess(ctx context.Context, request *GrantAccessBody, params GrantRepoAccessParams) (*GrantRepoAccessOutputBody, error)
+	GrantRepoAccess(ctx context.Context, request *GrantAccessBody, params GrantRepoAccessParams) (GrantRepoAccessRes, error)
 	// GrantServiceAccountAccess invokes grantServiceAccountAccess operation.
 	//
-	// Grant service account access on a repo or project.
+	// **Accepted credentials:** User token.
+	// Gives the service account a role on a repo or project. The resource must belong to the service
+	// account's project. A repo grant needs permission to manage the repo. A project grant needs
+	// permission to manage the project. On a project that comes from GitHub, the caller must also own
+	// the GitHub organization, or the call returns 403. A project that comes from another external forge
+	// holds no service accounts and returns 409.
 	//
 	// POST /service-accounts/{accountId}/grants
 	GrantServiceAccountAccess(ctx context.Context, request *GrantServiceAccountAccessInputBody, params GrantServiceAccountAccessParams) (*GrantServiceAccountAccessOutputBody, error)
+	// ListAccountBillingCharges invokes listAccountBillingCharges operation.
+	//
+	// GET /me/billing/charges
+	ListAccountBillingCharges(ctx context.Context, params ListAccountBillingChargesParams) (*BillingChargesBody, error)
 	// ListAuditEvents invokes listAuditEvents operation.
 	//
 	// List the calling account's recent audit events.
@@ -383,16 +701,40 @@ type Invoker interface {
 	ListAvailableMirrors(ctx context.Context, params ListAvailableMirrorsParams) (*ListAvailableMirrorsOutputBody, error)
 	// ListBindings invokes listBindings operation.
 	//
-	// List OIDC bindings.
+	// **Accepted credentials:** User token.
 	//
 	// GET /service-accounts/{accountId}/bindings
 	ListBindings(ctx context.Context, params ListBindingsParams) (*ListBindingsOutputBody, error)
 	// ListClusters invokes listClusters operation.
 	//
-	// List data-plane clusters attached to this control plane.
+	// **Accepted credentials:** User token.
 	//
 	// GET /clusters
 	ListClusters(ctx context.Context) (*ListClustersOutputBody, error)
+	// ListLimits invokes listLimits operation.
+	//
+	// **Accepted credentials:** User token.
+	// Lists every resource limit with its default for each subject type it applies to. Any signed-in
+	// account can read it. The list is not paginated.
+	//
+	// GET /limits
+	ListLimits(ctx context.Context) (*ListLimitsOutputBody, error)
+	// ListManagedPluginInstallations invokes listManagedPluginInstallations operation.
+	//
+	// Covers each project where the caller holds project#manage, and each GitHub-sourced project whose
+	// namespace the caller administers. The namespace check can be up to an hour old, so a former admin
+	// can still list those installations for that long. Deleting installations are never listed.
+	// Installations are ordered by plugin name, ignoring case, then installation id. An unknown plugin
+	// slug lists nothing.
+	//
+	// GET /plugin-installations
+	ListManagedPluginInstallations(ctx context.Context, params ListManagedPluginInstallationsParams) (*ListManagedPluginInstallationsOutputBody, error)
+	// ListMeInvitations invokes listMeInvitations operation.
+	//
+	// List the calling account's open invitations in this jurisdiction.
+	//
+	// GET /me/invitations
+	ListMeInvitations(ctx context.Context) (*ListMeInvitationsOutputBodyHeaders, error)
 	// ListMirrorCollaborators invokes listMirrorCollaborators operation.
 	//
 	// List the principals with access to a mirror (live GitHub-admin gated).
@@ -405,6 +747,12 @@ type Invoker interface {
 	//
 	// GET /mirrors
 	ListMirrors(ctx context.Context, params ListMirrorsParams) (*ListMirrorsOutputBody, error)
+	// ListMyPluginAuthorizations invokes listMyPluginAuthorizations operation.
+	//
+	// List the plugins the calling account allowed to sign it in.
+	//
+	// GET /me/plugin-authorizations
+	ListMyPluginAuthorizations(ctx context.Context, params ListMyPluginAuthorizationsParams) (*ListMyPluginAuthorizationsOutputBody, error)
 	// ListNativeMirrors invokes listNativeMirrors operation.
 	//
 	// List native-mirror placement status.
@@ -413,17 +761,16 @@ type Invoker interface {
 	ListNativeMirrors(ctx context.Context, params ListNativeMirrorsParams) (*ListNativeMirrorsOutputBody, error)
 	// ListOIDCProviders invokes listOIDCProviders operation.
 	//
-	// List federated OIDC identity providers.
+	// **Accepted credentials:** User token.
+	// Lists the OIDC identity providers that a service account binding can trust. Every caller sees
+	// every provider. A project manager can bind only the providers with self_serve set.
 	//
 	// GET /oidc-providers
 	ListOIDCProviders(ctx context.Context, params ListOIDCProvidersParams) (*ListOIDCProvidersOutputBody, error)
-	// ListOrgCIDepotOrganizations invokes listOrgCIDepotOrganizations operation.
+	// ListOrgBillingCharges invokes listOrgBillingCharges operation.
 	//
-	// Requires org#manage. A Depot connection holds no secret. Repositories subscribe through the
-	// connected Depot organization.
-	//
-	// GET /orgs/{orgId}/ci/depot/connections
-	ListOrgCIDepotOrganizations(ctx context.Context, params ListOrgCIDepotOrganizationsParams) (*ListOrgCIDepotOrganizationsOutputBody, error)
+	// GET /orgs/{org_id}/billing/charges
+	ListOrgBillingCharges(ctx context.Context, params ListOrgBillingChargesParams) (*BillingChargesBody, error)
 	// ListOrgInvitations invokes listOrgInvitations operation.
 	//
 	// List an organization's invitations.
@@ -432,7 +779,7 @@ type Invoker interface {
 	ListOrgInvitations(ctx context.Context, params ListOrgInvitationsParams) (*ListOrgInvitationsOutputBody, error)
 	// ListOrgMembers invokes listOrgMembers operation.
 	//
-	// List members of an organization.
+	// **Accepted credentials:** User token.
 	//
 	// GET /orgs/{orgId}/members
 	ListOrgMembers(ctx context.Context, params ListOrgMembersParams) (*ListOrgMembersOutputBody, error)
@@ -450,7 +797,7 @@ type Invoker interface {
 	// suspended mirror targets do not block readiness; recorded edges still serve. Overdue eligible
 	// snapshots or missing mirror mappings return 503. Filters select people by recorded grants, not
 	// inherited roles. Load /people/{accountId}/access when opening an editor; it returns that person's
-	// grants and fresh editing capabilities. The list has no full mode. Filters and totalCount apply
+	// grants and fresh editing capabilities. The list has no full mode. Filters and total_count apply
 	// before cursor pagination; sort and order select the order, name by default. Outstanding
 	// invitations are keyed by email and never joined to an account. They appear only on an unfiltered
 	// first page. Only the organization's home core serves this list; other cores answer 421.
@@ -459,22 +806,50 @@ type Invoker interface {
 	ListOrgPeople(ctx context.Context, params ListOrgPeopleParams) (*ListOrgPeopleOutputBodyHeaders, error)
 	// ListOrgProjects invokes listOrgProjects operation.
 	//
-	// List projects owned by an organization.
+	// **Accepted credentials:** User token.
 	//
 	// GET /orgs/{orgId}/projects
 	ListOrgProjects(ctx context.Context, params ListOrgProjectsParams) (*ListOrgProjectsOutputBody, error)
+	// ListOrgTeamAccess invokes listOrgTeamAccess operation.
+	//
+	// Requires organization management permission and serves only from the organization's home core.
+	// Returns every team, including teams with no grants. Access scopes list recorded grants on projects
+	// and repositories. Filters and total_count apply before cursor pagination.
+	//
+	// GET /orgs/{orgId}/team-access
+	ListOrgTeamAccess(ctx context.Context, params ListOrgTeamAccessParams) (*ListOrgTeamAccessOutputBodyHeaders, error)
 	// ListOrgs invokes listOrgs operation.
 	//
-	// List organizations the caller can see (or one by name).
+	// **Accepted credentials:** User token.
 	//
 	// GET /orgs
 	ListOrgs(ctx context.Context, params ListOrgsParams) (*ListOrgsOutputBodyHeaders, error)
-	// ListPluginInstallations invokes listPluginInstallations operation.
+	// ListPluginPermissions invokes listPluginPermissions operation.
 	//
-	// Requires project#manage with project_id, or org#manage with org_id.
+	// Any signed-in account can read it.
 	//
-	// GET /plugins/{plugin}/installations
-	ListPluginInstallations(ctx context.Context, params ListPluginInstallationsParams) (*ListPluginInstallationsOutputBody, error)
+	// GET /plugin-permissions
+	ListPluginPermissions(ctx context.Context) (*ListPluginPermissionsOutputBody, error)
+	// ListPluginRegistrations invokes listPluginRegistrations operation.
+	//
+	// With project_id, requires project#manage on it. A GitHub namespace admin of a mirrored project
+	// also sees its plugins. Without one, lists the plugins of every project where the caller holds
+	// project#manage. Plugins are ordered by name, ignoring case, then slug.
+	//
+	// GET /plugin-registrations
+	ListPluginRegistrations(ctx context.Context, params ListPluginRegistrationsParams) (*ListPluginRegistrationsOutputBody, error)
+	// ListPlugins invokes listPlugins operation.
+	//
+	// List the plugins this core installs.
+	//
+	// GET /plugins
+	ListPlugins(ctx context.Context, params ListPluginsParams) (*ListPluginsOutputBody, error)
+	// ListProjectAvailablePlacements invokes listProjectAvailablePlacements operation.
+	//
+	// List clusters available for placements of a new repository in a project.
+	//
+	// GET /projects/{projectId}/available-placements
+	ListProjectAvailablePlacements(ctx context.Context, params ListProjectAvailablePlacementsParams) (*ListProjectNativeMirrorTargetsOutputBodyHeaders, error)
 	// ListProjectCollaborators invokes listProjectCollaborators operation.
 	//
 	// Without repoId, returns people who can manage or write the project, plus source-managed members of
@@ -487,6 +862,12 @@ type Invoker interface {
 	//
 	// GET /projects/{projectId}/collaborators
 	ListProjectCollaborators(ctx context.Context, params ListProjectCollaboratorsParams) (*ListProjectCollaboratorsOutputBodyHeaders, error)
+	// ListProjectInvitations invokes listProjectInvitations operation.
+	//
+	// List a project's invitations.
+	//
+	// GET /projects/{projectId}/invitations
+	ListProjectInvitations(ctx context.Context, params ListProjectInvitationsParams) (*ListResourceInvitationsOutputBody, error)
 	// ListProjectMembers invokes listProjectMembers operation.
 	//
 	// List project members and their roles.
@@ -504,57 +885,103 @@ type Invoker interface {
 	//
 	// GET /projects/{projectId}/people
 	ListProjectPeople(ctx context.Context, params ListProjectPeopleParams) (*ResourcePeopleOutputBody, error)
+	// ListProjectPersonRepositories invokes listProjectPersonRepositories operation.
+	//
+	// Requires project management permission. Returns the repositories of the project, including those
+	// where the account holds no role, ordered by name. Each row lists the sources that give the person
+	// access now: direct, project, team, owner, organization, and github. It gives the effective role
+	// and the effective role without the direct source. A stored grant that gives no access, such as one
+	// of a member who is no longer active, is not a source and not in the effective role. The direct
+	// object still reports its role. The public_read field is true when the repository is public and not
+	// suspended. Then every account can read it, so no role does not mean no access. It is not a role or
+	// a source. The direct object has a state. State none means the person has no direct role and the
+	// caller may grant one. State editable means the person has a direct role that the caller may change
+	// or remove. State read_only means the person has a direct role that the caller cannot change here.
+	// State unavailable means the person has no direct role and the caller cannot grant one here. When
+	// state is none or editable, capabilities.allowed_roles lists the roles to request. Pass repo_id as
+	// repoId to grantRepoAccess, and omit allow_invitation so the write never invites. Remove with
+	// revokeRepoAccess and the same repo_id. Both operations resolve the repository's native primary
+	// placement and reauthorize the caller. The grant is an upsert and overwrites a concurrent grant, so
+	// state none is not a lock. With has_access true, only repositories where the account holds a role
+	// from any source are listed, and the count covers only those. A cursor continues only the same
+	// project, account, search, and has_access.
+	//
+	// GET /projects/{projectId}/people/{accountId}/repositories
+	ListProjectPersonRepositories(ctx context.Context, params ListProjectPersonRepositoriesParams) (*ListProjectPersonRepositoriesOutputBodyHeaders, error)
+	// ListProjectPersonRepositoryCandidates invokes listProjectPersonRepositoryCandidates operation.
+	//
+	// Requires project management permission. Returns the repositories of the project where the account
+	// holds no direct grant on any placement, including repositories where it inherits a role. A row
+	// gives the inherited role and the roles the caller may request, as direct.allowed_roles does on
+	// listProjectPersonRepositories. An empty allowed_roles means the caller cannot grant a direct role
+	// on that repository. Search runs before counting and pagination. Only the name sort key is accepted,
+	//  and another key returns 400. A cursor continues only the sort and search that issued it. Add a
+	// candidate with grantRepoAccess, using repo_id as repoId.
+	//
+	// GET /projects/{projectId}/people/{accountId}/repository-candidates
+	ListProjectPersonRepositoryCandidates(ctx context.Context, params ListProjectPersonRepositoryCandidatesParams) (*ListProjectRepositoryCandidatesOutputBodyHeaders, error)
+	// ListProjectPluginInstallations invokes listProjectPluginInstallations operation.
+	//
+	// Requires project#read. Each item carries its plugin, including an unlisted one. Items carry no
+	// manage_url.
+	//
+	// GET /projects/{projectId}/plugin-installations
+	ListProjectPluginInstallations(ctx context.Context, params ListProjectPluginInstallationsParams) (*ListProjectPluginInstallationsOutputBody, error)
 	// ListProjectRepos invokes listProjectRepos operation.
 	//
-	// List repositories in a project (or one by name).
+	// **Accepted credentials:** User token.
 	//
 	// GET /projects/{projectId}/repos
 	ListProjectRepos(ctx context.Context, params ListProjectReposParams) (*ListProjectReposOutputBody, error)
+	// ListProjectTeamRepositories invokes listProjectTeamRepositories operation.
+	//
+	// Requires project management permission. Returns the repositories of the project, including those
+	// where the team holds no role, ordered by name. Each row lists the sources that give the team
+	// access now: direct, a grant on the repository, and project, a grant on the project. It gives the
+	// effective role and the effective role without the direct source. The public_read field is true
+	// when the repository is public and not suspended. It is not a role or a source. The direct object
+	// has a state, as on listProjectPersonRepositories. When state is none or editable, capabilities.
+	// allowed_roles lists the roles to request. Pass repo_id as repoId to grantRepoAccess with
+	// granteeType team, and remove with revokeRepoAccess. With has_access true, only repositories where
+	// the team holds a role are listed, and the count covers only those. A team outside the project's
+	// organization returns 404. A cursor continues only the same project, team, search, and has_access.
+	//
+	// GET /projects/{projectId}/teams/{team_id}/repositories
+	ListProjectTeamRepositories(ctx context.Context, params ListProjectTeamRepositoriesParams) (*ListProjectTeamRepositoriesOutputBodyHeaders, error)
+	// ListProjectTeamRepositoryCandidates invokes listProjectTeamRepositoryCandidates operation.
+	//
+	// Requires project management permission. Returns the repositories of the project where the team
+	// holds no direct grant on any placement, including repositories where it holds a project role. A
+	// row gives the inherited role and the roles the caller may request, as direct.allowed_roles does on
+	// listProjectTeamRepositories. An empty allowed_roles means the caller cannot grant a direct role on
+	// that repository. A team outside the project's organization returns 404. Search runs before
+	// counting and pagination. Only the name sort key is accepted, and another key returns 400. A cursor
+	// continues only the sort and search that issued it. Add a candidate with grantRepoAccess with
+	// granteeType team, using repo_id as repoId.
+	//
+	// GET /projects/{projectId}/teams/{team_id}/repository-candidates
+	ListProjectTeamRepositoryCandidates(ctx context.Context, params ListProjectTeamRepositoryCandidatesParams) (*ListProjectRepositoryCandidatesOutputBodyHeaders, error)
+	// ListProjectTeams invokes listProjectTeams operation.
+	//
+	// Returns teams with a grant on the project or a repository in the project. Teams with only
+	// repository grants omit role. The role filter excludes those teams, and role sorting places them
+	// last. Search, role, and source filters run before pagination. A cursor continues only the sort and
+	// filters that issued it.
+	//
+	// GET /projects/{projectId}/teams
+	ListProjectTeams(ctx context.Context, params ListProjectTeamsParams) (*ListProjectTeamsOutputBody, error)
 	// ListProjects invokes listProjects operation.
 	//
-	// List projects accessible to the caller (or one by name).
+	// **Accepted credentials:** User token.
 	//
 	// GET /projects
 	ListProjects(ctx context.Context, params ListProjectsParams) (*ListProjectsOutputBody, error)
-	// ListRepoCIBuilds invokes listRepoCIBuilds operation.
+	// ListRepoAvailablePlacements invokes listRepoAvailablePlacements operation.
 	//
-	// List a repo's CI build statuses.
+	// List clusters available for a new placement of a repository.
 	//
-	// GET /repos/{repoId}/ci-builds
-	ListRepoCIBuilds(ctx context.Context, params ListRepoCIBuildsParams) (*ListRepoCIBuildsOutputBody, error)
-	// ListRepoCIDeliveries invokes listRepoCIDeliveries operation.
-	//
-	// Recent deliveries, newest first. direction=outbound (default) is what Entire sent the repo's CI
-	// when refs changed; direction=inbound is what that CI sent back.
-	//
-	// GET /repos/{repoId}/ci-deliveries
-	ListRepoCIDeliveries(ctx context.Context, params ListRepoCIDeliveriesParams) (*ListRepoCIDeliveriesOutputBody, error)
-	// ListRepoCIProviders invokes listRepoCIProviders operation.
-	//
-	// Returns each provider's enrolment form AS DATA: its modes, its fields, and the select options
-	// drawn from this repo's owning org's connected credentials and registered clusters. A client
-	// renders what it is handed and posts back provider/provider_account/target_ref/mode/config, so it
-	// never names a CI vendor in its own source. A provider the org cannot enrol into yet comes back
-	// enrollable=false with a reason a customer can act on, rather than being omitted. Authz:
-	// repo#manage_ci, the same gate as enrolling.
-	//
-	// GET /repos/{repoId}/ci-webhooks/providers
-	ListRepoCIProviders(ctx context.Context, params ListRepoCIProvidersParams) (*ListRepoCIProvidersOutputBody, error)
-	// ListRepoCIWebhookAudit invokes listRepoCIWebhookAudit operation.
-	//
-	// Audited ci_webhook_enrolled / _updated / _deleted / _identity_rolled_back / _identity_orphaned
-	// events for this repo, newest first, from core's domain audit log. The entire-ci-webhooks
-	// subscription row records no actor, so this is the only way to attribute an enrollment — and it
-	// covers subscriptions created before this endpoint existed. Authz: repo#manage_ci.
-	//
-	// GET /repos/{repoId}/ci-webhooks/audit
-	ListRepoCIWebhookAudit(ctx context.Context, params ListRepoCIWebhookAuditParams) (*ListRepoCIWebhookAuditOutputBody, error)
-	// ListRepoCIWebhooks invokes listRepoCIWebhooks operation.
-	//
-	// List a repo's CI webhooks.
-	//
-	// GET /repos/{repoId}/ci-webhooks
-	ListRepoCIWebhooks(ctx context.Context, params ListRepoCIWebhooksParams) (*ListRepoCIWebhooksOutputBody, error)
+	// GET /repos/{repoId}/available-placements
+	ListRepoAvailablePlacements(ctx context.Context, params ListRepoAvailablePlacementsParams) (*ListNativeMirrorTargetsOutputBodyHeaders, error)
 	// ListRepoCollaborators invokes listRepoCollaborators operation.
 	//
 	// List repo collaborators.
@@ -567,6 +994,12 @@ type Invoker interface {
 	//
 	// GET /repos/{repoId}/grants
 	ListRepoGrants(ctx context.Context, params ListRepoGrantsParams) (*ListRepoGrantsOutputBody, error)
+	// ListRepoInvitations invokes listRepoInvitations operation.
+	//
+	// List a repository's invitations.
+	//
+	// GET /repos/{repoId}/invitations
+	ListRepoInvitations(ctx context.Context, params ListRepoInvitationsParams) (*ListResourceInvitationsOutputBody, error)
 	// ListRepoLanguageFacets invokes listRepoLanguageFacets operation.
 	//
 	// List repository language facets.
@@ -588,78 +1021,153 @@ type Invoker interface {
 	//
 	// GET /repos/{repoId}/people
 	ListRepoPeople(ctx context.Context, params ListRepoPeopleParams) (*ResourcePeopleOutputBody, error)
+	// ListRepoServiceAccountCandidates invokes listRepoServiceAccountCandidates operation.
+	//
+	// Requires repository management permission, not project view. Returns the service accounts of the
+	// repository's owning project that hold no direct grant on the repository, including accounts with
+	// access inherited from the project. Accounts that Entire manages never appear. On a repository of a
+	// GitHub project, the caller must also own the GitHub organization. A repository of a project whose
+	// forge holds no service accounts answers 409. Search runs before counting and pagination. A cursor
+	// continues only the sort and search that issued it. Add a candidate with POST
+	// /service-accounts/{accountId}/grants.
+	//
+	// GET /repos/{repoId}/service-account-candidates
+	ListRepoServiceAccountCandidates(ctx context.Context, params ListRepoServiceAccountCandidatesParams) (*ListRepoServiceAccountCandidatesOutputBodyHeaders, error)
+	// ListRepoServiceAccounts invokes listRepoServiceAccounts operation.
+	//
+	// Returns one row per service account with access to the repository: its strongest role, each source
+	// of that access, and the extra permissions of its direct grant. Search, role, and source filters
+	// run before pagination. exclude_system_managed also leaves out accounts that Entire manages, before
+	// counting and pagination. A cursor continues only the sort, order, and filters that issued it.
+	//
+	// GET /repos/{repoId}/service-accounts
+	ListRepoServiceAccounts(ctx context.Context, params ListRepoServiceAccountsParams) (*ListRepoServiceAccountsOutputBody, error)
+	// ListRepoTeams invokes listRepoTeams operation.
+	//
+	// Returns one row per team with access to the repository: its strongest role and each source of that
+	// access. Search, role, and source filters run before pagination. A cursor continues only the sort,
+	// order, and filters that issued it.
+	//
+	// GET /repos/{repoId}/teams
+	ListRepoTeams(ctx context.Context, params ListRepoTeamsParams) (*ListRepoTeamsOutputBody, error)
 	// ListRepos invokes listRepos operation.
 	//
-	// List the caller's readable repositories (placement index).
+	// **Accepted credentials:** User token.
 	//
 	// GET /repos
 	ListRepos(ctx context.Context, params ListReposParams) (*ListReposOutputBody, error)
 	// ListServiceAccountGrants invokes listServiceAccountGrants operation.
 	//
-	// List service account grants.
+	// **Accepted credentials:** User token.
+	// Lists the service account's repo and project grants. The response holds only grants on resources
+	// the caller can manage, so a page can be shorter than pageSize while nextPageToken is set.
 	//
 	// GET /service-accounts/{accountId}/grants
 	ListServiceAccountGrants(ctx context.Context, params ListServiceAccountGrantsParams) (*ListServiceAccountGrantsOutputBody, error)
+	// ListServiceAccountPermissions invokes listServiceAccountPermissions operation.
+	//
+	// **Accepted credentials:** User token.
+	// Lists the permissions a service account may hold on a grant beside its role, grouped by resource
+	// in display order. Returns the whole set in one response and takes no pagination parameters. Any
+	// signed-in account can read it.
+	//
+	// GET /service-account-permissions
+	ListServiceAccountPermissions(ctx context.Context) (*ListServiceAccountPermissionsOutputBody, error)
 	// ListServiceAccountSecrets invokes listServiceAccountSecrets operation.
 	//
-	// List service account secrets.
+	// **Accepted credentials:** User token.
+	// Lists secret metadata, newest first, including recently expired secrets. The response never
+	// contains a secret. A request to a region other than the service account's home region returns 421
+	// with the home region's URL.
 	//
 	// GET /service-accounts/{accountId}/secrets
 	ListServiceAccountSecrets(ctx context.Context, params ListServiceAccountSecretsParams) (*ListServiceAccountSecretsOutputBody, error)
 	// ListServiceAccounts invokes listServiceAccounts operation.
 	//
-	// List service accounts in an org or project.
+	// **Accepted credentials:** User token.
+	// Lists the service accounts in one organization or one project. Pass exactly one of orgId and
+	// project_id.
 	//
 	// GET /service-accounts
 	ListServiceAccounts(ctx context.Context, params ListServiceAccountsParams) (*ListServiceAccountsOutputBody, error)
+	// ListTeamMembers invokes listTeamMembers operation.
+	//
+	// Requires team view permission, or organization view permission. Returns members with their global
+	// public profile, in the order they joined the organization unless sort says otherwise. Each member
+	// carries the status of its organization membership: a pending or inactive member stays listed and
+	// can be removed.
+	//
+	// GET /orgs/{orgId}/teams/{team_id}/members
+	ListTeamMembers(ctx context.Context, params ListTeamMembersParams) (*ListTeamMembersOutputBody, error)
+	// ListTeams invokes listTeams operation.
+	//
+	// Returns teams, directory-sync teams included. A caller with organization view permission sees
+	// every team. Any other caller sees the teams it belongs to and receives 403 when there are none.
+	//
+	// GET /orgs/{orgId}/teams
+	ListTeams(ctx context.Context, params ListTeamsParams) (*ListTeamsOutputBody, error)
+	// LookupProjectBySlug invokes lookupProjectBySlug operation.
+	//
+	// Routing only: the project ID, its jurisdiction and primary processing cell, and its canonical
+	// public name. No user permission is checked; entire-api authorizes every request the BFF routes
+	// with this answer. Requires a verified web-bff-api Cloudflare Access assertion; any other caller
+	// receives 401. Missing, ambiguous and unrouted projects return 404.
+	//
+	// GET /projects/lookup-by-slug
+	LookupProjectBySlug(ctx context.Context, params LookupProjectBySlugParams) (*LookupProjectBySlugOutputBody, error)
 	// LookupRepoBySlug invokes lookupRepoBySlug operation.
 	//
 	// Resolve a repo slug to routing info (unauthenticated).
 	//
 	// GET /repos/lookup-by-slug
 	LookupRepoBySlug(ctx context.Context, params LookupRepoBySlugParams) (*LookupBySlugOutputBody, error)
-	// MintOrgCIGitHubActionsCredential invokes mintOrgCIGitHubActionsCredential operation.
-	//
-	// Operator-only: requires platform#admin, unlike the Buildkite routes beside it, because GitHub
-	// Actions has no subscription path yet and a credential minted here cannot be used. Mints the
-	// inbound webhook credential for one GitHub account: a fresh webhook secret (returned once, in this
-	// 201) and the endpoint URL to configure the GitHub webhook with, plus optionally the outbound
-	// dispatch api_token (write-only, never returned; has_api_token confirms storage). With api_token,
-	// an already-minted github-actions row gets the token stored/rotated instead (200, no secret
-	// re-issued).
-	//
-	// POST /orgs/{orgId}/ci/github-actions/credential
-	MintOrgCIGitHubActionsCredential(ctx context.Context, request *MintOrgCIGitHubActionsCredentialInputBody, params MintOrgCIGitHubActionsCredentialParams) (*OrgCIGitHubActionsCredentialView, error)
-	// PatchRepoCIWebhook invokes patchRepoCIWebhook operation.
-	//
-	// Update a repo's CI webhook.
-	//
-	// PATCH /repos/{repoId}/ci-webhooks/{id}
-	PatchRepoCIWebhook(ctx context.Context, request *PatchRepoCIWebhookInputBody, params PatchRepoCIWebhookParams) (*CIWebhookView, error)
 	// PreviewInvitation invokes previewInvitation operation.
 	//
-	// Preview an organization invitation.
+	// Preview an invitation.
 	//
 	// POST /invitations/preview
-	PreviewInvitation(ctx context.Context, request *PreviewInvitationInputBody) (*PreviewInvitationOKHeaders, error)
+	PreviewInvitation(ctx context.Context, request *PreviewInvitationInputBody, params PreviewInvitationParams) (*PreviewInvitationOKHeaders, error)
 	// RemoveOrgMember invokes removeOrgMember operation.
 	//
-	// Remove a member from an organization.
+	// A member that the organization's identity provider manages cannot be removed here: the removal
+	// answers 409 with type https://entire.com/errors/org-member/idp-managed.
 	//
 	// DELETE /orgs/{orgId}/members/{provider}/{providerUserId}
 	RemoveOrgMember(ctx context.Context, params RemoveOrgMemberParams) error
 	// RemoveOrgMemberByMembershipID invokes removeOrgMemberByMembershipID operation.
 	//
-	// Remove an organization member by membership ID.
+	// A member that the organization's identity provider manages cannot be removed here: the removal
+	// answers 409 with type https://entire.com/errors/org-member/idp-managed.
 	//
 	// DELETE /orgs/{orgId}/members/{membershipId}
 	RemoveOrgMemberByMembershipID(ctx context.Context, params RemoveOrgMemberByMembershipIDParams) error
-	// RemovePluginInstallationRepository invokes removePluginInstallationRepository operation.
+	// RemoveTeamMember invokes removeTeamMember operation.
 	//
-	// Requires project#manage or org#manage on the installation owner.
+	// Requires organization management permission. An account that is not on the team answers 404. A
+	// team that directory sync owns is read-only here: the write answers 409 with type https://entire.
+	// com/errors/team/directory-managed.
 	//
-	// DELETE /plugins/{plugin}/installations/{id}/repositories/{repository_id}
-	RemovePluginInstallationRepository(ctx context.Context, params RemovePluginInstallationRepositoryParams) error
+	// DELETE /orgs/{orgId}/teams/{team_id}/members/{account_id}
+	RemoveTeamMember(ctx context.Context, params RemoveTeamMemberParams) error
+	// ReplacePluginRegistration invokes replacePluginRegistration operation.
+	//
+	// Requires project#manage on the plugin's owner project. A GitHub namespace admin of a mirrored
+	// owner project also manages the plugins it owns. Any other caller gets 404. Full replace of the
+	// owner settings. The slug and owner_project_id cannot change. Entire sets the listing level and
+	// repo_create_daily_limit; the plugin's owner reads them. Core fetches a changed jwks_url once
+	// before saving it. event_groups names groups from GET /api/v1/plugin-permissions, and the
+	// permissions must admit each one. A create that omits it receives installation events only. A
+	// replace that omits it keeps the stored groups the new permissions admit. An empty list receives
+	// installation events only, which every plugin receives. A save can keep a deprecated group that the
+	// plugin holds, but no save can add one. A group can gain event types, so a webhook answers 2xx to a
+	// type it does not handle. logo_url and a non-empty logo_dark_url must name an image the caller
+	// uploaded with an entire.com session to PUT /api/v1/plugin-images on the web app origin; a replace
+	// may also keep the plugin's current logo. A save that sets a new upload publishes it, and a replace
+	// deletes each uploaded logo it no longer names. An expired upload is refused with
+	// logo_upload_expired.
+	//
+	// PUT /plugin-registrations/{plugin_id}
+	ReplacePluginRegistration(ctx context.Context, request *PluginRegistrationOwnerFields, params ReplacePluginRegistrationParams) (*PluginRegistration, error)
 	// ResolveHandle invokes resolveHandle operation.
 	//
 	// Resolve account by external provider handle.
@@ -674,12 +1182,13 @@ type Invoker interface {
 	ResolveMirrorPlacements(ctx context.Context, params ResolveMirrorPlacementsParams) (*ResolvePlacementsOutputBody, error)
 	// ResolveProject invokes resolveProject operation.
 	//
+	// **Accepted credentials:** User token.
 	// Case-insensitive lookup by native project name (et) or GitHub owner namespace (gh). Uses project
 	// inspect permission, including platform administrators. An existing native (et) project the caller
 	// cannot inspect returns 403, so a creator can tell a taken name from a free one. Missing projects,
-	// and inaccessible GitHub (gh) namespaces, return 404.
+	// and inaccessible GitHub (gh) namespaces, return 404. An automation token always receives 404.
 	//
-	// GET /projects/resolve/{host}/{project}
+	// GET /project-resolver/{forge_prefix}/{project}
 	ResolveProject(ctx context.Context, params ResolveProjectParams) (*ResolveProjectOutputBody, error)
 	// ResolveRepoIDs invokes resolveRepoIDs operation.
 	//
@@ -689,23 +1198,31 @@ type Invoker interface {
 	ResolveRepoIDs(ctx context.Context, request *ResolveRepoIDsInputBody) (*ResolveRepoIDsResponse, error)
 	// ResolveRepos invokes resolveRepos operation.
 	//
-	// Resolve provider-qualified repository lifecycle states.
+	// Set provider_access to fresh to read one GitHub repository live. A fresh request that exceeds the
+	// per-caller limit returns 429 with Retry-After.
 	//
 	// POST /repos/resolve
 	ResolveRepos(ctx context.Context, request *ResolveReposInputBody) (*ResolveReposResponse, error)
-	// RestorePluginInstallationRepository invokes restorePluginInstallationRepository operation.
+	// ResumePluginInstallation invokes resumePluginInstallation operation.
 	//
-	// Requires org#manage on the installation's org. Revocation deleted the repository's automation and
-	// grants. Access returns only after the repository is enrolled again.
+	// **Accepted credentials:** User token, Plugin JWT.
+	// Only the side that suspended the installation can resume it; the other side gets 409. Resuming an
+	// active installation succeeds.
 	//
-	// PUT /plugins/{plugin}/installations/{id}/repositories/{repository_id}
-	RestorePluginInstallationRepository(ctx context.Context, params RestorePluginInstallationRepositoryParams) error
+	// DELETE /plugins/{plugin}/installations/{id}/suspended
+	ResumePluginInstallation(ctx context.Context, params ResumePluginInstallationParams) (*PluginInstallationView, error)
 	// ResyncMirror invokes resyncMirror operation.
 	//
 	// Resync every placement of a mirrored upstream (live GitHub write-access gated).
 	//
 	// POST /mirrors/resync
 	ResyncMirror(ctx context.Context, request *ResyncMirrorInputBody) (*ResyncMirrorOutputBody, error)
+	// RevokeMyPluginAuthorization invokes revokeMyPluginAuthorization operation.
+	//
+	// Revoke a plugin's authorization to sign in the calling account.
+	//
+	// DELETE /me/plugin-authorizations/{plugin_id}
+	RevokeMyPluginAuthorization(ctx context.Context, params RevokeMyPluginAuthorizationParams) error
 	// RevokeOrgInvitation invokes revokeOrgInvitation operation.
 	//
 	// Revoke an organization invitation.
@@ -724,6 +1241,12 @@ type Invoker interface {
 	//
 	// DELETE /projects/{projectId}/grants/account/{provider}/{providerUserId}
 	RevokeProjectAccessByProvider(ctx context.Context, params RevokeProjectAccessByProviderParams) error
+	// RevokeProjectInvitation invokes revokeProjectInvitation operation.
+	//
+	// Revoke a project invitation.
+	//
+	// DELETE /projects/{projectId}/invitations/{id}
+	RevokeProjectInvitation(ctx context.Context, params RevokeProjectInvitationParams) error
 	// RevokeRepoAccess invokes revokeRepoAccess operation.
 	//
 	// Revoke repo access by grantee id.
@@ -736,9 +1259,19 @@ type Invoker interface {
 	//
 	// DELETE /repos/{repoId}/grants/account/{provider}/{providerUserId}
 	RevokeRepoAccessByProvider(ctx context.Context, params RevokeRepoAccessByProviderParams) error
+	// RevokeRepoInvitation invokes revokeRepoInvitation operation.
+	//
+	// Revoke a repository invitation.
+	//
+	// DELETE /repos/{repoId}/invitations/{id}
+	RevokeRepoInvitation(ctx context.Context, params RevokeRepoInvitationParams) error
 	// RevokeServiceAccountAccess invokes revokeServiceAccountAccess operation.
 	//
-	// Revoke service account access.
+	// **Accepted credentials:** User token.
+	// Removes the service account's role on a repo or project. A repo grant needs permission to manage
+	// the repo. A project grant needs permission to manage the project. On a project that comes from
+	// GitHub, the caller must also own the GitHub organization, or the call returns 403. A project that
+	// comes from another external forge holds no service accounts and returns 409.
 	//
 	// DELETE /service-accounts/{accountId}/grants/{resourceType}/{resourceId}
 	RevokeServiceAccountAccess(ctx context.Context, params RevokeServiceAccountAccessParams) error
@@ -754,10 +1287,18 @@ type Invoker interface {
 	//
 	// PUT /repos/{repoId}/default-branch
 	SetDefaultBranch(ctx context.Context, request *SetDefaultBranchInputBody, params SetDefaultBranchParams) (*SetDefaultBranchOutputBody, error)
+	// SetMyUsername invokes setMyUsername operation.
+	//
+	// Claim or change the calling account's Entire username.
+	//
+	// PUT /me/username
+	SetMyUsername(ctx context.Context, request *SetMyUsernameInputBody) (*SetMyUsernameOutputBody, error)
 	// SetPluginInstallationRepositories invokes setPluginInstallationRepositories operation.
 	//
-	// Requires project#manage on the installation's project. Grants follow the new selection before the
-	// response.
+	// Deprecated: use updatePluginInstallation. Requires project#manage on the installation's project.
+	// Grants follow the new selection before the response.
+	//
+	// Deprecated: schema marks this operation as deprecated.
 	//
 	// PUT /plugins/{plugin}/installations/{id}/repository-selection
 	SetPluginInstallationRepositories(ctx context.Context, request *SetPluginInstallationRepositoriesInputBody, params SetPluginInstallationRepositoriesParams) (*PluginInstallationView, error)
@@ -767,18 +1308,87 @@ type Invoker interface {
 	//
 	// PUT /repos/{repoId}/visibility
 	SetRepoVisibility(ctx context.Context, request *SetRepoVisibilityInputBody, params SetRepoVisibilityParams) (*SetRepoVisibilityOutputBody, error)
+	// SetupAccountBilling invokes setupAccountBilling operation.
+	//
+	// POST /me/billing/setup
+	SetupAccountBilling(ctx context.Context, request *BillingSetupRequest) (*BillingSetup, error)
+	// SetupOrgBilling invokes setupOrgBilling operation.
+	//
+	// POST /orgs/{org_id}/billing/setup
+	SetupOrgBilling(ctx context.Context, request *BillingSetupRequest, params SetupOrgBillingParams) (*BillingSetup, error)
+	// SuspendPluginInstallation invokes suspendPluginInstallation operation.
+	//
+	// **Accepted credentials:** User token, Plugin JWT.
+	// The plugin suspends with a JWT it signs for the installation. A caller with project#manage
+	// suspends as the customer. A suspended installation mints no tokens, lists no repositories, and
+	// gets no repository events. Repeating a suspension succeeds. A suspension by the other side answers
+	// 409.
+	//
+	// PUT /plugins/{plugin}/installations/{id}/suspended
+	SuspendPluginInstallation(ctx context.Context, params SuspendPluginInstallationParams) (*PluginInstallationView, error)
+	// UpdateAccountBilling invokes updateAccountBilling operation.
+	//
+	// A JSON Merge Patch (RFC 7396) of the billing resource. Only automatic_top_up can change. The
+	// subject must have signed up. enabled true needs threshold_cents and target_cents in the same
+	// request. enabled false keeps the amounts. threshold_cents is at least 500, target_cents is above
+	// it and at most 1000000. Answers the billing resource after the change.
+	//
+	// PATCH /me/billing
+	UpdateAccountBilling(ctx context.Context, request *UpdateBillingRequest) (*BillingStatus, error)
 	// UpdateBranchProtection invokes updateBranchProtection operation.
 	//
 	// Add or remove protected branches.
 	//
 	// PATCH /repos/{repoId}/branch-protection
 	UpdateBranchProtection(ctx context.Context, request *UpdateBranchProtectionInputBody, params UpdateBranchProtectionParams) (*BranchProtection, error)
+	// UpdateOrg invokes updateOrg operation.
+	//
+	// An organization that enforces single sign-on refuses every invitation unless
+	// allow_external_invitations is true. The setting has no effect on an organization without single
+	// sign-on. The caller must manage the organization.
+	//
+	// PATCH /orgs/{orgId}
+	UpdateOrg(ctx context.Context, request *UpdateOrgInputBody, params UpdateOrgParams) error
+	// UpdateOrgBilling invokes updateOrgBilling operation.
+	//
+	// Requires org#manage_billing, and GitHub organization admin for a GitHub org. A JSON Merge Patch
+	// (RFC 7396) of the billing resource. Only automatic_top_up can change. The subject must have signed
+	// up. enabled true needs threshold_cents and target_cents in the same request. enabled false keeps
+	// the amounts. threshold_cents is at least 500, target_cents is above it and at most 1000000.
+	// Answers the billing resource after the change.
+	//
+	// PATCH /orgs/{org_id}/billing
+	UpdateOrgBilling(ctx context.Context, request *UpdateBillingRequest, params UpdateOrgBillingParams) (*BillingStatus, error)
 	// UpdateOrgMemberRole invokes updateOrgMemberRole operation.
 	//
-	// Update an organization member's role.
+	// The organization's identity provider sets the member or admin role of a member it manages. A
+	// change between member and admin answers 409 with type https://entire.
+	// com/errors/org-member/idp-managed. A change to or from owner succeeds.
 	//
 	// PATCH /orgs/{orgId}/members/{membershipId}
 	UpdateOrgMemberRole(ctx context.Context, request *UpdateOrgMemberRoleInputBody, params UpdateOrgMemberRoleParams) (*Membership, error)
+	// UpdatePluginInstallation invokes updatePluginInstallation operation.
+	//
+	// Requires project#manage on the installation's project. The body is a JSON Merge Patch (RFC 7396)
+	// of repository_selection and repository_ids: an omitted or null field keeps its value, and
+	// repository_ids replaces the whole list. accepted_permissions records the plugin's permissions as
+	// the user was shown them; a list that no longer matches the plugin answers 409. Grants follow a
+	// changed selection or newly accepted permissions before the response. state and redirect_uri are
+	// not installation fields. A state makes the update a plugin-started consent: the profile output
+	// carries a receipt whose action is update. The installation's lifecycle state does not change.
+	//
+	// PATCH /plugins/{plugin}/installations/{id}
+	UpdatePluginInstallation(ctx context.Context, request *UpdatePluginInstallationInputBody, params UpdatePluginInstallationParams) (*UpdatePluginInstallationOutputBody, error)
+	// UpdateTeam invokes updateTeam operation.
+	//
+	// Requires organization management permission. The body is a JSON Merge Patch (RFC 7396) of name: an
+	// omitted or null field keeps its value, and an empty patch returns the team unchanged. The name
+	// holds lowercase letters, digits, and '-', and is unique in the organization: a taken name answers
+	// 409 with type https://entire.com/errors/team/name-in-use. A team that directory sync owns is
+	// read-only here: the write answers 409 with type https://entire.com/errors/team/directory-managed.
+	//
+	// PATCH /orgs/{orgId}/teams/{team_id}
+	UpdateTeam(ctx context.Context, request *UpdateTeamInputBody, params UpdateTeamParams) (*Team, error)
 	// ValidatePluginInstallRedirect invokes validatePluginInstallRedirect operation.
 	//
 	// Answers 404 for a plugin that registers no post-install URLs. The create route checks the link
@@ -786,6 +1396,15 @@ type Invoker interface {
 	//
 	// GET /plugins/{plugin}/install/validate
 	ValidatePluginInstallRedirect(ctx context.Context, params ValidatePluginInstallRedirectParams) (*ValidatePluginInstallRedirectOutputBody, error)
+	// ValidatePluginTemplateConnect invokes validatePluginTemplateConnect operation.
+	//
+	// Verifies the token's signature with the key in its jwk header, and previews the instance it asks
+	// for. cancel_url is absent when the server gets its receipt by paste: a plain-HTTP server on a host
+	// that is not loopback. Answers 404 for a plugin that is not a template, and 409 with key_in_use for
+	// a key that any plugin holds. The connect route checks the token again.
+	//
+	// POST /plugin-templates/{template}/connect/validate
+	ValidatePluginTemplateConnect(ctx context.Context, request *ValidatePluginTemplateConnectInputBody, params ValidatePluginTemplateConnectParams) (*ValidatePluginTemplateConnectOutputBody, error)
 }
 
 // Client implements OAS client.
@@ -831,7 +1450,7 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 
 // AcceptInvitation invokes acceptInvitation operation.
 //
-// Accept an organization invitation.
+// Accept an invitation.
 //
 // POST /invitations/accept
 func (c *Client) AcceptInvitation(ctx context.Context, request *AcceptInvitationInputBody) (AcceptInvitationRes, error) {
@@ -914,17 +1533,132 @@ func (c *Client) sendAcceptInvitation(ctx context.Context, request *AcceptInvita
 	return result, nil
 }
 
+// AcceptMeInvitation invokes acceptMeInvitation operation.
+//
+// Accept one of the calling account's invitations.
+//
+// POST /me/invitations/{id}/accept
+func (c *Client) AcceptMeInvitation(ctx context.Context, params AcceptMeInvitationParams) (AcceptMeInvitationRes, error) {
+	res, err := c.sendAcceptMeInvitation(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendAcceptMeInvitation(ctx context.Context, params AcceptMeInvitationParams) (res AcceptMeInvitationRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/me/invitations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/accept"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, AcceptMeInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, AcceptMeInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeAcceptMeInvitationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // AddOrgMember invokes addOrgMember operation.
 //
-// Add a member to an organization.
+// The add is direct, and answers 201, when no invitation is needed. On /api/v1 no add to an
+// organization is direct. Any other account is outside this organization and joins only by an
+// invitation that it accepts. Set allow_invitation to create that invitation: the add then answers
+// 202 with invitation_id and expires_at, and the account holds no access until it accepts. Without
+// allow_invitation, that add answers 409 with type https://entire.com/errors/invitation/required and
+// writes nothing. The add checks allow_invitation before the refusals that apply only to an
+// invitation. A retry with allow_invitation therefore invites the account unless this organization
+// refuses invitations; the sentences below name those refusals. 201 never carries an invitation. A
+// repeat add reuses an open invitation for the same role and sends no second mail; another role
+// answers 409 with type https://entire.com/errors/invitation/role-mismatch until the invitation is
+// revoked. An organization that enforces single sign-on admits no account by invitation unless its
+// allow_external_invitations setting is true: an add that would invite into it answers 403 with type
+// https://entire.com/errors/invitation/sso-required, and the account joins by signing in through
+// that single sign-on. Invitation mail to one account is limited: 429 carries Retry-After. The
+// invitation is created on the organization's home core: another core answers 421.
 //
 // POST /orgs/{orgId}/members
-func (c *Client) AddOrgMember(ctx context.Context, request *AddOrgMemberInputBody, params AddOrgMemberParams) (*Membership, error) {
+func (c *Client) AddOrgMember(ctx context.Context, request *AddOrgMemberInputBody, params AddOrgMemberParams) (AddOrgMemberRes, error) {
 	res, err := c.sendAddOrgMember(ctx, request, params)
 	return res, err
 }
 
-func (c *Client) sendAddOrgMember(ctx context.Context, request *AddOrgMemberInputBody, params AddOrgMemberParams) (res *Membership, err error) {
+func (c *Client) sendAddOrgMember(ctx context.Context, request *AddOrgMemberInputBody, params AddOrgMemberParams) (res AddOrgMemberRes, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [3]string
@@ -1018,30 +1752,34 @@ func (c *Client) sendAddOrgMember(ctx context.Context, request *AddOrgMemberInpu
 	return result, nil
 }
 
-// BeginPluginInstallationDeletion invokes beginPluginInstallationDeletion operation.
+// AddTeamMember invokes addTeamMember operation.
 //
-// Requires org#manage on the installation's org. New provider access is denied before the response.
+// Requires organization management permission. The add is idempotent and answers 204. Only an active
+// member of the organization can be added: any other account answers 409 with type https://entire.
+// com/errors/invitation/required and nothing is written. A service account answers 403. A team that
+// directory sync owns is read-only here: the write answers 409 with type https://entire.
+// com/errors/team/directory-managed.
 //
-// POST /plugins/{plugin}/installations/{id}/deletion
-func (c *Client) BeginPluginInstallationDeletion(ctx context.Context, params BeginPluginInstallationDeletionParams) error {
-	_, err := c.sendBeginPluginInstallationDeletion(ctx, params)
+// PUT /orgs/{orgId}/teams/{team_id}/members/{account_id}
+func (c *Client) AddTeamMember(ctx context.Context, params AddTeamMemberParams) error {
+	_, err := c.sendAddTeamMember(ctx, params)
 	return err
 }
 
-func (c *Client) sendBeginPluginInstallationDeletion(ctx context.Context, params BeginPluginInstallationDeletionParams) (res *BeginPluginInstallationDeletionNoContent, err error) {
+func (c *Client) sendAddTeamMember(ctx context.Context, params AddTeamMemberParams) (res *AddTeamMemberNoContent, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [5]string
-	pathParts[0] = "/plugins/"
+	var pathParts [6]string
+	pathParts[0] = "/orgs/"
 	{
-		// Encode "plugin" parameter.
+		// Encode "orgId" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "plugin",
+			Param:   "orgId",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.Plugin))
+			return e.EncodeValue(conv.StringToString(params.OrgId))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -1051,16 +1789,16 @@ func (c *Client) sendBeginPluginInstallationDeletion(ctx context.Context, params
 		}
 		pathParts[1] = encoded
 	}
-	pathParts[2] = "/installations/"
+	pathParts[2] = "/teams/"
 	{
-		// Encode "id" parameter.
+		// Encode "team_id" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "id",
+			Param:   "team_id",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.ID))
+			return e.EncodeValue(conv.StringToString(params.TeamID))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -1070,10 +1808,28 @@ func (c *Client) sendBeginPluginInstallationDeletion(ctx context.Context, params
 		}
 		pathParts[3] = encoded
 	}
-	pathParts[4] = "/deletion"
+	pathParts[4] = "/members/"
+	{
+		// Encode "account_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "account_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.AccountID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[5] = encoded
+	}
 	uri.AddPathParts(u, pathParts[:]...)
 
-	r, err := ht.NewRequest(ctx, "POST", u)
+	r, err := ht.NewRequest(ctx, "PUT", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
@@ -1083,7 +1839,7 @@ func (c *Client) sendBeginPluginInstallationDeletion(ctx context.Context, params
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, BeginPluginInstallationDeletionOperation, r); {
+			switch err := c.securityBearerAuth(ctx, AddTeamMemberOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -1094,7 +1850,7 @@ func (c *Client) sendBeginPluginInstallationDeletion(ctx context.Context, params
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, BeginPluginInstallationDeletionOperation, r); {
+			switch err := c.securitySessionAuth(ctx, AddTeamMemberOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -1130,7 +1886,105 @@ func (c *Client) sendBeginPluginInstallationDeletion(ctx context.Context, params
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeBeginPluginInstallationDeletionResponse(resp)
+	result, err := decodeAddTeamMemberResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CancelAccountBillingPurchase invokes cancelAccountBillingPurchase operation.
+//
+// DELETE /me/billing/purchases/{purchase_id}
+func (c *Client) CancelAccountBillingPurchase(ctx context.Context, params CancelAccountBillingPurchaseParams) error {
+	_, err := c.sendCancelAccountBillingPurchase(ctx, params)
+	return err
+}
+
+func (c *Client) sendCancelAccountBillingPurchase(ctx context.Context, params CancelAccountBillingPurchaseParams) (res *CancelAccountBillingPurchaseNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/me/billing/purchases/"
+	{
+		// Encode "purchase_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "purchase_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PurchaseID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CancelAccountBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CancelAccountBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCancelAccountBillingPurchaseResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -1220,6 +2074,206 @@ func (c *Client) sendCancelDeletion(ctx context.Context) (res *CancelDeletionOK,
 	return result, nil
 }
 
+// CancelOrgBillingPurchase invokes cancelOrgBillingPurchase operation.
+//
+// DELETE /orgs/{org_id}/billing/purchases/{purchase_id}
+func (c *Client) CancelOrgBillingPurchase(ctx context.Context, params CancelOrgBillingPurchaseParams) error {
+	_, err := c.sendCancelOrgBillingPurchase(ctx, params)
+	return err
+}
+
+func (c *Client) sendCancelOrgBillingPurchase(ctx context.Context, params CancelOrgBillingPurchaseParams) (res *CancelOrgBillingPurchaseNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/purchases/"
+	{
+		// Encode "purchase_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "purchase_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PurchaseID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CancelOrgBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CancelOrgBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCancelOrgBillingPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CompleteAccountBillingSignup invokes completeAccountBillingSignup operation.
+//
+// POST /me/billing/complete
+func (c *Client) CompleteAccountBillingSignup(ctx context.Context, request *BillingCompleteRequest) (*BillingStatus, error) {
+	res, err := c.sendCompleteAccountBillingSignup(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCompleteAccountBillingSignup(ctx context.Context, request *BillingCompleteRequest) (res *BillingStatus, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/complete"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCompleteAccountBillingSignupRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CompleteAccountBillingSignupOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CompleteAccountBillingSignupOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCompleteAccountBillingSignupResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CompleteOnboarding invokes completeOnboarding operation.
 //
 // Record that the calling account completed web onboarding.
@@ -1302,33 +2356,28 @@ func (c *Client) sendCompleteOnboarding(ctx context.Context) (res *CompleteOnboa
 	return result, nil
 }
 
-// ConnectOrgCIDepotOrganization invokes connectOrgCIDepotOrganization operation.
+// CompleteOrgBillingSignup invokes completeOrgBillingSignup operation.
 //
-// Operator-only: requires platform#admin because nothing can verify a Depot organization ID. Depot
-// gives Entire no credential, so the operator vouches for the connection. Repositories subscribe
-// through the connected Depot organization. Returns 201 for a new connection and 200 when the same
-// pair is already connected.
-//
-// POST /orgs/{orgId}/ci/depot/connection
-func (c *Client) ConnectOrgCIDepotOrganization(ctx context.Context, request *ConnectOrgCIDepotOrganizationInputBody, params ConnectOrgCIDepotOrganizationParams) (*OrgCIDepotConnectionView, error) {
-	res, err := c.sendConnectOrgCIDepotOrganization(ctx, request, params)
+// POST /orgs/{org_id}/billing/complete
+func (c *Client) CompleteOrgBillingSignup(ctx context.Context, request *BillingCompleteRequest, params CompleteOrgBillingSignupParams) (*BillingStatus, error) {
+	res, err := c.sendCompleteOrgBillingSignup(ctx, request, params)
 	return res, err
 }
 
-func (c *Client) sendConnectOrgCIDepotOrganization(ctx context.Context, request *ConnectOrgCIDepotOrganizationInputBody, params ConnectOrgCIDepotOrganizationParams) (res *OrgCIDepotConnectionView, err error) {
+func (c *Client) sendCompleteOrgBillingSignup(ctx context.Context, request *BillingCompleteRequest, params CompleteOrgBillingSignupParams) (res *BillingStatus, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [3]string
 	pathParts[0] = "/orgs/"
 	{
-		// Encode "orgId" parameter.
+		// Encode "org_id" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "orgId",
+			Param:   "org_id",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.OrgId))
+			return e.EncodeValue(conv.StringToString(params.OrgID))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -1338,14 +2387,14 @@ func (c *Client) sendConnectOrgCIDepotOrganization(ctx context.Context, request 
 		}
 		pathParts[1] = encoded
 	}
-	pathParts[2] = "/ci/depot/connection"
+	pathParts[2] = "/billing/complete"
 	uri.AddPathParts(u, pathParts[:]...)
 
 	r, err := ht.NewRequest(ctx, "POST", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
-	if err := encodeConnectOrgCIDepotOrganizationRequest(request, r); err != nil {
+	if err := encodeCompleteOrgBillingSignupRequest(request, r); err != nil {
 		return res, errors.Wrap(err, "encode request")
 	}
 
@@ -1354,7 +2403,7 @@ func (c *Client) sendConnectOrgCIDepotOrganization(ctx context.Context, request 
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, ConnectOrgCIDepotOrganizationOperation, r); {
+			switch err := c.securityBearerAuth(ctx, CompleteOrgBillingSignupOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -1365,7 +2414,7 @@ func (c *Client) sendConnectOrgCIDepotOrganization(ctx context.Context, request 
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, ConnectOrgCIDepotOrganizationOperation, r); {
+			switch err := c.securitySessionAuth(ctx, CompleteOrgBillingSignupOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -1401,7 +2450,509 @@ func (c *Client) sendConnectOrgCIDepotOrganization(ctx context.Context, request 
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeConnectOrgCIDepotOrganizationResponse(resp)
+	result, err := decodeCompleteOrgBillingSignupResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ConnectPluginTemplate invokes connectPluginTemplate operation.
+//
+// Requires project#manage on project_id. A mirrored project may own an instance. Creates an instance
+// plugin that the project owns, from the template and the connect token, and installs it in the
+// project. The profile output carries the install receipt, and redirect_to when the server registers
+// a post-install URL. The receipt's template claim names the template, and its plugin_id names the
+// instance. Every connect creates a new instance: a key connects once. A key that any plugin holds
+// answers 409 with key_in_use; the server starts again with a new key. A failed install leaves the
+// key free to retry, unless the installation was written: then the answer is 503, and the server
+// starts again with a new key. A core outside the project's jurisdiction answers 421 with the
+// project's home core; retry there.
+//
+// POST /plugin-templates/{template}/instances
+func (c *Client) ConnectPluginTemplate(ctx context.Context, request *ConnectPluginTemplateInputBody, params ConnectPluginTemplateParams) (*ConnectPluginTemplateOutputBody, error) {
+	res, err := c.sendConnectPluginTemplate(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendConnectPluginTemplate(ctx context.Context, request *ConnectPluginTemplateInputBody, params ConnectPluginTemplateParams) (res *ConnectPluginTemplateOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/plugin-templates/"
+	{
+		// Encode "template" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "template",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Template))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/instances"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeConnectPluginTemplateRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ConnectPluginTemplateOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ConnectPluginTemplateOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeConnectPluginTemplateResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateAccountBillingCheckoutPurchase invokes createAccountBillingCheckoutPurchase operation.
+//
+// POST /me/billing/checkout-purchases
+func (c *Client) CreateAccountBillingCheckoutPurchase(ctx context.Context, request *CreateBillingCheckoutPurchaseRequest, params CreateAccountBillingCheckoutPurchaseParams) (*BillingPurchase, error) {
+	res, err := c.sendCreateAccountBillingCheckoutPurchase(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateAccountBillingCheckoutPurchase(ctx context.Context, request *CreateBillingCheckoutPurchaseRequest, params CreateAccountBillingCheckoutPurchaseParams) (res *BillingPurchase, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/checkout-purchases"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAccountBillingCheckoutPurchaseRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.IdempotencyKey))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateAccountBillingCheckoutPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateAccountBillingCheckoutPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateAccountBillingCheckoutPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateAccountBillingPromoRedemption invokes createAccountBillingPromoRedemption operation.
+//
+// Adds the code's credit at once, with no sign-up needed. The code must be a fixed USD amount. A
+// billing account redeems a code once. An unknown, inactive or expired code gets the same 404.
+// Idempotency-Key is required. Each caller has a burst of 10 attempts, then one every 6 minutes,
+// whatever the outcome.
+//
+// POST /me/billing/promo-redemptions
+func (c *Client) CreateAccountBillingPromoRedemption(ctx context.Context, request *CreateBillingPromoRedemptionRequest, params CreateAccountBillingPromoRedemptionParams) (*BillingPromoRedemption, error) {
+	res, err := c.sendCreateAccountBillingPromoRedemption(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateAccountBillingPromoRedemption(ctx context.Context, request *CreateBillingPromoRedemptionRequest, params CreateAccountBillingPromoRedemptionParams) (res *BillingPromoRedemption, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/promo-redemptions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAccountBillingPromoRedemptionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IdempotencyKey.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateAccountBillingPromoRedemptionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateAccountBillingPromoRedemptionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateAccountBillingPromoRedemptionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateAccountBillingPurchase invokes createAccountBillingPurchase operation.
+//
+// POST /me/billing/purchases
+func (c *Client) CreateAccountBillingPurchase(ctx context.Context, request *CreateBillingPurchaseRequest, params CreateAccountBillingPurchaseParams) (*BillingPurchase, error) {
+	res, err := c.sendCreateAccountBillingPurchase(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateAccountBillingPurchase(ctx context.Context, request *CreateBillingPurchaseRequest, params CreateAccountBillingPurchaseParams) (res *BillingPurchase, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/purchases"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAccountBillingPurchaseRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IdempotencyKey.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateAccountBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateAccountBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateAccountBillingPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateAccountBillingSettingsSession invokes createAccountBillingSettingsSession operation.
+//
+// Opens billing settings for an active subject's existing Stripe customer, using Stripe's default
+// configuration. A missing or expired card does not prevent access. The caller supplies a
+// first-party return_url. Stripe returns only when the user follows its return link; this does not
+// prove an edit. After return, make the first billing read with refresh=card. Return-URL,
+// eligibility, and Stripe failures carry invalid_return_url, billing_not_active, and
+// billing_provider_unavailable codes. Authorization, request-validation, and infrastructure errors
+// retain their existing responses.
+//
+// POST /me/billing/settings-sessions
+func (c *Client) CreateAccountBillingSettingsSession(ctx context.Context, request *BillingSettingsSessionRequest) (*BillingSettingsSession, error) {
+	res, err := c.sendCreateAccountBillingSettingsSession(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreateAccountBillingSettingsSession(ctx context.Context, request *BillingSettingsSessionRequest) (res *BillingSettingsSession, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/settings-sessions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateAccountBillingSettingsSessionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateAccountBillingSettingsSessionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateAccountBillingSettingsSessionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateAccountBillingSettingsSessionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -1411,7 +2962,13 @@ func (c *Client) sendConnectOrgCIDepotOrganization(ctx context.Context, request 
 
 // CreateBinding invokes createBinding operation.
 //
-// Create OIDC binding.
+// **Accepted credentials:** User token.
+// Lets workloads that hold a token from an OIDC identity provider sign in as the service account.
+// The attribute filter must pin the attributes that the provider requires. A provider without
+// self_serve set returns 403. A token issued from a service account secret cannot create a binding.
+// On a project that comes from GitHub, the caller must also own the GitHub organization, or the call
+// returns 403. A project that comes from another external forge holds no service accounts and
+// returns 409.
 //
 // POST /service-accounts/{accountId}/bindings
 func (c *Client) CreateBinding(ctx context.Context, request *CreateBindingInputBody, params CreateBindingParams) (*Binding, error) {
@@ -1788,6 +3345,473 @@ func (c *Client) sendCreateOrg(ctx context.Context, request *CreateOrgInputBody)
 	return result, nil
 }
 
+// CreateOrgBillingCheckoutPurchase invokes createOrgBillingCheckoutPurchase operation.
+//
+// POST /orgs/{org_id}/billing/checkout-purchases
+func (c *Client) CreateOrgBillingCheckoutPurchase(ctx context.Context, request *CreateBillingCheckoutPurchaseRequest, params CreateOrgBillingCheckoutPurchaseParams) (*BillingPurchase, error) {
+	res, err := c.sendCreateOrgBillingCheckoutPurchase(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateOrgBillingCheckoutPurchase(ctx context.Context, request *CreateBillingCheckoutPurchaseRequest, params CreateOrgBillingCheckoutPurchaseParams) (res *BillingPurchase, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/checkout-purchases"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateOrgBillingCheckoutPurchaseRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.IdempotencyKey))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateOrgBillingCheckoutPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateOrgBillingCheckoutPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateOrgBillingCheckoutPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateOrgBillingPromoRedemption invokes createOrgBillingPromoRedemption operation.
+//
+// Requires org#manage_billing, and GitHub organization admin for a GitHub org. Adds the code's
+// credit at once, with no sign-up needed. The code must be a fixed USD amount. A billing account
+// redeems a code once. An unknown, inactive or expired code gets the same 404. Idempotency-Key is
+// required. Each caller has a burst of 10 attempts, then one every 6 minutes, whatever the outcome.
+//
+// POST /orgs/{org_id}/billing/promo-redemptions
+func (c *Client) CreateOrgBillingPromoRedemption(ctx context.Context, request *CreateBillingPromoRedemptionRequest, params CreateOrgBillingPromoRedemptionParams) (*BillingPromoRedemption, error) {
+	res, err := c.sendCreateOrgBillingPromoRedemption(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateOrgBillingPromoRedemption(ctx context.Context, request *CreateBillingPromoRedemptionRequest, params CreateOrgBillingPromoRedemptionParams) (res *BillingPromoRedemption, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/promo-redemptions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateOrgBillingPromoRedemptionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IdempotencyKey.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateOrgBillingPromoRedemptionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateOrgBillingPromoRedemptionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateOrgBillingPromoRedemptionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateOrgBillingPurchase invokes createOrgBillingPurchase operation.
+//
+// POST /orgs/{org_id}/billing/purchases
+func (c *Client) CreateOrgBillingPurchase(ctx context.Context, request *CreateBillingPurchaseRequest, params CreateOrgBillingPurchaseParams) (*BillingPurchase, error) {
+	res, err := c.sendCreateOrgBillingPurchase(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateOrgBillingPurchase(ctx context.Context, request *CreateBillingPurchaseRequest, params CreateOrgBillingPurchaseParams) (res *BillingPurchase, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/purchases"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateOrgBillingPurchaseRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IdempotencyKey.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateOrgBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateOrgBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateOrgBillingPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateOrgBillingSettingsSession invokes createOrgBillingSettingsSession operation.
+//
+// Requires org#manage_billing and a live administrator check for GitHub-linked organizations. Opens
+// billing settings for an active subject's existing Stripe customer, using Stripe's default
+// configuration. A missing or expired card does not prevent access. The caller supplies a
+// first-party return_url. Stripe returns only when the user follows its return link; this does not
+// prove an edit. After return, make the first billing read with refresh=card. Return-URL,
+// eligibility, and Stripe failures carry invalid_return_url, billing_not_active, and
+// billing_provider_unavailable codes. Authorization, request-validation, and infrastructure errors
+// retain their existing responses.
+//
+// POST /orgs/{org_id}/billing/settings-sessions
+func (c *Client) CreateOrgBillingSettingsSession(ctx context.Context, request *BillingSettingsSessionRequest, params CreateOrgBillingSettingsSessionParams) (*BillingSettingsSession, error) {
+	res, err := c.sendCreateOrgBillingSettingsSession(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateOrgBillingSettingsSession(ctx context.Context, request *BillingSettingsSessionRequest, params CreateOrgBillingSettingsSessionParams) (res *BillingSettingsSession, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/settings-sessions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateOrgBillingSettingsSessionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateOrgBillingSettingsSessionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateOrgBillingSettingsSessionOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateOrgBillingSettingsSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateOrgInvitation invokes createOrgInvitation operation.
 //
 // Invite an address into an organization.
@@ -1894,9 +3918,12 @@ func (c *Client) sendCreateOrgInvitation(ctx context.Context, request *CreateOrg
 
 // CreatePluginInstallation invokes createPluginInstallation operation.
 //
-// Requires project#manage with project_id, or org#manage with org_id. Without installation_id,
-// creates an installation (201). With one the project or org owns on this core, refreshes the
-// selected static profile output (200).
+// Requires project#manage with project_id. Without installation_id, creates a project installation
+// (201). A project holds one installation of each plugin: a second create answers 409, and the error
+// whose location is installation_id carries the existing installation's id. Update that installation
+// with updatePluginInstallation. With an installation_id the project owns, refreshes the selected
+// static profile output (200). A core outside the project's jurisdiction answers 421 with the
+// project's home core; retry there.
 //
 // POST /plugins/{plugin}/installations
 func (c *Client) CreatePluginInstallation(ctx context.Context, request *CreatePluginInstallationInputBody, params CreatePluginInstallationParams) (*PluginInstallation, error) {
@@ -1998,6 +4025,106 @@ func (c *Client) sendCreatePluginInstallation(ctx context.Context, request *Crea
 	return result, nil
 }
 
+// CreatePluginRegistration invokes createPluginRegistration operation.
+//
+// Requires project#manage on owner_project_id. Any other caller gets 404, as for a project that does
+// not exist. owner_project_id must name a native Entire project; a mirrored project is refused with
+// owner_project_not_native. The plugin starts unlisted. A project owns at most 100 plugins; more is
+// refused with plugin_limit_reached. A project whose owning account has requested deletion is
+// refused with owner_deletion_pending. Entire sets the listing level and repo_create_daily_limit;
+// the plugin's owner reads them. Core fetches a jwks_url once before saving it. event_groups names
+// groups from GET /api/v1/plugin-permissions, and the permissions must admit each one. A create that
+// omits it receives installation events only. A replace that omits it keeps the stored groups the
+// new permissions admit. An empty list receives installation events only, which every plugin
+// receives. A save can keep a deprecated group that the plugin holds, but no save can add one. A
+// group can gain event types, so a webhook answers 2xx to a type it does not handle. logo_url and a
+// non-empty logo_dark_url must name an image the caller uploaded with an entire.com session to PUT
+// /api/v1/plugin-images on the web app origin; a replace may also keep the plugin's current logo. A
+// save that sets a new upload publishes it, and a replace deletes each uploaded logo it no longer
+// names. An expired upload is refused with logo_upload_expired. A create whose logo is refused still
+// creates the plugin, without a published logo.
+//
+// POST /plugin-registrations
+func (c *Client) CreatePluginRegistration(ctx context.Context, request *PluginRegistrationOwnerFields) (*PluginRegistration, error) {
+	res, err := c.sendCreatePluginRegistration(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendCreatePluginRegistration(ctx context.Context, request *PluginRegistrationOwnerFields) (res *PluginRegistration, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/plugin-registrations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreatePluginRegistrationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreatePluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreatePluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreatePluginRegistrationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateProject invokes createProject operation.
 //
 // Create project.
@@ -2083,9 +4210,119 @@ func (c *Client) sendCreateProject(ctx context.Context, request *CreateProjectIn
 	return result, nil
 }
 
+// CreateProjectInvitation invokes createProjectInvitation operation.
+//
+// Invite an address into a project.
+//
+// POST /projects/{projectId}/invitations
+func (c *Client) CreateProjectInvitation(ctx context.Context, request *ResourceInvitationBody, params CreateProjectInvitationParams) (CreateProjectInvitationRes, error) {
+	res, err := c.sendCreateProjectInvitation(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateProjectInvitation(ctx context.Context, request *ResourceInvitationBody, params CreateProjectInvitationParams) (res CreateProjectInvitationRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invitations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateProjectInvitationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateProjectInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateProjectInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateProjectInvitationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateRepo invokes createRepo operation.
 //
-// Create repository.
+// **Accepted credentials:** User token, Plugin installation token.
+// An account needs create permission on the project. A plugin installation's access token needs
+// repositories:create. The repository goes in the installation's project and joins its coverage. A
+// successful create does not guarantee token readiness. A failed grant reconciliation leaves the
+// repository created and can delay token minting. An installation token cannot set clusterHost or
+// mirrorClusterSlugs. An installation creates at most its plugin's daily limit of repositories in a
+// rolling 24 hours (100 by default). Exceeding this limit returns 429 with Retry-After.
 //
 // POST /repos
 func (c *Client) CreateRepo(ctx context.Context, request *CreateRepoInputBody) (*CreatedRepoHeaders, error) {
@@ -2168,9 +4405,117 @@ func (c *Client) sendCreateRepo(ctx context.Context, request *CreateRepoInputBod
 	return result, nil
 }
 
+// CreateRepoInvitation invokes createRepoInvitation operation.
+//
+// Invite an address into a repository.
+//
+// POST /repos/{repoId}/invitations
+func (c *Client) CreateRepoInvitation(ctx context.Context, request *ResourceInvitationBody, params CreateRepoInvitationParams) (CreateRepoInvitationRes, error) {
+	res, err := c.sendCreateRepoInvitation(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateRepoInvitation(ctx context.Context, request *ResourceInvitationBody, params CreateRepoInvitationParams) (res CreateRepoInvitationRes, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/repos/"
+	{
+		// Encode "repoId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "repoId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RepoId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invitations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateRepoInvitationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateRepoInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateRepoInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateRepoInvitationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // CreateServiceAccount invokes createServiceAccount operation.
 //
-// Create service account.
+// **Accepted credentials:** User token.
+// Creates a service account in a project. Requires permission to manage the project. A project that
+// does not exist or that the caller cannot manage returns 403. On a project that comes from GitHub,
+// the caller must also own the GitHub organization, or the call returns 403. A project that comes
+// from another external forge holds no service accounts and returns 409.
 //
 // POST /service-accounts
 func (c *Client) CreateServiceAccount(ctx context.Context, request *CreateServiceAccountInputBody) (*ServiceAccount, error) {
@@ -2255,8 +4600,13 @@ func (c *Client) sendCreateServiceAccount(ctx context.Context, request *CreateSe
 
 // CreateServiceAccountSecret invokes createServiceAccountSecret operation.
 //
-// Returns the secret once. Exchange it at /oauth/token for a short-lived service account token.
-// Answers 421 with the home core URL outside the service account's jurisdiction.
+// **Accepted credentials:** User token.
+// Returns the secret once. Exchange it at /oauth/token for a short-lived service account token. Only
+// a person's own login session can create a secret. Any other token returns 403. A request to a
+// region other than the service account's home region returns 421 with the home region's URL. On a
+// project that comes from GitHub, the caller must also own the GitHub organization, or the call
+// returns 403. A project that comes from another external forge holds no service accounts and
+// returns 409.
 //
 // POST /service-accounts/{accountId}/secrets
 func (c *Client) CreateServiceAccountSecret(ctx context.Context, request OptCreateServiceAccountSecretBody, params CreateServiceAccountSecretParams) (*CreateServiceAccountSecretOutputBody, error) {
@@ -2358,9 +4708,115 @@ func (c *Client) sendCreateServiceAccountSecret(ctx context.Context, request Opt
 	return result, nil
 }
 
+// CreateTeam invokes createTeam operation.
+//
+// Requires organization management permission. The name holds lowercase letters, digits, and '-',
+// and is unique in the organization: a taken name answers 409 with type https://entire.
+// com/errors/team/name-in-use.
+//
+// POST /orgs/{orgId}/teams
+func (c *Client) CreateTeam(ctx context.Context, request *CreateTeamInputBody, params CreateTeamParams) (*Team, error) {
+	res, err := c.sendCreateTeam(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateTeam(ctx context.Context, request *CreateTeamInputBody, params CreateTeamParams) (res *Team, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateTeamRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, CreateTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, CreateTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeCreateTeamResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // DeclineInvitation invokes declineInvitation operation.
 //
-// Decline an organization invitation.
+// Decline an invitation.
 //
 // POST /invitations/decline
 func (c *Client) DeclineInvitation(ctx context.Context, request *DeclineInvitationInputBody) error {
@@ -2443,9 +4899,113 @@ func (c *Client) sendDeclineInvitation(ctx context.Context, request *DeclineInvi
 	return result, nil
 }
 
+// DeclineMeInvitation invokes declineMeInvitation operation.
+//
+// Decline one of the calling account's invitations.
+//
+// POST /me/invitations/{id}/decline
+func (c *Client) DeclineMeInvitation(ctx context.Context, params DeclineMeInvitationParams) error {
+	_, err := c.sendDeclineMeInvitation(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeclineMeInvitation(ctx context.Context, params DeclineMeInvitationParams) (res *DeclineMeInvitationNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/me/invitations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/decline"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, DeclineMeInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, DeclineMeInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeDeclineMeInvitationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // DeleteBinding invokes deleteBinding operation.
 //
-// Delete OIDC binding.
+// **Accepted credentials:** User token.
+// Removes an OIDC binding. A binding that does not exist answers 404. On a project that comes from
+// GitHub, the caller must also own the GitHub organization, or the call returns 403. A project that
+// comes from another external forge holds no service accounts and returns 409.
 //
 // DELETE /service-accounts/{accountId}/bindings/{bindingId}
 func (c *Client) DeleteBinding(ctx context.Context, params DeleteBindingParams) error {
@@ -3006,7 +5566,7 @@ func (c *Client) sendDeleteOrg(ctx context.Context, params DeleteOrgParams) (res
 
 // DeletePluginInstallation invokes deletePluginInstallation operation.
 //
-// Requires project#manage or org#manage on the installation owner. Org deletion must begin first.
+// Requires project#manage on the installation's project.
 //
 // DELETE /plugins/{plugin}/installations/{id}
 func (c *Client) DeletePluginInstallation(ctx context.Context, params DeletePluginInstallationParams) error {
@@ -3123,6 +5683,110 @@ func (c *Client) sendDeletePluginInstallation(ctx context.Context, params Delete
 	return result, nil
 }
 
+// DeletePluginRegistration invokes deletePluginRegistration operation.
+//
+// Requires project#manage on the plugin's owner project. A GitHub namespace admin of a mirrored
+// owner project also manages the plugins it owns. Any other caller gets 404. Refused with
+// plugin_listed while the plugin is listed. The plugin is gone from every read, install and token
+// mint at once, and core deletes its uploaded logo. Core then uninstalls each installation, as its
+// project's manager would, and then removes the plugin.
+//
+// DELETE /plugin-registrations/{plugin_id}
+func (c *Client) DeletePluginRegistration(ctx context.Context, params DeletePluginRegistrationParams) error {
+	_, err := c.sendDeletePluginRegistration(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeletePluginRegistration(ctx context.Context, params DeletePluginRegistrationParams) (res *DeletePluginRegistrationNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/plugin-registrations/"
+	{
+		// Encode "plugin_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PluginID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, DeletePluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, DeletePluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeDeletePluginRegistrationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // DeleteProject invokes deleteProject operation.
 //
 // Delete a project.
@@ -3225,7 +5889,11 @@ func (c *Client) sendDeleteProject(ctx context.Context, params DeleteProjectPara
 
 // DeleteRepo invokes deleteRepo operation.
 //
-// Delete repository.
+// Deleting a native repository needs manage access on it. Deleting a GitHub mirror needs admin
+// access to the upstream GitHub repository. For a user-owned upstream, the GitHub user who owns it
+// may delete the mirror. Entire access, including platform authority, does not grant a mirror delete,
+//
+//	and service accounts cannot delete a mirror.
 //
 // DELETE /repos/{repoId}
 func (c *Client) DeleteRepo(ctx context.Context, params DeleteRepoParams) (DeleteRepoRes, error) {
@@ -3343,154 +6011,13 @@ func (c *Client) sendDeleteRepo(ctx context.Context, params DeleteRepoParams) (r
 	return result, nil
 }
 
-// DeleteRepoCIWebhook invokes deleteRepoCIWebhook operation.
-//
-// Deletes the subscription and clears this repo's own enrolment marker. This does NOT immediately
-// revoke the automation's access to the repo: that access normally continues, on its existing expiry,
-//
-//	in the background. Pass keep_identity=true to leave the marker untouched too — for an immediate
-//
-// re-enroll, which always resumes the same automation_id either way. The Buildkite pipeline is
-// always kept.
-//
-// DELETE /repos/{repoId}/ci-webhooks/{id}
-func (c *Client) DeleteRepoCIWebhook(ctx context.Context, params DeleteRepoCIWebhookParams) error {
-	_, err := c.sendDeleteRepoCIWebhook(ctx, params)
-	return err
-}
-
-func (c *Client) sendDeleteRepoCIWebhook(ctx context.Context, params DeleteRepoCIWebhookParams) (res *DeleteRepoCIWebhookNoContent, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [4]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-webhooks/"
-	{
-		// Encode "id" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "id",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.ID))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[3] = encoded
-	}
-	uri.AddPathParts(u, pathParts[:]...)
-
-	q := uri.NewQueryEncoder()
-	{
-		// Encode "keep_identity" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "keep_identity",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.KeepIdentity.Get(); ok {
-				return e.EncodeValue(conv.BoolToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	u.RawQuery = q.Values().Encode()
-
-	r, err := ht.NewRequest(ctx, "DELETE", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, DeleteRepoCIWebhookOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, DeleteRepoCIWebhookOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeDeleteRepoCIWebhookResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
 // DeleteServiceAccount invokes deleteServiceAccount operation.
 //
-// Delete service account.
+// **Accepted credentials:** User token.
+// Deletes the service account and revokes its repo and project grants. Its secrets and OIDC bindings
+// stop working. Requires permission to manage the service account's project. On a project that comes
+// from GitHub, the caller must also own the GitHub organization, or the call returns 403. A project
+// that comes from another external forge holds no service accounts and returns 409.
 //
 // DELETE /service-accounts/{accountId}
 func (c *Client) DeleteServiceAccount(ctx context.Context, params DeleteServiceAccountParams) error {
@@ -3590,7 +6117,12 @@ func (c *Client) sendDeleteServiceAccount(ctx context.Context, params DeleteServ
 
 // DeleteServiceAccountSecret invokes deleteServiceAccountSecret operation.
 //
-// Delete service account secret.
+// **Accepted credentials:** User token.
+// Revokes one secret. Access tokens already issued from the secret stay valid until they expire. A
+// secret that does not exist answers 404. A request to a region other than the service account's
+// home region returns 421 with the home region's URL. On a project that comes from GitHub, the
+// caller must also own the GitHub organization, or the call returns 403. A project that comes from
+// another external forge holds no service accounts and returns 409.
 //
 // DELETE /service-accounts/{accountId}/secrets/{secret_id}
 func (c *Client) DeleteServiceAccountSecret(ctx context.Context, params DeleteServiceAccountSecretParams) error {
@@ -3700,6 +6232,127 @@ func (c *Client) sendDeleteServiceAccountSecret(ctx context.Context, params Dele
 	defer body.Close()
 
 	result, err := decodeDeleteServiceAccountSecretResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteTeam invokes deleteTeam operation.
+//
+// Requires organization management permission. Removes the team's members with the team. A team that
+// directory sync owns is read-only here: the write answers 409 with type https://entire.
+// com/errors/team/directory-managed.
+//
+// DELETE /orgs/{orgId}/teams/{team_id}
+func (c *Client) DeleteTeam(ctx context.Context, params DeleteTeamParams) error {
+	_, err := c.sendDeleteTeam(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteTeam(ctx context.Context, params DeleteTeamParams) (res *DeleteTeamNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, DeleteTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, DeleteTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeDeleteTeamResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -3832,18 +6485,17 @@ func (c *Client) sendDetachMyHandle(ctx context.Context, params DetachMyHandlePa
 // checks apply to the caller. Only a platform admin with an undelegated credential may set
 // requestedBy to run them for another account. A dry run changes nothing and returns a snapshot: the
 // detach checks every precondition again. A real detach freezes writes, waits for the mirror to
-// match GitHub's refs, and rewires the repository. It answers complete, in_progress while the rewire
-// runs on, or stalled when the rewire stopped; the repository stays frozen until it finishes. An
-// in_progress or stalled answer carries statusUrl, the path of GET /repos/{repoId}/detach. Poll it
-// until it reads complete. A stalled detach reads in_progress again once the sweep or a call resumes
-// it. A call on a detach that stopped after its group rewrite resumes it and skips the preconditions.
-//
-//	A requester who fails the authorization rule, or a repo whose GitHub App is not installed, gets a
-//
-// refusal instead of a plan, so the github-app-installed and requester-authorized results always
-// pass in a returned plan. import-complete fails until the placement's data plane marks its initial
-// import complete. A mirror with no completed sync since the mark was introduced needs a resync
-// first; if the check still fails after the sync, ask support.
+// match GitHub's refs, and rewires the repository. After the detach, only the target project grants
+// member access. A public repository stays public, and platform admins keep access. A real detach
+// answers in_progress with statusUrl, the path of GET /repos/{repoId}/detach, once the group is
+// rewritten. The rewire runs in the background and the repository stays frozen until it finishes.
+// Poll statusUrl until it reads complete. A detach that stalls reads stalled, and reads in_progress
+// again once the sweep or a call resumes it. A call on a detach that stopped after its group rewrite
+// resumes it and skips the preconditions. A requester who fails the authorization rule, or a repo
+// whose GitHub App is not installed, gets a refusal instead of a plan, so the github-app-installed
+// and requester-authorized results always pass in a returned plan. import-complete fails until the
+// placement's data plane marks its initial import complete. A mirror with no completed sync since
+// the mark was introduced needs a resync first; if the check still fails after the sync, ask support.
 //
 // POST /repos/{repoId}/detach
 func (c *Client) DetachRepo(ctx context.Context, request *DetachRepoBody, params DetachRepoParams) (*DetachRepoResult, error) {
@@ -3945,63 +6597,42 @@ func (c *Client) sendDetachRepo(ctx context.Context, request *DetachRepoBody, pa
 	return result, nil
 }
 
-// DisconnectOrgCIDepotOrganization invokes disconnectOrgCIDepotOrganization operation.
+// GetAccountBilling invokes getAccountBilling operation.
 //
-// Operator-only: requires platform#admin. The operation removes only the Depot connection and never
-// a Buildkite credential with the same name. Repositories subscribe through the connected Depot
-// organization. Active subscriptions stop dispatching when the connection is removed.
-//
-// DELETE /orgs/{orgId}/ci/depot/connection/{account}
-func (c *Client) DisconnectOrgCIDepotOrganization(ctx context.Context, params DisconnectOrgCIDepotOrganizationParams) error {
-	_, err := c.sendDisconnectOrgCIDepotOrganization(ctx, params)
-	return err
+// GET /me/billing
+func (c *Client) GetAccountBilling(ctx context.Context, params GetAccountBillingParams) (*BillingStatus, error) {
+	res, err := c.sendGetAccountBilling(ctx, params)
+	return res, err
 }
 
-func (c *Client) sendDisconnectOrgCIDepotOrganization(ctx context.Context, params DisconnectOrgCIDepotOrganizationParams) (res *DisconnectOrgCIDepotOrganizationNoContent, err error) {
+func (c *Client) sendGetAccountBilling(ctx context.Context, params GetAccountBillingParams) (res *BillingStatus, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [4]string
-	pathParts[0] = "/orgs/"
-	{
-		// Encode "orgId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "orgId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.OrgId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci/depot/connection/"
-	{
-		// Encode "account" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "account",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.Account))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[3] = encoded
-	}
+	var pathParts [1]string
+	pathParts[0] = "/me/billing"
 	uri.AddPathParts(u, pathParts[:]...)
 
-	r, err := ht.NewRequest(ctx, "DELETE", u)
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "refresh" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "refresh",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Refresh.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
@@ -4011,7 +6642,7 @@ func (c *Client) sendDisconnectOrgCIDepotOrganization(ctx context.Context, param
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, DisconnectOrgCIDepotOrganizationOperation, r); {
+			switch err := c.securityBearerAuth(ctx, GetAccountBillingOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -4022,7 +6653,7 @@ func (c *Client) sendDisconnectOrgCIDepotOrganization(ctx context.Context, param
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, DisconnectOrgCIDepotOrganizationOperation, r); {
+			switch err := c.securitySessionAuth(ctx, GetAccountBillingOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -4058,7 +6689,406 @@ func (c *Client) sendDisconnectOrgCIDepotOrganization(ctx context.Context, param
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeDisconnectOrgCIDepotOrganizationResponse(resp)
+	result, err := decodeGetAccountBillingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetAccountBillingChargeInvoice invokes getAccountBillingChargeInvoice operation.
+//
+// Needs the same access as the charges list. Answers 404 for a charge without a Stripe invoice.
+//
+// GET /me/billing/charges/{charge_id}/invoice
+func (c *Client) GetAccountBillingChargeInvoice(ctx context.Context, params GetAccountBillingChargeInvoiceParams) (*BillingChargeInvoiceBody, error) {
+	res, err := c.sendGetAccountBillingChargeInvoice(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetAccountBillingChargeInvoice(ctx context.Context, params GetAccountBillingChargeInvoiceParams) (res *BillingChargeInvoiceBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/me/billing/charges/"
+	{
+		// Encode "charge_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "charge_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ChargeID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invoice"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetAccountBillingChargeInvoiceOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetAccountBillingChargeInvoiceOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetAccountBillingChargeInvoiceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetAccountBillingPurchase invokes getAccountBillingPurchase operation.
+//
+// GET /me/billing/purchases/{purchase_id}
+func (c *Client) GetAccountBillingPurchase(ctx context.Context, params GetAccountBillingPurchaseParams) (*BillingPurchase, error) {
+	res, err := c.sendGetAccountBillingPurchase(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetAccountBillingPurchase(ctx context.Context, params GetAccountBillingPurchaseParams) (res *BillingPurchase, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/me/billing/purchases/"
+	{
+		// Encode "purchase_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "purchase_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PurchaseID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetAccountBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetAccountBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetAccountBillingPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetAccountBillingSpend invokes getAccountBillingSpend operation.
+//
+// GET /me/billing/spend
+func (c *Client) GetAccountBillingSpend(ctx context.Context, params GetAccountBillingSpendParams) (*BillingSpend, error) {
+	res, err := c.sendGetAccountBillingSpend(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetAccountBillingSpend(ctx context.Context, params GetAccountBillingSpendParams) (res *BillingSpend, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/spend"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "period" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "period",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Period.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetAccountBillingSpendOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetAccountBillingSpendOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetAccountBillingSpendResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetAccountByUsername invokes getAccountByUsername operation.
+//
+// Resolve an Entire username to its account.
+//
+// GET /accounts/by-username/{username}
+func (c *Client) GetAccountByUsername(ctx context.Context, params GetAccountByUsernameParams) (*AccountByUsernameHeaders, error) {
+	res, err := c.sendGetAccountByUsername(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetAccountByUsername(ctx context.Context, params GetAccountByUsernameParams) (res *AccountByUsernameHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/accounts/by-username/"
+	{
+		// Encode "username" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "username",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Username))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetAccountByUsernameOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetAccountByUsernameOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetAccountByUsernameResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -4351,7 +7381,7 @@ func (c *Client) sendGetDeletionPreview(ctx context.Context) (res *GetDeletionPr
 
 // GetMe invokes getMe operation.
 //
-// Get the calling account's identity and profile.
+// **Accepted credentials:** User token.
 //
 // GET /me
 func (c *Client) GetMe(ctx context.Context) (*GetMeOutputBody, error) {
@@ -4715,7 +7745,7 @@ func (c *Client) sendGetOnboardingStatus(ctx context.Context) (res *GetOnboardin
 
 // GetOrg invokes getOrg operation.
 //
-// Get an organization.
+// **Accepted credentials:** User token.
 //
 // GET /orgs/{orgId}
 func (c *Client) GetOrg(ctx context.Context, params GetOrgParams) (*Org, error) {
@@ -4806,6 +7836,481 @@ func (c *Client) sendGetOrg(ctx context.Context, params GetOrgParams) (res *Org,
 	defer body.Close()
 
 	result, err := decodeGetOrgResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetOrgBilling invokes getOrgBilling operation.
+//
+// GET /orgs/{org_id}/billing
+func (c *Client) GetOrgBilling(ctx context.Context, params GetOrgBillingParams) (*BillingStatus, error) {
+	res, err := c.sendGetOrgBilling(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetOrgBilling(ctx context.Context, params GetOrgBillingParams) (res *BillingStatus, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "refresh" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "refresh",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Refresh.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetOrgBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetOrgBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetOrgBillingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetOrgBillingChargeInvoice invokes getOrgBillingChargeInvoice operation.
+//
+// Needs the same access as the charges list. Answers 404 for a charge without a Stripe invoice.
+//
+// GET /orgs/{org_id}/billing/charges/{charge_id}/invoice
+func (c *Client) GetOrgBillingChargeInvoice(ctx context.Context, params GetOrgBillingChargeInvoiceParams) (*BillingChargeInvoiceBody, error) {
+	res, err := c.sendGetOrgBillingChargeInvoice(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetOrgBillingChargeInvoice(ctx context.Context, params GetOrgBillingChargeInvoiceParams) (res *BillingChargeInvoiceBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/charges/"
+	{
+		// Encode "charge_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "charge_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ChargeID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/invoice"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetOrgBillingChargeInvoiceOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetOrgBillingChargeInvoiceOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetOrgBillingChargeInvoiceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetOrgBillingPurchase invokes getOrgBillingPurchase operation.
+//
+// GET /orgs/{org_id}/billing/purchases/{purchase_id}
+func (c *Client) GetOrgBillingPurchase(ctx context.Context, params GetOrgBillingPurchaseParams) (*BillingPurchase, error) {
+	res, err := c.sendGetOrgBillingPurchase(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetOrgBillingPurchase(ctx context.Context, params GetOrgBillingPurchaseParams) (res *BillingPurchase, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/purchases/"
+	{
+		// Encode "purchase_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "purchase_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PurchaseID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetOrgBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetOrgBillingPurchaseOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetOrgBillingPurchaseResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetOrgBillingSpend invokes getOrgBillingSpend operation.
+//
+// GET /orgs/{org_id}/billing/spend
+func (c *Client) GetOrgBillingSpend(ctx context.Context, params GetOrgBillingSpendParams) (*BillingSpend, error) {
+	res, err := c.sendGetOrgBillingSpend(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetOrgBillingSpend(ctx context.Context, params GetOrgBillingSpendParams) (res *BillingSpend, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/spend"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "period" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "period",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Period.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetOrgBillingSpendOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetOrgBillingSpendOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetOrgBillingSpendResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -4936,10 +8441,306 @@ func (c *Client) sendGetOrgPersonAccess(ctx context.Context, params GetOrgPerson
 	return result, nil
 }
 
+// GetOrgTeamAccess invokes getOrgTeamAccess operation.
+//
+// Requires organization management permission. Returns the team's direct grants on projects and
+// repositories in the organization, with caller-specific editing capabilities. A team outside the
+// organization returns 404.
+//
+// GET /orgs/{orgId}/teams/{team_id}/access
+func (c *Client) GetOrgTeamAccess(ctx context.Context, params GetOrgTeamAccessParams) (*TeamAccessGrantsOutputBodyHeaders, error) {
+	res, err := c.sendGetOrgTeamAccess(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetOrgTeamAccess(ctx context.Context, params GetOrgTeamAccessParams) (res *TeamAccessGrantsOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/access"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "resource_type" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "resource_type",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ResourceType.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetOrgTeamAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetOrgTeamAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetOrgTeamAccessResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetPlugin invokes getPlugin operation.
+//
+// Get a plugin's catalog entry.
+//
+// GET /plugins/{plugin}
+func (c *Client) GetPlugin(ctx context.Context, params GetPluginParams) (*Plugin, error) {
+	res, err := c.sendGetPlugin(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetPlugin(ctx context.Context, params GetPluginParams) (res *Plugin, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/plugins/"
+	{
+		// Encode "plugin" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Plugin))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "project_id" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "project_id",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ProjectID.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetPluginOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetPluginOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetPluginResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetPluginInstallation invokes getPluginInstallation operation.
 //
-// Requires project#manage on the installation's project. Org installations are not served. A cursor
-// from an earlier revision answers 409; restart from the first page.
+// Requires project#manage on the installation's project. A cursor from an earlier revision answers
+// 409; restart from the first page.
 //
 // GET /plugins/{plugin}/installations/{id}
 func (c *Client) GetPluginInstallation(ctx context.Context, params GetPluginInstallationParams) (*GetPluginInstallationOutputBody, error) {
@@ -5093,9 +8894,110 @@ func (c *Client) sendGetPluginInstallation(ctx context.Context, params GetPlugin
 	return result, nil
 }
 
+// GetPluginRegistration invokes getPluginRegistration operation.
+//
+// Requires project#manage on the plugin's owner project. A GitHub namespace admin of a mirrored
+// owner project also manages the plugins it owns. Any other caller gets 404.
+//
+// GET /plugin-registrations/{plugin_id}
+func (c *Client) GetPluginRegistration(ctx context.Context, params GetPluginRegistrationParams) (*PluginRegistration, error) {
+	res, err := c.sendGetPluginRegistration(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetPluginRegistration(ctx context.Context, params GetPluginRegistrationParams) (res *PluginRegistration, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/plugin-registrations/"
+	{
+		// Encode "plugin_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PluginID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetPluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetPluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetPluginRegistrationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetProject invokes getProject operation.
 //
-// Get a project by id.
+// **Accepted credentials:** User token.
 //
 // GET /projects/{projectId}
 func (c *Client) GetProject(ctx context.Context, params GetProjectParams) (*Project, error) {
@@ -5127,6 +9029,43 @@ func (c *Client) sendGetProject(ctx context.Context, params GetProjectParams) (r
 		pathParts[1] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "capabilities" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "capabilities",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Capabilities.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "commitToken" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "commitToken",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.CommitToken.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
@@ -5193,9 +9132,468 @@ func (c *Client) sendGetProject(ctx context.Context, params GetProjectParams) (r
 	return result, nil
 }
 
+// GetProjectPersonAccess invokes getProjectPersonAccess operation.
+//
+// Requires project management permission, not organization management. Returns the account's grants
+// on repositories of the project, one row per role and source, with caller-specific editing
+// capabilities. Source direct is a grant to the account and can be edited with the repository grant
+// operations. Source team names the team that gives the role; each team has its own row. Source
+// github is read-only. Grants on the project itself and access inherited from the organization are
+// not repeated here; read them from the project people list. An account with no repository grants
+// returns an empty page. A cursor continues only the same project and account.
+//
+// GET /projects/{projectId}/people/{accountId}/access
+func (c *Client) GetProjectPersonAccess(ctx context.Context, params GetProjectPersonAccessParams) (*GetProjectPersonAccessOutputBodyHeaders, error) {
+	res, err := c.sendGetProjectPersonAccess(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetProjectPersonAccess(ctx context.Context, params GetProjectPersonAccessParams) (res *GetProjectPersonAccessOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/people/"
+	{
+		// Encode "accountId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "accountId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.AccountId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/access"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetProjectPersonAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetProjectPersonAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetProjectPersonAccessResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetProjectPluginInstallation invokes getProjectPluginInstallation operation.
+//
+// Requires project#manage. Answers 404 when the project has no installation of the plugin.
+//
+// GET /projects/{projectId}/plugin-installations/{plugin}/id
+func (c *Client) GetProjectPluginInstallation(ctx context.Context, params GetProjectPluginInstallationParams) (*GetProjectPluginInstallationOutputBody, error) {
+	res, err := c.sendGetProjectPluginInstallation(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetProjectPluginInstallation(ctx context.Context, params GetProjectPluginInstallationParams) (res *GetProjectPluginInstallationOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/plugin-installations/"
+	{
+		// Encode "plugin" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Plugin))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/id"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetProjectPluginInstallationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetProjectPluginInstallationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetProjectPluginInstallationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetProjectTeamAccess invokes getProjectTeamAccess operation.
+//
+// Requires project management permission. Returns the team's direct grants on the project and its
+// repositories, with caller-specific editing capabilities. A team outside the project's organization
+// returns 404.
+//
+// GET /projects/{projectId}/teams/{team_id}/access
+func (c *Client) GetProjectTeamAccess(ctx context.Context, params GetProjectTeamAccessParams) (*TeamAccessGrantsOutputBodyHeaders, error) {
+	res, err := c.sendGetProjectTeamAccess(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetProjectTeamAccess(ctx context.Context, params GetProjectTeamAccessParams) (res *TeamAccessGrantsOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/access"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "resource_type" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "resource_type",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ResourceType.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetProjectTeamAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetProjectTeamAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetProjectTeamAccessResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetRepo invokes getRepo operation.
 //
-// Get repository.
+// **Accepted credentials:** User token.
 //
 // GET /repos/{repoId}
 func (c *Client) GetRepo(ctx context.Context, params GetRepoParams) (*RepoHeaders, error) {
@@ -5240,6 +9638,23 @@ func (c *Client) sendGetRepo(ctx context.Context, params GetRepoParams) (res *Re
 		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
 			if val, ok := params.Authoritative.Get(); ok {
 				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "capabilities" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "capabilities",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Capabilities.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
 			}
 			return nil
 		}); err != nil {
@@ -5330,134 +9745,14 @@ func (c *Client) sendGetRepo(ctx context.Context, params GetRepoParams) (res *Re
 	return result, nil
 }
 
-// GetRepoCIDelivery invokes getRepoCIDelivery operation.
-//
-// The id is the opaque value from a list response. A payload is absent once its day has been swept
-// (payload_absent=swept) or when no request was ever built (payload_absent=no_request).
-//
-// GET /repos/{repoId}/ci-deliveries/{id}
-func (c *Client) GetRepoCIDelivery(ctx context.Context, params GetRepoCIDeliveryParams) (*CIDeliveryDetailView, error) {
-	res, err := c.sendGetRepoCIDelivery(ctx, params)
-	return res, err
-}
-
-func (c *Client) sendGetRepoCIDelivery(ctx context.Context, params GetRepoCIDeliveryParams) (res *CIDeliveryDetailView, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [4]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-deliveries/"
-	{
-		// Encode "id" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "id",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.ID))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[3] = encoded
-	}
-	uri.AddPathParts(u, pathParts[:]...)
-
-	r, err := ht.NewRequest(ctx, "GET", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, GetRepoCIDeliveryOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, GetRepoCIDeliveryOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeGetRepoCIDeliveryResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
 // GetRepoDetach invokes getRepoDetach operation.
 //
 // Reports whether a detach of the repository is recorded, in progress, stalled, or complete, and its
-// last finished step. Poll it after a detach answers in_progress or stalled: in_progress turns into
-// complete when step 9 finishes. A stalled detach with resumable true reads in_progress again once
-// the core's sweep resumes it. The sweep skips one with resumable false; a call to the detach from
-// an admin of the repo's project or a platform admin resumes it. A requester who cannot see the
-// repository gets 404. No other permission is needed.
+// last finished step. Poll it after a detach answers in_progress: in_progress turns into complete
+// when step 9 finishes. A stalled detach with resumable true reads in_progress again once the core's
+// sweep resumes it. The sweep skips one with resumable false; a call to the detach from an admin of
+// the repo's project or a platform admin resumes it. A requester who cannot see the repository gets
+// 404. No other permission is needed.
 //
 // GET /repos/{repoId}/detach
 func (c *Client) GetRepoDetach(ctx context.Context, params GetRepoDetachParams) (*RepoDetachState, error) {
@@ -5659,7 +9954,7 @@ func (c *Client) sendGetRepoVisibility(ctx context.Context, params GetRepoVisibi
 
 // GetServiceAccount invokes getServiceAccount operation.
 //
-// Get service account.
+// **Accepted credentials:** User token.
 //
 // GET /service-accounts/{accountId}
 func (c *Client) GetServiceAccount(ctx context.Context, params GetServiceAccountParams) (*ServiceAccount, error) {
@@ -5750,6 +10045,126 @@ func (c *Client) sendGetServiceAccount(ctx context.Context, params GetServiceAcc
 	defer body.Close()
 
 	result, err := decodeGetServiceAccountResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetTeam invokes getTeam operation.
+//
+// Requires team view permission, or organization view permission. A team of another organization
+// answers 404.
+//
+// GET /orgs/{orgId}/teams/{team_id}
+func (c *Client) GetTeam(ctx context.Context, params GetTeamParams) (*Team, error) {
+	res, err := c.sendGetTeam(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetTeam(ctx context.Context, params GetTeamParams) (res *Team, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, GetTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, GetTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeGetTeamResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -5878,15 +10293,28 @@ func (c *Client) sendGetVersion(ctx context.Context) (res *GetVersionOutputBody,
 
 // GrantProjectAccess invokes grantProjectAccess operation.
 //
-// Grant project access to an identity.
+// The add is direct, and answers 201, when no invitation is needed. On /api/v1 the grant is direct
+// for an active member of the owning organization, an account that already holds a grant on the
+// project, and a service account. A team grant (granteeType team with team_id) is always direct: the
+// team must belong to the organization that owns the project. Any other account is outside this
+// project and joins only by an invitation that it accepts. Set allow_invitation to create that
+// invitation: the add then answers 202 with invitation_id and expires_at, and the account holds no
+// access until it accepts. Without allow_invitation, that add answers 409 with type https://entire.
+// com/errors/invitation/required and writes nothing. The add checks allow_invitation before the
+// refusals that apply only to an invitation. A retry with allow_invitation therefore invites the
+// account. 201 never carries an invitation. A repeat add reuses an open invitation for the same role
+// and sends no second mail; another role answers 409 with type https://entire.
+// com/errors/invitation/role-mismatch until the invitation is revoked. Invitation mail to one
+// account is limited: 429 carries Retry-After. The invitation is created on the project's home core:
+// another core answers 421.
 //
 // POST /projects/{projectId}/grants
-func (c *Client) GrantProjectAccess(ctx context.Context, request *GrantAccessBody, params GrantProjectAccessParams) (*GrantProjectAccessOutputBody, error) {
+func (c *Client) GrantProjectAccess(ctx context.Context, request *GrantAccessBody, params GrantProjectAccessParams) (GrantProjectAccessRes, error) {
 	res, err := c.sendGrantProjectAccess(ctx, request, params)
 	return res, err
 }
 
-func (c *Client) sendGrantProjectAccess(ctx context.Context, request *GrantAccessBody, params GrantProjectAccessParams) (res *GrantProjectAccessOutputBody, err error) {
+func (c *Client) sendGrantProjectAccess(ctx context.Context, request *GrantAccessBody, params GrantProjectAccessParams) (res GrantProjectAccessRes, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [3]string
@@ -5982,15 +10410,31 @@ func (c *Client) sendGrantProjectAccess(ctx context.Context, request *GrantAcces
 
 // GrantRepoAccess invokes grantRepoAccess operation.
 //
-// Grant repo access to an identity.
+// The add is direct, and answers 201, when no invitation is needed. On /api/v1 the grant is direct
+// for an account with a grant on the owning project, an active member of the owning organization, an
+// account that already holds a grant on the repository, and a service account. A team grant
+// (granteeType team with team_id) is always direct: the team must belong to the organization that
+// owns the repository's project. Any other account is outside this repository and joins only by an
+// invitation that it accepts. Set allow_invitation to create that invitation: the add then answers
+// 202 with invitation_id and expires_at, and the account holds no access until it accepts. Without
+// allow_invitation, that add answers 409 with type https://entire.com/errors/invitation/required and
+// writes nothing. The add checks allow_invitation before the refusals that apply only to an
+// invitation. A retry with allow_invitation therefore invites the account unless this repository
+// refuses invitations; the sentences below name those refusals. 201 never carries an invitation. A
+// repeat add reuses an open invitation for the same role and sends no second mail; another role
+// answers 409 with type https://entire.com/errors/invitation/role-mismatch until the invitation is
+// revoked. The add also answers 409, with no type, for a repository of an organization linked to
+// GitHub or outside its project's region: such a repository admits no account by invitation.
+// Invitation mail to one account is limited: 429 carries Retry-After. The invitation is created on
+// the repository's home core: another core answers 421.
 //
 // POST /repos/{repoId}/grants
-func (c *Client) GrantRepoAccess(ctx context.Context, request *GrantAccessBody, params GrantRepoAccessParams) (*GrantRepoAccessOutputBody, error) {
+func (c *Client) GrantRepoAccess(ctx context.Context, request *GrantAccessBody, params GrantRepoAccessParams) (GrantRepoAccessRes, error) {
 	res, err := c.sendGrantRepoAccess(ctx, request, params)
 	return res, err
 }
 
-func (c *Client) sendGrantRepoAccess(ctx context.Context, request *GrantAccessBody, params GrantRepoAccessParams) (res *GrantRepoAccessOutputBody, err error) {
+func (c *Client) sendGrantRepoAccess(ctx context.Context, request *GrantAccessBody, params GrantRepoAccessParams) (res GrantRepoAccessRes, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [3]string
@@ -6086,7 +10530,12 @@ func (c *Client) sendGrantRepoAccess(ctx context.Context, request *GrantAccessBo
 
 // GrantServiceAccountAccess invokes grantServiceAccountAccess operation.
 //
-// Grant service account access on a repo or project.
+// **Accepted credentials:** User token.
+// Gives the service account a role on a repo or project. The resource must belong to the service
+// account's project. A repo grant needs permission to manage the repo. A project grant needs
+// permission to manage the project. On a project that comes from GitHub, the caller must also own
+// the GitHub organization, or the call returns 403. A project that comes from another external forge
+// holds no service accounts and returns 409.
 //
 // POST /service-accounts/{accountId}/grants
 func (c *Client) GrantServiceAccountAccess(ctx context.Context, request *GrantServiceAccountAccessInputBody, params GrantServiceAccountAccessParams) (*GrantServiceAccountAccessOutputBody, error) {
@@ -6181,6 +10630,123 @@ func (c *Client) sendGrantServiceAccountAccess(ctx context.Context, request *Gra
 	defer body.Close()
 
 	result, err := decodeGrantServiceAccountAccessResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListAccountBillingCharges invokes listAccountBillingCharges operation.
+//
+// GET /me/billing/charges
+func (c *Client) ListAccountBillingCharges(ctx context.Context, params ListAccountBillingChargesParams) (*BillingChargesBody, error) {
+	res, err := c.sendListAccountBillingCharges(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListAccountBillingCharges(ctx context.Context, params ListAccountBillingChargesParams) (res *BillingChargesBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/charges"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListAccountBillingChargesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListAccountBillingChargesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListAccountBillingChargesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -6411,7 +10977,7 @@ func (c *Client) sendListAvailableMirrors(ctx context.Context, params ListAvaila
 
 // ListBindings invokes listBindings operation.
 //
-// List OIDC bindings.
+// **Accepted credentials:** User token.
 //
 // GET /service-accounts/{accountId}/bindings
 func (c *Client) ListBindings(ctx context.Context, params ListBindingsParams) (*ListBindingsOutputBody, error) {
@@ -6549,7 +11115,7 @@ func (c *Client) sendListBindings(ctx context.Context, params ListBindingsParams
 
 // ListClusters invokes listClusters operation.
 //
-// List data-plane clusters attached to this control plane.
+// **Accepted credentials:** User token.
 //
 // GET /clusters
 func (c *Client) ListClusters(ctx context.Context) (*ListClustersOutputBody, error) {
@@ -6622,6 +11188,346 @@ func (c *Client) sendListClusters(ctx context.Context) (res *ListClustersOutputB
 	defer body.Close()
 
 	result, err := decodeListClustersResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListLimits invokes listLimits operation.
+//
+// **Accepted credentials:** User token.
+// Lists every resource limit with its default for each subject type it applies to. Any signed-in
+// account can read it. The list is not paginated.
+//
+// GET /limits
+func (c *Client) ListLimits(ctx context.Context) (*ListLimitsOutputBody, error) {
+	res, err := c.sendListLimits(ctx)
+	return res, err
+}
+
+func (c *Client) sendListLimits(ctx context.Context) (res *ListLimitsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/limits"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListLimitsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListLimitsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListLimitsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListManagedPluginInstallations invokes listManagedPluginInstallations operation.
+//
+// Covers each project where the caller holds project#manage, and each GitHub-sourced project whose
+// namespace the caller administers. The namespace check can be up to an hour old, so a former admin
+// can still list those installations for that long. Deleting installations are never listed.
+// Installations are ordered by plugin name, ignoring case, then installation id. An unknown plugin
+// slug lists nothing.
+//
+// GET /plugin-installations
+func (c *Client) ListManagedPluginInstallations(ctx context.Context, params ListManagedPluginInstallationsParams) (*ListManagedPluginInstallationsOutputBody, error) {
+	res, err := c.sendListManagedPluginInstallations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListManagedPluginInstallations(ctx context.Context, params ListManagedPluginInstallationsParams) (res *ListManagedPluginInstallationsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/plugin-installations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "lifecycle_state" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "lifecycle_state",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.LifecycleState.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "plugin" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "plugin",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Plugin.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListManagedPluginInstallationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListManagedPluginInstallationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListManagedPluginInstallationsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListMeInvitations invokes listMeInvitations operation.
+//
+// List the calling account's open invitations in this jurisdiction.
+//
+// GET /me/invitations
+func (c *Client) ListMeInvitations(ctx context.Context) (*ListMeInvitationsOutputBodyHeaders, error) {
+	res, err := c.sendListMeInvitations(ctx)
+	return res, err
+}
+
+func (c *Client) sendListMeInvitations(ctx context.Context) (res *ListMeInvitationsOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/invitations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListMeInvitationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListMeInvitationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListMeInvitationsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -6940,6 +11846,125 @@ func (c *Client) sendListMirrors(ctx context.Context, params ListMirrorsParams) 
 	return result, nil
 }
 
+// ListMyPluginAuthorizations invokes listMyPluginAuthorizations operation.
+//
+// List the plugins the calling account allowed to sign it in.
+//
+// GET /me/plugin-authorizations
+func (c *Client) ListMyPluginAuthorizations(ctx context.Context, params ListMyPluginAuthorizationsParams) (*ListMyPluginAuthorizationsOutputBody, error) {
+	res, err := c.sendListMyPluginAuthorizations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListMyPluginAuthorizations(ctx context.Context, params ListMyPluginAuthorizationsParams) (res *ListMyPluginAuthorizationsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/plugin-authorizations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListMyPluginAuthorizationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListMyPluginAuthorizationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListMyPluginAuthorizationsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListNativeMirrors invokes listNativeMirrors operation.
 //
 // List native-mirror placement status.
@@ -7043,7 +12068,9 @@ func (c *Client) sendListNativeMirrors(ctx context.Context, params ListNativeMir
 
 // ListOIDCProviders invokes listOIDCProviders operation.
 //
-// List federated OIDC identity providers.
+// **Accepted credentials:** User token.
+// Lists the OIDC identity providers that a service account binding can trust. Every caller sees
+// every provider. A project manager can bind only the providers with self_serve set.
 //
 // GET /oidc-providers
 func (c *Client) ListOIDCProviders(ctx context.Context, params ListOIDCProvidersParams) (*ListOIDCProvidersOutputBody, error) {
@@ -7160,31 +12187,28 @@ func (c *Client) sendListOIDCProviders(ctx context.Context, params ListOIDCProvi
 	return result, nil
 }
 
-// ListOrgCIDepotOrganizations invokes listOrgCIDepotOrganizations operation.
+// ListOrgBillingCharges invokes listOrgBillingCharges operation.
 //
-// Requires org#manage. A Depot connection holds no secret. Repositories subscribe through the
-// connected Depot organization.
-//
-// GET /orgs/{orgId}/ci/depot/connections
-func (c *Client) ListOrgCIDepotOrganizations(ctx context.Context, params ListOrgCIDepotOrganizationsParams) (*ListOrgCIDepotOrganizationsOutputBody, error) {
-	res, err := c.sendListOrgCIDepotOrganizations(ctx, params)
+// GET /orgs/{org_id}/billing/charges
+func (c *Client) ListOrgBillingCharges(ctx context.Context, params ListOrgBillingChargesParams) (*BillingChargesBody, error) {
+	res, err := c.sendListOrgBillingCharges(ctx, params)
 	return res, err
 }
 
-func (c *Client) sendListOrgCIDepotOrganizations(ctx context.Context, params ListOrgCIDepotOrganizationsParams) (res *ListOrgCIDepotOrganizationsOutputBody, err error) {
+func (c *Client) sendListOrgBillingCharges(ctx context.Context, params ListOrgBillingChargesParams) (res *BillingChargesBody, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [3]string
 	pathParts[0] = "/orgs/"
 	{
-		// Encode "orgId" parameter.
+		// Encode "org_id" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "orgId",
+			Param:   "org_id",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.OrgId))
+			return e.EncodeValue(conv.StringToString(params.OrgID))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -7194,8 +12218,45 @@ func (c *Client) sendListOrgCIDepotOrganizations(ctx context.Context, params Lis
 		}
 		pathParts[1] = encoded
 	}
-	pathParts[2] = "/ci/depot/connections"
+	pathParts[2] = "/billing/charges"
 	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
@@ -7207,7 +12268,7 @@ func (c *Client) sendListOrgCIDepotOrganizations(ctx context.Context, params Lis
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, ListOrgCIDepotOrganizationsOperation, r); {
+			switch err := c.securityBearerAuth(ctx, ListOrgBillingChargesOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -7218,7 +12279,7 @@ func (c *Client) sendListOrgCIDepotOrganizations(ctx context.Context, params Lis
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, ListOrgCIDepotOrganizationsOperation, r); {
+			switch err := c.securitySessionAuth(ctx, ListOrgBillingChargesOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -7254,7 +12315,7 @@ func (c *Client) sendListOrgCIDepotOrganizations(ctx context.Context, params Lis
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeListOrgCIDepotOrganizationsResponse(resp)
+	result, err := decodeListOrgBillingChargesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -7300,6 +12361,40 @@ func (c *Client) sendListOrgInvitations(ctx context.Context, params ListOrgInvit
 
 	q := uri.NewQueryEncoder()
 	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
 		// Encode "pageSize" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
 			Name:    "pageSize",
@@ -7326,6 +12421,23 @@ func (c *Client) sendListOrgInvitations(ctx context.Context, params ListOrgInvit
 
 		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
 			if val, ok := params.PageToken.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
 				return e.EncodeValue(conv.StringToString(val))
 			}
 			return nil
@@ -7419,7 +12531,7 @@ func (c *Client) sendListOrgInvitations(ctx context.Context, params ListOrgInvit
 
 // ListOrgMembers invokes listOrgMembers operation.
 //
-// List members of an organization.
+// **Accepted credentials:** User token.
 //
 // GET /orgs/{orgId}/members
 func (c *Client) ListOrgMembers(ctx context.Context, params ListOrgMembersParams) (*ListOrgMembersOutputBody, error) {
@@ -7454,6 +12566,40 @@ func (c *Client) sendListOrgMembers(ctx context.Context, params ListOrgMembersPa
 	uri.AddPathParts(u, pathParts[:]...)
 
 	q := uri.NewQueryEncoder()
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	{
 		// Encode "pageSize" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
@@ -7603,7 +12749,7 @@ func (c *Client) sendListOrgMembers(ctx context.Context, params ListOrgMembersPa
 // suspended mirror targets do not block readiness; recorded edges still serve. Overdue eligible
 // snapshots or missing mirror mappings return 503. Filters select people by recorded grants, not
 // inherited roles. Load /people/{accountId}/access when opening an editor; it returns that person's
-// grants and fresh editing capabilities. The list has no full mode. Filters and totalCount apply
+// grants and fresh editing capabilities. The list has no full mode. Filters and total_count apply
 // before cursor pagination; sort and order select the order, name by default. Outstanding
 // invitations are keyed by email and never joined to an account. They appear only on an unfiltered
 // first page. Only the organization's home core serves this list; other cores answer 421.
@@ -7641,6 +12787,40 @@ func (c *Client) sendListOrgPeople(ctx context.Context, params ListOrgPeoplePara
 	uri.AddPathParts(u, pathParts[:]...)
 
 	q := uri.NewQueryEncoder()
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	{
 		// Encode "pageSize" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
@@ -7794,6 +12974,40 @@ func (c *Client) sendListOrgPeople(ctx context.Context, params ListOrgPeoplePara
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "membership_role" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "membership_role",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.MembershipRole.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "include_source_admin" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "include_source_admin",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeSourceAdmin.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -7863,7 +13077,7 @@ func (c *Client) sendListOrgPeople(ctx context.Context, params ListOrgPeoplePara
 
 // ListOrgProjects invokes listOrgProjects operation.
 //
-// List projects owned by an organization.
+// **Accepted credentials:** User token.
 //
 // GET /orgs/{orgId}/projects
 func (c *Client) ListOrgProjects(ctx context.Context, params ListOrgProjectsParams) (*ListOrgProjectsOutputBody, error) {
@@ -8016,9 +13230,200 @@ func (c *Client) sendListOrgProjects(ctx context.Context, params ListOrgProjects
 	return result, nil
 }
 
+// ListOrgTeamAccess invokes listOrgTeamAccess operation.
+//
+// Requires organization management permission and serves only from the organization's home core.
+// Returns every team, including teams with no grants. Access scopes list recorded grants on projects
+// and repositories. Filters and total_count apply before cursor pagination.
+//
+// GET /orgs/{orgId}/team-access
+func (c *Client) ListOrgTeamAccess(ctx context.Context, params ListOrgTeamAccessParams) (*ListOrgTeamAccessOutputBodyHeaders, error) {
+	res, err := c.sendListOrgTeamAccess(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListOrgTeamAccess(ctx context.Context, params ListOrgTeamAccessParams) (res *ListOrgTeamAccessOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/team-access"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "scope" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "scope",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Scope.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListOrgTeamAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListOrgTeamAccessOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListOrgTeamAccessResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListOrgs invokes listOrgs operation.
 //
-// List organizations the caller can see (or one by name).
+// **Accepted credentials:** User token.
 //
 // GET /orgs
 func (c *Client) ListOrgs(ctx context.Context, params ListOrgsParams) (*ListOrgsOutputBodyHeaders, error) {
@@ -8185,78 +13590,22 @@ func (c *Client) sendListOrgs(ctx context.Context, params ListOrgsParams) (res *
 	return result, nil
 }
 
-// ListPluginInstallations invokes listPluginInstallations operation.
+// ListPluginPermissions invokes listPluginPermissions operation.
 //
-// Requires project#manage with project_id, or org#manage with org_id.
+// Any signed-in account can read it.
 //
-// GET /plugins/{plugin}/installations
-func (c *Client) ListPluginInstallations(ctx context.Context, params ListPluginInstallationsParams) (*ListPluginInstallationsOutputBody, error) {
-	res, err := c.sendListPluginInstallations(ctx, params)
+// GET /plugin-permissions
+func (c *Client) ListPluginPermissions(ctx context.Context) (*ListPluginPermissionsOutputBody, error) {
+	res, err := c.sendListPluginPermissions(ctx)
 	return res, err
 }
 
-func (c *Client) sendListPluginInstallations(ctx context.Context, params ListPluginInstallationsParams) (res *ListPluginInstallationsOutputBody, err error) {
+func (c *Client) sendListPluginPermissions(ctx context.Context) (res *ListPluginPermissionsOutputBody, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/plugins/"
-	{
-		// Encode "plugin" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "plugin",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.Plugin))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/installations"
+	var pathParts [1]string
+	pathParts[0] = "/plugin-permissions"
 	uri.AddPathParts(u, pathParts[:]...)
-
-	q := uri.NewQueryEncoder()
-	{
-		// Encode "org_id" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "org_id",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.OrgID.Get(); ok {
-				return e.EncodeValue(conv.StringToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "project_id" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "project_id",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.ProjectID.Get(); ok {
-				return e.EncodeValue(conv.StringToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
@@ -8268,7 +13617,7 @@ func (c *Client) sendListPluginInstallations(ctx context.Context, params ListPlu
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, ListPluginInstallationsOperation, r); {
+			switch err := c.securityBearerAuth(ctx, ListPluginPermissionsOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -8279,7 +13628,7 @@ func (c *Client) sendListPluginInstallations(ctx context.Context, params ListPlu
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, ListPluginInstallationsOperation, r); {
+			switch err := c.securitySessionAuth(ctx, ListPluginPermissionsOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -8315,7 +13664,433 @@ func (c *Client) sendListPluginInstallations(ctx context.Context, params ListPlu
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeListPluginInstallationsResponse(resp)
+	result, err := decodeListPluginPermissionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListPluginRegistrations invokes listPluginRegistrations operation.
+//
+// With project_id, requires project#manage on it. A GitHub namespace admin of a mirrored project
+// also sees its plugins. Without one, lists the plugins of every project where the caller holds
+// project#manage. Plugins are ordered by name, ignoring case, then slug.
+//
+// GET /plugin-registrations
+func (c *Client) ListPluginRegistrations(ctx context.Context, params ListPluginRegistrationsParams) (*ListPluginRegistrationsOutputBody, error) {
+	res, err := c.sendListPluginRegistrations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListPluginRegistrations(ctx context.Context, params ListPluginRegistrationsParams) (res *ListPluginRegistrationsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/plugin-registrations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "project_id" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "project_id",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ProjectID.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListPluginRegistrationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListPluginRegistrationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListPluginRegistrationsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListPlugins invokes listPlugins operation.
+//
+// List the plugins this core installs.
+//
+// GET /plugins
+func (c *Client) ListPlugins(ctx context.Context, params ListPluginsParams) (*ListPluginsOutputBody, error) {
+	res, err := c.sendListPlugins(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListPlugins(ctx context.Context, params ListPluginsParams) (res *ListPluginsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/plugins"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "project_id" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "project_id",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ProjectID.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "listing" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "listing",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Listing.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListPluginsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListPluginsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListPluginsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProjectAvailablePlacements invokes listProjectAvailablePlacements operation.
+//
+// List clusters available for placements of a new repository in a project.
+//
+// GET /projects/{projectId}/available-placements
+func (c *Client) ListProjectAvailablePlacements(ctx context.Context, params ListProjectAvailablePlacementsParams) (*ListProjectNativeMirrorTargetsOutputBodyHeaders, error) {
+	res, err := c.sendListProjectAvailablePlacements(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectAvailablePlacements(ctx context.Context, params ListProjectAvailablePlacementsParams) (res *ListProjectNativeMirrorTargetsOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/available-placements"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectAvailablePlacementsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectAvailablePlacementsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectAvailablePlacementsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -8366,6 +14141,40 @@ func (c *Client) sendListProjectCollaborators(ctx context.Context, params ListPr
 	uri.AddPathParts(u, pathParts[:]...)
 
 	q := uri.NewQueryEncoder()
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	{
 		// Encode "pageSize" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
@@ -8494,6 +14303,212 @@ func (c *Client) sendListProjectCollaborators(ctx context.Context, params ListPr
 	defer body.Close()
 
 	result, err := decodeListProjectCollaboratorsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProjectInvitations invokes listProjectInvitations operation.
+//
+// List a project's invitations.
+//
+// GET /projects/{projectId}/invitations
+func (c *Client) ListProjectInvitations(ctx context.Context, params ListProjectInvitationsParams) (*ListResourceInvitationsOutputBody, error) {
+	res, err := c.sendListProjectInvitations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectInvitations(ctx context.Context, params ListProjectInvitationsParams) (res *ListResourceInvitationsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invitations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "pageSize" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "pageSize",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PageSize.Get(); ok {
+				return e.EncodeValue(conv.Int32ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "pageToken" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "pageToken",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PageToken.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "status" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "status",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Status.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectInvitationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectInvitationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectInvitationsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -8682,6 +14697,40 @@ func (c *Client) sendListProjectPeople(ctx context.Context, params ListProjectPe
 
 	q := uri.NewQueryEncoder()
 	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
 		// Encode "pageSize" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
 			Name:    "pageSize",
@@ -8783,6 +14832,23 @@ func (c *Client) sendListProjectPeople(ctx context.Context, params ListProjectPe
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "include_source_admin" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "include_source_admin",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeSourceAdmin.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -8850,9 +14916,555 @@ func (c *Client) sendListProjectPeople(ctx context.Context, params ListProjectPe
 	return result, nil
 }
 
+// ListProjectPersonRepositories invokes listProjectPersonRepositories operation.
+//
+// Requires project management permission. Returns the repositories of the project, including those
+// where the account holds no role, ordered by name. Each row lists the sources that give the person
+// access now: direct, project, team, owner, organization, and github. It gives the effective role
+// and the effective role without the direct source. A stored grant that gives no access, such as one
+// of a member who is no longer active, is not a source and not in the effective role. The direct
+// object still reports its role. The public_read field is true when the repository is public and not
+// suspended. Then every account can read it, so no role does not mean no access. It is not a role or
+// a source. The direct object has a state. State none means the person has no direct role and the
+// caller may grant one. State editable means the person has a direct role that the caller may change
+// or remove. State read_only means the person has a direct role that the caller cannot change here.
+// State unavailable means the person has no direct role and the caller cannot grant one here. When
+// state is none or editable, capabilities.allowed_roles lists the roles to request. Pass repo_id as
+// repoId to grantRepoAccess, and omit allow_invitation so the write never invites. Remove with
+// revokeRepoAccess and the same repo_id. Both operations resolve the repository's native primary
+// placement and reauthorize the caller. The grant is an upsert and overwrites a concurrent grant, so
+// state none is not a lock. With has_access true, only repositories where the account holds a role
+// from any source are listed, and the count covers only those. A cursor continues only the same
+// project, account, search, and has_access.
+//
+// GET /projects/{projectId}/people/{accountId}/repositories
+func (c *Client) ListProjectPersonRepositories(ctx context.Context, params ListProjectPersonRepositoriesParams) (*ListProjectPersonRepositoriesOutputBodyHeaders, error) {
+	res, err := c.sendListProjectPersonRepositories(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectPersonRepositories(ctx context.Context, params ListProjectPersonRepositoriesParams) (res *ListProjectPersonRepositoriesOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/people/"
+	{
+		// Encode "accountId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "accountId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.AccountId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/repositories"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "has_access" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "has_access",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.HasAccess.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectPersonRepositoriesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectPersonRepositoriesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectPersonRepositoriesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProjectPersonRepositoryCandidates invokes listProjectPersonRepositoryCandidates operation.
+//
+// Requires project management permission. Returns the repositories of the project where the account
+// holds no direct grant on any placement, including repositories where it inherits a role. A row
+// gives the inherited role and the roles the caller may request, as direct.allowed_roles does on
+// listProjectPersonRepositories. An empty allowed_roles means the caller cannot grant a direct role
+// on that repository. Search runs before counting and pagination. Only the name sort key is accepted,
+//
+//	and another key returns 400. A cursor continues only the sort and search that issued it. Add a
+//
+// candidate with grantRepoAccess, using repo_id as repoId.
+//
+// GET /projects/{projectId}/people/{accountId}/repository-candidates
+func (c *Client) ListProjectPersonRepositoryCandidates(ctx context.Context, params ListProjectPersonRepositoryCandidatesParams) (*ListProjectRepositoryCandidatesOutputBodyHeaders, error) {
+	res, err := c.sendListProjectPersonRepositoryCandidates(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectPersonRepositoryCandidates(ctx context.Context, params ListProjectPersonRepositoryCandidatesParams) (res *ListProjectRepositoryCandidatesOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/people/"
+	{
+		// Encode "accountId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "accountId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.AccountId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/repository-candidates"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectPersonRepositoryCandidatesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectPersonRepositoryCandidatesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectPersonRepositoryCandidatesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProjectPluginInstallations invokes listProjectPluginInstallations operation.
+//
+// Requires project#read. Each item carries its plugin, including an unlisted one. Items carry no
+// manage_url.
+//
+// GET /projects/{projectId}/plugin-installations
+func (c *Client) ListProjectPluginInstallations(ctx context.Context, params ListProjectPluginInstallationsParams) (*ListProjectPluginInstallationsOutputBody, error) {
+	res, err := c.sendListProjectPluginInstallations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectPluginInstallations(ctx context.Context, params ListProjectPluginInstallationsParams) (res *ListProjectPluginInstallationsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/plugin-installations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectPluginInstallationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectPluginInstallationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectPluginInstallationsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListProjectRepos invokes listProjectRepos operation.
 //
-// List repositories in a project (or one by name).
+// **Accepted credentials:** User token.
 //
 // GET /projects/{projectId}/repos
 func (c *Client) ListProjectRepos(ctx context.Context, params ListProjectReposParams) (*ListProjectReposOutputBody, error) {
@@ -8956,6 +15568,23 @@ func (c *Client) sendListProjectRepos(ctx context.Context, params ListProjectRep
 		}
 	}
 	{
+		// Encode "capabilities" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "capabilities",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Capabilities.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
 		// Encode "commitToken" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
 			Name:    "commitToken",
@@ -9039,9 +15668,616 @@ func (c *Client) sendListProjectRepos(ctx context.Context, params ListProjectRep
 	return result, nil
 }
 
+// ListProjectTeamRepositories invokes listProjectTeamRepositories operation.
+//
+// Requires project management permission. Returns the repositories of the project, including those
+// where the team holds no role, ordered by name. Each row lists the sources that give the team
+// access now: direct, a grant on the repository, and project, a grant on the project. It gives the
+// effective role and the effective role without the direct source. The public_read field is true
+// when the repository is public and not suspended. It is not a role or a source. The direct object
+// has a state, as on listProjectPersonRepositories. When state is none or editable, capabilities.
+// allowed_roles lists the roles to request. Pass repo_id as repoId to grantRepoAccess with
+// granteeType team, and remove with revokeRepoAccess. With has_access true, only repositories where
+// the team holds a role are listed, and the count covers only those. A team outside the project's
+// organization returns 404. A cursor continues only the same project, team, search, and has_access.
+//
+// GET /projects/{projectId}/teams/{team_id}/repositories
+func (c *Client) ListProjectTeamRepositories(ctx context.Context, params ListProjectTeamRepositoriesParams) (*ListProjectTeamRepositoriesOutputBodyHeaders, error) {
+	res, err := c.sendListProjectTeamRepositories(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectTeamRepositories(ctx context.Context, params ListProjectTeamRepositoriesParams) (res *ListProjectTeamRepositoriesOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/repositories"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "has_access" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "has_access",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.HasAccess.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectTeamRepositoriesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectTeamRepositoriesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectTeamRepositoriesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProjectTeamRepositoryCandidates invokes listProjectTeamRepositoryCandidates operation.
+//
+// Requires project management permission. Returns the repositories of the project where the team
+// holds no direct grant on any placement, including repositories where it holds a project role. A
+// row gives the inherited role and the roles the caller may request, as direct.allowed_roles does on
+// listProjectTeamRepositories. An empty allowed_roles means the caller cannot grant a direct role on
+// that repository. A team outside the project's organization returns 404. Search runs before
+// counting and pagination. Only the name sort key is accepted, and another key returns 400. A cursor
+// continues only the sort and search that issued it. Add a candidate with grantRepoAccess with
+// granteeType team, using repo_id as repoId.
+//
+// GET /projects/{projectId}/teams/{team_id}/repository-candidates
+func (c *Client) ListProjectTeamRepositoryCandidates(ctx context.Context, params ListProjectTeamRepositoryCandidatesParams) (*ListProjectRepositoryCandidatesOutputBodyHeaders, error) {
+	res, err := c.sendListProjectTeamRepositoryCandidates(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectTeamRepositoryCandidates(ctx context.Context, params ListProjectTeamRepositoryCandidatesParams) (res *ListProjectRepositoryCandidatesOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/repository-candidates"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectTeamRepositoryCandidatesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectTeamRepositoryCandidatesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectTeamRepositoryCandidatesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListProjectTeams invokes listProjectTeams operation.
+//
+// Returns teams with a grant on the project or a repository in the project. Teams with only
+// repository grants omit role. The role filter excludes those teams, and role sorting places them
+// last. Search, role, and source filters run before pagination. A cursor continues only the sort and
+// filters that issued it.
+//
+// GET /projects/{projectId}/teams
+func (c *Client) ListProjectTeams(ctx context.Context, params ListProjectTeamsParams) (*ListProjectTeamsOutputBody, error) {
+	res, err := c.sendListProjectTeams(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListProjectTeams(ctx context.Context, params ListProjectTeamsParams) (res *ListProjectTeamsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "role" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "role",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Role.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "source" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "source",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Source.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListProjectTeamsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListProjectTeamsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListProjectTeamsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListProjects invokes listProjects operation.
 //
-// List projects accessible to the caller (or one by name).
+// **Accepted credentials:** User token.
 //
 // GET /projects
 func (c *Client) ListProjects(ctx context.Context, params ListProjectsParams) (*ListProjectsOutputBody, error) {
@@ -9102,6 +16338,23 @@ func (c *Client) sendListProjects(ctx context.Context, params ListProjectsParams
 		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
 			if val, ok := params.Name.Get(); ok {
 				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "capabilities" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "capabilities",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Capabilities.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
 			}
 			return nil
 		}); err != nil {
@@ -9192,17 +16445,17 @@ func (c *Client) sendListProjects(ctx context.Context, params ListProjectsParams
 	return result, nil
 }
 
-// ListRepoCIBuilds invokes listRepoCIBuilds operation.
+// ListRepoAvailablePlacements invokes listRepoAvailablePlacements operation.
 //
-// List a repo's CI build statuses.
+// List clusters available for a new placement of a repository.
 //
-// GET /repos/{repoId}/ci-builds
-func (c *Client) ListRepoCIBuilds(ctx context.Context, params ListRepoCIBuildsParams) (*ListRepoCIBuildsOutputBody, error) {
-	res, err := c.sendListRepoCIBuilds(ctx, params)
+// GET /repos/{repoId}/available-placements
+func (c *Client) ListRepoAvailablePlacements(ctx context.Context, params ListRepoAvailablePlacementsParams) (*ListNativeMirrorTargetsOutputBodyHeaders, error) {
+	res, err := c.sendListRepoAvailablePlacements(ctx, params)
 	return res, err
 }
 
-func (c *Client) sendListRepoCIBuilds(ctx context.Context, params ListRepoCIBuildsParams) (res *ListRepoCIBuildsOutputBody, err error) {
+func (c *Client) sendListRepoAvailablePlacements(ctx context.Context, params ListRepoAvailablePlacementsParams) (res *ListNativeMirrorTargetsOutputBodyHeaders, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [3]string
@@ -9225,83 +16478,28 @@ func (c *Client) sendListRepoCIBuilds(ctx context.Context, params ListRepoCIBuil
 		}
 		pathParts[1] = encoded
 	}
-	pathParts[2] = "/ci-builds"
+	pathParts[2] = "/available-placements"
 	uri.AddPathParts(u, pathParts[:]...)
 
-	q := uri.NewQueryEncoder()
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	h := uri.NewHeaderEncoder(r.Header)
 	{
-		// Encode "commit" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "commit",
-			Style:   uri.QueryStyleForm,
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "If-None-Match",
 			Explode: false,
 		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Commit.Get(); ok {
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IfNoneMatch.Get(); ok {
 				return e.EncodeValue(conv.StringToString(val))
 			}
 			return nil
 		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
+			return res, errors.Wrap(err, "encode header")
 		}
-	}
-	{
-		// Encode "pipeline" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "pipeline",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Pipeline.Get(); ok {
-				return e.EncodeValue(conv.StringToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "build_number" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "build_number",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.BuildNumber.Get(); ok {
-				return e.EncodeValue(conv.Int64ToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "limit" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "limit",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Limit.Get(); ok {
-				return e.EncodeValue(conv.Int64ToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	u.RawQuery = q.Values().Encode()
-
-	r, err := ht.NewRequest(ctx, "GET", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
 	}
 
 	{
@@ -9309,7 +16507,7 @@ func (c *Client) sendListRepoCIBuilds(ctx context.Context, params ListRepoCIBuil
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, ListRepoCIBuildsOperation, r); {
+			switch err := c.securityBearerAuth(ctx, ListRepoAvailablePlacementsOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -9320,7 +16518,7 @@ func (c *Client) sendListRepoCIBuilds(ctx context.Context, params ListRepoCIBuil
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, ListRepoCIBuildsOperation, r); {
+			switch err := c.securitySessionAuth(ctx, ListRepoAvailablePlacementsOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -9356,511 +16554,7 @@ func (c *Client) sendListRepoCIBuilds(ctx context.Context, params ListRepoCIBuil
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeListRepoCIBuildsResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
-// ListRepoCIDeliveries invokes listRepoCIDeliveries operation.
-//
-// Recent deliveries, newest first. direction=outbound (default) is what Entire sent the repo's CI
-// when refs changed; direction=inbound is what that CI sent back.
-//
-// GET /repos/{repoId}/ci-deliveries
-func (c *Client) ListRepoCIDeliveries(ctx context.Context, params ListRepoCIDeliveriesParams) (*ListRepoCIDeliveriesOutputBody, error) {
-	res, err := c.sendListRepoCIDeliveries(ctx, params)
-	return res, err
-}
-
-func (c *Client) sendListRepoCIDeliveries(ctx context.Context, params ListRepoCIDeliveriesParams) (res *ListRepoCIDeliveriesOutputBody, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-deliveries"
-	uri.AddPathParts(u, pathParts[:]...)
-
-	q := uri.NewQueryEncoder()
-	{
-		// Encode "direction" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "direction",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Direction.Get(); ok {
-				return e.EncodeValue(conv.StringToString(string(val)))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "limit" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "limit",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Limit.Get(); ok {
-				return e.EncodeValue(conv.Int64ToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	u.RawQuery = q.Values().Encode()
-
-	r, err := ht.NewRequest(ctx, "GET", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, ListRepoCIDeliveriesOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, ListRepoCIDeliveriesOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeListRepoCIDeliveriesResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
-// ListRepoCIProviders invokes listRepoCIProviders operation.
-//
-// Returns each provider's enrolment form AS DATA: its modes, its fields, and the select options
-// drawn from this repo's owning org's connected credentials and registered clusters. A client
-// renders what it is handed and posts back provider/provider_account/target_ref/mode/config, so it
-// never names a CI vendor in its own source. A provider the org cannot enrol into yet comes back
-// enrollable=false with a reason a customer can act on, rather than being omitted. Authz:
-// repo#manage_ci, the same gate as enrolling.
-//
-// GET /repos/{repoId}/ci-webhooks/providers
-func (c *Client) ListRepoCIProviders(ctx context.Context, params ListRepoCIProvidersParams) (*ListRepoCIProvidersOutputBody, error) {
-	res, err := c.sendListRepoCIProviders(ctx, params)
-	return res, err
-}
-
-func (c *Client) sendListRepoCIProviders(ctx context.Context, params ListRepoCIProvidersParams) (res *ListRepoCIProvidersOutputBody, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-webhooks/providers"
-	uri.AddPathParts(u, pathParts[:]...)
-
-	r, err := ht.NewRequest(ctx, "GET", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, ListRepoCIProvidersOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, ListRepoCIProvidersOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeListRepoCIProvidersResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
-// ListRepoCIWebhookAudit invokes listRepoCIWebhookAudit operation.
-//
-// Audited ci_webhook_enrolled / _updated / _deleted / _identity_rolled_back / _identity_orphaned
-// events for this repo, newest first, from core's domain audit log. The entire-ci-webhooks
-// subscription row records no actor, so this is the only way to attribute an enrollment — and it
-// covers subscriptions created before this endpoint existed. Authz: repo#manage_ci.
-//
-// GET /repos/{repoId}/ci-webhooks/audit
-func (c *Client) ListRepoCIWebhookAudit(ctx context.Context, params ListRepoCIWebhookAuditParams) (*ListRepoCIWebhookAuditOutputBody, error) {
-	res, err := c.sendListRepoCIWebhookAudit(ctx, params)
-	return res, err
-}
-
-func (c *Client) sendListRepoCIWebhookAudit(ctx context.Context, params ListRepoCIWebhookAuditParams) (res *ListRepoCIWebhookAuditOutputBody, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-webhooks/audit"
-	uri.AddPathParts(u, pathParts[:]...)
-
-	q := uri.NewQueryEncoder()
-	{
-		// Encode "event_type" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "event_type",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.EventType.Get(); ok {
-				return e.EncodeValue(conv.StringToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "limit" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "limit",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Limit.Get(); ok {
-				return e.EncodeValue(conv.Int64ToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	{
-		// Encode "offset" parameter.
-		cfg := uri.QueryParameterEncodingConfig{
-			Name:    "offset",
-			Style:   uri.QueryStyleForm,
-			Explode: false,
-		}
-
-		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
-			if val, ok := params.Offset.Get(); ok {
-				return e.EncodeValue(conv.Int64ToString(val))
-			}
-			return nil
-		}); err != nil {
-			return res, errors.Wrap(err, "encode query")
-		}
-	}
-	u.RawQuery = q.Values().Encode()
-
-	r, err := ht.NewRequest(ctx, "GET", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, ListRepoCIWebhookAuditOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, ListRepoCIWebhookAuditOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeListRepoCIWebhookAuditResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
-// ListRepoCIWebhooks invokes listRepoCIWebhooks operation.
-//
-// List a repo's CI webhooks.
-//
-// GET /repos/{repoId}/ci-webhooks
-func (c *Client) ListRepoCIWebhooks(ctx context.Context, params ListRepoCIWebhooksParams) (*ListRepoCIWebhooksOutputBody, error) {
-	res, err := c.sendListRepoCIWebhooks(ctx, params)
-	return res, err
-}
-
-func (c *Client) sendListRepoCIWebhooks(ctx context.Context, params ListRepoCIWebhooksParams) (res *ListRepoCIWebhooksOutputBody, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-webhooks"
-	uri.AddPathParts(u, pathParts[:]...)
-
-	r, err := ht.NewRequest(ctx, "GET", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, ListRepoCIWebhooksOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, ListRepoCIWebhooksOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeListRepoCIWebhooksResponse(resp)
+	result, err := decodeListRepoAvailablePlacementsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -10137,6 +16831,212 @@ func (c *Client) sendListRepoGrants(ctx context.Context, params ListRepoGrantsPa
 	defer body.Close()
 
 	result, err := decodeListRepoGrantsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListRepoInvitations invokes listRepoInvitations operation.
+//
+// List a repository's invitations.
+//
+// GET /repos/{repoId}/invitations
+func (c *Client) ListRepoInvitations(ctx context.Context, params ListRepoInvitationsParams) (*ListResourceInvitationsOutputBody, error) {
+	res, err := c.sendListRepoInvitations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListRepoInvitations(ctx context.Context, params ListRepoInvitationsParams) (res *ListResourceInvitationsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/repos/"
+	{
+		// Encode "repoId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "repoId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RepoId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invitations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "pageSize" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "pageSize",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PageSize.Get(); ok {
+				return e.EncodeValue(conv.Int32ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "pageToken" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "pageToken",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PageToken.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "status" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "status",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Status.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListRepoInvitationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListRepoInvitationsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListRepoInvitationsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -10457,6 +17357,40 @@ func (c *Client) sendListRepoPeople(ctx context.Context, params ListRepoPeoplePa
 
 	q := uri.NewQueryEncoder()
 	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
 		// Encode "pageSize" parameter.
 		cfg := uri.QueryParameterEncodingConfig{
 			Name:    "pageSize",
@@ -10558,6 +17492,23 @@ func (c *Client) sendListRepoPeople(ctx context.Context, params ListRepoPeoplePa
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "include_source_admin" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "include_source_admin",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeSourceAdmin.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -10625,9 +17576,638 @@ func (c *Client) sendListRepoPeople(ctx context.Context, params ListRepoPeoplePa
 	return result, nil
 }
 
+// ListRepoServiceAccountCandidates invokes listRepoServiceAccountCandidates operation.
+//
+// Requires repository management permission, not project view. Returns the service accounts of the
+// repository's owning project that hold no direct grant on the repository, including accounts with
+// access inherited from the project. Accounts that Entire manages never appear. On a repository of a
+// GitHub project, the caller must also own the GitHub organization. A repository of a project whose
+// forge holds no service accounts answers 409. Search runs before counting and pagination. A cursor
+// continues only the sort and search that issued it. Add a candidate with POST
+// /service-accounts/{accountId}/grants.
+//
+// GET /repos/{repoId}/service-account-candidates
+func (c *Client) ListRepoServiceAccountCandidates(ctx context.Context, params ListRepoServiceAccountCandidatesParams) (*ListRepoServiceAccountCandidatesOutputBodyHeaders, error) {
+	res, err := c.sendListRepoServiceAccountCandidates(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListRepoServiceAccountCandidates(ctx context.Context, params ListRepoServiceAccountCandidatesParams) (res *ListRepoServiceAccountCandidatesOutputBodyHeaders, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/repos/"
+	{
+		// Encode "repoId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "repoId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RepoId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/service-account-candidates"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListRepoServiceAccountCandidatesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListRepoServiceAccountCandidatesOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListRepoServiceAccountCandidatesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListRepoServiceAccounts invokes listRepoServiceAccounts operation.
+//
+// Returns one row per service account with access to the repository: its strongest role, each source
+// of that access, and the extra permissions of its direct grant. Search, role, and source filters
+// run before pagination. exclude_system_managed also leaves out accounts that Entire manages, before
+// counting and pagination. A cursor continues only the sort, order, and filters that issued it.
+//
+// GET /repos/{repoId}/service-accounts
+func (c *Client) ListRepoServiceAccounts(ctx context.Context, params ListRepoServiceAccountsParams) (*ListRepoServiceAccountsOutputBody, error) {
+	res, err := c.sendListRepoServiceAccounts(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListRepoServiceAccounts(ctx context.Context, params ListRepoServiceAccountsParams) (res *ListRepoServiceAccountsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/repos/"
+	{
+		// Encode "repoId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "repoId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RepoId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/service-accounts"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "role" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "role",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Role.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "source" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "source",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Source.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "include_source_admin" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "include_source_admin",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeSourceAdmin.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "exclude_system_managed" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "exclude_system_managed",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ExcludeSystemManaged.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListRepoServiceAccountsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListRepoServiceAccountsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListRepoServiceAccountsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListRepoTeams invokes listRepoTeams operation.
+//
+// Returns one row per team with access to the repository: its strongest role and each source of that
+// access. Search, role, and source filters run before pagination. A cursor continues only the sort,
+// order, and filters that issued it.
+//
+// GET /repos/{repoId}/teams
+func (c *Client) ListRepoTeams(ctx context.Context, params ListRepoTeamsParams) (*ListRepoTeamsOutputBody, error) {
+	res, err := c.sendListRepoTeams(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListRepoTeams(ctx context.Context, params ListRepoTeamsParams) (res *ListRepoTeamsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/repos/"
+	{
+		// Encode "repoId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "repoId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RepoId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "role" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "role",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Role.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "source" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "source",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Source.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListRepoTeamsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListRepoTeamsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListRepoTeamsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListRepos invokes listRepos operation.
 //
-// List the caller's readable repositories (placement index).
+// **Accepted credentials:** User token.
 //
 // GET /repos
 func (c *Client) ListRepos(ctx context.Context, params ListReposParams) (*ListReposOutputBody, error) {
@@ -10984,7 +18564,9 @@ func (c *Client) sendListRepos(ctx context.Context, params ListReposParams) (res
 
 // ListServiceAccountGrants invokes listServiceAccountGrants operation.
 //
-// List service account grants.
+// **Accepted credentials:** User token.
+// Lists the service account's repo and project grants. The response holds only grants on resources
+// the caller can manage, so a page can be shorter than pageSize while nextPageToken is set.
 //
 // GET /service-accounts/{accountId}/grants
 func (c *Client) ListServiceAccountGrants(ctx context.Context, params ListServiceAccountGrantsParams) (*ListServiceAccountGrantsOutputBody, error) {
@@ -11120,9 +18702,97 @@ func (c *Client) sendListServiceAccountGrants(ctx context.Context, params ListSe
 	return result, nil
 }
 
+// ListServiceAccountPermissions invokes listServiceAccountPermissions operation.
+//
+// **Accepted credentials:** User token.
+// Lists the permissions a service account may hold on a grant beside its role, grouped by resource
+// in display order. Returns the whole set in one response and takes no pagination parameters. Any
+// signed-in account can read it.
+//
+// GET /service-account-permissions
+func (c *Client) ListServiceAccountPermissions(ctx context.Context) (*ListServiceAccountPermissionsOutputBody, error) {
+	res, err := c.sendListServiceAccountPermissions(ctx)
+	return res, err
+}
+
+func (c *Client) sendListServiceAccountPermissions(ctx context.Context) (res *ListServiceAccountPermissionsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/service-account-permissions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListServiceAccountPermissionsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListServiceAccountPermissionsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListServiceAccountPermissionsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListServiceAccountSecrets invokes listServiceAccountSecrets operation.
 //
-// List service account secrets.
+// **Accepted credentials:** User token.
+// Lists secret metadata, newest first, including recently expired secrets. The response never
+// contains a secret. A request to a region other than the service account's home region returns 421
+// with the home region's URL.
 //
 // GET /service-accounts/{accountId}/secrets
 func (c *Client) ListServiceAccountSecrets(ctx context.Context, params ListServiceAccountSecretsParams) (*ListServiceAccountSecretsOutputBody, error) {
@@ -11260,7 +18930,9 @@ func (c *Client) sendListServiceAccountSecrets(ctx context.Context, params ListS
 
 // ListServiceAccounts invokes listServiceAccounts operation.
 //
-// List service accounts in an org or project.
+// **Accepted credentials:** User token.
+// Lists the service accounts in one organization or one project. Pass exactly one of orgId and
+// project_id.
 //
 // GET /service-accounts
 func (c *Client) ListServiceAccounts(ctx context.Context, params ListServiceAccountsParams) (*ListServiceAccountsOutputBody, error) {
@@ -11344,6 +19016,23 @@ func (c *Client) sendListServiceAccounts(ctx context.Context, params ListService
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "exclude_system_managed" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "exclude_system_managed",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ExcludeSystemManaged.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -11411,6 +19100,464 @@ func (c *Client) sendListServiceAccounts(ctx context.Context, params ListService
 	return result, nil
 }
 
+// ListTeamMembers invokes listTeamMembers operation.
+//
+// Requires team view permission, or organization view permission. Returns members with their global
+// public profile, in the order they joined the organization unless sort says otherwise. Each member
+// carries the status of its organization membership: a pending or inactive member stays listed and
+// can be removed.
+//
+// GET /orgs/{orgId}/teams/{team_id}/members
+func (c *Client) ListTeamMembers(ctx context.Context, params ListTeamMembersParams) (*ListTeamMembersOutputBody, error) {
+	res, err := c.sendListTeamMembers(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListTeamMembers(ctx context.Context, params ListTeamMembersParams) (res *ListTeamMembersOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/members"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "status" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "status",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Status.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListTeamMembersOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListTeamMembersOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListTeamMembersResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListTeams invokes listTeams operation.
+//
+// Returns teams, directory-sync teams included. A caller with organization view permission sees
+// every team. Any other caller sees the teams it belongs to and receives 403 when there are none.
+//
+// GET /orgs/{orgId}/teams
+func (c *Client) ListTeams(ctx context.Context, params ListTeamsParams) (*ListTeamsOutputBody, error) {
+	res, err := c.sendListTeams(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListTeams(ctx context.Context, params ListTeamsParams) (res *ListTeamsOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Q.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "directory_managed" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "directory_managed",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.DirectoryManaged.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sort" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sort",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sort.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "per_page" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "per_page",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.PerPage.Get(); ok {
+				return e.EncodeValue(conv.Int64ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ListTeamsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ListTeamsOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeListTeamsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// LookupProjectBySlug invokes lookupProjectBySlug operation.
+//
+// Routing only: the project ID, its jurisdiction and primary processing cell, and its canonical
+// public name. No user permission is checked; entire-api authorizes every request the BFF routes
+// with this answer. Requires a verified web-bff-api Cloudflare Access assertion; any other caller
+// receives 401. Missing, ambiguous and unrouted projects return 404.
+//
+// GET /projects/lookup-by-slug
+func (c *Client) LookupProjectBySlug(ctx context.Context, params LookupProjectBySlugParams) (*LookupProjectBySlugOutputBody, error) {
+	res, err := c.sendLookupProjectBySlug(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendLookupProjectBySlug(ctx context.Context, params LookupProjectBySlugParams) (res *LookupProjectBySlugOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/projects/lookup-by-slug"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "slug" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "slug",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.Slug))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeLookupProjectBySlugResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // LookupRepoBySlug invokes lookupRepoBySlug operation.
 //
 // Resolve a repo slug to routing info (unauthenticated).
@@ -11465,254 +19612,42 @@ func (c *Client) sendLookupRepoBySlug(ctx context.Context, params LookupRepoBySl
 	return result, nil
 }
 
-// MintOrgCIGitHubActionsCredential invokes mintOrgCIGitHubActionsCredential operation.
-//
-// Operator-only: requires platform#admin, unlike the Buildkite routes beside it, because GitHub
-// Actions has no subscription path yet and a credential minted here cannot be used. Mints the
-// inbound webhook credential for one GitHub account: a fresh webhook secret (returned once, in this
-// 201) and the endpoint URL to configure the GitHub webhook with, plus optionally the outbound
-// dispatch api_token (write-only, never returned; has_api_token confirms storage). With api_token,
-// an already-minted github-actions row gets the token stored/rotated instead (200, no secret
-// re-issued).
-//
-// POST /orgs/{orgId}/ci/github-actions/credential
-func (c *Client) MintOrgCIGitHubActionsCredential(ctx context.Context, request *MintOrgCIGitHubActionsCredentialInputBody, params MintOrgCIGitHubActionsCredentialParams) (*OrgCIGitHubActionsCredentialView, error) {
-	res, err := c.sendMintOrgCIGitHubActionsCredential(ctx, request, params)
-	return res, err
-}
-
-func (c *Client) sendMintOrgCIGitHubActionsCredential(ctx context.Context, request *MintOrgCIGitHubActionsCredentialInputBody, params MintOrgCIGitHubActionsCredentialParams) (res *OrgCIGitHubActionsCredentialView, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/orgs/"
-	{
-		// Encode "orgId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "orgId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.OrgId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci/github-actions/credential"
-	uri.AddPathParts(u, pathParts[:]...)
-
-	r, err := ht.NewRequest(ctx, "POST", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-	if err := encodeMintOrgCIGitHubActionsCredentialRequest(request, r); err != nil {
-		return res, errors.Wrap(err, "encode request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, MintOrgCIGitHubActionsCredentialOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, MintOrgCIGitHubActionsCredentialOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodeMintOrgCIGitHubActionsCredentialResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
-// PatchRepoCIWebhook invokes patchRepoCIWebhook operation.
-//
-// Update a repo's CI webhook.
-//
-// PATCH /repos/{repoId}/ci-webhooks/{id}
-func (c *Client) PatchRepoCIWebhook(ctx context.Context, request *PatchRepoCIWebhookInputBody, params PatchRepoCIWebhookParams) (*CIWebhookView, error) {
-	res, err := c.sendPatchRepoCIWebhook(ctx, request, params)
-	return res, err
-}
-
-func (c *Client) sendPatchRepoCIWebhook(ctx context.Context, request *PatchRepoCIWebhookInputBody, params PatchRepoCIWebhookParams) (res *CIWebhookView, err error) {
-
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [4]string
-	pathParts[0] = "/repos/"
-	{
-		// Encode "repoId" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repoId",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepoId))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/ci-webhooks/"
-	{
-		// Encode "id" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "id",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.ID))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[3] = encoded
-	}
-	uri.AddPathParts(u, pathParts[:]...)
-
-	r, err := ht.NewRequest(ctx, "PATCH", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-	if err := encodePatchRepoCIWebhookRequest(request, r); err != nil {
-		return res, errors.Wrap(err, "encode request")
-	}
-
-	{
-		type bitset = [1]uint8
-		var satisfied bitset
-		{
-
-			switch err := c.securityBearerAuth(ctx, PatchRepoCIWebhookOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 0
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"BearerAuth\"")
-			}
-		}
-		{
-
-			switch err := c.securitySessionAuth(ctx, PatchRepoCIWebhookOperation, r); {
-			case err == nil: // if NO error
-				satisfied[0] |= 1 << 1
-			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
-				// Skip this security.
-			default:
-				return res, errors.Wrap(err, "security \"SessionAuth\"")
-			}
-		}
-
-		if ok := func() bool {
-		nextRequirement:
-			for _, requirement := range []bitset{
-				{0b00000001},
-				{0b00000010},
-			} {
-				for i, mask := range requirement {
-					if satisfied[i]&mask != mask {
-						continue nextRequirement
-					}
-				}
-				return true
-			}
-			return false
-		}(); !ok {
-			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
-		}
-	}
-
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer body.Close()
-
-	result, err := decodePatchRepoCIWebhookResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
 // PreviewInvitation invokes previewInvitation operation.
 //
-// Preview an organization invitation.
+// Preview an invitation.
 //
 // POST /invitations/preview
-func (c *Client) PreviewInvitation(ctx context.Context, request *PreviewInvitationInputBody) (*PreviewInvitationOKHeaders, error) {
-	res, err := c.sendPreviewInvitation(ctx, request)
+func (c *Client) PreviewInvitation(ctx context.Context, request *PreviewInvitationInputBody, params PreviewInvitationParams) (*PreviewInvitationOKHeaders, error) {
+	res, err := c.sendPreviewInvitation(ctx, request, params)
 	return res, err
 }
 
-func (c *Client) sendPreviewInvitation(ctx context.Context, request *PreviewInvitationInputBody) (res *PreviewInvitationOKHeaders, err error) {
+func (c *Client) sendPreviewInvitation(ctx context.Context, request *PreviewInvitationInputBody, params PreviewInvitationParams) (res *PreviewInvitationOKHeaders, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [1]string
 	pathParts[0] = "/invitations/preview"
 	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "include_expired" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "include_expired",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeExpired.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "POST", u)
 	if err != nil {
@@ -11784,7 +19719,8 @@ func (c *Client) sendPreviewInvitation(ctx context.Context, request *PreviewInvi
 
 // RemoveOrgMember invokes removeOrgMember operation.
 //
-// Remove a member from an organization.
+// A member that the organization's identity provider manages cannot be removed here: the removal
+// answers 409 with type https://entire.com/errors/org-member/idp-managed.
 //
 // DELETE /orgs/{orgId}/members/{provider}/{providerUserId}
 func (c *Client) RemoveOrgMember(ctx context.Context, params RemoveOrgMemberParams) error {
@@ -11922,7 +19858,8 @@ func (c *Client) sendRemoveOrgMember(ctx context.Context, params RemoveOrgMember
 
 // RemoveOrgMemberByMembershipID invokes removeOrgMemberByMembershipID operation.
 //
-// Remove an organization member by membership ID.
+// A member that the organization's identity provider manages cannot be removed here: the removal
+// answers 409 with type https://entire.com/errors/org-member/idp-managed.
 //
 // DELETE /orgs/{orgId}/members/{membershipId}
 func (c *Client) RemoveOrgMemberByMembershipID(ctx context.Context, params RemoveOrgMemberByMembershipIDParams) error {
@@ -12039,30 +19976,32 @@ func (c *Client) sendRemoveOrgMemberByMembershipID(ctx context.Context, params R
 	return result, nil
 }
 
-// RemovePluginInstallationRepository invokes removePluginInstallationRepository operation.
+// RemoveTeamMember invokes removeTeamMember operation.
 //
-// Requires project#manage or org#manage on the installation owner.
+// Requires organization management permission. An account that is not on the team answers 404. A
+// team that directory sync owns is read-only here: the write answers 409 with type https://entire.
+// com/errors/team/directory-managed.
 //
-// DELETE /plugins/{plugin}/installations/{id}/repositories/{repository_id}
-func (c *Client) RemovePluginInstallationRepository(ctx context.Context, params RemovePluginInstallationRepositoryParams) error {
-	_, err := c.sendRemovePluginInstallationRepository(ctx, params)
+// DELETE /orgs/{orgId}/teams/{team_id}/members/{account_id}
+func (c *Client) RemoveTeamMember(ctx context.Context, params RemoveTeamMemberParams) error {
+	_, err := c.sendRemoveTeamMember(ctx, params)
 	return err
 }
 
-func (c *Client) sendRemovePluginInstallationRepository(ctx context.Context, params RemovePluginInstallationRepositoryParams) (res *RemovePluginInstallationRepositoryNoContent, err error) {
+func (c *Client) sendRemoveTeamMember(ctx context.Context, params RemoveTeamMemberParams) (res *RemoveTeamMemberNoContent, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [6]string
-	pathParts[0] = "/plugins/"
+	pathParts[0] = "/orgs/"
 	{
-		// Encode "plugin" parameter.
+		// Encode "orgId" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "plugin",
+			Param:   "orgId",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.Plugin))
+			return e.EncodeValue(conv.StringToString(params.OrgId))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -12072,16 +20011,16 @@ func (c *Client) sendRemovePluginInstallationRepository(ctx context.Context, par
 		}
 		pathParts[1] = encoded
 	}
-	pathParts[2] = "/installations/"
+	pathParts[2] = "/teams/"
 	{
-		// Encode "id" parameter.
+		// Encode "team_id" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "id",
+			Param:   "team_id",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.ID))
+			return e.EncodeValue(conv.StringToString(params.TeamID))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -12091,16 +20030,16 @@ func (c *Client) sendRemovePluginInstallationRepository(ctx context.Context, par
 		}
 		pathParts[3] = encoded
 	}
-	pathParts[4] = "/repositories/"
+	pathParts[4] = "/members/"
 	{
-		// Encode "repository_id" parameter.
+		// Encode "account_id" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repository_id",
+			Param:   "account_id",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepositoryID))
+			return e.EncodeValue(conv.StringToString(params.AccountID))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -12122,7 +20061,7 @@ func (c *Client) sendRemovePluginInstallationRepository(ctx context.Context, par
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, RemovePluginInstallationRepositoryOperation, r); {
+			switch err := c.securityBearerAuth(ctx, RemoveTeamMemberOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -12133,7 +20072,7 @@ func (c *Client) sendRemovePluginInstallationRepository(ctx context.Context, par
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, RemovePluginInstallationRepositoryOperation, r); {
+			switch err := c.securitySessionAuth(ctx, RemoveTeamMemberOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -12169,7 +20108,123 @@ func (c *Client) sendRemovePluginInstallationRepository(ctx context.Context, par
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeRemovePluginInstallationRepositoryResponse(resp)
+	result, err := decodeRemoveTeamMemberResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ReplacePluginRegistration invokes replacePluginRegistration operation.
+//
+// Requires project#manage on the plugin's owner project. A GitHub namespace admin of a mirrored
+// owner project also manages the plugins it owns. Any other caller gets 404. Full replace of the
+// owner settings. The slug and owner_project_id cannot change. Entire sets the listing level and
+// repo_create_daily_limit; the plugin's owner reads them. Core fetches a changed jwks_url once
+// before saving it. event_groups names groups from GET /api/v1/plugin-permissions, and the
+// permissions must admit each one. A create that omits it receives installation events only. A
+// replace that omits it keeps the stored groups the new permissions admit. An empty list receives
+// installation events only, which every plugin receives. A save can keep a deprecated group that the
+// plugin holds, but no save can add one. A group can gain event types, so a webhook answers 2xx to a
+// type it does not handle. logo_url and a non-empty logo_dark_url must name an image the caller
+// uploaded with an entire.com session to PUT /api/v1/plugin-images on the web app origin; a replace
+// may also keep the plugin's current logo. A save that sets a new upload publishes it, and a replace
+// deletes each uploaded logo it no longer names. An expired upload is refused with
+// logo_upload_expired.
+//
+// PUT /plugin-registrations/{plugin_id}
+func (c *Client) ReplacePluginRegistration(ctx context.Context, request *PluginRegistrationOwnerFields, params ReplacePluginRegistrationParams) (*PluginRegistration, error) {
+	res, err := c.sendReplacePluginRegistration(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendReplacePluginRegistration(ctx context.Context, request *PluginRegistrationOwnerFields, params ReplacePluginRegistrationParams) (res *PluginRegistration, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/plugin-registrations/"
+	{
+		// Encode "plugin_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PluginID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeReplacePluginRegistrationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ReplacePluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ReplacePluginRegistrationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeReplacePluginRegistrationResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -12425,12 +20480,13 @@ func (c *Client) sendResolveMirrorPlacements(ctx context.Context, params Resolve
 
 // ResolveProject invokes resolveProject operation.
 //
+// **Accepted credentials:** User token.
 // Case-insensitive lookup by native project name (et) or GitHub owner namespace (gh). Uses project
 // inspect permission, including platform administrators. An existing native (et) project the caller
 // cannot inspect returns 403, so a creator can tell a taken name from a free one. Missing projects,
-// and inaccessible GitHub (gh) namespaces, return 404.
+// and inaccessible GitHub (gh) namespaces, return 404. An automation token always receives 404.
 //
-// GET /projects/resolve/{host}/{project}
+// GET /project-resolver/{forge_prefix}/{project}
 func (c *Client) ResolveProject(ctx context.Context, params ResolveProjectParams) (*ResolveProjectOutputBody, error) {
 	res, err := c.sendResolveProject(ctx, params)
 	return res, err
@@ -12440,16 +20496,16 @@ func (c *Client) sendResolveProject(ctx context.Context, params ResolveProjectPa
 
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [4]string
-	pathParts[0] = "/projects/resolve/"
+	pathParts[0] = "/project-resolver/"
 	{
-		// Encode "host" parameter.
+		// Encode "forge_prefix" parameter.
 		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "host",
+			Param:   "forge_prefix",
 			Style:   uri.PathStyleSimple,
 			Explode: false,
 		})
 		if err := func() error {
-			return e.EncodeValue(conv.StringToString(string(params.Host)))
+			return e.EncodeValue(conv.StringToString(string(params.ForgePrefix)))
 		}(); err != nil {
 			return res, errors.Wrap(err, "encode path")
 		}
@@ -12479,6 +20535,26 @@ func (c *Client) sendResolveProject(ctx context.Context, params ResolveProjectPa
 		pathParts[3] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "capabilities" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "capabilities",
+			Style:   uri.QueryStyleForm,
+			Explode: false,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Capabilities.Get(); ok {
+				return e.EncodeValue(conv.StringToString(string(val)))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
@@ -12632,7 +20708,8 @@ func (c *Client) sendResolveRepoIDs(ctx context.Context, request *ResolveRepoIDs
 
 // ResolveRepos invokes resolveRepos operation.
 //
-// Resolve provider-qualified repository lifecycle states.
+// Set provider_access to fresh to read one GitHub repository live. A fresh request that exceeds the
+// per-caller limit returns 429 with Retry-After.
 //
 // POST /repos/resolve
 func (c *Client) ResolveRepos(ctx context.Context, request *ResolveReposInputBody) (*ResolveReposResponse, error) {
@@ -12715,21 +20792,22 @@ func (c *Client) sendResolveRepos(ctx context.Context, request *ResolveReposInpu
 	return result, nil
 }
 
-// RestorePluginInstallationRepository invokes restorePluginInstallationRepository operation.
+// ResumePluginInstallation invokes resumePluginInstallation operation.
 //
-// Requires org#manage on the installation's org. Revocation deleted the repository's automation and
-// grants. Access returns only after the repository is enrolled again.
+// **Accepted credentials:** User token, Plugin JWT.
+// Only the side that suspended the installation can resume it; the other side gets 409. Resuming an
+// active installation succeeds.
 //
-// PUT /plugins/{plugin}/installations/{id}/repositories/{repository_id}
-func (c *Client) RestorePluginInstallationRepository(ctx context.Context, params RestorePluginInstallationRepositoryParams) error {
-	_, err := c.sendRestorePluginInstallationRepository(ctx, params)
-	return err
+// DELETE /plugins/{plugin}/installations/{id}/suspended
+func (c *Client) ResumePluginInstallation(ctx context.Context, params ResumePluginInstallationParams) (*PluginInstallationView, error) {
+	res, err := c.sendResumePluginInstallation(ctx, params)
+	return res, err
 }
 
-func (c *Client) sendRestorePluginInstallationRepository(ctx context.Context, params RestorePluginInstallationRepositoryParams) (res *RestorePluginInstallationRepositoryNoContent, err error) {
+func (c *Client) sendResumePluginInstallation(ctx context.Context, params ResumePluginInstallationParams) (res *PluginInstallationView, err error) {
 
 	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [6]string
+	var pathParts [5]string
 	pathParts[0] = "/plugins/"
 	{
 		// Encode "plugin" parameter.
@@ -12768,28 +20846,10 @@ func (c *Client) sendRestorePluginInstallationRepository(ctx context.Context, pa
 		}
 		pathParts[3] = encoded
 	}
-	pathParts[4] = "/repositories/"
-	{
-		// Encode "repository_id" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "repository_id",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			return e.EncodeValue(conv.StringToString(params.RepositoryID))
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[5] = encoded
-	}
+	pathParts[4] = "/suspended"
 	uri.AddPathParts(u, pathParts[:]...)
 
-	r, err := ht.NewRequest(ctx, "PUT", u)
+	r, err := ht.NewRequest(ctx, "DELETE", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
@@ -12799,7 +20859,7 @@ func (c *Client) sendRestorePluginInstallationRepository(ctx context.Context, pa
 		var satisfied bitset
 		{
 
-			switch err := c.securityBearerAuth(ctx, RestorePluginInstallationRepositoryOperation, r); {
+			switch err := c.securityBearerAuth(ctx, ResumePluginInstallationOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 0
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -12810,7 +20870,7 @@ func (c *Client) sendRestorePluginInstallationRepository(ctx context.Context, pa
 		}
 		{
 
-			switch err := c.securitySessionAuth(ctx, RestorePluginInstallationRepositoryOperation, r); {
+			switch err := c.securitySessionAuth(ctx, ResumePluginInstallationOperation, r); {
 			case err == nil: // if NO error
 				satisfied[0] |= 1 << 1
 			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
@@ -12846,7 +20906,7 @@ func (c *Client) sendRestorePluginInstallationRepository(ctx context.Context, pa
 	body := resp.Body
 	defer body.Close()
 
-	result, err := decodeRestorePluginInstallationRepositoryResponse(resp)
+	result, err := decodeResumePluginInstallationResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -12932,6 +20992,106 @@ func (c *Client) sendResyncMirror(ctx context.Context, request *ResyncMirrorInpu
 	defer body.Close()
 
 	result, err := decodeResyncMirrorResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// RevokeMyPluginAuthorization invokes revokeMyPluginAuthorization operation.
+//
+// Revoke a plugin's authorization to sign in the calling account.
+//
+// DELETE /me/plugin-authorizations/{plugin_id}
+func (c *Client) RevokeMyPluginAuthorization(ctx context.Context, params RevokeMyPluginAuthorizationParams) error {
+	_, err := c.sendRevokeMyPluginAuthorization(ctx, params)
+	return err
+}
+
+func (c *Client) sendRevokeMyPluginAuthorization(ctx context.Context, params RevokeMyPluginAuthorizationParams) (res *RevokeMyPluginAuthorizationNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/me/plugin-authorizations/"
+	{
+		// Encode "plugin_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.PluginID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, RevokeMyPluginAuthorizationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, RevokeMyPluginAuthorizationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeRevokeMyPluginAuthorizationResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -13334,6 +21494,125 @@ func (c *Client) sendRevokeProjectAccessByProvider(ctx context.Context, params R
 	return result, nil
 }
 
+// RevokeProjectInvitation invokes revokeProjectInvitation operation.
+//
+// Revoke a project invitation.
+//
+// DELETE /projects/{projectId}/invitations/{id}
+func (c *Client) RevokeProjectInvitation(ctx context.Context, params RevokeProjectInvitationParams) error {
+	_, err := c.sendRevokeProjectInvitation(ctx, params)
+	return err
+}
+
+func (c *Client) sendRevokeProjectInvitation(ctx context.Context, params RevokeProjectInvitationParams) (res *RevokeProjectInvitationNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/projects/"
+	{
+		// Encode "projectId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "projectId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ProjectId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invitations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, RevokeProjectInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, RevokeProjectInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeRevokeProjectInvitationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // RevokeRepoAccess invokes revokeRepoAccess operation.
 //
 // Revoke repo access by grantee id.
@@ -13610,9 +21889,132 @@ func (c *Client) sendRevokeRepoAccessByProvider(ctx context.Context, params Revo
 	return result, nil
 }
 
+// RevokeRepoInvitation invokes revokeRepoInvitation operation.
+//
+// Revoke a repository invitation.
+//
+// DELETE /repos/{repoId}/invitations/{id}
+func (c *Client) RevokeRepoInvitation(ctx context.Context, params RevokeRepoInvitationParams) error {
+	_, err := c.sendRevokeRepoInvitation(ctx, params)
+	return err
+}
+
+func (c *Client) sendRevokeRepoInvitation(ctx context.Context, params RevokeRepoInvitationParams) (res *RevokeRepoInvitationNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/repos/"
+	{
+		// Encode "repoId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "repoId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.RepoId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/invitations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, RevokeRepoInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, RevokeRepoInvitationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeRevokeRepoInvitationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // RevokeServiceAccountAccess invokes revokeServiceAccountAccess operation.
 //
-// Revoke service account access.
+// **Accepted credentials:** User token.
+// Removes the service account's role on a repo or project. A repo grant needs permission to manage
+// the repo. A project grant needs permission to manage the project. On a project that comes from
+// GitHub, the caller must also own the GitHub organization, or the call returns 403. A project that
+// comes from another external forge holds no service accounts and returns 409.
 //
 // DELETE /service-accounts/{accountId}/grants/{resourceType}/{resourceId}
 func (c *Client) RevokeServiceAccountAccess(ctx context.Context, params RevokeServiceAccountAccessParams) error {
@@ -13956,10 +22358,97 @@ func (c *Client) sendSetDefaultBranch(ctx context.Context, request *SetDefaultBr
 	return result, nil
 }
 
+// SetMyUsername invokes setMyUsername operation.
+//
+// Claim or change the calling account's Entire username.
+//
+// PUT /me/username
+func (c *Client) SetMyUsername(ctx context.Context, request *SetMyUsernameInputBody) (*SetMyUsernameOutputBody, error) {
+	res, err := c.sendSetMyUsername(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendSetMyUsername(ctx context.Context, request *SetMyUsernameInputBody) (res *SetMyUsernameOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/username"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeSetMyUsernameRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, SetMyUsernameOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, SetMyUsernameOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeSetMyUsernameResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // SetPluginInstallationRepositories invokes setPluginInstallationRepositories operation.
 //
-// Requires project#manage on the installation's project. Grants follow the new selection before the
-// response.
+// Deprecated: use updatePluginInstallation. Requires project#manage on the installation's project.
+// Grants follow the new selection before the response.
+//
+// Deprecated: schema marks this operation as deprecated.
 //
 // PUT /plugins/{plugin}/installations/{id}/repository-selection
 func (c *Client) SetPluginInstallationRepositories(ctx context.Context, request *SetPluginInstallationRepositoriesInputBody, params SetPluginInstallationRepositoriesParams) (*PluginInstallationView, error) {
@@ -14184,6 +22673,403 @@ func (c *Client) sendSetRepoVisibility(ctx context.Context, request *SetRepoVisi
 	return result, nil
 }
 
+// SetupAccountBilling invokes setupAccountBilling operation.
+//
+// POST /me/billing/setup
+func (c *Client) SetupAccountBilling(ctx context.Context, request *BillingSetupRequest) (*BillingSetup, error) {
+	res, err := c.sendSetupAccountBilling(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendSetupAccountBilling(ctx context.Context, request *BillingSetupRequest) (res *BillingSetup, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing/setup"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeSetupAccountBillingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, SetupAccountBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, SetupAccountBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeSetupAccountBillingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// SetupOrgBilling invokes setupOrgBilling operation.
+//
+// POST /orgs/{org_id}/billing/setup
+func (c *Client) SetupOrgBilling(ctx context.Context, request *BillingSetupRequest, params SetupOrgBillingParams) (*BillingSetup, error) {
+	res, err := c.sendSetupOrgBilling(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendSetupOrgBilling(ctx context.Context, request *BillingSetupRequest, params SetupOrgBillingParams) (res *BillingSetup, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing/setup"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeSetupOrgBillingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, SetupOrgBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, SetupOrgBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeSetupOrgBillingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// SuspendPluginInstallation invokes suspendPluginInstallation operation.
+//
+// **Accepted credentials:** User token, Plugin JWT.
+// The plugin suspends with a JWT it signs for the installation. A caller with project#manage
+// suspends as the customer. A suspended installation mints no tokens, lists no repositories, and
+// gets no repository events. Repeating a suspension succeeds. A suspension by the other side answers
+// 409.
+//
+// PUT /plugins/{plugin}/installations/{id}/suspended
+func (c *Client) SuspendPluginInstallation(ctx context.Context, params SuspendPluginInstallationParams) (*PluginInstallationView, error) {
+	res, err := c.sendSuspendPluginInstallation(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendSuspendPluginInstallation(ctx context.Context, params SuspendPluginInstallationParams) (res *PluginInstallationView, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/plugins/"
+	{
+		// Encode "plugin" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Plugin))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/installations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/suspended"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PUT", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, SuspendPluginInstallationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, SuspendPluginInstallationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeSuspendPluginInstallationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateAccountBilling invokes updateAccountBilling operation.
+//
+// A JSON Merge Patch (RFC 7396) of the billing resource. Only automatic_top_up can change. The
+// subject must have signed up. enabled true needs threshold_cents and target_cents in the same
+// request. enabled false keeps the amounts. threshold_cents is at least 500, target_cents is above
+// it and at most 1000000. Answers the billing resource after the change.
+//
+// PATCH /me/billing
+func (c *Client) UpdateAccountBilling(ctx context.Context, request *UpdateBillingRequest) (*BillingStatus, error) {
+	res, err := c.sendUpdateAccountBilling(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendUpdateAccountBilling(ctx context.Context, request *UpdateBillingRequest) (res *BillingStatus, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/me/billing"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateAccountBillingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, UpdateAccountBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, UpdateAccountBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeUpdateAccountBillingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // UpdateBranchProtection invokes updateBranchProtection operation.
 //
 // Add or remove protected branches.
@@ -14288,9 +23174,224 @@ func (c *Client) sendUpdateBranchProtection(ctx context.Context, request *Update
 	return result, nil
 }
 
+// UpdateOrg invokes updateOrg operation.
+//
+// An organization that enforces single sign-on refuses every invitation unless
+// allow_external_invitations is true. The setting has no effect on an organization without single
+// sign-on. The caller must manage the organization.
+//
+// PATCH /orgs/{orgId}
+func (c *Client) UpdateOrg(ctx context.Context, request *UpdateOrgInputBody, params UpdateOrgParams) error {
+	_, err := c.sendUpdateOrg(ctx, request, params)
+	return err
+}
+
+func (c *Client) sendUpdateOrg(ctx context.Context, request *UpdateOrgInputBody, params UpdateOrgParams) (res *UpdateOrgNoContent, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [2]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateOrgRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, UpdateOrgOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, UpdateOrgOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeUpdateOrgResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateOrgBilling invokes updateOrgBilling operation.
+//
+// Requires org#manage_billing, and GitHub organization admin for a GitHub org. A JSON Merge Patch
+// (RFC 7396) of the billing resource. Only automatic_top_up can change. The subject must have signed
+// up. enabled true needs threshold_cents and target_cents in the same request. enabled false keeps
+// the amounts. threshold_cents is at least 500, target_cents is above it and at most 1000000.
+// Answers the billing resource after the change.
+//
+// PATCH /orgs/{org_id}/billing
+func (c *Client) UpdateOrgBilling(ctx context.Context, request *UpdateBillingRequest, params UpdateOrgBillingParams) (*BillingStatus, error) {
+	res, err := c.sendUpdateOrgBilling(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateOrgBilling(ctx context.Context, request *UpdateBillingRequest, params UpdateOrgBillingParams) (res *BillingStatus, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "org_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "org_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/billing"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateOrgBillingRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, UpdateOrgBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, UpdateOrgBillingOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeUpdateOrgBillingResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // UpdateOrgMemberRole invokes updateOrgMemberRole operation.
 //
-// Update an organization member's role.
+// The organization's identity provider sets the member or admin role of a member it manages. A
+// change between member and admin answers 409 with type https://entire.
+// com/errors/org-member/idp-managed. A change to or from owner succeeds.
 //
 // PATCH /orgs/{orgId}/members/{membershipId}
 func (c *Client) UpdateOrgMemberRole(ctx context.Context, request *UpdateOrgMemberRoleInputBody, params UpdateOrgMemberRoleParams) (*Membership, error) {
@@ -14403,6 +23504,260 @@ func (c *Client) sendUpdateOrgMemberRole(ctx context.Context, request *UpdateOrg
 	defer body.Close()
 
 	result, err := decodeUpdateOrgMemberRoleResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdatePluginInstallation invokes updatePluginInstallation operation.
+//
+// Requires project#manage on the installation's project. The body is a JSON Merge Patch (RFC 7396)
+// of repository_selection and repository_ids: an omitted or null field keeps its value, and
+// repository_ids replaces the whole list. accepted_permissions records the plugin's permissions as
+// the user was shown them; a list that no longer matches the plugin answers 409. Grants follow a
+// changed selection or newly accepted permissions before the response. state and redirect_uri are
+// not installation fields. A state makes the update a plugin-started consent: the profile output
+// carries a receipt whose action is update. The installation's lifecycle state does not change.
+//
+// PATCH /plugins/{plugin}/installations/{id}
+func (c *Client) UpdatePluginInstallation(ctx context.Context, request *UpdatePluginInstallationInputBody, params UpdatePluginInstallationParams) (*UpdatePluginInstallationOutputBody, error) {
+	res, err := c.sendUpdatePluginInstallation(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdatePluginInstallation(ctx context.Context, request *UpdatePluginInstallationInputBody, params UpdatePluginInstallationParams) (res *UpdatePluginInstallationOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/plugins/"
+	{
+		// Encode "plugin" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "plugin",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Plugin))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/installations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdatePluginInstallationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, UpdatePluginInstallationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, UpdatePluginInstallationOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeUpdatePluginInstallationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateTeam invokes updateTeam operation.
+//
+// Requires organization management permission. The body is a JSON Merge Patch (RFC 7396) of name: an
+// omitted or null field keeps its value, and an empty patch returns the team unchanged. The name
+// holds lowercase letters, digits, and '-', and is unique in the organization: a taken name answers
+// 409 with type https://entire.com/errors/team/name-in-use. A team that directory sync owns is
+// read-only here: the write answers 409 with type https://entire.com/errors/team/directory-managed.
+//
+// PATCH /orgs/{orgId}/teams/{team_id}
+func (c *Client) UpdateTeam(ctx context.Context, request *UpdateTeamInputBody, params UpdateTeamParams) (*Team, error) {
+	res, err := c.sendUpdateTeam(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateTeam(ctx context.Context, request *UpdateTeamInputBody, params UpdateTeamParams) (res *Team, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/orgs/"
+	{
+		// Encode "orgId" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "orgId",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.OrgId))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/teams/"
+	{
+		// Encode "team_id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "team_id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.TeamID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateTeamRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, UpdateTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, UpdateTeamOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeUpdateTeamResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -14536,6 +23891,113 @@ func (c *Client) sendValidatePluginInstallRedirect(ctx context.Context, params V
 	defer body.Close()
 
 	result, err := decodeValidatePluginInstallRedirectResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ValidatePluginTemplateConnect invokes validatePluginTemplateConnect operation.
+//
+// Verifies the token's signature with the key in its jwk header, and previews the instance it asks
+// for. cancel_url is absent when the server gets its receipt by paste: a plain-HTTP server on a host
+// that is not loopback. Answers 404 for a plugin that is not a template, and 409 with key_in_use for
+// a key that any plugin holds. The connect route checks the token again.
+//
+// POST /plugin-templates/{template}/connect/validate
+func (c *Client) ValidatePluginTemplateConnect(ctx context.Context, request *ValidatePluginTemplateConnectInputBody, params ValidatePluginTemplateConnectParams) (*ValidatePluginTemplateConnectOutputBody, error) {
+	res, err := c.sendValidatePluginTemplateConnect(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendValidatePluginTemplateConnect(ctx context.Context, request *ValidatePluginTemplateConnectInputBody, params ValidatePluginTemplateConnectParams) (res *ValidatePluginTemplateConnectOutputBody, err error) {
+
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/plugin-templates/"
+	{
+		// Encode "template" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "template",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.Template))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/connect/validate"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeValidatePluginTemplateConnectRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	{
+		type bitset = [1]uint8
+		var satisfied bitset
+		{
+
+			switch err := c.securityBearerAuth(ctx, ValidatePluginTemplateConnectOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 0
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"BearerAuth\"")
+			}
+		}
+		{
+
+			switch err := c.securitySessionAuth(ctx, ValidatePluginTemplateConnectOperation, r); {
+			case err == nil: // if NO error
+				satisfied[0] |= 1 << 1
+			case errors.Is(err, ogenerrors.ErrSkipClientSecurity):
+				// Skip this security.
+			default:
+				return res, errors.Wrap(err, "security \"SessionAuth\"")
+			}
+		}
+
+		if ok := func() bool {
+		nextRequirement:
+			for _, requirement := range []bitset{
+				{0b00000001},
+				{0b00000010},
+			} {
+				for i, mask := range requirement {
+					if satisfied[i]&mask != mask {
+						continue nextRequirement
+					}
+				}
+				return true
+			}
+			return false
+		}(); !ok {
+			return res, ogenerrors.ErrSecurityRequirementIsNotSatisfied
+		}
+	}
+
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	result, err := decodeValidatePluginTemplateConnectResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

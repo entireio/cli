@@ -56,21 +56,24 @@ func TestResolveTargetForTokenAuth(t *testing.T) {
 
 	t.Run("HTTPS URL passes through as HTTPS", func(t *testing.T) {
 		t.Parallel()
-		got, proto := resolveTargetForTokenAuth(ctx, "https://github.com/org/repo.git")
+		res := resolveTargetForTokenAuth(ctx, "", "https://github.com/org/repo.git", false)
+		got, proto := res.remote, res.protocol
 		assert.Equal(t, "https://github.com/org/repo.git", got)
 		assert.Equal(t, ProtocolHTTPS, proto)
 	})
 
 	t.Run("SSH SCP URL rewrites to HTTPS", func(t *testing.T) {
 		t.Parallel()
-		got, proto := resolveTargetForTokenAuth(ctx, "git@github.com:org/repo.git")
+		res := resolveTargetForTokenAuth(ctx, "", "git@github.com:org/repo.git", false)
+		got, proto := res.remote, res.protocol
 		assert.Equal(t, "https://github.com/org/repo.git", got)
 		assert.Equal(t, ProtocolHTTPS, proto)
 	})
 
 	t.Run("SSH protocol URL rewrites to HTTPS without port", func(t *testing.T) {
 		t.Parallel()
-		got, proto := resolveTargetForTokenAuth(ctx, "ssh://git@git.example.com:2222/org/repo.git")
+		res := resolveTargetForTokenAuth(ctx, "", "ssh://git@git.example.com:2222/org/repo.git", false)
+		got, proto := res.remote, res.protocol
 		assert.Equal(t, "https://git.example.com/org/repo.git", got)
 		assert.Equal(t, ProtocolHTTPS, proto)
 	})
@@ -81,21 +84,33 @@ func TestResolveTargetForTokenAuth(t *testing.T) {
 		// ProtocolSSH check, so an alias admitted in that helper's allow-list
 		// alone would still reach newCommand's default branch: no token, and
 		// not even the SSH path's warning.
-		got, proto := resolveTargetForTokenAuth(ctx, "git+ssh://git@github.com/org/repo.git")
+		res := resolveTargetForTokenAuth(ctx, "", "git+ssh://git@github.com/org/repo.git", false)
+		got, proto := res.remote, res.protocol
 		assert.Equal(t, "https://github.com/org/repo.git", got)
 		assert.Equal(t, ProtocolHTTPS, proto)
 	})
 
+	t.Run("credentials are removed from an HTTPS URL", func(t *testing.T) {
+		t.Parallel()
+		res := resolveTargetForTokenAuth(ctx, "", "https://user:p%40ss@git.example.com:8443/org/repo.git", false)
+		got, proto, urls := res.remote, res.protocol, res.httpsURLs
+		assert.Equal(t, "https://git.example.com:8443/org/repo.git", got)
+		assert.Equal(t, ProtocolHTTPS, proto)
+		assert.Equal(t, []string{got}, urls)
+	})
+
 	t.Run("local path returns empty protocol", func(t *testing.T) {
 		t.Parallel()
-		got, proto := resolveTargetForTokenAuth(ctx, "/tmp/some-bare-repo")
+		res := resolveTargetForTokenAuth(ctx, "", "/tmp/some-bare-repo", false)
+		got, proto := res.remote, res.protocol
 		assert.Equal(t, "/tmp/some-bare-repo", got)
 		assert.Empty(t, proto)
 	})
 
 	t.Run("nonexistent remote name returns empty protocol", func(t *testing.T) {
 		t.Parallel()
-		got, proto := resolveTargetForTokenAuth(ctx, "nonexistent-remote")
+		res := resolveTargetForTokenAuth(ctx, "", "nonexistent-remote", false)
+		got, proto := res.remote, res.protocol
 		assert.Equal(t, "nonexistent-remote", got)
 		assert.Empty(t, proto)
 	})
@@ -115,7 +130,8 @@ func TestResolveTargetForTokenAuth_RemoteName_HTTPS(t *testing.T) {
 
 	t.Chdir(tmpDir)
 
-	got, proto := resolveTargetForTokenAuth(ctx, "origin")
+	res := resolveTargetForTokenAuth(ctx, "", "origin", false)
+	got, proto := res.remote, res.protocol
 	assert.Equal(t, "origin", got, "HTTPS remote names pass through unchanged")
 	assert.Equal(t, ProtocolHTTPS, proto)
 }
@@ -134,9 +150,11 @@ func TestResolveTargetForTokenAuth_RemoteName_SSH_RewritesToHTTPS(t *testing.T) 
 
 	t.Chdir(tmpDir)
 
-	got, proto := resolveTargetForTokenAuth(ctx, "origin")
-	assert.Equal(t, "https://github.com/org/repo.git", got)
-	assert.Equal(t, ProtocolHTTPS, proto)
+	res := resolveTargetForTokenAuth(ctx, "", "origin", false)
+	assert.Equal(t, "origin", res.remote, "the name is kept so git updates its tracking refs")
+	assert.Equal(t, ProtocolHTTPS, res.protocol)
+	assert.Equal(t, []string{"https://github.com/org/repo.git"}, res.httpsURLs)
+	assert.Equal(t, [][2]string{{"url.https://github.com/org/repo.git.insteadOf", "git@github.com:org/repo.git"}}, res.rewrites)
 }
 
 // Not parallel: uses t.Chdir()
@@ -327,6 +345,43 @@ func TestFetch_Shallow(t *testing.T) {
 		"Shallow=true should request --depth=1 and leave the repo shallow")
 }
 
+// git pull fetches, then reads FETCH_HEAD to find what to merge. Entire's
+// fetches run concurrently (hooks, background explain), so one that rewrites
+// FETCH_HEAD in that window makes the user's pull fail with "no such ref was
+// fetched" (#3399).
+func TestFetch_LeavesFetchHeadAlone(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	bareDir := filepath.Join(tmpDir, "checkpoints.git")
+	seedDir := filepath.Join(tmpDir, "seed")
+	workDir := filepath.Join(tmpDir, "work")
+	runIsolatedGit(t, "", "init", "--bare", bareDir)
+	testutil.InitRepo(t, seedDir)
+	testutil.WriteFile(t, seedDir, "f.txt", "cp")
+	testutil.GitAdd(t, seedDir, "f.txt")
+	testutil.GitCommit(t, seedDir, "cp")
+	runIsolatedGit(t, seedDir, "push", "--quiet", bareDir, "HEAD:refs/heads/entire/checkpoints/v1")
+	testutil.InitRepo(t, workDir)
+
+	fetchHead := filepath.Join(workDir, ".git", "FETCH_HEAD")
+	const pullInFlight = "1111111111111111111111111111111111111111\t\tbranch 'main' of https://example.invalid/repo\n"
+	require.NoError(t, os.WriteFile(fetchHead, []byte(pullInFlight), 0o600))
+
+	out, err := Fetch(t.Context(), FetchOptions{
+		Remote:   "file://" + bareDir,
+		RefSpecs: []string{"+refs/heads/entire/checkpoints/v1:refs/entire-fetch-tmp/entire/checkpoints/v1"},
+		NoTags:   true,
+		NoFilter: true,
+		Dir:      workDir,
+	})
+	require.NoError(t, err, "fetch output: %s", out)
+
+	got, err := os.ReadFile(fetchHead)
+	require.NoError(t, err)
+	assert.Equal(t, pullInFlight, string(got), "an internal fetch must not rewrite the user's FETCH_HEAD")
+}
+
 // TestFetch_Depth verifies that Depth is ref-scoped: it fully fetches (heals)
 // the named branch while leaving an independently-shallow branch shallow —
 // unlike Unshallow, which is repo-global.
@@ -422,56 +477,47 @@ func runIsolatedGit(t *testing.T, dir string, args ...string) {
 	testutil.RunGit(t, dir, args...)
 }
 
-func TestAppendCheckpointTokenEnv(t *testing.T) {
+func TestCheckpointTokenArgs(t *testing.T) {
 	t.Parallel()
+	assert.Equal(t, []string{
+		"-c", "credential.https://a.example.com:8443.helper=", // an empty value clears other helpers
+		"-c", "credential.https://a.example.com:8443.helper=" + checkpointTokenHelper,
+		"-c", "credential.https://b.example.com.helper=",
+		"-c", "credential.https://b.example.com.helper=" + checkpointTokenHelper,
+	}, checkpointTokenArgs([]string{"https://a.example.com:8443", "https://b.example.com"}))
+}
 
-	t.Run("adds token env vars", func(t *testing.T) {
+func TestAppendGitConfigEnv(t *testing.T) {
+	t.Parallel()
+	entries := [][2]string{{"new.key", "new-value"}}
+
+	t.Run("no entries leave the env alone", func(t *testing.T) {
 		t.Parallel()
-		env := appendCheckpointTokenEnv([]string{"PATH=/usr/bin", "HOME=/home/user"}, "my-secret-token")
-		assert.Contains(t, env, "PATH=/usr/bin")
-		assert.Contains(t, env, "HOME=/home/user")
-		assert.Contains(t, env, "GIT_CONFIG_COUNT=1")
-		assert.Contains(t, env, "GIT_CONFIG_KEY_0=http.extraHeader")
-		wantAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:my-secret-token"))
-		assert.Contains(t, env, "GIT_CONFIG_VALUE_0="+wantAuth)
+		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=1"}
+		assert.Equal(t, env, appendGitConfigEnv(env, nil))
 	})
 
-	t.Run("preserves existing GIT_CONFIG entries and appends at next index", func(t *testing.T) {
+	t.Run("preserves existing entries and appends at next index", func(t *testing.T) {
 		t.Parallel()
-		env := appendCheckpointTokenEnv([]string{
+		assert.Equal(t, []string{
 			"PATH=/usr/bin",
-			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=some.key",
 			"GIT_CONFIG_VALUE_0=some-value",
-			"GIT_CONFIG_KEY_1=other.key",
-			"GIT_CONFIG_VALUE_1=other-value",
-		}, "new-token")
-
-		for _, e := range env {
-			if e == "GIT_CONFIG_COUNT=2" {
-				t.Error("old GIT_CONFIG_COUNT should have been replaced")
-			}
-		}
-
-		assert.Contains(t, env, "GIT_CONFIG_COUNT=3")
-		assert.Contains(t, env, "GIT_CONFIG_KEY_0=some.key")
-		assert.Contains(t, env, "GIT_CONFIG_VALUE_0=some-value")
-		assert.Contains(t, env, "GIT_CONFIG_KEY_1=other.key")
-		assert.Contains(t, env, "GIT_CONFIG_VALUE_1=other-value")
-		assert.Contains(t, env, "GIT_CONFIG_KEY_2=http.extraHeader")
-		wantAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:new-token"))
-		assert.Contains(t, env, "GIT_CONFIG_VALUE_2="+wantAuth)
+			"GIT_CONFIG_COUNT=2",
+			"GIT_CONFIG_KEY_1=new.key",
+			"GIT_CONFIG_VALUE_1=new-value",
+		}, appendGitConfigEnv([]string{
+			"PATH=/usr/bin",
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=some.key",
+			"GIT_CONFIG_VALUE_0=some-value",
+		}, entries))
 	})
 
 	t.Run("invalid GIT_CONFIG_COUNT falls back to zero", func(t *testing.T) {
 		t.Parallel()
-		env := appendCheckpointTokenEnv([]string{
-			"PATH=/usr/bin",
-			"GIT_CONFIG_COUNT=not-a-number",
-		}, "tok")
-
-		assert.Contains(t, env, "GIT_CONFIG_COUNT=1")
-		assert.Contains(t, env, "GIT_CONFIG_KEY_0=http.extraHeader")
+		env := appendGitConfigEnv([]string{"GIT_CONFIG_COUNT=not-a-number"}, entries)
+		assert.Equal(t, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=new.key", "GIT_CONFIG_VALUE_0=new-value"}, env)
 	})
 }
 
@@ -506,7 +552,7 @@ func TestIsValidToken(t *testing.T) {
 func TestNewCommand_ControlCharsInToken(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "token\r\nEvil: injected-header")
 
-	cmd := newCommand(context.Background(), "fetch", "https://github.com/org/repo.git")
+	cmd := newCommand(context.Background(), "", "fetch", "https://github.com/org/repo.git")
 	assert.Nil(t, cmd.Env, "env should not be set when token contains control characters")
 }
 
@@ -514,7 +560,7 @@ func TestNewCommand_ControlCharsInToken(t *testing.T) {
 func TestNewCommand_NoToken(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "")
 
-	cmd := newCommand(context.Background(), "fetch", "https://github.com/org/repo.git")
+	cmd := newCommand(context.Background(), "", "fetch", "https://github.com/org/repo.git")
 	assert.Nil(t, cmd.Stdin, "stdin should be nil")
 	assert.Nil(t, cmd.Env, "env should not be set when token is empty")
 }
@@ -523,7 +569,7 @@ func TestNewCommand_NoToken(t *testing.T) {
 func TestNewCommand_WhitespaceToken(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "   ")
 
-	cmd := newCommand(context.Background(), "fetch", "https://github.com/org/repo.git")
+	cmd := newCommand(context.Background(), "", "fetch", "https://github.com/org/repo.git")
 	assert.Nil(t, cmd.Env, "env should not be set when token is only whitespace")
 }
 
@@ -531,21 +577,19 @@ func TestNewCommand_WhitespaceToken(t *testing.T) {
 func TestNewCommand_HTTPS_InjectsToken(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "ghp_test123")
 
-	cmd := newCommand(context.Background(), "fetch", "https://github.com/org/repo.git")
+	cmd := newCommand(context.Background(), "", "fetch", "https://github.com/org/repo.git")
 	require.NotNil(t, cmd.Env, "env should be set for HTTPS with token")
 
 	envMap := envToMap(cmd.Env)
-	assert.Equal(t, "1", envMap["GIT_CONFIG_COUNT"])
-	assert.Equal(t, "http.extraHeader", envMap["GIT_CONFIG_KEY_0"])
-	wantAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_test123"))
-	assert.Equal(t, wantAuth, envMap["GIT_CONFIG_VALUE_0"])
+	assert.Equal(t, "ghp_test123", envMap[CheckpointTokenEnvVar])
+	assert.Contains(t, cmd.Args, "credential.https://github.com.helper="+checkpointTokenHelper)
 }
 
 // Not parallel: uses t.Setenv()
 func TestNewCommand_SSH_URL_RewritesToHTTPSAndInjectsToken(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "ghp_test123")
 
-	cmd := newCommand(context.Background(), "push", "git@github.com:org/repo.git", "main")
+	cmd := newCommand(context.Background(), "", "push", "git@github.com:org/repo.git", "main")
 
 	assert.Contains(t, cmd.Args, "https://github.com/org/repo.git",
 		"SSH target should be rewritten to HTTPS in args")
@@ -554,9 +598,8 @@ func TestNewCommand_SSH_URL_RewritesToHTTPSAndInjectsToken(t *testing.T) {
 
 	require.NotNil(t, cmd.Env, "env should be set after rewriting SSH to HTTPS")
 	envMap := envToMap(cmd.Env)
-	assert.Equal(t, "1", envMap["GIT_CONFIG_COUNT"])
-	wantAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghp_test123"))
-	assert.Equal(t, wantAuth, envMap["GIT_CONFIG_VALUE_0"])
+	assert.Equal(t, "ghp_test123", envMap[CheckpointTokenEnvVar])
+	assert.Contains(t, cmd.Args, "credential.https://github.com.helper="+checkpointTokenHelper)
 }
 
 // Not parallel: uses t.Setenv() and os.Stderr
@@ -578,7 +621,7 @@ func TestNewCommand_SSH_Unparseable_WarnsAndSkips(t *testing.T) {
 	// but newCommand will still detect protocol as "" and skip without SSH warning.
 	// Use an SSH SCP target with empty repo path instead: parses as SSH with
 	// Host but owner/repo empty, so rewrite fails and protocol stays SSH.
-	cmd := newCommand(context.Background(), "push", "ssh://git@host/", "main")
+	cmd := newCommand(context.Background(), "", "push", "ssh://git@host/", "main")
 
 	w.Close()
 	os.Stderr = oldStderr
@@ -600,11 +643,12 @@ func TestNewCommand_SSH_Unparseable_WarnsAndSkips(t *testing.T) {
 func TestNewCommand_LocalPath_NoToken(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "ghp_test123")
 
-	cmd := newCommand(context.Background(), "push", "/tmp/bare-repo", "main")
+	cmd := newCommand(context.Background(), "", "push", "/tmp/bare-repo", "main")
 	assert.Nil(t, cmd.Env, "env should NOT be set for local path targets")
 }
 
-// newTLSTestServer creates an HTTPS test server that captures the Authorization header.
+// newTLSTestServer creates an HTTPS test server that asks for Basic credentials and
+// captures the Authorization header.
 // Returns the server and a function to read the captured auth header and request count.
 func newTLSTestServer(t *testing.T) (*httptest.Server, func() (auth string, count int)) {
 	t.Helper()
@@ -621,8 +665,8 @@ func newTLSTestServer(t *testing.T) (*httptest.Server, func() (auth string, coun
 		requestCount++
 		mu.Unlock()
 
-		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprintln(w, "forbidden")
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -652,7 +696,7 @@ func TestCheckpointToken_HTTPSServer_SendsAuthHeader(t *testing.T) {
 	tmpDir := setupTokenTestRepo(t)
 
 	target := srv.URL + "/org/repo.git"
-	cmd := newCommand(context.Background(),
+	cmd := newCommand(context.Background(), "",
 		"fetch", target, "+refs/heads/main:refs/remotes/origin/main")
 	cmd.Dir = tmpDir
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_SSL_NO_VERIFY=1")
@@ -673,7 +717,7 @@ func TestCheckpointToken_HTTPSServer_NoTokenNoHeader(t *testing.T) {
 	tmpDir := setupTokenTestRepo(t)
 
 	target := srv.URL + "/org/repo.git"
-	cmd := newCommand(context.Background(),
+	cmd := newCommand(context.Background(), "",
 		"fetch", target, "+refs/heads/main:refs/remotes/origin/main")
 	cmd.Dir = tmpDir
 	if cmd.Env == nil {
@@ -696,7 +740,7 @@ func TestCheckpointToken_HTTPSServer_LsRemoteSendsAuthHeader(t *testing.T) {
 	tmpDir := setupTokenTestRepo(t)
 
 	target := srv.URL + "/org/repo.git"
-	cmd := newCommand(context.Background(),
+	cmd := newCommand(context.Background(), "",
 		"ls-remote", target)
 	cmd.Dir = tmpDir
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_SSL_NO_VERIFY=1")
@@ -714,16 +758,14 @@ func TestCheckpointToken_HTTPSServer_LsRemoteSendsAuthHeader(t *testing.T) {
 func TestNewCommand_GIT_TERMINAL_PROMPT_Coexistence(t *testing.T) {
 	t.Setenv(CheckpointTokenEnvVar, "coexist-token")
 
-	cmd := newCommand(context.Background(),
+	cmd := newCommand(context.Background(), "",
 		"fetch", "--no-auto-gc", "--no-tags", "--filter=blob:none", "https://github.com/org/repo.git", "refs/heads/main")
 	require.NotNil(t, cmd.Env)
 
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0")
 
 	envMap := envToMap(cmd.Env)
-	assert.Equal(t, "1", envMap["GIT_CONFIG_COUNT"])
-	wantAuth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:coexist-token"))
-	assert.Equal(t, wantAuth, envMap["GIT_CONFIG_VALUE_0"])
+	assert.Equal(t, "coexist-token", envMap[CheckpointTokenEnvVar])
 	assert.Equal(t, "0", envMap["GIT_TERMINAL_PROMPT"])
 }
 
@@ -1203,23 +1245,137 @@ func TestWithBatchModeSSH(t *testing.T) {
 			want: "/usr/bin/ssh -i key -o BatchMode=yes -o ConnectTimeout=60",
 		},
 		{
-			name: "non-OpenSSH client gets no ConnectTimeout",
+			name: "plink that already runs -batch is left untouched",
 			in: func(t *testing.T) []string {
 				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink -batch")
 			},
-			want: "plink -batch -o BatchMode=yes",
+			want: "plink -batch",
+		},
+		{
+			name: "plink gets -batch, not -o options it rejects",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink.exe -i key.ppk")
+			},
+			want: "plink.exe -i key.ppk -batch",
+		},
+		{
+			name: "single-quoted plink path with spaces is recognized",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH_COMMAND='C:\Program Files\PuTTY\plink.exe'`)
+			},
+			want: `'C:\Program Files\PuTTY\plink.exe' -batch`,
+		},
+		{
+			name: "GIT_SSH plink path with spaces is quoted as one word",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH=C:\Program Files\PuTTY\PLINK.EXE`)
+			},
+			want: `'C:\Program Files\PuTTY\PLINK.EXE' -batch`,
+		},
+		{
+			name: "GIT_SSH TortoisePlink needs nothing: git passes -batch itself",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH=C:\TortoiseGit\bin\TortoisePlink.exe`)
+			},
+			want: "",
+		},
+		{
+			name: "GIT_SSH_VARIANT=plink declares a wrapper as plink",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT=plink")
+			},
+			want: "my-wrapper -batch",
+		},
+		{
+			name: "GIT_SSH_VARIANT=ssh declares a wrapper as OpenSSH",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT=ssh")
+			},
+			want: "my-wrapper -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "ssh.variant=simple config takes no options",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", rawGitConfigFile(t, "[ssh]\n\tvariant = simple\n"))
+			},
+			want: "my-wrapper",
+		},
+		{
+			name: "variant auto still detects plink from the program name",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, `GIT_SSH=C:\PuTTY\plink.exe`, rawGitConfigFile(t, "[ssh]\n\tvariant = auto\n"))
+			},
+			want: `'C:\PuTTY\plink.exe' -batch`,
+		},
+		{
+			name: "GIT_SSH_VARIANT=auto still gives OpenSSH its timeout",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=ssh", "GIT_SSH_VARIANT=auto")
+			},
+			want: "ssh -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "unreadable git config leaves the user's ssh command alone",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "",
+		},
+		{
+			name: "unreadable git config does not stop extending GIT_SSH_COMMAND",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=ssh", rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "ssh -o BatchMode=yes -o ConnectTimeout=60",
+		},
+		{
+			name: "unreadable git config leaves a GIT_SSH plink alone",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH=plink", rawGitConfigFile(t, "[core\n\tsshCommand = my-ssh\n"))
+			},
+			want: "",
+		},
+		{
+			name: "plink flags are case-sensitive: -BATCH is not -batch",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=plink -BATCH")
+			},
+			want: "plink -BATCH -batch",
+		},
+		{
+			name: "GIT_SSH_VARIANT env beats ssh.variant config",
+			in: func(t *testing.T) []string {
+				return isolatedSSHEnv(t, "GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT=plink",
+					rawGitConfigFile(t, "[ssh]\n\tvariant = simple\n"))
+			},
+			want: "my-wrapper -batch",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			out := withBatchModeSSH(context.Background(), tt.in(t))
+			in := tt.in(t)
+			out := withBatchModeSSH(context.Background(), in)
 			got, ok := envToMap(out)["GIT_SSH_COMMAND"]
+			if tt.want == "" {
+				assert.False(t, ok, "GIT_SSH_COMMAND should not be set")
+				assert.Equal(t, in, out, "env should be returned unchanged")
+				return
+			}
 			assert.True(t, ok, "GIT_SSH_COMMAND should be set")
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// rawGitConfigFile writes content as a global gitconfig and returns the
+// GIT_CONFIG_GLOBAL env entry pointing at it.
+func rawGitConfigFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return "GIT_CONFIG_GLOBAL=" + path
 }
 
 func TestUnreachableRemoteLine(t *testing.T) {
@@ -1324,14 +1480,14 @@ func TestNewCommand_NonInteractiveSSH(t *testing.T) {
 
 	t.Run("marked context adds BatchMode", func(t *testing.T) {
 		ctx := WithNonInteractiveSSH(context.Background())
-		cmd := newCommand(ctx, "push", "--no-verify", "origin", "entire/checkpoints/v1")
+		cmd := newCommand(ctx, "", "push", "--no-verify", "origin", "entire/checkpoints/v1")
 		sshCmd, ok := envToMap(cmd.Env)["GIT_SSH_COMMAND"]
 		assert.True(t, ok, "non-interactive command must set GIT_SSH_COMMAND")
 		assert.Contains(t, sshCmd, "BatchMode=yes")
 	})
 
 	t.Run("unmarked context leaves env untouched", func(t *testing.T) {
-		cmd := newCommand(context.Background(), "push", "--no-verify", "origin", "entire/checkpoints/v1")
+		cmd := newCommand(context.Background(), "", "push", "--no-verify", "origin", "entire/checkpoints/v1")
 		// No token and no marker: newCommand should not populate cmd.Env, so no
 		// BatchMode is injected and the process inherits the parent environment.
 		assert.Nil(t, cmd.Env, "unmarked command should not set a custom env")
@@ -1659,19 +1815,23 @@ func TestFetch_AbortStalledKillsSilentFetch(t *testing.T) {
 }
 
 // A slow transfer that keeps reporting progress must run as long as it needs.
+// The idle clock starts before git does, so the window also has to cover
+// starting git and the fake ssh: at 1s a loaded -race run reported a stall
+// before the first progress line. 2s keeps a 10x margin over the 0.2s gaps
+// while the 3s transfer still outlives it.
 //
 // Not parallel: sets stallAbortIdle and env vars.
 func TestFetch_AbortStalledLetsProgressingFetchRun(t *testing.T) {
-	remote := fakeSSH(t, "for i in 1 2 3 4 5 6 7 8; do echo progress $i >&2; sleep 0.2; done\nexit 1\n")
+	remote := fakeSSH(t, "i=1; while [ $i -le 15 ]; do echo progress $i >&2; sleep 0.2; i=$((i+1)); done\nexit 1\n")
 	orig := stallAbortIdle
-	stallAbortIdle = 1 * time.Second
+	stallAbortIdle = 2 * time.Second
 	t.Cleanup(func() { stallAbortIdle = orig })
 
 	elapsed, err := abortStalledFetch(t, remote)
 	require.Error(t, err, "the fake ssh always fails")
 	require.NotErrorIs(t, err, ErrFetchStalled)
 	assert.Greater(t, elapsed, stallAbortIdle, "the fetch must outlive the idle window")
-	assert.Contains(t, err.Error(), "progress 8")
+	assert.Contains(t, err.Error(), "progress 15")
 }
 
 // GIT_SSH names a program git runs without a shell; once it is carried into
@@ -1742,36 +1902,5 @@ func TestFetch_AbortStalledRequestsProgress(t *testing.T) {
 		} else {
 			assert.NotContains(t, string(out), "objects")
 		}
-	}
-}
-
-func TestIsOpenSSHCommand(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		cmd  string
-		prog string // firstCmdlineWord's result; "" when !ok
-		ok   bool
-		want bool
-	}{
-		{cmd: "ssh", prog: "ssh", ok: true, want: true},
-		{cmd: "  ssh -i key", prog: "ssh", ok: true, want: true},
-		{cmd: "/usr/bin/ssh -o BatchMode=yes", prog: "/usr/bin/ssh", ok: true, want: true},
-		// Unquoted backslashes are escapes, as in git's split_cmdline.
-		{cmd: `C:\OpenSSH\SSH.EXE -v`, prog: `C:OpenSSHSSH.EXE`, ok: true, want: false},
-		{cmd: `'C:\Windows\System32\OpenSSH\SSH.EXE' -v`, prog: `C:\Windows\System32\OpenSSH\SSH.EXE`, ok: true, want: true},
-		{cmd: `'C:\Program Files\it'\''s\ssh.exe' -v`, prog: `C:\Program Files\it's\ssh.exe`, ok: true, want: true},
-		{cmd: `"/opt/my dir/ssh" -v`, prog: "/opt/my dir/ssh", ok: true, want: true},
-		{cmd: `/opt/my\ dir/ssh -v`, prog: "/opt/my dir/ssh", ok: true, want: true},
-		{cmd: "plink -batch", prog: "plink", ok: true, want: false},
-		{cmd: "ssh-wrapper", prog: "ssh-wrapper", ok: true, want: false},
-		{cmd: "'ssh", ok: false, want: false},
-		{cmd: `ssh\`, ok: false, want: false},
-		{cmd: "", ok: false, want: false},
-		{cmd: "   ", ok: false, want: false},
-	} {
-		prog, ok := firstCmdlineWord(tc.cmd)
-		assert.Equal(t, tc.ok, ok, "firstCmdlineWord ok for %q", tc.cmd)
-		assert.Equal(t, tc.prog, prog, "firstCmdlineWord for %q", tc.cmd)
-		assert.Equal(t, tc.want, isOpenSSHCommand(tc.cmd), "isOpenSSHCommand(%q)", tc.cmd)
 	}
 }

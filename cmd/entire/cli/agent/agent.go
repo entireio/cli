@@ -143,6 +143,12 @@ const (
 	// wrote a config that no longer matches the current one. Fix:
 	// `entire agent add <agent>`; add --force if that does not fix it.
 	HooksOutdated
+	// HooksForOtherHost means Entire's hooks are the form install writes on
+	// the other OS (sh or Windows), which this host's agent cannot run, so no
+	// hook fires here. Usually a hooks file committed from a teammate's
+	// checkout. Fix: `entire agent add <agent>`, which rewrites the file for
+	// this OS and, if it is committed, breaks it for the other OS.
+	HooksForOtherHost
 )
 
 // HookFreshness is implemented by hook-supporting agents that can report
@@ -181,16 +187,36 @@ type StaleHookReporter interface {
 }
 
 // HookTimeoutRepairer is implemented by agents whose Entire hooks carry
-// timeouts that configs written by older CLIs lack. `entire doctor` runs the
-// repair without asking, because a user who already enabled Entire has no
-// reason to run enable again. The repair must only give Entire's own hooks a
-// missing timeout and leave everything the user chose as it is.
+// timeouts that configs written by older CLIs lack. `entire doctor` offers
+// the repair, because a user who already enabled Entire has no reason to run
+// enable again. The repair must only give Entire's own hooks a missing
+// timeout and leave everything the user chose as it is.
 type HookTimeoutRepairer interface {
 	Agent
+
+	// HasMissingHookTimeouts reports whether RepairHookTimeouts would rewrite
+	// the hook config, so doctor can say so before asking. Read-only; an
+	// absent or unreadable config reports false.
+	HasMissingHookTimeouts(ctx context.Context) bool
 
 	// RepairHookTimeouts adds the missing timeouts and reports whether it
 	// rewrote the hook config. An absent config is not an error.
 	RepairHookTimeouts(ctx context.Context) (bool, error)
+}
+
+// MissingHookInstaller is implemented by agents whose install can add only the
+// hooks this CLI writes that are absent, leaving every other entry as it is.
+// `entire doctor` uses it, with the user's yes or --force, when a
+// RequiredHooksReporter says hooks this CLI needs are missing. A full install
+// would also drop every Entire hook it does not know, which includes hooks a
+// teammate's newer CLI wrote; this one never removes or rewrites a hook,
+// backfills no timeout on an existing entry and touches no permission rule.
+type MissingHookInstaller interface {
+	Agent
+
+	// InstallMissingHooks adds the absent hooks and returns how many it
+	// added. With none to add it does not write the config.
+	InstallMissingHooks(ctx context.Context) (int, error)
 }
 
 // EffectiveHookDiagnostics marks agents whose effective hook state is reported
@@ -392,7 +418,13 @@ type SidecarImageProvider interface {
 // TranscriptSanitizer is implemented by agents whose native transcript format
 // carries state that Entire must not keep in its own copy — e.g. Codex rollouts
 // embed encrypted reasoning payloads and compaction blobs that are bound to the
-// originating session and cannot be replayed out of a checkpoint.
+// originating session and cannot be replayed out of a checkpoint, and Claude
+// Code, Codex and Pi record the text they attach to their model requests
+// (system prompt, instruction files, memory notes), which comes from outside
+// the conversation.
+//
+// A sanitizer must not add or remove lines: checkpoint offsets count lines in
+// the agent's transcript and are applied to the stored copy.
 //
 // Entire always leaves the agent's own transcript untouched; this transform applies
 // only to the copy Entire stores. Sanitizing before redaction is what keeps

@@ -220,8 +220,7 @@ func runAttachSurfaceReviewErrors(cmd *cobra.Command, sessionID string, agentNam
 	err := runAttach(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), sessionID, agentName, opts)
 	if err != nil && opts.Review {
 		cmd.SilenceUsage = true
-		fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-		return NewSilentError(err)
+		return printSilentError(cmd.ErrOrStderr(), err)
 	}
 	return err
 }
@@ -389,7 +388,7 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	}
 
 	_, redactSpan := perf.Start(ctx, "redact_transcript")
-	redactedTranscript, redactErr := redact.JSONLBytes(transcriptData)
+	redactedTranscript, redactErr := redact.JSONLBytes(cpkg.DropImagesIfEnabled(ctx, transcriptData))
 	redactSpan.End()
 	if redactErr != nil {
 		return fmt.Errorf("failed to redact transcript: %w", redactErr)
@@ -397,11 +396,7 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 
 	writeOpts := attachWriteOptions(ctx, plan, checkpointID, isExistingCheckpoint, sessionID, ag, redactedTranscript, meta, window, author, tokenUsage, existingState, opts, reviewSkills)
 
-	// ReservedSession routes by the checkpoint ID's backend, as condensation
-	// does: appending to an existing ULID checkpoint under the git-branch
-	// primary must land in its ref, not on the v1 branch where reads never
-	// look for a ULID. A freshly minted ID already matches the primary.
-	if err := cp.store.Write(ctx, cpkg.ReservedSession(writeOpts)); err != nil {
+	if err := writeAttachCheckpoint(logCtx, cp.store, sessionID, checkpointID, writeOpts); err != nil {
 		return fmt.Errorf("failed to write checkpoint: %w", withLegacyDivergedFix(err))
 	}
 
@@ -535,6 +530,51 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		writeOpts.HasReview = true
 	}
 	return writeOpts
+}
+
+// writeAttachCheckpoint writes the attach checkpoint. ReservedSession routes by
+// the checkpoint ID's backend, as condensation does: appending to an existing
+// ULID checkpoint under the git-branch primary must land in its ref, not on
+// the v1 branch where reads never look for a ULID. A freshly minted ID
+// already matches the primary.
+//
+// When the session has state here, the write runs under its session lock
+// together with adding the checkpoint to its history (State.CheckpointIDs):
+// the previous checkpoint is read from the state as it is now, not as it was
+// before the confirmation prompt, and no hook can add a checkpoint between
+// reading it and recording this one. Without state, attach creates it
+// afterwards with a list that starts at this checkpoint, so this is the
+// session's first.
+func writeAttachCheckpoint(ctx context.Context, store cpkg.PersistentStore, sessionID string, checkpointID id.CheckpointID, writeOpts cpkg.WriteOptions) error {
+	var written bool
+	var writeErr error
+	mutErr := strategy.MutateSessionState(ctx, sessionID, func(state *strategy.SessionState) error {
+		writeOpts.PreviousCheckpointID = new(state.PreviousCheckpointIDFor(checkpointID))
+		if writeErr = store.Write(ctx, cpkg.ReservedSession(writeOpts)); writeErr != nil {
+			return strategy.ErrMutationSkip
+		}
+		written = true
+		state.RecordCheckpointID(checkpointID)
+		return nil
+	})
+	switch {
+	case writeErr != nil:
+		return writeErr //nolint:wrapcheck // the caller wraps it
+	case errors.Is(mutErr, strategy.ErrStateNotFound):
+		writeOpts.PreviousCheckpointID = new(id.EmptyCheckpointID)
+		return store.Write(ctx, cpkg.ReservedSession(writeOpts)) //nolint:wrapcheck // the caller wraps it
+	case mutErr != nil && written:
+		// The checkpoint exists; saveAttachSessionState records it in the
+		// history again when it saves the session.
+		logging.Warn(ctx, "attach checkpoint not recorded in session checkpoint list",
+			slog.String("session_id", sessionID),
+			slog.String("checkpoint_id", checkpointID.String()),
+			slog.String("error", mutErr.Error()))
+		return nil
+	case mutErr != nil:
+		return fmt.Errorf("load session state: %w", mutErr)
+	}
+	return nil
 }
 
 // attachTranscriptWindow is the part of a session's transcript one attach
@@ -838,7 +878,7 @@ func attachGitCommand(ctx context.Context, args ...string) *exec.Cmd {
 func fetchRemotesForAttach(ctx context.Context, remotes []string) {
 	for _, remote := range remotes {
 		fetchCtx, cancel := context.WithTimeout(ctx, attachFetchTimeout)
-		_ = attachGitCommand(fetchCtx, "fetch", "--quiet", "--no-tags", "--", remote).Run() //nolint:errcheck // best-effort; see doc comment
+		_ = attachGitCommand(fetchCtx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", remote).Run() //nolint:errcheck // best-effort; see doc comment
 		cancel()
 	}
 }
@@ -1119,14 +1159,26 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	// The checkpoint lives in the first of its storage refs that exists here:
 	// a hex checkpoint on the git-refs primary may be on its own ref or on the
 	// metadata branch.
-	var ref string
-	var local []byte
+	var ref, local string
 	for _, candidate := range checkpointStorageRefsFor(cfg, checkpointID) {
-		if !isCheckpointRef(candidate) {
-			candidate = "refs/heads/" + candidate
+		if isCheckpointRef(candidate) {
+			// A case-insensitive clone stores the ref under its lowercase shard,
+			// which the canonical name stops resolving to once git packs it.
+			// An unreadable ref fails the check rather than falling through to
+			// the metadata branch, as pre-push treats it as unpushable.
+			tip, found, tipErr := strategy.CheckpointRefTip(ctx, checkpointID)
+			if tipErr != nil {
+				return fmt.Errorf("read checkpoint ref %s: %w", candidate, tipErr)
+			}
+			if found {
+				ref, local = candidate, tip.String()
+				break
+			}
+			continue
 		}
+		candidate = "refs/heads/" + candidate
 		if out, revErr := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", candidate).Output(); revErr == nil {
-			ref, local = candidate, out
+			ref, local = candidate, string(out)
 			break
 		}
 	}
@@ -1141,7 +1193,7 @@ func confirmCheckpointDelivered(ctx context.Context, target string, checkpointID
 	if fields := strings.Fields(string(out)); len(fields) > 0 {
 		remoteHash = fields[0]
 	}
-	if remoteHash != strings.TrimSpace(string(local)) {
+	if remoteHash != strings.TrimSpace(local) {
 		return fmt.Errorf("the remote's %s is not the checkpoint just written (push skipped or rejected)", ref)
 	}
 	return nil
@@ -1227,12 +1279,15 @@ func checkpointHasSessionMetadata(ctx context.Context, repo *git.Repository, ref
 	if summary == nil {
 		return false, nil
 	}
-	for i := range summary.Sessions {
-		metadata, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			return false, fmt.Errorf("read session %d metadata: %w", i, err)
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		return false, fmt.Errorf("read session metadata: %w", err)
+	}
+	for i, session := range sessions {
+		if session.Err != nil {
+			return false, fmt.Errorf("read session %d metadata: %w", i, session.Err)
 		}
-		if metadata != nil && metadata.SessionID == sessionID {
+		if metadata := session.Metadata; metadata != nil && metadata.SessionID == sessionID {
 			return true, nil
 		}
 	}
@@ -1263,9 +1318,10 @@ func getHeadCommit(repo *git.Repository) (*object.Commit, error) {
 // which would clobber the remote on push.
 //
 // Fast path: check local storage directly — no network. If missing, fetch from
-// the remote (the whole v1 branch for a branch-stored checkpoint, or just this
-// checkpoint's ref for a ref-stored one; see checkpointStorageRefs) and
-// re-check. Returns a possibly-freshly-opened repo handle so
+// the remote and re-check: the whole v1 branch for any hex checkpoint, or just
+// this checkpoint's ref for a ULID (see checkpointStorageRefs). Under git-refs a
+// hex checkpoint's ref was already fetched by fetchLegacyCheckpointRef, so v1
+// is what is left: a Claude Code cloud session writes hex checkpoints only there. Returns a possibly-freshly-opened repo handle so
 // go-git sees any newly fetched refs/packfiles.
 func ensureCheckpointAvailable(ctx, logCtx context.Context, repo *git.Repository, refs cpkg.PersistentRefs, checkpointID id.CheckpointID, isExistingCheckpoint bool) (*git.Repository, error) {
 	if !isExistingCheckpoint {
@@ -1302,7 +1358,7 @@ func ensureCheckpointAvailable(ctx, logCtx context.Context, repo *git.Repository
 	}
 
 	// Missing locally — fetch from the remote, then re-check.
-	freshRepo, fetchErr := refreshCheckpoint(ctx, checkpointID, storedInRef)
+	freshRepo, fetchErr := refreshCheckpoint(ctx, checkpointID, !checkpointMayBeOnBranch(checkpointID))
 	if fetchErr != nil {
 		logging.Warn(logCtx, "failed to refresh checkpoint metadata before attach; proceeding with local state",
 			slog.String("error", fetchErr.Error()))
@@ -1333,12 +1389,12 @@ func fetchLegacyCheckpointRef(ctx context.Context, repo *git.Repository, checkpo
 	if err != nil {
 		return repo, fmt.Errorf("resolve checkpoint ref for %s: %w", checkpointID, err)
 	}
-	_, err = repo.Reference(refName, true)
-	switch {
-	case err == nil:
-		return repo, nil
-	case !errors.Is(err, plumbing.ErrReferenceNotFound):
+	exists, err := cpkg.LocalRefExists(repo, checkpointID)
+	if err != nil {
 		return repo, fmt.Errorf("resolve checkpoint ref %s: %w", refName, err)
+	}
+	if exists {
+		return repo, nil
 	}
 	freshRepo, err := refreshCheckpoint(ctx, checkpointID, true)
 	switch {
@@ -1353,11 +1409,10 @@ func fetchLegacyCheckpointRef(ctx context.Context, repo *git.Repository, checkpo
 
 // refreshCheckpoint fetches the checkpoint referenced by the target commit from the remote and
 // returns a freshly-opened repo so go-git sees the newly-fetched refs/packfiles.
-// The fetch follows where the checkpoint is stored: a ref-stored checkpoint
-// fetches just its ref, while a branch-stored one fetches the whole v1 metadata
-// branch (the resume-equivalent chain).
-func refreshCheckpoint(ctx context.Context, checkpointID id.CheckpointID, storedInRef bool) (*git.Repository, error) {
-	if !storedInRef {
+// With fetchRef it fetches just the checkpoint's own ref; otherwise it fetches
+// the whole v1 metadata branch (the resume-equivalent chain).
+func refreshCheckpoint(ctx context.Context, checkpointID id.CheckpointID, fetchRef bool) (*git.Repository, error) {
+	if !fetchRef {
 		_, repo, err := getMetadataTree(ctx)
 		return repo, err
 	}
@@ -1445,6 +1500,15 @@ func checkpointStorageRefsFor(cfg *settings.CheckpointsConfig, checkpointID id.C
 	}
 }
 
+// checkpointMayBeOnBranch reports whether checkpointID can live on the v1
+// branch, as checkpointStorageRefsFor orders it: any hex ID, including one under
+// a git-refs primary (a pre-switch checkpoint, or one a Claude Code cloud
+// session wrote, since it writes only v1), but never a ULID. A local miss on
+// such an ID is worth a v1 fetch.
+func checkpointMayBeOnBranch(checkpointID id.CheckpointID) bool {
+	return checkpointID.Kind() != id.KindULID
+}
+
 func isCheckpointRef(ref string) bool { return strings.HasPrefix(ref, cpkg.CheckpointRefPrefix) }
 
 // describeCheckpointStorage names refs for a message, joined by conjunction
@@ -1487,10 +1551,13 @@ func suggestFetchCommand(ctx context.Context, refspec string) string {
 // resolveCheckpointID returns the checkpoint plan's commit links, or a new ID.
 func resolveCheckpointID(ctx context.Context, plan attachLinkPlan) (id.CheckpointID, bool) {
 	if plan.mode == attachJoinExisting {
+		// Joining an existing checkpoint still writes to it, so settle this
+		// clone's backend first, as a new ID does (GenerateCheckpointID).
+		strategy.EnsureCheckpointBackendDecided(ctx)
 		return plan.linked, true
 	}
 
-	cpID, err := cpkg.GenerateCheckpointID(ctx)
+	cpID, err := strategy.GenerateCheckpointID(ctx)
 	if err != nil {
 		// Generation only fails if crypto/rand fails — extremely unlikely.
 		// Fall back to empty which will cause WriteCommitted to fail with a clear error.
@@ -1569,6 +1636,7 @@ func applyAttachSessionState(ctx context.Context, state *session.State, now time
 	state.AgentType = agentType
 	state.TranscriptPath = transcriptPath
 	state.LastCheckpointID = checkpointID
+	state.RecordCheckpointID(checkpointID)
 	// Only transition to Ended if the session is not already active — avoid
 	// breaking an ongoing session whose BaseCommit has just been restored above.
 	// An ended session's next attach starts after these turns. A running

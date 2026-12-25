@@ -84,9 +84,6 @@ type repoCreateState struct {
 	createWizard
 
 	projects []repoProject
-	// hiddenProjects counts the projects left out because the caller cannot
-	// create repositories in them.
-	hiddenProjects int
 	// names holds each project's existing repo names, loaded in the background
 	// as projects are picked, because huh validates on the UI loop. Nil in
 	// tests that need no duplicate check.
@@ -108,13 +105,17 @@ type repoCreateState struct {
 
 // repoCreateProjects builds the picker rows from the visible projects, sorted
 // by name, leaving out those that say the caller may not create repositories
-// in them. It also returns how many were left out.
-func repoCreateProjects(projects []coreapi.Project) ([]repoProject, int) {
+// in them and GitHub owners' mirror projects, which hold mirrors only (the
+// flag form refuses them too; see resolveRepoCreateProject). The picker does
+// not mention what it left out: naming either kind with --project gets the
+// reason.
+func repoCreateProjects(projects []coreapi.Project) []repoProject {
 	rows := make([]repoProject, 0, len(projects))
 	for _, p := range projects {
-		// A project that reports no capabilities is offered: the server still
-		// refuses a create the caller may not make.
-		if caps, ok := p.Capabilities.Get(); ok && !caps.CanCreateRepository {
+		if isMirrorProjectName(p.Name) {
+			continue
+		}
+		if !p.Capabilities.CanCreateRepository {
 			continue
 		}
 		n, counts := p.RepositoryCount.Get()
@@ -130,7 +131,7 @@ func repoCreateProjects(projects []coreapi.Project) ([]repoProject, int) {
 	slices.SortStableFunc(rows, func(a, b repoProject) int {
 		return cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 	})
-	return rows, len(projects) - len(rows)
+	return rows
 }
 
 // newRepoCreateState assembles the wizard from the visible projects. The
@@ -139,11 +140,11 @@ func repoCreateProjects(projects []coreapi.Project) ([]repoProject, int) {
 // defaultName. Everything else starts at the wizard's own defaults: the first
 // project, private, the server's object format.
 func newRepoCreateState(projects []coreapi.Project, name, defaultName string) (*repoCreateState, error) {
-	rows, hidden := repoCreateProjects(projects)
+	rows := repoCreateProjects(projects)
 	if len(rows) == 0 {
 		return nil, errors.New("you have no project you can create repositories in; create one with `entire project create`")
 	}
-	s := &repoCreateState{projects: rows, hiddenProjects: hidden, createWizard: createWizard{action: repoCreateCancelled}}
+	s := &repoCreateState{projects: rows, createWizard: createWizard{action: repoCreateCancelled}}
 	s.answers = repoCreateAnswers{
 		ProjectID:    rows[0].id,
 		Name:         cmp.Or(name, defaultName),
@@ -243,7 +244,7 @@ func (s *repoCreateState) summary() string {
 	rows := []wizardRow{
 		{"Project", req.projectName},
 		{"Name", req.name},
-		{"Path", "/" + nativeCloneForge + "/" + req.projectName + "/" + req.name},
+		{"Path", nativeRepoPath(req.projectName + "/" + req.name)},
 		{"Visibility", string(req.visibility)},
 		{"Object format", s.objectFormatDisplay()},
 		{"Command", s.command()},
@@ -330,10 +331,11 @@ func runRepoCreateWizard(cmd *cobra.Command, name string, opts repoCreateOptions
 // name cannot become one. It only fills the field; what is created stays the
 // server's to judge.
 func repoCreateFolderName(ctx context.Context) string {
-	// Spaces and underscores, common in folder names, are not allowed in a
-	// repo name: they become hyphens before the suggestion is shape-checked.
+	// Spaces, common in folder names, are not allowed in a repo name: they
+	// become hyphens before the suggestion is shape-checked. Underscores are
+	// kept, since the server accepts them (GitHub repo-name parity).
 	folder := strings.Trim(strings.Map(func(r rune) rune {
-		if r == '_' || unicode.IsSpace(r) {
+		if unicode.IsSpace(r) {
 			return '-'
 		}
 		return r
@@ -409,26 +411,15 @@ func (s *repoCreateState) projectGroup(accessible bool) *huh.Group {
 	} else {
 		sel.Accessor(repoProjectAccessor{s: s})
 	}
-	var notes []string
 	// A reopened wizard starts here, so this is where it says why: the name
 	// page repeats it while the refused project is chosen.
 	if note := s.refusalNote(); note != "" {
-		notes = append(notes, note)
-	}
-	switch s.hiddenProjects {
-	case 0:
-	case 1:
-		notes = append(notes, "1 project hidden: you can't create repositories in it.")
-	default:
-		notes = append(notes, fmt.Sprintf("%d projects hidden: you can't create repositories in them.", s.hiddenProjects))
-	}
-	if len(notes) > 0 {
-		// huh's accessible runner drops descriptions, so there the notes join
+		// huh's accessible runner drops descriptions, so there the note joins
 		// the question instead.
 		if accessible {
-			sel.Title(question + " (" + strings.Join(notes, " ") + ")")
+			sel.Title(question + " (" + note + ")")
 		} else {
-			sel.Description(strings.Join(notes, "\n"))
+			sel.Description(note)
 		}
 	}
 	return huh.NewGroup(sel).Title("Project")

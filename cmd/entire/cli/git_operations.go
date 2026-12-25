@@ -372,6 +372,8 @@ func FetchAndCheckoutRemoteBranch(ctx context.Context, branchName string) error 
 		Remote:   "origin",
 		RefSpecs: []string{refSpec},
 		NoFilter: true,
+		// The user's branch, not checkpoint data.
+		RecurseSubmodules: true,
 	})
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -708,10 +710,15 @@ func listCheckpointRefsOnRemote(ctx context.Context, defaultTimeout time.Duratio
 	if v := s.CheckpointRefListTimeoutValue(); v > 0 {
 		candidateTimeout = v
 	}
-	if s.GetCheckpointRemote() != nil {
+	// The predicate probes the local settings file, so it resolves from the
+	// worktree root s was loaded with, not the process CWD.
+	if remote.CheckpointReadsFollowElected(settings.WithWorktreeRoot(ctx, worktreeRoot), s) {
 		// The elected remote joins FetchURL's ownership vote (see
 		// strategy.LeadCheckpointReadRemote); guarded by the configured
-		// checkpoint_remote above.
+		// checkpoint_remote above. An entry that names no usable store
+		// (malformed committed, or null) is refused like a vetoed store, so
+		// FetchURL names the elected remote's push destination, where the
+		// fallen-back writes went.
 		url, err := remote.FetchURL(ctx, remote.FetchURLOptions{
 			WorktreeRoot:   worktreeRoot,
 			LeadReadRemote: strategy.LeadCheckpointReadRemote(ctx),

@@ -347,12 +347,12 @@ func TestParseHookEvent_PostToolUse_AcceptsClaudeAliases(t *testing.T) {
 	}
 }
 
-func TestParseHookEvent_PostToolUse_NonMutatingTool_ReturnsNil(t *testing.T) {
+func TestParseHookEvent_PostToolUse_NonMutatingTool_ReportsActivityOnly(t *testing.T) {
 	t.Parallel()
 	ag := &CodexAgent{}
 	// Shell calls fire PostToolUse too, but we can't extract files from them
-	// without parsing the shell command. Skip them entirely so we don't churn
-	// session state on every command.
+	// without parsing the shell command. The call still shows the session is
+	// running, so it yields a ToolUse with no files.
 	input := `{
 		"session_id": "s",
 		"cwd": "/tmp/r",
@@ -363,14 +363,14 @@ func TestParseHookEvent_PostToolUse_NonMutatingTool_ReturnsNil(t *testing.T) {
 	}`
 	event, err := ag.ParseHookEvent(context.Background(), HookNamePostToolUse, strings.NewReader(input))
 	require.NoError(t, err)
-	require.Nil(t, event)
+	requireToolActivity(t, event, "s")
 }
 
-func TestParseHookEvent_PostToolUse_EmptyPatch_ReturnsNil(t *testing.T) {
+func TestParseHookEvent_PostToolUse_EmptyPatch_ReportsActivityOnly(t *testing.T) {
 	t.Parallel()
 	ag := &CodexAgent{}
 	// A patch envelope with no Add/Update/Delete lines (e.g. malformed input
-	// that still parses as JSON) should be a no-op rather than an error.
+	// that still parses as JSON) records no files rather than failing.
 	input := `{
 		"session_id": "s",
 		"cwd": "/tmp/r",
@@ -380,15 +380,15 @@ func TestParseHookEvent_PostToolUse_EmptyPatch_ReturnsNil(t *testing.T) {
 	}`
 	event, err := ag.ParseHookEvent(context.Background(), HookNamePostToolUse, strings.NewReader(input))
 	require.NoError(t, err)
-	require.Nil(t, event)
+	requireToolActivity(t, event, "s")
 }
 
-func TestParseHookEvent_PostToolUse_MissingToolInput_ReturnsNil(t *testing.T) {
+func TestParseHookEvent_PostToolUse_MissingToolInput_ReportsActivityOnly(t *testing.T) {
 	t.Parallel()
 	ag := &CodexAgent{}
 	// Defensive: if Codex ever fires PostToolUse for apply_patch with a
-	// non-string tool_input shape, we should drop the event rather than fail
-	// the hook (which would block the agent's tool call).
+	// non-string tool_input shape, we record no files rather than fail the
+	// hook (which would block the agent's tool call).
 	input := `{
 		"session_id": "s",
 		"cwd": "/tmp/r",
@@ -398,7 +398,7 @@ func TestParseHookEvent_PostToolUse_MissingToolInput_ReturnsNil(t *testing.T) {
 	}`
 	event, err := ag.ParseHookEvent(context.Background(), HookNamePostToolUse, strings.NewReader(input))
 	require.NoError(t, err)
-	require.Nil(t, event)
+	requireToolActivity(t, event, "s")
 }
 
 func TestParseHookEvent_UnknownHook_ReturnsNil(t *testing.T) {
@@ -532,4 +532,18 @@ func TestParseHookEvent_SubagentStop_NullTranscripts(t *testing.T) {
 	require.NotNil(t, ev)
 	require.Empty(t, ev.SessionRef, "a null transcript_path must not become \"null\"")
 	require.Empty(t, ev.SubagentTranscriptPath, "a null agent_transcript_path must not become \"null\"")
+}
+
+// requireToolActivity checks event is a ToolUse that only says the session ran
+// a tool: no files, no intent, and no tool ID for the dispatcher to validate.
+func requireToolActivity(t *testing.T, event *agent.Event, sessionID string) {
+	t.Helper()
+	require.NotNil(t, event)
+	require.Equal(t, agent.ToolUse, event.Type)
+	require.Equal(t, sessionID, event.SessionID)
+	require.Empty(t, event.SessionIntent)
+	require.Empty(t, event.ToolUseID)
+	require.Empty(t, event.ModifiedFiles)
+	require.Empty(t, event.NewFiles)
+	require.Empty(t, event.DeletedFiles)
 }

@@ -29,7 +29,7 @@ import (
 // file is refused before anything is registered.
 const trailAttachmentMaxBytes = 10 << 20
 
-// trailAttachmentInlineTypes are the content types a trail description
+// trailAttachmentInlineTypes are the content types trail intent
 // renders inline, the only ones an `attachment:` reference accepts. The type
 // is detected from the file's bytes: the server trusts the declared type.
 var trailAttachmentInlineTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
@@ -39,8 +39,8 @@ var trailAttachmentInlineTypes = map[string]bool{"image/png": true, "image/jpeg"
 // caller's token.
 var trailAttachmentUploadClient = httpclient.New(httpclient.Options{Timeout: 5 * time.Minute})
 
-// trailAttachmentMarkdown is the description reference for an attachment, in
-// the form the server renders back on read, so a body round-trips unchanged.
+// trailAttachmentMarkdown is the Markdown reference for an attachment, in
+// the form the server renders back on read, so intent round-trips unchanged.
 func trailAttachmentMarkdown(id string) string {
 	return "![image](attachment:" + id + ")"
 }
@@ -48,15 +48,15 @@ func trailAttachmentMarkdown(id string) string {
 func newProjectTrailAttachmentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attachment",
-		Short: "Upload, list, and remove images for a trail's description",
-		Long: `Upload, list, and remove the images a trail's description shows.
+		Short: "Upload, list, download, and remove trail attachments",
+		Long: `Upload, list, download, and remove attachments on a trail.
 
-An uploaded image is referenced from the description by a line of its own:
+Reference an uploaded image in the intent on a line of its own:
 
   ![image](attachment:<id>)
 
-'entire trail attachment add' prints that line; put it in the description with
-'entire trail update --body'. PNG, JPEG, GIF, and WebP images up to 10 MiB are
+'entire trail attachment add' prints that line; put it in the intent with
+'entire trail update --intent'. PNG, JPEG, GIF, and WebP images up to 10 MiB are
 accepted.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -65,16 +65,16 @@ accepted.`,
 	}
 	cmd.PersistentFlags().String("trail", "", "Project trail number, ID, or <repo>/<number> (defaults to the current branch's parent)")
 	cmd.PersistentFlags().String("branch", "", "Discover the trail through this repository branch")
-	cmd.AddCommand(newProjectTrailAttachmentAddCmd(), newProjectTrailAttachmentListCmd(), newProjectTrailAttachmentRemoveCmd())
+	cmd.AddCommand(newProjectTrailAttachmentAddCmd(), newProjectTrailAttachmentListCmd(), newProjectTrailAttachmentDownloadCmd(), newProjectTrailAttachmentRemoveCmd())
 	return cmd
 }
 
 func newProjectTrailAttachmentAddCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <file>",
-		Short: "Upload an image and print its description reference",
+		Short: "Upload an image and print its Markdown reference",
 		Long: `Upload a PNG, JPEG, GIF, or WebP image (up to 10 MiB) to the trail and print the
-line that shows it in the description. The type is read from the file's
+line that shows it in the intent. The type is read from the file's
 contents, not its name.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -100,7 +100,7 @@ contents, not its name.`,
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "Uploaded %s to %s as %s\n", tuiutil.SanitizeTerminalLabel(file.name), target.label(), tuiutil.SanitizeTerminalLabel(attachment.ID))
-			fmt.Fprintln(w, "Show it in the description with this line on its own:")
+			fmt.Fprintln(w, "Show it in the intent with this line on its own:")
 			fmt.Fprintf(w, "  %s\n", tuiutil.SanitizeTerminalLabel(ref))
 			return nil
 		},
@@ -142,7 +142,7 @@ func readTrailAttachmentFile(path string) (trailAttachmentFile, error) {
 	}
 	contentType := http.DetectContentType(data)
 	if !trailAttachmentInlineTypes[contentType] {
-		return trailAttachmentFile{}, fmt.Errorf("%s is %s; only PNG, JPEG, GIF, and WebP images can be shown in a trail description", path, contentType)
+		return trailAttachmentFile{}, fmt.Errorf("%s is %s; only PNG, JPEG, GIF, and WebP images can be shown in trail intent", path, contentType)
 	}
 	file := trailAttachmentFile{name: filepath.Base(path), contentType: contentType, data: data}
 	// Dimensions are optional hints; WebP has no decoder in the standard
@@ -224,15 +224,26 @@ func trailAttachmentReady(ctx context.Context, target *projectTrailTarget, colle
 	return api.ProjectTrailAttachment{}, false, nil
 }
 
-// putTrailAttachmentBytes uploads to the presigned URL with the declared
-// Content-Type. The URL must be HTTPS, except on loopback for tests.
-func putTrailAttachmentBytes(ctx context.Context, rawURL string, file trailAttachmentFile) error {
+// parseSignedStorageURL checks a presigned storage URL the cell returned for
+// an upload or a download. It must be HTTPS, except on loopback for tests, and
+// carry no userinfo. The errors never repeat the URL, which holds a signature.
+func parseSignedStorageURL(rawURL, direction string) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return errors.New("upload attachment: the server returned no usable upload URL")
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return nil, fmt.Errorf("the server returned no usable %s URL", direction)
 	}
-	if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
-		return fmt.Errorf("upload attachment: refusing a non-HTTPS upload URL (%s)", u.Scheme)
+	if u.Scheme != schemeHTTPS && (u.Scheme != schemeHTTP || !isLoopbackHost(u.Hostname())) {
+		return nil, fmt.Errorf("refusing a non-HTTPS %s URL (%s)", direction, u.Scheme)
+	}
+	return u, nil
+}
+
+// putTrailAttachmentBytes uploads to the presigned URL with the declared
+// Content-Type.
+func putTrailAttachmentBytes(ctx context.Context, rawURL string, file trailAttachmentFile) error {
+	u, err := parseSignedStorageURL(rawURL, "upload")
+	if err != nil {
+		return fmt.Errorf("upload attachment: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(file.data))
 	if err != nil {
@@ -256,7 +267,7 @@ func newProjectTrailAttachmentListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdList,
 		Short: "List a trail's attachments",
-		Long:  "List a trail's attachments, including uploads that never completed, with each one's description reference.",
+		Long:  "List a trail's attachments, including uploads that never completed, with each one's Markdown reference.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
@@ -297,7 +308,7 @@ func newProjectTrailAttachmentRemoveCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove <attachment-id>",
 		Short: "Delete an attachment",
-		Long: `Delete an attachment from the trail. A description line that still references it
+		Long: `Delete an attachment from the trail. An intent line that still references it
 stops showing the image. Deleting cannot be undone, so it requires --force.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

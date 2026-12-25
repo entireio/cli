@@ -28,11 +28,6 @@ const (
 	protectionEmpty      = "Nothing is protected yet."
 	protectionMirrorNote = "GitHub mirror: branch protection is governed by the upstream repository. " +
 		"Its default branch is always protected on Entire; no rules can be added here."
-	// protectionUnknownNote covers every empty list whose provider was not
-	// established: absent (an older core), a value this build does not know
-	// (a forge added later), or a lookup that failed. Each of those is
-	// "we could not find out", which is not the same as "nothing is
-	// protected" — see reportNoProtectionRules.
 	protectionUnknownNote = "No branch-protection rules are set here on Entire. This repository's " +
 		"provider could not be determined, so whether protection is governed elsewhere is unknown; " +
 		"a mirror's rules are its upstream's."
@@ -104,9 +99,10 @@ func newRepoProtectionListCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCore(cmd, func(ctx context.Context, c *coreapi.Client) error {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return err
+					return tr.wrapErr(err)
 				}
 				out, err := c.GetBranchProtection(ctx, coreapi.GetBranchProtectionParams{RepoId: repoID})
 				if err != nil {
@@ -135,15 +131,8 @@ func newRepoProtectionListCmd() *cobra.Command {
 // upstream's, and the data plane protects its default branch regardless — so
 // "nothing is protected" would misstate it.
 //
-// All three outcomes are identified positively, and "native" is not the else
-// of "mirror". `provider` is optional (an older core omits it) and open
-// (`readModelEnumFields` drops its enum, so a forge added later decodes
-// verbatim), and in JSON mode the lookup may fail outright. Every one of
-// those is "we could not find out", which is not evidence that nothing is
-// protected — treating it as such is how an unqualified "Nothing is
-// protected yet." would come to hide a mirror's upstream rules. Only
-// repoProviderEntire earns that sentence; everything else gets
-// protectionUnknownNote.
+// Only repoProviderEntire earns "Nothing is protected yet."; any other
+// provider, or a failed lookup, gets protectionUnknownNote.
 //
 // The caveat reaches --json callers too, on stderr: stdout stays the bare
 // array a script parses, but a script concluding "no rules ⇒ nothing is
@@ -162,9 +151,9 @@ func reportNoProtectionRules(ctx context.Context, cmd *cobra.Command, c *coreapi
 			return err
 		}
 		note = fmt.Sprintf("%s (looking it up failed: %v)", protectionUnknownNote, err)
-	case repo.Response.Provider.Or("") == repoProviderGitHub:
+	case repo.Response.Provider == repoProviderGitHub:
 		note = protectionMirrorNote
-	case repo.Response.Provider.Or("") == repoProviderEntire:
+	case repo.Response.Provider == repoProviderEntire:
 		note = "" // the one case that positively establishes "native".
 	}
 	if jsonRequested(cmd) {
@@ -205,9 +194,10 @@ func newRepoProtectionAddCmd() *cobra.Command {
 			// PATCH, the server refuses it on a mirror, so reaching the render
 			// at all means the write landed on a repo that accepts rules.
 			return runCoreList(cmd, protectionEmpty, protectionColumns, protectionRow, func(ctx context.Context, c *coreapi.Client) ([]branchRule, error) {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return nil, err
+					return nil, tr.wrapErr(err)
 				}
 				// The level travels only when the flag was given. Absent, the
 				// server keeps an existing rule's level and protects a new
@@ -253,9 +243,10 @@ func newRepoProtectionRemoveCmd() *cobra.Command {
 			// PATCH, the server refuses it on a mirror, so reaching the render
 			// at all means the write landed on a repo that accepts rules.
 			return runCoreList(cmd, protectionEmpty, protectionColumns, protectionRow, func(ctx context.Context, c *coreapi.Client) ([]branchRule, error) {
-				repoID, err := resolveRepoRef(ctx, c, args[0], project)
+				tr := newTypedRef(args[0])
+				repoID, err := resolveRepoRef(ctx, c, tr.canon, project)
 				if err != nil {
-					return nil, err
+					return nil, tr.wrapErr(err)
 				}
 				body := &coreapi.UpdateBranchProtectionInputBody{RemoveRefs: []string{ref}}
 				out, err := c.UpdateBranchProtection(ctx, body, coreapi.UpdateBranchProtectionParams{RepoId: repoID})

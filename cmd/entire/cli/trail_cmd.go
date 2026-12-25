@@ -94,8 +94,8 @@ func newTrailCmdForMode(project bool) *cobra.Command {
 	}
 	cmd.AddCommand(newTrailCheckoutCmd(mode), newTrailResumeCmd(mode), newTrailFindingCmd(mode), newTrailWatchCmd(mode))
 	cmd.AddCommand(newTrailTimelineCmd(mode), newTrailSessionsCmd(mode), newTrailStackCmd(mode))
-	cmd.AddCommand(newTrailApproveCmd(mode), newTrailRequestChangesCmd(), newTrailApprovalsCmd(mode), newTrailMergeCmd(mode))
-	cmd.AddCommand(newTrailReadyCmd(mode), newTrailRetargetCmd(mode))
+	cmd.AddCommand(newTrailApproveCmd(mode), newTrailRequestChangesCmd(), newTrailApprovalsCmd(mode), newTrailMergeCmd(mode), newTrailCloseCmd(mode))
+	cmd.AddCommand(newTrailReadyCmd(mode), newTrailRetargetCmd(mode), newTrailAutoMergeCmd(mode))
 	cmd.AddCommand(newTrailUpdateBranchCmd(mode), newTrailCIPullRequestCmd(mode), newTrailRerunReviewCmd(mode))
 
 	return cmd
@@ -167,6 +167,9 @@ type trailShowOptions struct {
 	Repo         string
 	JSON         bool
 	InsecureHTTP bool
+	// Web is set for --web: it receives the trail's browser URL in place of
+	// rendering the trail, and the detail fetch is skipped. Nil renders.
+	Web func(url string) error
 }
 
 func newTrailShowCmd() *cobra.Command {
@@ -181,7 +184,9 @@ func newTrailShowCmd() *cobra.Command {
 		Long: `Show a trail.
 
 If <trail> is omitted, shows the trail for the current branch (or --branch).
-Otherwise, <trail> may be a trail number, id, or branch in the target repo.`,
+Otherwise, <trail> may be a trail number, id, or branch in the target repo.
+
+With --web, open the trail's page in the browser instead of printing it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			selector := ""
@@ -198,11 +203,15 @@ Otherwise, <trail> may be a trail number, id, or branch in the target repo.`,
 			opts.Branch = trailBranchFlag(cmd)
 			opts.Repo = trailRepoFlag(cmd)
 			opts.InsecureHTTP = trailInsecureHTTP(cmd)
+			if webRequested(cmd) {
+				opts.Web = func(url string) error { return openInWeb(cmd, url) }
+			}
 			return runTrailShow(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts)
 		},
 	}
 	cmd.Flags().StringVar(&branchFlag, "branch", "", "Show the trail for this branch instead of the current branch; cannot be combined with a trail selector")
 	cmd.Flags().BoolVar(&opts.JSON, "json", false, "Output the trail as JSON (one entry of 'trail list --json' plus a mergeability snapshot, null when unknown)")
+	addWebFlag(cmd)
 	return cmd
 }
 
@@ -213,7 +222,7 @@ func runTrailShow(ctx context.Context, w, errW io.Writer, opts trailShowOptions)
 		if err != nil {
 			return err
 		}
-		basePath, err := trailRepoBasePath(forge, owner, repo, repoID)
+		basePath, err := trailRepoBasePath(repoID)
 		if err != nil {
 			return err
 		}
@@ -238,6 +247,10 @@ func runTrailShowWithClientAtPath(ctx context.Context, w, errW io.Writer, client
 	// mergeability unknown, and warns rather than failing.
 	m := found.ToMetadata()
 	m.URL = trailDisplayURL(*found, forge, owner, repo)
+	if opts.Web != nil {
+		// The page shows the description and mergeability itself.
+		return opts.Web(m.URL)
+	}
 	// Seed the description from the list body so a failed (or skipped)
 	// detail fetch still shows something; a successful detail fetch
 	// supersedes it with the richer body_document text below.
@@ -417,10 +430,13 @@ func trailDescriptionForDisplay(bodyText string, loaded bool) string {
 // trailDisplayURL returns the trail's browser URL. It prefers the canonical URL
 // the server now returns, so the CLI tracks any route change without being
 // updated in lockstep, and falls back to a locally constructed URL only for
-// older servers that omit the field.
+// older servers that omit the field, and only when the repo is known.
 func trailDisplayURL(t api.TrailResource, forge, owner, repo string) string {
-	if strings.TrimSpace(t.URL) != "" {
-		return t.URL
+	if u := strings.TrimSpace(t.URL); u != "" {
+		return u
+	}
+	if forge == "" || owner == "" || repo == "" {
+		return ""
 	}
 	base, err := auth.WebBaseURL()
 	if t.Number > 0 && err == nil {
@@ -506,7 +522,7 @@ func runTrailListAllWithClient(ctx context.Context, w io.Writer, client *api.Cli
 	// many pages as needed for --limit. Author login is filtered client-side:
 	// the new backend's author query is account-ID based, while the CLI's public
 	// flag has always accepted GitHub logins.
-	basePath, err := trailRepoBasePath(forge, owner, repo, repoID)
+	basePath, err := trailRepoBasePath(repoID)
 	if err != nil {
 		return err
 	}
@@ -1274,27 +1290,6 @@ func findTrailAtPath(ctx context.Context, client *api.Client, basePath string, m
 	return nil, nil //nolint:nilnil // nil, nil means "not found" — callers check both
 }
 
-// trailsBasePath returns the API path prefix for trails endpoints
-// (e.g., "/api/v1/trails/gh/org/repo").
-func trailsBasePath(forge, owner, repo string) string {
-	return fmt.Sprintf("/api/v1/trails/%s/%s/%s", url.PathEscape(forge), url.PathEscape(owner), url.PathEscape(repo))
-}
-
-// trailRepoBasePath selects the repo-addressed route for Entire-native
-// repositories. The host-addressed API deliberately cannot resolve et repos by
-// name because the cell's full_name index has no forge discriminator; the
-// opaque repo ID is unambiguous. GitHub repos retain the legacy route.
-func trailRepoBasePath(forge, owner, repo, repoID string) (string, error) {
-	if forge != nativeCloneForge {
-		return trailsBasePath(forge, owner, repo), nil
-	}
-	repoID = strings.TrimSpace(repoID)
-	if repoID == "" {
-		return "", errors.New("cannot access trails for an Entire-native repo without its repo ID")
-	}
-	return "/api/v1/repos/" + url.PathEscape(repoID) + "/trails", nil
-}
-
 // trailNumberPathForBase returns the single-trail API path keyed by integer
 // trail number. The server validates an integer here and rejects the trail UUID,
 // so callers must pass Number, not ID.
@@ -1317,8 +1312,8 @@ func resolveTrailRemote(ctx context.Context) (forge, owner, repo string, err err
 	return forge, owner, repo, nil
 }
 
-// resolveTrailRepoOrRemote resolves the forge/owner/repo triple used to build
-// trail API paths. An explicit --repo override (repoOverride) wins; otherwise
+// resolveTrailRepoOrRemote resolves the forge/owner/repo triple used for cell
+// placement lookup and browser URLs. An explicit --repo override wins; otherwise
 // it derives the triple from the origin remote of the current clone.
 func resolveTrailRepoOrRemote(ctx context.Context, repoOverride string) (forge, owner, repo string, err error) {
 	if repoOverride != "" {
@@ -1503,7 +1498,7 @@ func fetchBranchFromRemote(ctx context.Context, remote, branchName string) error
 		return err
 	}
 	refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", branchName, branchName)
-	cmd := exec.CommandContext(ctx, "git", "fetch", "--no-tags", remote, refspec)
+	cmd := exec.CommandContext(ctx, "git", "fetch", "--no-tags", "--no-write-fetch-head", remote, refspec)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 	}

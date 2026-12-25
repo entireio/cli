@@ -87,18 +87,21 @@ func TestDedupeDeleteTargets_MergesNamesByURL(t *testing.T) {
 	assert.Equal(t, []string{"origin"}, targets[1].Remotes)
 }
 
-// Deleting a checkpoint clears only the fields that would write its ID again.
+// Deleting a checkpoint clears only the fields that would write its ID again,
+// or name it as the previous checkpoint of the session's next one.
 // Token offsets, usage and baselines must stay exactly as they were: resetting
 // any of them makes the next checkpoint re-count tokens that surviving
 // checkpoints already carry.
 func TestClearDeletedCheckpointFromState_LeavesTokenFieldsUntouched(t *testing.T) {
 	t.Parallel()
 	cid := id.MustCheckpointID("a1b2c3d4e5f6")
+	earlier := id.MustCheckpointID("0123456789ab")
 	complete := true
 	state := &SessionState{
 		SessionID:                      "s1",
 		LastCheckpointID:               cid,
 		TurnCheckpointIDs:              []string{"ffffffffffff", cid.String()},
+		CheckpointIDs:                  []id.CheckpointID{earlier, cid},
 		CheckpointTranscriptStart:      42,
 		TokenUsage:                     &types.TokenUsage{InputTokens: 10, OutputTokens: 20},
 		CheckpointTokenUsage:           &types.TokenUsage{InputTokens: 1, OutputTokens: 2},
@@ -108,15 +111,19 @@ func TestClearDeletedCheckpointFromState_LeavesTokenFieldsUntouched(t *testing.T
 	state.BeginCondensationAttempt(cid)
 	before := snapshotState(t, state)
 
-	assert.Equal(t, []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids"}, deleteStateFields(state, cid))
+	assert.Equal(t, []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids", "checkpoint_ids"}, deleteStateFields(state, cid))
 	require.True(t, clearDeletedCheckpointFromState(state, cid))
 
 	assert.Empty(t, state.LastCheckpointID)
 	assert.Nil(t, state.CondensationAttempt)
 	assert.Equal(t, []string{"ffffffffffff"}, state.TurnCheckpointIDs)
+	// The next checkpoint follows the one before the deleted one, not a
+	// predecessor no reader will receive.
+	assert.Equal(t, []id.CheckpointID{earlier}, state.CheckpointIDs)
+	assert.Equal(t, earlier, state.PreviousCheckpointIDFor(id.MustCheckpointID("c0c0c0c0c0c0")))
 
 	after := snapshotState(t, state)
-	for _, cleared := range []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids"} {
+	for _, cleared := range []string{"last_checkpoint_id", "condensation_attempt", "turn_checkpoint_ids", "checkpoint_ids"} {
 		delete(before, cleared)
 		delete(after, cleared)
 	}
@@ -450,6 +457,30 @@ func TestPlanCheckpointDelete_LocalOnlySkipsTheProbe(t *testing.T) {
 		assert.Empty(t, target.ProbeError, "an unchecked target was never probed")
 	}
 	assert.Empty(t, plan.Warnings, "nothing was unreachable, because nothing was contacted")
+}
+
+// A running session blocks a delete only through a field it could write the
+// ID back from. Its checkpoint history cannot, so an older checkpoint of a
+// running session is listed for clearing without needing --force.
+func TestPlanCheckpointDelete_HistoryAloneDoesNotBlock(t *testing.T) {
+	f := newDeleteFixture(t, "git-refs")
+	cid := id.MustCheckpointID("01K6ZQ2M8E3V7R5T9Y4X6W2A1B")
+	f.writeCheckpoint(t, cid, "sess-old")
+	saveDeleteState(t, &SessionState{SessionID: "sess-old", Phase: session.PhaseActive, CheckpointIDs: []id.CheckpointID{cid}})
+	saveDeleteState(t, &SessionState{SessionID: "sess-last", Phase: session.PhaseActive, LastCheckpointID: cid, CheckpointIDs: []id.CheckpointID{cid}})
+
+	plan, err := PlanCheckpointDelete(t.Context(), cid, CheckpointDeletePlanOptions{LocalOnly: true})
+	require.NoError(t, err)
+	states := map[string]CheckpointDeleteState{}
+	for _, s := range plan.SessionStates {
+		states[s.SessionID] = s
+	}
+	require.Len(t, states, 2)
+	assert.Equal(t, []string{"checkpoint_ids"}, states["sess-old"].Fields)
+	assert.False(t, states["sess-old"].Active, "a running session holding the ID only in its history does not block")
+	assert.Equal(t, []string{"last_checkpoint_id", "checkpoint_ids"}, states["sess-last"].Fields)
+	assert.True(t, states["sess-last"].Active, "a running session that could restore the trailer blocks")
+	require.Len(t, plan.ActiveStates(), 1)
 }
 
 // The same repository reached under two spellings (push URL and fetch URL)
@@ -791,4 +822,81 @@ func TestExecuteCheckpointDelete_KeepsRecordWhenAFailureIsAmbiguous(t *testing.T
 	deleted, err := checkpoint.LoadDeletedCheckpoints(t.Context())
 	require.NoError(t, err)
 	assert.True(t, deleted.Contains(cid), "an ambiguous failure keeps the record")
+}
+
+// A checkpoint can hold a ref under each spelling of its shard. A delete
+// removes both, or the one left behind is read and pushed as the checkpoint.
+func TestCheckpointDelete_RemovesBothShardSpellings(t *testing.T) {
+	cid := id.MustCheckpointID("01M2DCHJCHTR9T9MZTSB7WV76B")
+	canonical, err := checkpoint.RefName(cid)
+	require.NoError(t, err)
+	folded, ok := checkpoint.FoldedRefName(cid)
+	require.True(t, ok)
+	// A legacy checkpoint whose shard is the lowercase spelling of cid's.
+	legacy := plumbing.ReferenceName(checkpoint.CheckpointRefPrefix + "6b/0da4f302686b")
+
+	for _, tc := range []struct {
+		name  string
+		split func(t *testing.T, dir, earlier, later string)
+	}{
+		{"both packed", func(t *testing.T, dir, earlier, later string) {
+			t.Helper()
+			testutil.RunGit(t, dir, "update-ref", canonical.String(), later)
+			testutil.RunGit(t, dir, "pack-refs", "--all")
+			testutil.RunGit(t, dir, "update-ref", folded.String(), earlier)
+			testutil.RunGit(t, dir, "pack-refs", "--all")
+		}},
+		// How the split forms on a case-insensitive filesystem: the canonical
+		// ref is packed, a legacy ref recreates the shard directory in
+		// lowercase, and the next update lands there as a loose file. While it
+		// is loose, the packed name resolves to it too. On a case-sensitive
+		// filesystem this leaves one ref, which the delete must still remove.
+		{"one packed, one loose", func(t *testing.T, dir, earlier, later string) {
+			t.Helper()
+			testutil.RunGit(t, dir, "update-ref", canonical.String(), earlier)
+			testutil.RunGit(t, dir, "pack-refs", "--all")
+			testutil.RunGit(t, dir, "update-ref", legacy.String(), earlier)
+			testutil.RunGit(t, dir, "update-ref", canonical.String(), later, earlier)
+		}},
+		// Both spellings at one commit, one packed and one loose. On a
+		// case-insensitive filesystem deleting the packed name passes its check
+		// against the loose file and removes both, so the second delete finds
+		// nothing left.
+		{"one packed, one loose, same commit", func(t *testing.T, dir, earlier, _ string) {
+			t.Helper()
+			testutil.RunGit(t, dir, "update-ref", canonical.String(), earlier)
+			testutil.RunGit(t, dir, "pack-refs", "--all")
+			testutil.RunGit(t, dir, "update-ref", legacy.String(), earlier)
+			testutil.RunGit(t, dir, "update-ref", folded.String(), earlier)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeleteFixture(t, "git-refs")
+			testutil.RunGit(t, f.workDir, "config", "core.ignorecase", "true")
+			// With core.ignorecase=true the store writes the lowercase shard.
+			f.writeCheckpoint(t, cid, "sess-1")
+			earlier := revParse(t, f.workDir, folded.String())
+			f.writeCheckpoint(t, cid, "sess-2")
+			later := revParse(t, f.workDir, folded.String())
+			testutil.RunGit(t, f.workDir, "update-ref", "-d", folded.String())
+			tc.split(t, f.workDir, earlier, later)
+			enqueueInRepoAt(t, f.workDir, canonical, folded)
+
+			plan, err := PlanCheckpointDelete(t.Context(), cid, CheckpointDeletePlanOptions{LocalOnly: true})
+			require.NoError(t, err)
+			result, err := ExecuteCheckpointDelete(t.Context(), plan, CheckpointDeleteOptions{LocalOnly: true})
+			require.NoError(t, err)
+			assert.Equal(t, DeleteOutcomeDeleted, result.LocalRef)
+
+			repo, err := gitrepo.OpenPath(f.workDir)
+			require.NoError(t, err)
+			defer repo.Close()
+			exists, err := checkpoint.LocalRefExists(repo, cid)
+			require.NoError(t, err)
+			left := testutil.RunGit(t, f.workDir, "for-each-ref", "--format=%(refname)", checkpoint.CheckpointRefPrefix)
+			assert.False(t, exists, "no ref of the checkpoint may survive:\n%s", left)
+			assert.NotContains(t, left, cid.String())
+			assert.Empty(t, queuedRefs(t, repo), "both spellings leave the push queue")
+		})
+	}
 }

@@ -203,6 +203,9 @@ type State struct {
 	//   - Shared across all checkpoints within the same turn
 	//   - Used to correlate related checkpoints when a turn's work spans multiple commits
 	//   - Persists until the next InitializeSession call generates a new one
+	//   - Injected into the agent's context at turn start as the turn anchor
+	//     (agent.FormatTurnAnchor), which ties this turn's place in the
+	//     agent's session log to checkpoints recording the same turn_id
 	TurnID string `json:"turn_id,omitempty"`
 
 	// TurnCheckpointIDs tracks all checkpoint IDs condensed during the current turn.
@@ -214,13 +217,50 @@ type State struct {
 	//   - Cleared when session is reset (ResetSession deletes the state file entirely)
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids,omitempty"`
 
+	// CheckpointIDs is every checkpoint this session contributed to, oldest
+	// first: the session's own checkpoint history. Unlike TurnCheckpointIDs
+	// and LastCheckpointID it is never cleared.
+	// Lifecycle:
+	//   - Appended (RecordCheckpointID) when a condensation writes this
+	//     session into a checkpoint: post-commit (every contributing session of
+	//     a multi-session checkpoint), condense-by-ID, session-end eager
+	//     condense, snapshots, `session attach` and agent import
+	//   - An ID already listed keeps its position: an amend restoring the
+	//     trailer, a rewrite of the same checkpoint, or a retry after a crash
+	//     (CondensationAttempt) does not move or repeat it
+	//   - Removed by `checkpoint delete`, so the next checkpoint does not
+	//     name a deleted one as its previous
+	//   - A non-empty list keeps an ended state from orphan cleanup and from
+	//     condense-by-ID's clear when nothing is pending; stale expiry
+	//     (StaleSessionThreshold) still deletes it
+	//   - Kept by turn start, turn end, carry-forward, amend, adopt within one
+	//     repository (the same agent session moving to another worktree) and
+	//     re-homing
+	//   - Not carried by an adopt from another repository: the source's
+	//     checkpoints are stored there, so the adopted state keeps the list
+	//     this repository already had for the session, or starts empty
+	//   - A fork has another agent session ID, so it is another state and
+	//     starts its own list
+	//
+	// Each checkpoint's metadata records the last entry before it was added
+	// (PreviousCheckpointIDFor, checkpoint Metadata.PreviousCheckpointID).
+	// An empty list means the session has no checkpoint yet. A state saved
+	// by a CLI older than this field (which drops it on save) starts its list
+	// at the next checkpoint, and that checkpoint records itself as the
+	// session's first.
+	// Session metadata stored with the session log will carry the list.
+	// Growth is not capped: in the indented state file each ID takes 20 bytes
+	// (12-hex) or 34 bytes (ULID), so 2,000 checkpoints add 40-68 KB and about
+	// 0.4 ms to each load of the state (measured 2026-12-03).
+	CheckpointIDs []id.CheckpointID `json:"checkpoint_ids,omitempty"`
+
 	// LastInteractionTime is updated on agent-interaction events (TurnStart,
 	// TurnEnd, SessionStop, Compaction) but NOT on git commit hooks.
 	// Used for stale session detection in "entire doctor".
 	LastInteractionTime *time.Time `json:"last_interaction_time,omitempty"`
 
 	// CaptureDegradedAt records when the session's most recent turn degraded
-	// capture: a bounded capture operation exceeded its budget, or turn-end
+	// capture: a status scan failed or exceeded its budget, or turn-end
 	// finalize left checkpoints with their provisional transcripts. Set at turn
 	// end, cleared by the next healthy turn, and surfaced by `entire status`.
 	CaptureDegradedAt *time.Time `json:"capture_degraded_at,omitempty"`
@@ -265,10 +305,6 @@ type State struct {
 	// Use NormalizeAfterLoad() to migrate.
 	CondensedTranscriptLines int `json:"condensed_transcript_lines,omitempty"`
 
-	// UntrackedFilesAtStart tracks files that existed at session start (so they are
-	// not attributed to the session)
-	UntrackedFilesAtStart []string `json:"untracked_files_at_start,omitempty"`
-
 	// FilesTouched tracks files modified/created/deleted during this session
 	FilesTouched []string `json:"files_touched,omitempty"`
 
@@ -304,13 +340,15 @@ type State struct {
 	LinkedByWorktreeEntry bool `json:"-"`
 
 	// InWorktreeView is set in memory, never stored, while the home fields
-	// (FilesTouched, TouchedFileHashes, BaseCommit, WorktreePath) hold another
+	// (FilesTouched, TouchedFileHashes, BaseCommit, WorktreePath, WorktreeID) hold another
 	// worktree's entry instead of the home's, for a commit in that worktree.
 	InWorktreeView bool `json:"-"`
 
-	// ViewHomePath is the home's WorktreePath while InWorktreeView, in memory
-	// only: the stored transcript and prompt copy stays in the home's .entire.
+	// ViewHomePath and ViewHomeID are the home's WorktreePath and WorktreeID
+	// while InWorktreeView, in memory only: the stored transcript and prompt
+	// copy stays in the home's .entire, which is found by the home's marker.
 	ViewHomePath string `json:"-"`
+	ViewHomeID   string `json:"-"`
 
 	// HomeNotHere is set in memory, never stored, while a commit is processed
 	// in a worktree at the session's recorded home path that its home marker
@@ -355,6 +393,13 @@ type State struct {
 	// (the `entire agent-help` pointer and standing rules) has been sent. It
 	// goes out on the first normal turn whether or not trails are decided yet.
 	ContextInjectionBaseDone bool `json:"context_injection_base_done,omitempty"`
+
+	// OverlapCheckDone records that the overlap check's one hand-over has been
+	// decided for this session: the fetched list of other sessions was read
+	// and its text, if any, went into the model context. A missing list leaves
+	// it false so a later turn can hand it over once the fetch has finished.
+	// Review/investigate sessions leave this false because they skip the check.
+	OverlapCheckDone bool `json:"overlap_check_done,omitempty"`
 
 	// AgentType identifies the agent that created this session (e.g., "Claude Code", "Codex", "Cursor")
 	AgentType types.AgentType `json:"agent_type,omitempty"`
@@ -504,6 +549,19 @@ type State struct {
 	// Updated on every turn start (UserPromptSubmit). JSON tag kept as "first_prompt"
 	// for backward compatibility with existing state files.
 	LastPrompt string `json:"last_prompt,omitempty"`
+
+	// LastTurnStartKey identifies the last UserPromptSubmit this session
+	// handled (a hash of the session ID, the prompt and the agent's turn ID
+	// when it sends one), and LastTurnStartAt when. A second Entire install
+	// firing for the same prompt, such as a user-level hook beside a project
+	// one, is skipped while the turn it repeats is still running. Only the
+	// last key is kept.
+	LastTurnStartKey string     `json:"last_turn_start_key,omitempty"`
+	LastTurnStartAt  *time.Time `json:"last_turn_start_at,omitempty"`
+
+	// SessionIntent tracks the session intent Entire publishes to entire-api.
+	// nil until the agent first states one with session_intent on.
+	SessionIntent *IntentState `json:"session_intent,omitempty"`
 
 	// Line attribution was removed: state files written by older CLIs may
 	// still carry attribution_base_commit, prompt_attributions,
@@ -1033,6 +1091,31 @@ func (s *State) ClearLegacyTranscriptOffsets() {
 	s.TranscriptLinesAtStart = 0
 }
 
+// RecordCheckpointID appends cid to CheckpointIDs unless it is empty or
+// already listed, in which case it keeps its original position.
+func (s *State) RecordCheckpointID(cid id.CheckpointID) {
+	if cid.IsEmpty() || slices.Contains(s.CheckpointIDs, cid) {
+		return
+	}
+	s.CheckpointIDs = append(s.CheckpointIDs, cid)
+}
+
+// PreviousCheckpointIDFor returns the checkpoint before cid in this session's
+// CheckpointIDs, for checkpoint Metadata.PreviousCheckpointID: the entry
+// before cid when it is listed, otherwise the last entry, which is what cid
+// follows once RecordCheckpointID appends it. It returns the empty ID for the
+// session's first checkpoint.
+func (s *State) PreviousCheckpointIDFor(cid id.CheckpointID) id.CheckpointID {
+	before := s.CheckpointIDs
+	if i := slices.Index(s.CheckpointIDs, cid); i >= 0 {
+		before = s.CheckpointIDs[:i]
+	}
+	if len(before) == 0 {
+		return id.EmptyCheckpointID
+	}
+	return before[len(before)-1]
+}
+
 // PendingCondensationID returns the checkpoint ID reserved for an in-progress
 // condensation, or the empty ID when no attempt is pending.
 func (s *State) PendingCondensationID() id.CheckpointID {
@@ -1393,6 +1476,20 @@ func NewStateStoreForWorktree(ctx context.Context, worktreeRoot string) (*StateS
 	return newStateStoreAt(commonDir), nil
 }
 
+// NewStateStoreForCommonDir creates a state store for the repository whose
+// git common directory is commonDir, already resolved by the caller (for
+// instance with gitdir.CommonDirForPath, which ignores a hook's inherited
+// GIT_DIR where NewStateStoreForWorktree honors it).
+func NewStateStoreForCommonDir(commonDir string) (*StateStore, error) {
+	if !filepath.IsAbs(commonDir) {
+		return nil, fmt.Errorf("git common dir %q is not absolute", commonDir)
+	}
+	if err := ensureTestIsolatedStateDir(commonDir); err != nil {
+		return nil, err
+	}
+	return newStateStoreAt(commonDir), nil
+}
+
 // ensureTestIsolatedStateDir fails loud when `go test` code reaches a
 // session state directory outside the temp root: the test is missing repo
 // isolation (testutil.InitRepo + t.Chdir, or NewStateStoreForWorktree /
@@ -1455,6 +1552,13 @@ func NewStateStoreWithDir(stateDir string) *StateStore {
 // Stale sessions (ended longer than StaleSessionThreshold ago) are automatically deleted.
 func (s *StateStore) Load(ctx context.Context, sessionID string) (*State, error) {
 	return s.load(ctx, sessionID, true)
+}
+
+// LoadReadOnly is Load for a caller that must not change what it reads: a
+// store this process does not own (another repository's), or a passive
+// lookup. A stale record is returned as-is, with IsStale true, never deleted.
+func (s *StateStore) LoadReadOnly(ctx context.Context, sessionID string) (*State, error) {
+	return s.load(ctx, sessionID, false)
 }
 
 // load reads one session. When deleteStale is false the record is returned

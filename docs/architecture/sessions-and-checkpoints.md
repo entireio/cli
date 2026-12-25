@@ -25,6 +25,7 @@ type State struct {
     StepCount        int             // steps recorded in this session
     FilesTouched     []string        // files modified, created, or deleted by the session
     LastCheckpointID id.CheckpointID // checkpoint from the most recent condensation
+    CheckpointIDs    []id.CheckpointID // every checkpoint the session contributed to, oldest first; never cleared
     AgentType        types.AgentType
     // ...
 }
@@ -152,7 +153,8 @@ in branch-only commit trailers.
 into the current worktree. Adoption preserves the live transcript path, validates
 that the source state still belongs to the requested source worktree, rewrites
 the session's branch/worktree/base metadata to the target, clears target-local
-checkpoint windows and checkpoint IDs, and snapshots the target's current file
+checkpoint windows and checkpoint IDs (not the session's checkpoint history, see
+[Checkpoint history](#checkpoint-history)), and snapshots the target's current file
 changes so the next commit can link to the adopted session.
 
 Condensation reads a declared task transcript path whole into the checkpoint, so
@@ -169,6 +171,40 @@ is read. Subagent inventory paths get the same check, and their resolved paths
 are cleared until Codex verifies the rollout again. A cleared task falls back to
 the Claude-layout lookup (`agent-<id>.jsonl`) and, for Codex, the verified
 inventory; a cleared Droid Worker transcript is not recovered.
+
+#### Turn anchors
+
+At every turn start, agents that store injected context in their transcript (`agent.TurnAnchorInjector`: Claude Code, Codex, Pi) receive a one-line anchor in the model context. Its purpose is to let a later reader of the agent's own session log find where each turn starts and join it to checkpoints, which record the same `turn_id`:
+
+```
+<entire-anchor v="1" session="claude-code:6f1d0c2e-9b7a-4c1e-8d2f-0a1b2c3d4e5f" turn="a1b2c3d4e5f6"/>
+```
+
+`session` is `<agent name>:<agent session ID>`, built from the hook that fired: `ag.Name()` and the session ID from its payload. Session state is keyed by the agent session ID alone; the agent name only keeps sessions of different agents apart for a reader of the anchor, and nothing looks state up by the combined value. `turn` is the `TurnID` session state saved for the turn that is starting; `InitializeSession` reports it from the saved state, so a turn start that saved nothing (state write failed, source session adopted away) sends no anchor rather than the previous turn's ID. The attributes are in a fixed order and their values are limited to ASCII letters, digits, `.`, `_` and `-` (plus the one `:` in `session`), so a parser can match the line exactly with no unescaping; values outside that set produce no anchor. `v` changes only for a change a v1 parser would misread, and parsers must keep accepting every version, because old anchors stay in stored logs.
+
+The anchor goes out on every turn of every session, including review and investigate sessions, which skip Entire's pointer text. A hook writes one payload, so on a turn that also carries the pointer text the anchor is its first line, followed by a blank line and the pointer. It is skipped when the session belongs to another agent than the one whose hook fired (a forwarded hook, such as Cursor running Claude Code's hooks). That check knows the owner only once session state records it: a forwarded Claude Code hook that fires first on a new Cursor session with no transcript path labels that turn `claude-code:<cursor session id>` until Cursor's own hook corrects the owner. It does no harm, because Cursor's log is never read for anchors. Injection is best-effort and never fails the hook.
+
+Where the anchor lands: each agent stores the injected context right after the turn's user message, Claude Code as an `attachment` of type `hook_additional_context`, Codex as a developer message, Pi as a `custom_message` of type `entire-context`. Stored copies keep it: Claude Code's `TranscriptSanitizer` blanks hook context as before but keeps the anchor line that starts Entire's context (and nothing after it), and the Codex and Pi sanitizers do not touch these entries. Converting a log (the root `transcript` module, for checkpoints' `transcript.jsonl` and for live records) turns each anchor into an anchor line, or an `anchor` record on the live path, placed where the agent stored it; [`transcript/README.md`](../../transcript/README.md#turn-anchors) specifies both. Nothing in the CLI reads anchors back yet.
+
+#### Checkpoint history
+
+`State.CheckpointIDs` lists every checkpoint the session contributed to, oldest first. Session metadata stored with the session log will carry it, and each checkpoint's session metadata records the entry before it as `previous_checkpoint_id` (see the session-level `metadata.json` below). A reader takes a checkpoint's part of the session log as everything after the previous checkpoint's last turn, up to its own last turn, both found through the turn anchors above. `TurnCheckpointIDs` and `LastCheckpointID` cannot serve: the first is cleared at turn end and at every prompt, the second at every prompt and on carry-forward, and amend and attach rely on that meaning.
+
+What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import adds an imported session's turns, in order, to the list its imported state already has. Import leaves out a session with a live state (hooks or `session attach` made it): its first checkpoint stores its transcript from the start, so turns from before Entire saw it are kept there, and imported turns in its list would name a checkpoint of a later turn as an earlier turn's previous one, or overlap the turn still running. A session that never makes a checkpoint (it changes no file) becomes importable once its state expires, a week after it ends. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it. A cross-repository marker (see [commits in other repositories](#commits-in-other-repositories-global-enable)) appends to no list: it belongs to a session homed in another repository, so it joins none of this repository's sessions, the home's state is never written, and it records no `previous_checkpoint_id` (a later CLI may record the session's previous checkpoint on markers).
+
+What never clears it: turn start, turn end (including finalize), carry-forward and amend. Paths that copy or move state keep it as the agent session's own history:
+
+- `session adopt` within one repository (the session moves to another worktree) keeps it: adoption continues the same agent session, so its next checkpoint follows the source's last one. An adopt from another repository does not carry the source's list: the earlier checkpoints are stored in the source repository, and a predecessor this repository never receives would leave a reader of it waiting for that part of the log forever. The adopted state keeps the list this repository already had for the session (a `--force` adopt back after a round trip), or starts empty, so the first checkpoint there records `""`. The retired source keeps its list.
+- Re-homing (a removed home worktree re-added at the same path) keeps it: the checkpoints made from the removed worktree are in the same repository's store.
+- A fork gets a new agent session ID, so it is a new state with its own list; its first checkpoint records `""`. The fork's parent goes into session metadata, not here.
+
+An empty list means the session has no checkpoint yet, so its next checkpoint records `""`. That is wrong in two cases, and readers must allow for it: a session that was already running when the CLI was upgraded (or whose state was last saved by an older CLI, which drops the list) starts its list at the next checkpoint, and a state created for a session that already ran elsewhere (resumed on another machine, or after its state file was lost or expired) cannot see that history. In both cases the first checkpoint records `""` although the log holds earlier checkpointed turns.
+
+A state whose list is not empty is kept by cleanup that would otherwise delete it: orphan cleanup, and condense-by-ID finding nothing pending. An ended session's state still expires after a week (`StaleSessionThreshold`), and a session resumed after that starts a new list.
+
+`entire checkpoint delete` removes the ID from this list (see [Deleting a Checkpoint](#deleting-a-checkpoint)), so the next checkpoint records the one before it as its previous one rather than a checkpoint no reader will receive.
+
+The list is not capped. In the indented state file an ID takes 20 bytes (12-hex) or 34 bytes (ULID), so a session with 2,000 checkpoints adds 40-68 KB to its state and about 0.4 ms to each load.
 
 #### Commit-to-session linking
 
@@ -220,7 +256,9 @@ and turn-end pruning drops it.
 A worktree other than the home records only transcript-named files, never
 the rest of its status, so someone else's uncommitted work there is never
 claimed. One turn is one step and carries its tokens once, however many
-worktrees it touched.
+worktrees it touched. The step is counted at the first worktree that records
+files, so one that records none (its files are gone, or it gets no record,
+like an unregistered checkout) leaves the count to the next.
 
 At commit time a session is judged by its record of the committing worktree
 (`enterWorktreeView`): that entry stands in for the home's files, hashes and
@@ -268,6 +306,33 @@ caller resolution's worktree tier, and status/review counts stay path-based:
 they rely on turn start having followed or re-homed first. A sibling
 worktree's hook that runs between a move and the moved home's next hook
 still reads the stored transcript copy from the hook's own worktree.
+
+**A hook from a bare repository runs from the session's home.** Agents run
+hooks in the session's current directory, so an agent that cds to a bare-clone
+root (or into `.bare`) fires hooks where git has no work tree. Before the
+`.entire` check, such a hook reads the session ID from its payload, finds the
+session's home among the worktrees `git worktree list` reports, and moves the
+process there (`followSessionHome`); from then on it is a hook fired at home.
+The home must be confirmed by its marker: the worktree holding it, found even
+after `git worktree move`. The hook runs only in that confirmed home, not in a
+worktree added at the old path, and the marker is checked again where the move
+lands. A session with no marker (saved before markers) is not followed, since
+git gives a removed worktree's path and ID to the next one added there; it is
+followed again once a turn at home marks it. The lookup is read-only. A session
+with no state, a stale one, or one whose home can't be confirmed records
+nothing from there. Repository selectors the hook inherits (`GIT_DIR`,
+`GIT_COMMON_DIR`, `GIT_WORK_TREE`) can make git report the bare root as a work
+tree; when git, asked without them, says the directory is a bare repository
+(or, under `safe.bareRepository=explicit`, refuses it as one), the hook drops
+them and `GIT_INDEX_FILE`, so git resolves the repository and work tree as for
+a hook fired there without them. The one exception is `GIT_DIR` alone naming
+`.bare` when the hook fires inside it under the explicit policy: git refuses
+`.bare` without the selector, so it is kept, and the hook records nothing.
+Object-store and namespace
+selectors (`GIT_NAMESPACE` and the like) are left as they are. Each agent
+with user-level hooks reads its own payload's session
+(`UserHookInstaller.HookSessionID`); other agents' hooks live in a worktree's
+project config, so they do not fire from a bare root.
 
 **Only the final trailer block links a saved commit** (`LinkedCheckpoints` in
 post-commit, attach and `explain --generate`). The message's last paragraph,
@@ -320,9 +385,14 @@ commit.
   (`stampedTrailer`) only when prepare recorded stamping it: each ID it stamps
   (one it generates, or a session's reserved one) goes into
   `entire-stamped-trailers.json` in the per-worktree git dir until the next
-  post-commit, which consumes it. The trailer an amend restores names an
+  post-commit, which consumes it. Beside it, `entire-stamped-sessions.json`
+  records the sessions prepare linked for each stamped ID, and post-commit
+  keeps them when it matches sessions again (`withLinkedSessions`): one that
+  looks idle by then, after a long prompt or editor wait, is still condensed
+  into the trailer prepare wrote. The trailer an amend restores names an
   existing checkpoint and is not recorded: post-commit condenses into it for
-  its owner without a stamp, and a record a cancelled amend left would let a
+  its owner without a stamp, keeping that owner however idle it looks
+  (`ownsPreexistingTarget`), and a record a cancelled amend left would let a
   later commit naming it skip its own trailer. Prepare writes a trailer only once
   its stamp is recorded (`recordStampedTrailer`). A draft that already names
   another ID (pasted into `-m`, `-F` or a template) gets prepare's own trailer
@@ -458,9 +528,161 @@ flock-serialized marker in the git common dir) that finalizes/condenses them
 using the same engines as `entire doctor --force`, condense-only: the sweep
 has no interactive condense deadline and never initiates a discard — ended
 sessions with nothing pending (`State.HasPendingWork`) are left to `entire doctor`
-(and the existing orphan cleanup). The 7-day stale-session
+(and the existing orphan cleanup). A condensed ENDED session stays ENDED and
+is marked `FullyCondensed`, so later commits skip it. The 7-day stale-session
 purge bounds the sweep's window: a zombie that stays unfixed past 7 days is
 removed by the purge, not the sweep. See `cmd/entire/cli/session_sweep.go`.
+
+#### Commits in other repositories (global enable)
+
+With `global_enable` on, a session's agent may commit in a repository other
+than its home. That commit links to the session at commit time, through the
+other repository's own git hooks; nothing scans for it later.
+
+- **Pointer**: each turn start writes a pointer (session ID, agent, owner
+  identity, home worktree) under `userdirs.ConfigRoot()/session-owners/`,
+  named by a hash of the session ID and the owner's `proclive` identity, so
+  one owner hosting several sessions (OpenCode) keeps each; a turn start drops the
+  owner's other pointers whose session ended. Pointers of exited owners are dropped at the next turn
+  start; `entire disable --global` removes them all.
+- **Gate**: the committing repository B links only when `global_enable` is on
+  and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
+  session of B whose owner is an ancestor of the committing process made the
+  commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
+  commit never gets two links.
+- **Evidence** (`selectCrossRepoPointer`, derived from `newCommitProvenance` but stricter):
+  only a pointer whose owner is an ancestor of the committing process counts;
+  a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
+  inherited from an outer agent. When a caller-session variable is present,
+  only the ancestor pointers it names count and they must name one session; a
+  variable naming no ancestor pointer leaves the commit unlinked (no
+  fallback), and so does another session's owner nearer the commit than the
+  claimed one (a nested agent inheriting its parent's variable). Without one,
+  pointers of owners that host the user's terminals (IDE-hosted agents) do not
+  count, and the rest must name one session; when they share one owner, only
+  its active sessions count. Any ambiguity leaves the commit unlinked.
+  Known limit: a nested agent that writes no pointer but inherits an outer
+  agent's variable links to the outer session. Where `proclive` cannot walk
+  ancestry (Windows), nothing is an ancestor, so nothing links.
+- **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
+  checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
+  HomeRepoID, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  repository A is read only (`LoadReadOnly`, common dir resolved with
+  `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
+  written. Repository names come from `publicRepoKey`: the normalized origin,
+  else the directory name, never a local path; the home repository appears
+  only as `HomeRepoID`, a hash of its key, so a public B does not spell out
+  a private A's name. The hash is unkeyed: anyone who guesses A's name can
+  confirm it, and no command maps the ID back, so it obscures rather than
+  hides. `entire checkpoint explain`
+  shows the marker: the session ID and the home's `HomeRepoID`, not its name.
+- **Gap**: a repository that never had Entire's git hooks (no session there and
+  no `entire enable`) has nothing to run at commit time, so its commits are not
+  linked until it has hooks.
+
+#### Sessions started outside a repository (global enable)
+
+An agent started in a folder that is not a git repository has no session
+state. Its agent hooks record a **homeless pointer**, and each turn end and
+session end stores the session as a **session ref** in the local personal
+store; nothing links its commits yet.
+
+- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
+  without `global_enable`, for an agent that publishes no session ID
+  (`agent.CallerSessionIdentifier`), for any hook other than session start,
+  turn start, turn end and session end (it stops after parsing), when a
+  `repos` rule turns the start directory off, under an org rule
+  (`record_orgs`, or an invalid one) unless a folder rule turns the start
+  directory on, or when `proclive` cannot identify the agent process. Logs go to
+  `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
+- **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
+  session end write it; session end sets `ended`, which stays set until a
+  session start (resume). It is the homed pointer with
+  `worktree: ""`, `updated_at`, `started_at` and `ended`. `started_at` is set
+  by the session's first event and kept by every later one (a resume
+  included): it is the session ref's `started_at`.
+- **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
+  `session-owners/`, whose files v0.13.7 and older rewrite with their older
+  struct. `entire disable --global` removes both.
+- **GC** (session start and end, at most 256 files per pass): removes pointers
+  of ended sessions (`ended` or owner exited; a newer session of the same owner
+  ends nothing, since one process can run several) and pointers untouched for
+  30 days. Files in this directory that hold no pointer are removed after 30
+  days too. GC judges pointers unlocked, then removes each under the
+  directory's `.lock` only if it still holds the state judged, so a pointer
+  rewritten meanwhile (a resume) stays; without the lock it removes nothing.
+  Writers update pointers under the same lock, waiting at most 2 s and then
+  writing without it.
+- **Session ref** (`strategy.WriteSessionRefFor`, tree in
+  `checkpoint/session_tree.go`): turn end and session end start the detached
+  `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
+  directory, without repository selectors; its argv holds paths and IDs only)
+  and make no git call themselves. The child writes
+  `refs/entire/sessions/<shard>/<hash>/<logID>` in the bare repository
+  `userdirs.DataRoot()/personal/sessions.git`. `<hash>` is the hex sha256 of
+  the session's key, `<agent name>:<agent session ID>` (the turn anchor's
+  `session` form; both are validated first), and `<shard>` its first two
+  characters. `<logID>` is a ULID the store mints on its first write of the
+  session; the ref itself is where it is kept, since the local store holds
+  only refs this machine wrote, so later writes list
+  `refs/entire/sessions/<shard>/<hash>/` and reuse it, and a run that fails
+  before the ref exists leaves nothing behind. Each ref has one writer: the
+  session resumed on another machine, or after `entire personal-repo reset`,
+  gets a new logID and its own ref, and listing that directory finds every
+  copy. Refs under `refs/entire/sessions/` without this layout (the
+  month-named refs of unreleased builds) are ignored. The tree is
+  `metadata.json` (session ID, agent, `entire_session_id` (the key),
+  `log_id`, `revision`, start and update times, prompt count, token usage,
+  `ended`, CLI version, redaction rule-set fingerprint, and the stored
+  redacted transcript's `prefix_sha256` and `lines`), `prompt.txt` and
+  `transcript/NNNNNN.jsonl`. `started_at` is the first write's start time,
+  so a reader lists a month from it, not from the ref name. While the stored
+  prefix still matches under the same rule set, a write appends the new lines
+  as one chunk; a changed prefix (a regenerated transcript), a new rule set
+  or 256 chunks rewrites them all and increments `revision`.
+  An unchanged tree commits nothing; each commit's parent is the previous tip,
+  so the ref only fast-forwards, under the checkpoint refs' writer lock and
+  compare-and-swap retry. Runs for one session are serialized, and a run that
+  finds another already waiting leaves the write to it, so the latest turn
+  wins; an `ended` run queues behind the waiter instead. A turn-end run
+  waits at most 50 s for the run before it; an `ended` run waits as long as
+  its child's budget allows (twice a turn-end child's 2 min, so it outlasts
+  every run queued before it and still has time to write), since giving up
+  would leave the session open without its last turn. `ended` is the
+  pointer's sticky flag as the write reads it under the run lock (the child's
+  argv names the pointer by session ID and agent process), since children take
+  that lock in any order: a turn end landing after the session end keeps it, a
+  resume reopens it, and a pointer collected since counts as ended.
+  The child then runs `git gc --auto` on the store. No repository-scoped
+  command touches the store (`clean --all` included); `entire doctor` reports
+  it and `entire personal-repo reset` removes it.
+- **Upload** (`strategy/personal_store_upload.go`, `entire personal-repo`):
+  each write queues its ref in the store's own push queue, retrying a failed
+  enqueue twice (a ref missing from the queue is not uploaded until its
+  session is written again). With the
+  user-level `personal_store` setting naming an Entire repository
+  (`personal-repo set`), the child then starts a detached
+  `entire personal-repo push --background` in the data directory, without
+  repository selectors or environment tokens. The upload holds the store's one
+  `.push.lock` (shared with `set` and `disable`; one more upload may wait on
+  `.push.wait`, others exit; the wait and the upload each get 10 min, so
+  waiting never shortens the push), pushes each queued ref's local tip
+  non-force from the store's directory and removes the exact queued
+  generation once delivered. A queued ref that no longer exists is dropped;
+  one that cannot be read stays queued and is reported. Each ref has one writer, so a non-fast-forward rejection means
+  the store went back in time (restored from an older backup): the ref stays
+  queued and the rejection is reported, never overwriting the remote. A reset
+  store writes the session under a new logID, beside the old copy, which the
+  remote keeps. Nothing is fetched into the store. Other rejections leave the
+  ref queued too. `set` refuses, and every push holds back from, a
+  repository whose object format (`sha1`/`sha256`) is not the store's, since
+  git cannot push between them; `set` creates the store first so its format
+  is known. Before every push the repository is
+  checked again to have no reader but its owner (see
+  [Security and privacy](../security-and-privacy.md)); otherwise nothing is
+  pushed, the refs stay queued and the reason is kept for `doctor` and
+  `personal-repo status`. `set` queues the refs already written unless
+  `--no-backfill`.
 
 ### Turn-End State
 
@@ -490,6 +712,10 @@ own transcript, but the copy it stores goes through the agent's optional
 in `lifecycle.go`, before `.entire/metadata/<session>/full.jsonl` is written). Codex
 implements it to strip encrypted reasoning payloads and compaction blobs, which are
 bound to the originating session and cannot be replayed out of a checkpoint.
+Claude Code, Codex and Pi also implement it to blank the text they attach to their
+model requests (system prompt, instruction files, memory notes), which comes from
+outside the conversation. A blanked record keeps its line, type, ids, hashes and file paths;
+see [Security and privacy](../security-and-privacy.md#what-entire-leaves-out-text-the-agent-attaches-to-its-requests).
 
 Sanitization always runs before redaction, but the paths differ in whether image externalization happens at all:
 
@@ -500,6 +726,8 @@ Sanitization always runs before redaction, but the paths differ in whether image
 | Stop finalize (full-session rewrite) | sanitize → externalize → redact | `manual_commit_hooks.go`, before `extractSessionImages` |
 
 **Image externalization runs only on the committed paths** (condensation and finalize). Assets and the `assets/manifest.json` index exist only under committed checkpoints.
+
+With `redaction.drop_images` on, the externalize step is replaced by a drop on every path that writes a transcript into a git object: each image becomes a 1x1 placeholder image and no assets are written. See [Dropping images](../security-and-privacy.md#dropping-images).
 
 Where all three steps run, each must precede the next. Sanitizing first avoids
 externalizing images out of items that are about to be discarded — that would store
@@ -892,6 +1120,8 @@ the compact transcript is regenerable from it.
   "checkpoints_count": 3,
   "save_step_count": 3,
   "files_touched": ["file1.txt", "file2.txt"],
+  "turn_id": "a1b2c3d4e5f6",
+  "previous_checkpoint_id": "0f1e2d3c4b5a",
   "redaction": {
     "replacements": 3,
     "layers": {"entropy": 2, "betterleaks": 1, "custom": 1, "pii": 0},
@@ -902,6 +1132,8 @@ the compact transcript is regenerable from it.
 ```
 
 `redaction` records what redaction replaced in the session's `full.jsonl`: placeholders written and matches per detection layer, never the values or custom rule names (see [Redaction counts in checkpoint metadata](../security-and-privacy.md#redaction-counts-in-checkpoint-metadata)). `full.jsonl` holds the whole session up to this checkpoint, so the counts grow across a session's checkpoints; take each session's latest checkpoint instead of adding them up. The example is abbreviated: every layer that ran is listed, with 0 when it found nothing. It is absent on checkpoints from older CLIs. The root `CheckpointSummary` carries the sum over its sessions under the same key, omitted when any session stored a transcript without counts.
+
+`previous_checkpoint_id` is this session's checkpoint before this one, from its [checkpoint history](#checkpoint-history). It has three states: absent when written by a CLI older than this field, or on a cross-repository marker (this CLI never writes it there; a later one may record the session's previous checkpoint), `""` for the session's first checkpoint as far as its [checkpoint history](#checkpoint-history) knows, and a checkpoint ID otherwise. A previous checkpoint a reader has not received yet, for example from an unpushed branch, means the reader cannot yet tell where this checkpoint's part of the session log starts. A rewrite of the same session slot (turn-end finalize, a second condensation into the checkpoint, an amend) keeps the stored value and fills it in only where it is absent; readers that decode and re-encode `Metadata` keep it.
 
 In session metadata, `checkpoints_count` is the displayed prompt-window count for that session. `save_step_count` records the session's turn-end steps (`StepCount`) and is the conservative "real checkpoint work happened" signal; it is omitted when zero (for example, commit-only/fallback sessions). `save_step_count` is not aggregated into the root `CheckpointSummary`.
 
@@ -982,6 +1214,8 @@ attach to a linked commit finds the checkpoint through every copy, fetches it
 into the local store through the availability guard, and joins it. Git hooks keep writing trailers while a commit is made; nothing in
 Entire rewrites a commit that a remote already holds. A CLI that predates the
 field drops it if it rewrites that checkpoint's root metadata.
+
+Every commit whose post-commit hook writes a checkpoint is recorded in `written_by_commits` on the root `CheckpointSummary`: full lowercase SHAs, oldest first, without duplicates. It is a **non-attributing** record, not a link: readers must never treat an entry as linking the checkpoint to that commit. The trailer and `linked_commits` remain the only links, and `CheckpointsLinkedTo` never consults it. It lets the server place a checkpoint inside its turn: an agent's `git commit` prints `[branch abc1234] subject` into the session log as tool output, and the server matches that short SHA as a prefix of an entry among the session's checkpoints. Only post-commit sets it: condensation (`condenseOpts.writtenByCommit`, the HEAD the hook read when it started), and the cross-repository marker, which records the commit it marks (the same SHA as its own `cross_repo.commit_sha`, which stays) so every checkpoint carries the commit in this one field. An amend that keeps the trailer and carries new work from the same turn writes the checkpoint again and appends the amended commit; the earlier commits stay, since their output is still in the log (`unionCommitSHAs`). Nothing else adds an entry. An amend with no new session work writes nothing, and one after a new prompt is refused (turn start clears `LastCheckpointID`, so `stampedByAnotherCommit` holds) and its work waits for the next commit. Rebases, cherry-picks and reverts skip condensation. `session attach` (joining a trailer, rewriting the commit through `commit-tree` without hooks, or recording `linked_commits`), imports (`commit_sha`), doctor and session-end condensation, snapshots and backfills are made by no commit. The list is best effort, so an empty or missing one never means no commit carries the checkpoint: when post-commit dies before its write (a hook timeout, say), doctor or session-end condensation later writes the same reserved checkpoint ID, already in the commit's trailer, with no entry. A CLI that predates the field drops it if it rewrites that checkpoint's root metadata.
 
 Checkpoints written by the import path — `entire import <agent>` and `entire
 enable`'s optional history import — additionally carry a `commit_sha`
@@ -1130,9 +1364,13 @@ What it means for the domain model:
 - **Session state.** States holding the ID lose `LastCheckpointID` (and its
   commit hash), a matching `CondensationAttempt`, and the ID in
   `TurnCheckpointIDs`, so an amend cannot restore the trailer and a pending
-  condensation cannot re-create the checkpoint. Clearing `LastCheckpointID`
-  makes an ended state eligible for cleanup. A session that has not ended
-  blocks the delete unless `--force` is passed.
+  condensation cannot re-create the checkpoint. A session that has not ended
+  and holds the ID in one of those fields blocks the delete unless `--force`
+  is passed. The ID also leaves the session's checkpoint history
+  (`CheckpointIDs`), so its next checkpoint does not name the deleted one as
+  its previous; a running session holding it only there does not block. An
+  ended state is eligible for cleanup once neither `LastCheckpointID` nor
+  that history holds anything; see [Checkpoint history](#checkpoint-history).
 - **Commits keep their trailers.** `explain` on such a commit reports
   "checkpoint not found (deleted with `entire checkpoint delete`)" when the ID
   is on this clone's deleted-checkpoints list, and a plain not-found otherwise.
@@ -1217,7 +1455,7 @@ Strategies determine checkpoint timing and type:
 
 Each `PendingCheckpoint` includes `SessionID` and `SessionPrompt` to help identify which checkpoint belongs to which session when multiple sessions are interleaved.
 
-`checkpoint list --pending` lists work that is not a checkpoint yet, plus resume points. Turn-end work has no identity until a commit condenses it, so the listing leads with a **preview of the next checkpoint** (`ManualCommitStrategy.PreviewNextCheckpoint`): one entry per session in this worktree with pending work (`State.HasPendingWork`; fully condensed ended sessions are left out, as PostCommit skips them), showing the turns since the last checkpoint (`StepCount`), the files touched, its task records, and the prompts since the last checkpoint (prompt.txt, then the agent's transcript extractor from `CheckpointTranscriptStart`). The preview reads session state and local metadata only; it never prepares a transcript. In `--json` a preview is an id-less element with `"is_next_checkpoint": true` and a `next_checkpoint` object; the command help documents the shape.
+`checkpoint list --pending` lists work that is not a checkpoint yet, plus resume points. Turn-end work has no identity until a commit condenses it, so the listing leads with a **preview of the next checkpoint** (`ManualCommitStrategy.PreviewNextCheckpoint`): one entry per session in this worktree with pending work (`State.HasPendingWork`; fully condensed ended sessions are left out, as PostCommit skips them, and so are a sibling worktree's sessions idle beyond `recentSessionWindow` that recorded no edits here, which commit linking drops), showing the turns since the last checkpoint (`StepCount`), the files touched, its task records, and the prompts since the last checkpoint (prompt.txt, then the agent's transcript extractor from `CheckpointTranscriptStart`). The preview reads session state and local metadata only; it never prepares a transcript. In `--json` a preview is an id-less element with `"is_next_checkpoint": true` and a `next_checkpoint` object; the command help documents the shape.
 
 After the preview, a `PendingCheckpoint` row is one of two things:
 

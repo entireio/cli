@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -50,12 +51,19 @@ func TestParseExplainRepoFlag(t *testing.T) {
 		{name: "native clone url without host", in: "entire:///et/acme/widgets", wantErr: "invalid --repo"},
 		{name: "malformed native path", in: "et/acme/widgets/extra", wantErr: "invalid --repo"},
 		{name: "malformed native clone url", in: "entire://aws-us-east-2.entire.io/et/acme/widgets/extra", wantErr: "invalid --repo"},
+		{name: "web url native", in: "https://entire.com/et/proj/repo", forge: "et", owner: "proj", repo: "repo"},
+		{name: "web url mirror", in: "https://entire.com/gh/o/r", forge: "gh", owner: "o", repo: "r"},
+		{name: "web url schemeless", in: "entire.com/gh/o/r", forge: "gh", owner: "o", repo: "r"},
+		{name: "web url malformed echoes typed", in: "https://entire.com/et/proj/repo/extra", wantErr: `invalid --repo "https://entire.com/et/proj/repo/extra"`},
+		{name: "web url credentialed", in: "https://u:secret@entire.com/et/proj/repo", wantErr: "invalid --repo"},
+		{name: "entire clone url is not a web url", in: "entire://h/entire.com/et/a/b", wantErr: "invalid --repo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			forge, owner, repo, err := parseExplainRepoFlag(tc.in)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "secret", "a credentialed URL must not echo its userinfo")
 				return
 			}
 			require.NoError(t, err)
@@ -77,6 +85,7 @@ func TestExplainRepoRefIsForgeQualified(t *testing.T) {
 // Not parallel: uses t.Chdir.
 func TestExplainRepoIsCurrent(t *testing.T) {
 	testutil.IsolateGitConfigEnv(t)
+	testutil.InstallFakeSSH(t, nil)
 	dir := t.TempDir()
 	testutil.InitRepo(t, dir)
 	t.Chdir(dir)
@@ -127,11 +136,12 @@ func TestExplainRepoIsCurrent(t *testing.T) {
 // stubCrossRepoReader serves a fixed checkpoint so the render paths can be
 // exercised without a cell.
 type stubCrossRepoReader struct {
-	transcript  []byte
-	metaErr     error
-	sessions    int
-	resolvedSHA string
-	resolveErr  error
+	transcript   []byte
+	noTranscript bool // ReadSessionContent reports ErrNoTranscript, as a store does for a files/prompt-only checkpoint
+	metaErr      error
+	sessions     int
+	resolvedSHA  string
+	resolveErr   error
 }
 
 func (s *stubCrossRepoReader) Read(context.Context, id.CheckpointID) (*checkpoint.CheckpointSummary, error) {
@@ -179,6 +189,9 @@ func (s *stubCrossRepoReader) ReadSessionMetadataAndPrompts(ctx context.Context,
 }
 
 func (s *stubCrossRepoReader) ReadSessionContent(ctx context.Context, cid id.CheckpointID, idx int) (*checkpoint.SessionContent, error) {
+	if s.noTranscript {
+		return nil, checkpoint.ErrNoTranscript
+	}
 	meta, prompts, err := s.ReadSessionMetadataAndPrompts(ctx, cid, idx)
 	if err != nil {
 		return nil, err
@@ -248,6 +261,27 @@ func TestRunCrossRepoExplain_Prose(t *testing.T) {
 	assert.Contains(t, got, "13e379e", "the checkpoint's own commit must render, not '(none on this branch)'")
 	assert.NotContains(t, got, "none on this branch")
 	assert.Contains(t, got, "do the foreign thing")
+}
+
+// A checkpoint without a transcript is explained from its metadata and
+// prompts, for the latest session and for an explicit one.
+func TestRunCrossRepoExplain_CheckpointWithoutTranscript(t *testing.T) {
+	for _, index := range []int{-1, 0} {
+		t.Run(fmt.Sprintf("session index %d", index), func(t *testing.T) {
+			withStubCrossRepoReader(t, &stubCrossRepoReader{noTranscript: true})
+
+			var out, errOut bytes.Buffer
+			require.NoError(t, runCrossRepoExplain(context.Background(), &out, &errOut, crossRepoExplainOptions{
+				repoFlag:     "gh/acme/widgets",
+				target:       testAPICheckpointID.String(),
+				sessionIndex: index,
+				verbose:      true,
+				noPager:      true,
+			}))
+			assert.Contains(t, out.String(), testAPICheckpointID.String())
+			assert.Contains(t, out.String(), "do the foreign thing")
+		})
+	}
 }
 
 func TestRunCrossRepoExplain_JSON(t *testing.T) {

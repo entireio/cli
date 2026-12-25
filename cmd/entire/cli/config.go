@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -15,6 +16,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 
 	"github.com/spf13/cobra"
 
@@ -99,11 +101,27 @@ func GetStrategy(_ context.Context) *strategy.ManualCommitStrategy {
 // unrecognized name warns on stderr rather than logging, because there is no
 // logger yet to warn through.
 func resolveLogLevel(ctx context.Context) slog.Level {
-	name := os.Getenv(logging.LogLevelEnvVar)
-	if name == "" {
+	return parseLogLevel(os.Getenv(logging.LogLevelEnvVar), func() string {
 		if s, err := settings.Load(ctx); err == nil {
-			name = s.LogLevel
+			return s.LogLevel
 		}
+		return ""
+	})
+}
+
+// resolveHomelessLogLevel is resolveLogLevel outside any repository: the
+// environment, then the user settings file only.
+func resolveHomelessLogLevel(ctx context.Context) slog.Level {
+	return parseLogLevel(os.Getenv(logging.LogLevelEnvVar), func() string {
+		return settings.UserTierLogLevel(ctx)
+	})
+}
+
+// parseLogLevel parses name, or the level fallback returns when name is
+// empty, warning on an invalid one.
+func parseLogLevel(name string, fallback func() string) slog.Level {
+	if name == "" {
+		name = fallback()
 	}
 	level, ok := logging.ParseLevel(name)
 	if !ok {
@@ -112,26 +130,49 @@ func resolveLogLevel(ctx context.Context) slog.Level {
 	return level
 }
 
-// ensureLogger attaches a logger to cmd's context unless one is already there,
-// and is the only place that installs one. Two loggers on the same file means
-// two 8KB buffers, and whichever lands in the context second orphans the first —
-// nothing flushes it. Best-effort: a command must not die because a log file
-// could not be opened.
+// ensureLogger attaches the logger for the current worktree (newLogger) to
+// cmd's context unless one is already there.
 func ensureLogger(cmd *cobra.Command) {
+	installLogger(cmd, newLogger)
+}
+
+// installLogger attaches the logger build returns to cmd's context unless one
+// is already there, and is the only place that installs one. Two loggers on
+// the same file means two 8KB buffers, and whichever lands in the context
+// second orphans the first — nothing flushes it. Best-effort: a command must
+// not die because a log file could not be opened.
+func installLogger(cmd *cobra.Command, build func(context.Context) (*logging.Logger, error)) {
 	ctx := cmd.Context()
 	if logging.LoggerFromContext(ctx) != nil {
 		return
 	}
-	l, err := newLogger(ctx)
+	l, err := build(ctx)
 	if err != nil {
 		return
 	}
 	cmd.SetContext(logging.WithLogger(ctx, l))
 }
 
+// homelessLogDir is where agent hooks outside any repository log, under the
+// user cache like unclaimedLogDir: there is no .entire to log in, and the
+// start directory is the user's, never Entire's.
+var homelessLogDir = path.Join(logging.LogsName, "homeless")
+
+// newHomelessLogger builds the logger for an agent hook outside any
+// repository, where newLogger has no worktree.
+func newHomelessLogger(ctx context.Context) (*logging.Logger, error) {
+	l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: homelessLogDir, Level: resolveHomelessLogLevel(ctx)})
+	if err != nil {
+		return nil, fmt.Errorf("open log sink: %w", err)
+	}
+	return l, nil
+}
+
 // newLogger builds the logger for .entire/logs/entire.log in the current
-// worktree. Nothing is created on disk here — the directory and file arrive with
-// the first line actually written — so the caller's remaining obligation is
+// worktree, or in the per-user cache for a repository a broad rule decides
+// and the developer never claimed (see unclaimedLogDir). Nothing is created
+// on disk here — the directory and file arrive with the first line actually
+// written — so the caller's remaining obligation is
 // narrower than it once was but has not gone away: `enable` still calls this
 // only after every check that can still reject the invocation, so a rejected
 // enable that goes on to log leaves an untouched repo untouched.
@@ -145,6 +186,13 @@ func newLogger(ctx context.Context) (*logging.Logger, error) {
 	// time we get here; this covers the callers that build a logger outside it
 	// (`enable`, the hook handlers) and the exempt commands, which run but must
 	// not create .entire/logs through a symlink someone else controls.
+	if dir := unclaimedLogDir(ctx, worktreeRoot); dir != "" {
+		l, err := logging.New(logging.Config{Root: userdirs.CacheRoot, Dir: dir, Level: resolveLogLevel(ctx)})
+		if err != nil {
+			return nil, fmt.Errorf("open log sink: %w", err)
+		}
+		return l, nil
+	}
 	if err := paths.ValidateEntireDirAt(worktreeRoot); err != nil {
 		return nil, fmt.Errorf("refusing to open log sink: %w", err)
 	}
@@ -267,11 +315,30 @@ func OutdatedHookAgents(ctx context.Context) []types.AgentName {
 		if _, ownsDiagnostics := agent.AsEffectiveHookDiagnostics(ag); ownsDiagnostics {
 			continue
 		}
-		if hf, ok := agent.AsHookFreshness(ag); ok && hf.CheckHookConfig(ctx) == agent.HooksOutdated {
-			outdated = append(outdated, name)
+		if hf, ok := agent.AsHookFreshness(ag); ok {
+			if state := hf.CheckHookConfig(ctx); state == agent.HooksOutdated || state == agent.HooksForOtherHost {
+				outdated = append(outdated, name)
+			}
 		}
 	}
 	return outdated
+}
+
+// sessionIntentUnsentAgents returns the agents whose Entire hooks in this repo
+// cannot catch the session intent echo, so they send no intent live while it is
+// on. Checkpoints still record it.
+func sessionIntentUnsentAgents(ctx context.Context) []types.AgentName {
+	var unsent []types.AgentName
+	for _, name := range agent.List() {
+		ag, err := agent.Get(name)
+		if err != nil {
+			continue
+		}
+		if sessionIntentHookMissing(ctx, ag, false) {
+			unsent = append(unsent, name)
+		}
+	}
+	return unsent
 }
 
 // agentDisplayNames maps agent names to their user-facing display names,

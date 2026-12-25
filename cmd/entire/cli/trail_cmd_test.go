@@ -21,13 +21,13 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -35,8 +35,8 @@ const (
 	trailListTestAuthorAlice = "alice"
 	trailListTestAuthorBob   = "bob"
 	trailTestRepoID          = "repo-id"
-	// trailTestBasePath is the trails endpoint for the gh/acme/repo fixture.
-	trailTestBasePath = "/api/v1/trails/gh/acme/repo"
+	// trailTestBasePath is the Change collection for the gh/acme/repo fixture.
+	trailTestBasePath = "/api/v1/repos/repo-id/changes"
 	// trailTestListBody is the stand-in list-resource body used across the
 	// resolveTrailUpdateBody fallback tests.
 	trailTestListBody = "list body"
@@ -96,7 +96,7 @@ func TestRunTrailListAll_PrintsLoginHintWhenNotLoggedIn(t *testing.T) {
 	// per-context provider reports ErrNotLoggedIn.
 	t.Setenv(api.BaseURLEnvVar, "https://entire.io")
 	t.Cleanup(tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json")))
-	c := &contexts.Context{Name: "me@core", CoreURL: "https://core.example", Handle: "me", KeychainService: "kc:me"}
+	c := &contexts.Context{Name: "me@core", CoreURL: "https://core.example", Sub: "me", KeychainService: "kc:me"}
 	t.Cleanup(auth.SetResolveContextForAPIForTest(t,
 		func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 			return c, nil
@@ -175,68 +175,23 @@ func TestTrailRootPrintsHelp(t *testing.T) {
 	}
 }
 
-func TestTrailsBasePath(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name             string
-		forge, owner, rp string
-		want             string
-	}{
-		{"gh forge", "gh", "acme", "repo", "/api/v1/trails/gh/acme/repo"},
-		{"et forge", "et", "acme", "repo", "/api/v1/trails/et/acme/repo"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := trailsBasePath(tt.forge, tt.owner, tt.rp)
-			if got != tt.want {
-				t.Fatalf("trailsBasePath(%q, %q, %q) = %q, want %q", tt.forge, tt.owner, tt.rp, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestTrailRepoBasePath(t *testing.T) {
-	t.Parallel()
-
-	t.Run("GitHub keeps host-addressed route", func(t *testing.T) {
-		t.Parallel()
-		got, err := trailRepoBasePath("gh", "acme", "repo", "placement-id")
-		require.NoError(t, err)
-		require.Equal(t, "/api/v1/trails/gh/acme/repo", got)
-	})
-
-	t.Run("Entire-native uses repo ID route", func(t *testing.T) {
-		t.Parallel()
-		got, err := trailRepoBasePath("et", "acme", "repo", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
-		require.NoError(t, err)
-		require.Equal(t, "/api/v1/repos/01ARZ3NDEKTSV4RRFFQ69G5FAV/trails", got)
-	})
-
-	t.Run("Entire-native requires repo ID", func(t *testing.T) {
-		t.Parallel()
-		_, err := trailRepoBasePath("et", "acme", "repo", "")
-		require.EqualError(t, err, "cannot access trails for an Entire-native repo without its repo ID")
-	})
-}
-
 func TestTrailPathsFromNativeRepoBase(t *testing.T) {
 	t.Parallel()
-	const basePath = "/api/v1/repos/native-repo-id/trails"
+	const basePath = "/api/v1/repos/native-repo-id/changes"
 	require.Equal(t, basePath+"/575", trailNumberPathForBase(basePath, 575))
 }
 
 func TestTrailNumberPath(t *testing.T) {
 	t.Parallel()
-	got := trailNumberPathForBase(trailsBasePath("gh", "acme", "repo"), 575)
-	want := "/api/v1/trails/gh/acme/repo/575"
+	got := trailNumberPathForBase(trailTestBasePath, 575)
+	want := "/api/v1/repos/repo-id/changes/575"
 	if got != want {
 		t.Fatalf("trailNumberPath = %q, want %q", got, want)
 	}
 	// Regression guard: the single-trail endpoint is keyed by the integer trail
 	// number, never the UUID id — the server's parseTrailNumber rejects a UUID
 	// (it starts with a non-[1-9] char), which previously surfaced as a 400.
-	if strings.Contains(got, "-") {
+	if !strings.HasSuffix(got, "/575") {
 		t.Fatalf("trailNumberPath must use the integer number, got %q", got)
 	}
 }
@@ -268,6 +223,16 @@ func TestTrailDisplayURL(t *testing.T) {
 	got = trailDisplayURL(api.TrailResource{Number: 5}, "gh", "acme", "repo")
 	if got != "https://entire.com/gh/acme/repo/trails/5" {
 		t.Fatalf("expected constructed fallback URL on the web origin, got %q", got)
+	}
+
+	// The server URL is returned trimmed, so --web opens what show prints.
+	if got := trailDisplayURL(api.TrailResource{URL: " https://server/url\n"}, "gh", "acme", "repo"); got != "https://server/url" {
+		t.Fatalf("expected trimmed server URL, got %q", got)
+	}
+
+	// No fallback is built from an unknown repo.
+	if got := trailDisplayURL(api.TrailResource{Number: 5}, "", "acme", "repo"); got != "" {
+		t.Fatalf("expected empty URL without a forge, got %q", got)
 	}
 
 	// Nothing to show when neither is available.
@@ -365,10 +330,9 @@ func TestTrailDeleteRemoved(t *testing.T) {
 }
 
 // TestParseTrailRepoShape_GitSuffixIsDroppedOnEveryForge pins that a bare
-// triple drops `.git` whichever forge it names. Both forges reach a trails
-// route — a mirror by forge/owner/repo, a native repo by ULID through
-// trailRepoBasePath — so this is user-visible normalization: `--repo
-// et/p/foo.git` and `--repo et/p/foo` name one repository.
+// triple drops `.git` whichever forge it names. Both forges resolve a repo ID
+// before reaching api.RepoChangesPath, so this is user-visible normalization:
+// `--repo et/p/foo.git` and `--repo et/p/foo` name one repository.
 func TestParseTrailRepoShape_GitSuffixIsDroppedOnEveryForge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -430,6 +394,8 @@ func TestParseTrailRepoShape_RefusesNamesTheTrimManufactures(t *testing.T) {
 
 // Not parallel: uses t.Chdir() to point ResolveRemoteRepo at a fake repo.
 func TestResolveTrailRemote_RejectsUnsupportedForge(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	testutil.InstallFakeSSH(t, nil)
 	repoDir := t.TempDir()
 	testutil.InitRepo(t, repoDir)
 	testutil.RunGit(t, repoDir, "remote", "add", "origin", "git@gitlab.com:acme/my-app.git")
@@ -581,7 +547,7 @@ func TestTrailListPageQueryCapsPageSizeAtServerMax(t *testing.T) {
 func TestListTrailResourcesRejectsNonPositiveLimit(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []int{0, -1} {
-		_, _, err := listTrailResources(t.Context(), nil, trailsBasePath("gh", "acme", "repo"), nil, "", limit)
+		_, _, err := listTrailResources(t.Context(), nil, trailTestBasePath, nil, "", limit)
 		if err == nil || err.Error() != "limit must be greater than 0" {
 			t.Fatalf("limit %d error = %v, want limit validation error", limit, err)
 		}
@@ -599,7 +565,7 @@ func TestRunTrailListAllPrintsNoServerLimitNote(t *testing.T) {
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 	var out bytes.Buffer
-	err := runTrailListAllWithClient(t.Context(), &out, client, "", trailListOptions{
+	err := runTrailListAllWithClient(t.Context(), &out, client, trailTestRepoID, trailListOptions{
 		Repo: "gh/acme/repo", Limit: 500,
 	}, []trail.Status{trail.StatusOpen})
 	if err != nil {
@@ -631,7 +597,7 @@ func TestRunTrailListAllWithClientNativeUsesRepoIDRoute(t *testing.T) {
 		Repo: "entire://aws-us-east-2.entire.io/et/entirehq/marvin", Limit: 10,
 	}, []trail.Status{trail.StatusOpen})
 	require.NoError(t, err)
-	require.Equal(t, "/api/v1/repos/01ARZ3NDEKTSV4RRFFQ69G5FAV/trails", gotPath)
+	require.Equal(t, "/api/v1/repos/01ARZ3NDEKTSV4RRFFQ69G5FAV/changes", gotPath)
 }
 
 func TestListTrailResourcesStopsWhenAuthorLimitIsSatisfied(t *testing.T) {
@@ -661,7 +627,7 @@ func TestListTrailResourcesStopsWhenAuthorLimitIsSatisfied(t *testing.T) {
 	defer srv.Close()
 	client := api.NewClientWithBaseURL("tok", srv.URL)
 
-	items, total, err := listTrailResources(t.Context(), client, trailsBasePath("gh", "acme", "repo"), nil, login, 5)
+	items, total, err := listTrailResources(t.Context(), client, trailTestBasePath, nil, login, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +656,7 @@ func TestFindTrailByNumberUsesDirectEntireAPIRoute(t *testing.T) {
 	t.Parallel()
 	const trailNumber = 1201
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got, want := r.URL.Path, "/api/v1/trails/gh/acme/repo/1201"; got != want {
+		if got, want := r.URL.Path, "/api/v1/repos/repo-id/changes/1201"; got != want {
 			t.Fatalf("path = %q, want %q", got, want)
 		}
 		if r.URL.RawQuery != "" {
@@ -703,7 +669,7 @@ func TestFindTrailByNumberUsesDirectEntireAPIRoute(t *testing.T) {
 	defer srv.Close()
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
-	found, err := findTrailByNumberAtPath(t.Context(), client, trailsBasePath("gh", "acme", "repo"), trailNumber)
+	found, err := findTrailByNumberAtPath(t.Context(), client, trailTestBasePath, trailNumber)
 	if err != nil {
 		t.Fatalf("findTrailByNumber: %v", err)
 	}
@@ -715,7 +681,7 @@ func TestFindTrailByNumberUsesDirectEntireAPIRoute(t *testing.T) {
 func TestFindTrailByNumberAtPathUsesNativeRepoIDRoute(t *testing.T) {
 	t.Parallel()
 	const (
-		basePath    = "/api/v1/repos/native-repo-id/trails"
+		basePath    = "/api/v1/repos/native-repo-id/changes"
 		trailNumber = 3
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -756,7 +722,7 @@ func TestFindTrailByNumberTreatsIdentitylessBodyAsNotFound(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			found, err := findTrailByNumberAtPath(t.Context(), api.NewClientWithBaseURL("tok", srv.URL), trailsBasePath("gh", "acme", "repo"), 575)
+			found, err := findTrailByNumberAtPath(t.Context(), api.NewClientWithBaseURL("tok", srv.URL), trailTestBasePath, 575)
 			if err != nil {
 				t.Fatalf("findTrailByNumber: %v", err)
 			}
@@ -794,7 +760,7 @@ func TestFindTrailPaginatesPastServerMax(t *testing.T) {
 	defer srv.Close()
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
-	found, err := findTrailByBranchAtPath(context.Background(), client, trailsBasePath("gh", "acme", "repo"), "target")
+	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
 	if err != nil {
 		t.Fatalf("findTrailByBranch: %v", err)
 	}
@@ -833,7 +799,7 @@ func TestFindTrailPaginatesToTheEndOfItsBudget(t *testing.T) {
 	defer srv.Close()
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
-	found, err := findTrailByBranchAtPath(t.Context(), client, trailsBasePath("gh", "acme", "repo"), "target")
+	found, err := findTrailByBranchAtPath(t.Context(), client, trailTestBasePath, "target")
 	if err != nil {
 		t.Fatalf("findTrailByBranch: %v", err)
 	}
@@ -862,7 +828,7 @@ func TestFindTrailStopsWhenServerRepeatsUnpaginatedFullPage(t *testing.T) {
 	defer srv.Close()
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
-	found, err := findTrailByBranchAtPath(context.Background(), client, trailsBasePath("gh", "acme", "repo"), "target")
+	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
 	if err != nil {
 		t.Fatalf("findTrailByBranch: %v", err)
 	}
@@ -892,7 +858,7 @@ func TestFindTrailStopsAtMaxPagesWithoutTotal(t *testing.T) {
 	defer srv.Close()
 
 	client := api.NewClientWithBaseURL("tok", srv.URL)
-	found, err := findTrailByBranchAtPath(context.Background(), client, trailsBasePath("gh", "acme", "repo"), "target")
+	found, err := findTrailByBranchAtPath(context.Background(), client, trailTestBasePath, "target")
 	if err != nil {
 		t.Fatalf("findTrailByBranch: %v", err)
 	}
@@ -1200,7 +1166,7 @@ func TestRunTrailListAndShowJSONPreserveBranchState(t *testing.T) {
 			client := api.NewClientWithBaseURL("tok", srv.URL)
 
 			var listOut bytes.Buffer
-			err := runTrailListAllWithClient(t.Context(), &listOut, client, "", trailListOptions{
+			err := runTrailListAllWithClient(t.Context(), &listOut, client, trailTestRepoID, trailListOptions{
 				Repo: "gh/acme/repo", Limit: 10, JSON: true,
 			}, nil)
 			require.NoError(t, err)
@@ -1289,7 +1255,7 @@ func TestRunTrailShowJSONEmitsOneTrailObject(t *testing.T) {
 
 func TestRunTrailShowWithClientAtPathUsesNativeRepoIDRoutes(t *testing.T) {
 	t.Parallel()
-	const basePath = "/api/v1/repos/native-repo-id/trails"
+	const basePath = "/api/v1/repos/native-repo-id/changes"
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
@@ -1760,4 +1726,73 @@ func writeTrailCreatePrePushHook(t *testing.T, localDir, script string) {
 	hooksDir := filepath.Join(localDir, ".git", "hooks")
 	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "pre-push"), []byte(script), 0o755))
+}
+
+// executeLegacyTrailTest runs `entire trail <args...>` on the repository-mode
+// tree, as executeProjectTrailTest does for the project tree.
+func executeLegacyTrailTest(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	cmd := newTrailCmdForMode(false)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs(args)
+	err = cmd.ExecuteContext(t.Context())
+	return out.String(), errOut.String(), err
+}
+
+// Not parallel: sets ENTIRE_WEB_BASE_URL and swaps the package-level
+// webOpenURL and newTrailAPIClient seams.
+func TestTrailShow_Web(t *testing.T) {
+	const page = "https://entire.io/gh/acme/repo/trails/7"
+	// openInWeb only opens pages on the web origin; match the fixture's URLs.
+	t.Setenv(api.WebBaseURLEnvVar, "https://entire.io")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only the list the branch selector resolves through; --web must not
+		// go on to read the trail detail.
+		if r.Method != http.MethodGet || r.URL.Path != trailTestBasePath {
+			t.Errorf("trail show --web must not request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(api.TrailListResponse{Trails: []api.TrailResource{{
+			ID: "trl_1", Number: 7, URL: page, Branch: "feature/x", Base: "main", Title: "Shown trail", Status: string(trail.StatusOpen),
+		}, {
+			ID: "trl_2", Number: 8, URL: "https://evil.example/gh/acme/repo/trails/8", Branch: "feature/foreign", Base: "main", Title: "Foreign", Status: string(trail.StatusOpen),
+		}}, Total: 2}); err != nil {
+			t.Errorf("encode list response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := newTrailAPIClient
+	newTrailAPIClient = func(context.Context, bool, string, string, string) (*api.Client, string, error) {
+		return api.NewClientWithBaseURL("tok", srv.URL), trailTestRepoID, nil
+	}
+	t.Cleanup(func() { newTrailAPIClient = old })
+
+	t.Run("opens the trail page", func(t *testing.T) {
+		opened := stubWebOpenURL(t, nil)
+		stdout, stderr, err := executeLegacyTrailTest(t, "show", "feature/x", "--repo", "gh/acme/repo", "--web")
+		require.NoError(t, err)
+		require.Equal(t, page+"\n", stdout)
+		require.Empty(t, stderr)
+		require.Equal(t, []string{page}, *opened)
+	})
+
+	t.Run("a server URL on a foreign host is refused", func(t *testing.T) {
+		opened := stubWebOpenURL(t, nil)
+		stdout, _, err := executeLegacyTrailTest(t, "show", "feature/foreign", "--repo", "gh/acme/repo", "--web")
+		require.ErrorContains(t, err, "not on the Entire web app origin https://entire.io")
+		require.Empty(t, stdout)
+		require.Empty(t, *opened)
+	})
+
+	t.Run("json is refused", func(t *testing.T) {
+		opened := stubWebOpenURL(t, nil)
+		stdout, _, err := executeLegacyTrailTest(t, "show", "feature/x", "--repo", "gh/acme/repo", "--web", "--json")
+		require.ErrorContains(t, err, "none of the others can be")
+		require.NotContains(t, stdout, page)
+		require.Empty(t, *opened)
+	})
 }

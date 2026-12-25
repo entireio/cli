@@ -67,7 +67,8 @@ func enforceSymlinkedAgentDirsTrust(ctx context.Context, s *EntireSettings, loca
 // Presence of the key, not the merged value, for the reason
 // localSetsExternalAgents gives: both files may set it, and comparing effective
 // values after the merge would credit the project layer for the local file's
-// grant. A malformed local file yields false, the safe direction.
+// grant. A null counts as present here because the merge replaces the list with
+// it. A malformed local file yields false, the safe direction.
 func localSetsSymlinkedAgentDirs(data []byte) bool {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {

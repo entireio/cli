@@ -16,6 +16,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
+	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/redact"
 )
 
@@ -259,48 +260,26 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 	// fetch — each is its own ref. When the prefix is a full checkpoint ID (the
 	// Entire-Checkpoint commit trailer always is), fetch that one ref directly,
 	// then re-list. A shorter prefix cannot be fetched per-ref, so a short-prefix
-	// miss stays local-only for refs-native checkpoints.
+	// miss stays local-only under git-refs.
 	//
-	// Legacy hex-ID checkpoints on the v1 branch are already covered before we
-	// get here, at any prefix length: matchCheckpointPrefix reads lookup.committed,
-	// which the store's List populates, and the git-branch read store recovers a
-	// missing v1 branch from the checkpoint remote itself (MetadataBranchFetchFunc).
+	// A full hex ID whose ref the remote lacks may still be on the v1 branch: a
+	// pre-switch checkpoint, or one a Claude Code cloud session wrote (it only
+	// writes v1). lookup.committed reads the local copy of v1, which nothing
+	// here refreshes (the store only recovers a missing v1 from a configured
+	// checkpoint_remote), so fall through to the v1 fetch below.
 	if cpCfg, _ := settings.LoadCheckpointsConfig(ctx); checkpoint.PrimaryIsRefs(cpCfg) { //nolint:errcheck // fail-soft: bad config surfaces via Open elsewhere
-		if cid, err := id.NewCheckpointID(prefix); err != nil {
+		cid, err := id.NewCheckpointID(prefix)
+		if err != nil {
 			logging.Debug(ctx, "explain: prefix is not a full checkpoint ID; refs-primary store cannot fetch by prefix, treating as no match",
 				slog.String("prefix", prefix))
-		} else {
-			// cid is already validated by NewCheckpointID above, so RefName can't
-			// error here; the guard is defensive — treat it as a local-only miss
-			// rather than fetch a malformed ref.
-			refName, refErr := checkpoint.RefName(cid)
-			if refErr != nil {
-				return nil, lookup
-			}
-			stop := startSpinner(errW, "Fetching checkpoint from remote")
-			fetchErr := FetchCheckpointRef(ctx, refName)
-			stop(false)
-			if fetchErr == nil {
-				fresh, freshErr := newExplainCheckpointLookup(ctx)
-				if freshErr == nil {
-					if m := matchCheckpointPrefix(fresh, prefix); len(m) > 0 {
-						return m, fresh
-					}
-					_ = fresh.Close()
-				} else {
-					// The collapse to "no match" below reads to the user as
-					// "doesn't exist"; record what actually failed (issue #1815).
-					logging.Debug(ctx, "explain: lookup rebuild after checkpoint ref fetch failed; treating as no match",
-						slog.String("prefix", prefix),
-						slog.String("error", freshErr.Error()))
-				}
-			} else {
-				logging.Debug(ctx, "explain: on-demand checkpoint ref fetch failed; treating as no match",
-					slog.String("ref", refName.String()),
-					slog.String("error", fetchErr.Error()))
-			}
+			return nil, lookup
 		}
-		return nil, lookup
+		if matches, fresh := matchAfterCheckpointRefFetch(ctx, errW, cid, prefix); len(matches) > 0 {
+			return matches, fresh
+		}
+		if !checkpointMayBeOnBranch(cid) {
+			return nil, lookup
+		}
 	}
 
 	stop := startSpinner(errW, "Fetching checkpoint metadata from remote")
@@ -323,6 +302,42 @@ func matchCheckpointPrefixWithRemoteFallback(ctx context.Context, errW io.Writer
 		return nil, lookup
 	}
 	return matchCheckpointPrefix(fresh, prefix), fresh
+}
+
+// matchAfterCheckpointRefFetch fetches cid's own checkpoint ref and re-lists.
+// It returns the matches with the fresh lookup they came from, or nil when the
+// fetch or the rebuild fails or still finds nothing.
+func matchAfterCheckpointRefFetch(ctx context.Context, errW io.Writer, cid id.CheckpointID, prefix string) ([]id.CheckpointID, *explainCheckpointLookup) {
+	// cid is already validated by NewCheckpointID, so RefName can't error here;
+	// the guard is defensive — treat it as a miss rather than fetch a malformed
+	// ref.
+	refName, refErr := checkpoint.RefName(cid)
+	if refErr != nil {
+		return nil, nil
+	}
+	stop := startSpinner(errW, "Fetching checkpoint from remote")
+	fetchErr := FetchCheckpointRef(ctx, refName)
+	stop(false)
+	if fetchErr != nil {
+		logging.Debug(ctx, "explain: on-demand checkpoint ref fetch failed; treating as no match",
+			slog.String("ref", refName.String()),
+			slog.String("error", fetchErr.Error()))
+		return nil, nil
+	}
+	fresh, freshErr := newExplainCheckpointLookup(ctx)
+	if freshErr != nil {
+		// The collapse to "no match" reads to the user as "doesn't exist";
+		// record what actually failed (issue #1815).
+		logging.Debug(ctx, "explain: lookup rebuild after checkpoint ref fetch failed; treating as no match",
+			slog.String("prefix", prefix),
+			slog.String("error", freshErr.Error()))
+		return nil, nil
+	}
+	if m := matchCheckpointPrefix(fresh, prefix); len(m) > 0 {
+		return m, fresh
+	}
+	_ = fresh.Close()
+	return nil, nil
 }
 
 func matchCheckpointPrefix(lookup *explainCheckpointLookup, prefix string) []id.CheckpointID {
@@ -537,6 +552,10 @@ type checkpointSessionJSON struct {
 	InvestigateRunID string `json:"investigate_run_id,omitempty"`
 	InvestigateTopic string `json:"investigate_topic,omitempty"`
 
+	// CrossRepo marks a commit made here by a session homed in another
+	// repository (global enable).
+	CrossRepo *checkpoint.CrossRepoMarker `json:"cross_repo,omitempty"`
+
 	// Error is set when this session's metadata could not be read. The Index
 	// field remains valid; all other content fields are zero. Consumers can
 	// detect this by checking for a non-empty Error.
@@ -608,7 +627,7 @@ func writeCheckpointJSONEnvelope(w, errW io.Writer, cpID id.CheckpointID, envelo
 		problems = append(problems, fmt.Sprintf("%d session(s) unreadable", len(failedSessions)))
 	}
 	if envelope.TasksError != "" {
-		fmt.Fprintf(errW, "checkpoint %s: failed to list subagent task records: %s\n", cpID, envelope.TasksError)
+		tuiutil.FprintfTerminalText(errW, "checkpoint %s: failed to list subagent task records: %s\n", cpID, envelope.TasksError)
 		problems = append(problems, "task records unreadable")
 	}
 	var failedTasks []string
@@ -618,7 +637,7 @@ func writeCheckpointJSONEnvelope(w, errW io.Writer, cpID id.CheckpointID, envelo
 		}
 	}
 	if len(failedTasks) > 0 {
-		fmt.Fprintf(errW, "checkpoint %s: failed to read %d subagent task record(s) (%s)\n",
+		tuiutil.FprintfTerminalText(errW, "checkpoint %s: failed to read %d subagent task record(s) (%s)\n",
 			cpID, len(failedTasks), strings.Join(failedTasks, ", "))
 		problems = append(problems, fmt.Sprintf("%d task record(s) unreadable", len(failedTasks)))
 	}
@@ -739,6 +758,7 @@ func sessionMetadataToJSON(idx int, meta *checkpoint.Metadata) checkpointSession
 		Kind:             meta.Kind,
 		ReviewSkills:     meta.ReviewSkills,
 		TurnID:           meta.TurnID,
+		CrossRepo:        meta.CrossRepo,
 		IsTask:           meta.IsTask,
 		ToolUseID:        meta.ToolUseID,
 		FilesTouched:     meta.FilesTouched,

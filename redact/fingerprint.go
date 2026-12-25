@@ -16,7 +16,7 @@ import (
 //
 // Forgetting to bump it means a caller can reuse output redacted by the old
 // pipeline, so treat it as part of the pipeline's public contract.
-const configFingerprintVersion = 13
+const configFingerprintVersion = 19
 
 // ConfigFingerprint returns a stable hash over everything that affects the
 // output of String and JSONLContent (the nine regex layers and the scanner
@@ -72,6 +72,16 @@ func ConfigFingerprint() string {
 		}
 		for _, label := range slices.Sorted(maps.Keys(cfg.CustomPatterns)) {
 			fmt.Fprintf(h, "piipat:%s\x00%s\n", label, cfg.CustomPatterns[label])
+		}
+		// Written only when present, so configs without user patterns keep
+		// the fingerprint they had before UserPatterns existed.
+		user := make([]string, 0, len(cfg.UserPatterns))
+		for _, p := range cfg.UserPatterns {
+			user = append(user, p.Label+"\x00"+p.Pattern)
+		}
+		sort.Strings(user)
+		for _, e := range user {
+			fmt.Fprintf(h, "userpiipat:%s\n", e)
 		}
 	} else {
 		h.Write([]byte("pii:none\n"))
