@@ -129,7 +129,11 @@ func TestWriteSessionRefFor_CountsSubagentTokens(t *testing.T) {
 			if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
 				t.Fatalf("wrote=%v err=%v", wrote, err)
 			}
-			for ref := range storeRefs(t) {
+			refs := storeRefs(t)
+			if len(refs) != 1 {
+				t.Fatalf("refs = %v, want one", refs)
+			}
+			for ref := range refs {
 				var meta cpkg.SessionRefMetadata
 				if err := json.Unmarshal([]byte(readStoreFile(t, ref, "metadata.json")), &meta); err != nil {
 					t.Fatal(err)
@@ -143,6 +147,38 @@ func TestWriteSessionRefFor_CountsSubagentTokens(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A symlinked session directory is not followed to its subagents: only the
+// session's own tokens are counted.
+func TestWriteSessionRefFor_SkipsSymlinkedSubagents(t *testing.T) {
+	req := sessionRefEnv(t, userLine+
+		`{"type":"assistant","message":{"id":"m1","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":20}}}`+"\n"+
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"agentId: abc123"}]}}`+"\n")
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "subagents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const child = `{"type":"assistant","message":{"id":"m2","role":"assistant","content":[],"usage":{"input_tokens":3,"output_tokens":4}}}` + "\n"
+	if err := os.WriteFile(filepath.Join(outside, "subagents", paths.AgentTranscriptFileName("abc123")), []byte(child), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(filepath.Dir(req.TranscriptPath), req.SessionID)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if wrote, err := WriteSessionRefFor(context.Background(), req); err != nil || !wrote {
+		t.Fatalf("wrote=%v err=%v", wrote, err)
+	}
+	refs := storeRefs(t)
+	if len(refs) != 1 {
+		t.Fatalf("refs = %v, want one", refs)
+	}
+	for ref := range refs {
+		meta := readStoreFile(t, ref, "metadata.json")
+		if !strings.Contains(meta, `"input_tokens": 10`) || strings.Contains(meta, "subagent_tokens") {
+			t.Fatalf("metadata.json = %s, want the session's own tokens only", meta)
+		}
 	}
 }
 

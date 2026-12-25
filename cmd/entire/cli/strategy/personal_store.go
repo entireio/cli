@@ -271,7 +271,7 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, fmt.Errorf("redact the transcript: %w", err)
 	}
 	prompts := sessionPrompts(ctx, ag, content)
-	usage := agent.CalculateTokenUsage(ctx, ag, content, 0, paths.SubagentsDir(filepath.Dir(transcriptPath), req.SessionID))
+	usage := agent.CalculateTokenUsage(ctx, ag, content, 0, storedSubagentsDir(ag, req.SessionID, transcriptPath))
 	// Under the session's run lock (WriteSessionRefFor), so the logID a
 	// first write mints is the one its ref is written under.
 	ref, logID, err := cpkg.ResolveSessionRef(ctx, dir, req.Agent, req.SessionID)
