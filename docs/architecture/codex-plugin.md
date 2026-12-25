@@ -49,8 +49,9 @@ The Codex helper is a supported machine consumer of the same
 hidden command is not a user-facing agent-help topic. Preserve the
 `user_rules_checked`, scanners, warnings, PII, packs and rule fields when
 changing that schema. Missing positive coverage or an error in the public
-status response prevents attach. The helper checks for a stable extension release at least
-0.3.0 and the documented foreground Codex attach and redaction contract.
+status response prevents attach. The helper checks for a stable 0.3.x extension release with a recorded commit
+and the documented foreground Codex attach and redaction contract.
+Review redaction, link format and upload behavior before expanding this range.
 Help is a compatibility check, not cryptographic attestation. The exact
 version remains part of the preview comparison before upload.
 

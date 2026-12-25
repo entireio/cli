@@ -77,7 +77,7 @@ Live streaming requires the separate Entire stream extension. The helper's
 `stream-status` and `stream-check` modes never attach. Managed attach is
 available on macOS or Linux with a persistent server or terminal, an
 Entire production API origin and a verified current Codex session.
-The plugin checks for a stable entire-stream release from 0.3.0 onward
+The plugin checks for a stable entire-stream 0.3.x build with a recorded commit
 and for installed attach help describing Codex, foreground operation
 and repository and user redaction. Changed help can block automatic attach. It rejects ignored settings, scanner warnings and
 unverified coverage. Review the audience before confirming. Prior history

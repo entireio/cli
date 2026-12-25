@@ -221,10 +221,10 @@ export function preview(cli) {
     !destination.username && !destination.password && !destination.search &&
     !destination.hash && destination.pathname === '/', 'Invalid API origin.');
   const version = cli.run(['stream', 'version']);
-  // Accept stable releases from 0.3 onward only when the installed
-  // extension still documents the foreground Codex attach contract.
-  const release = /^entire-stream (\d+)\.(\d+)\.(\d+)(?: \([a-f0-9]{7,64}\))?$/.exec(version);
-  check(release && (+release[1] > 0 || +release[2] >= 3), 'Unsupported stream version.');
+  // Restrict automatic uploads to the reviewed 0.3 release line.
+  // Require a build identity, then check the installed attach contract.
+  check(/^entire-stream 0\.3\.(?:0|[1-9]\d*) \([a-f0-9]{12,40}\)$/.test(version),
+    'Expected a stable entire-stream 0.3.x release with a recorded commit.');
   const help = cli.run(['agent-help', 'stream', 'attach']).replace(/\s+/g, ' ');
   check(help.includes('<agent>:<session-id>') && /\bCodex\b/.test(help) &&
     help.includes('whole session so far with built-in, repository, and user redaction rules applied') &&
