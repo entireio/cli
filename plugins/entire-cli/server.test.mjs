@@ -13,7 +13,7 @@ const id = '11111111-aaaa-4aaa-8aaa-111111111111';
 const posix = {skip: process.platform === 'win32', timeout: 60000};
 const server = fileURLToPath(new URL('./skills/entire-cli/scripts/server.mjs', import.meta.url));
 
-async function setup(t, forms = true) {
+async function setup(t, forms = true, protocolVersion = '2025-11-25') {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'entire-mcp-')));
   const repo = join(home, 'test checkout');
   const bin = join(home, 'bin');
@@ -34,7 +34,18 @@ switch (process.argv.slice(2).join(' ')) {
     out({repoId:'abc',repo:'gh/demo/widget',private:true,apiUrl:'https://api.entire.io'}); break;
   case 'auth status --json':
     out({logged_in:!fs.existsSync('out'),user:'demo',context:'demo',server:'auth.entire.io',token:'PRIVATE'}); break;
+  case 'login --device':
+    console.log('Device code: TEST-42');
+    console.log('Login URL:');
+    console.log('  https://entire.com/cli/auth?user_code=TEST-42');
+    setInterval(() => {
+      if (fs.existsSync('approved')) process.exit(0);
+    }, 20);
+    break;
   case 'logout': fs.writeFileSync('out',''); break;
+  case 'agent-help stream attach':
+    console.log('Codex <agent>:<session-id> whole session so far with built-in, repository, and user redaction rules applied. It runs in the foreground.');
+    break;
   case 'stream version': console.log('entire-stream 0.3.0 (b040ad2c6294)'); break;
   case 'stream list --live --json': out({sessions:[]}); break;
   case 'redaction-config --json':
@@ -82,8 +93,8 @@ switch (process.argv.slice(2).join(' ')) {
     write({id: prompt.id, result: {action:'accept', content:{confirm}}});
     return read();
   }
-  write({id: 0, method: 'initialize', params: {protocolVersion: '2025-11-25',
-    capabilities: forms ? {elicitation: {form: {}}} : {}}});
+  write({id: 0, method: 'initialize', params: {protocolVersion,
+    capabilities: forms ? {elicitation: {form: {}, url: {}}} : {}}});
   assert.ok((await read()).result.capabilities.tools);
   return {repo, proc, exit, call, answer, read, write, meta};
 }
@@ -150,3 +161,34 @@ for (const end of ['stream_stop', 'disconnect', 'server crash', 'stalled worker'
     assert.ok(existsSync(join(s.repo, 'stopped')));
   });
 }
+
+for (const action of ['accept', 'cancel', 'decline']) {
+  test('host browser prompt handles ' + action + ' without returning a code to chat', posix, async t => {
+    const s = await setup(t);
+    const form = await s.call('login');
+    const prompt = await s.answer(form, true);
+    assert.equal(prompt.method, 'elicitation/create');
+    assert.equal(prompt.params.mode, 'url');
+    assert.equal(prompt.params.url, 'https://entire.com/cli/auth?user_code=TEST-42');
+    s.write({id: prompt.id, result: {action}});
+    if (action === 'accept') {
+      writeFileSync(join(s.repo, 'approved'), '');
+      const done = await s.read();
+      assert.equal(done.method, 'notifications/elicitation/complete');
+      assert.equal(done.params.elicitationId, prompt.params.elicitationId);
+    }
+    const response = await s.read();
+    assert.doesNotMatch(JSON.stringify(response), /TEST-42|user_code|cli\/auth/);
+    if (action === 'accept') assert.equal(result(response).loggedIn, true);
+    else assert.equal(response.result.isError, true);
+  });
+}
+
+test('explicit URL support works independently of the client protocol date', posix, async t => {
+  const s = await setup(t, true, '2025-06-18');
+  assert.equal(result(await s.call('diagnostics')).urlPrompts, true);
+  const prompt = await s.answer(await s.call('login'), true);
+  assert.equal(prompt.params.mode, 'url');
+  s.write({id: prompt.id, result: {action:'cancel'}});
+  assert.equal((await s.read()).result.isError, true);
+});

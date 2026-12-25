@@ -12,7 +12,7 @@ const descriptions = {
   diagnostics: 'Check Entire CLI installation, selected binary, checkout and optional stream extension.',
   capture_status: 'Inspect Entire capture and Codex hook health without exposing session prompts.',
   account_status: 'Check the current Entire login without returning credentials.',
-  login: 'Request local macOS browser sign-in to Entire. Requires approval.',
+  login: 'Request browser sign-in to Entire. Requires approval.',
   logout: 'Revoke all saved Entire CLI logins across machines. Requires approval.',
   stream_check: 'Check readiness and redaction coverage for this Codex session without uploading.',
   stream_status: 'Check this session on Entire and whether this server owns an upload.',
@@ -30,6 +30,7 @@ function send(data) {
 }
 
 let forms = false;
+let urlPrompts = false;
 let closed = false;
 let upload;
 let lastUpload;
@@ -37,7 +38,7 @@ let lastThread;
 const pending = new Map();
 const calls = new Map();
 
-function approve(message, signal) {
+function elicit(params, signal) {
   if (!forms || closed || signal.aborted) throw Error('Host confirmation unavailable. No action taken.');
   const id = randomUUID();
   return new Promise(resolve => {
@@ -45,17 +46,21 @@ function approve(message, signal) {
       clearTimeout(timer);
       pending.delete(id);
       signal.removeEventListener('abort', cancel);
-      resolve(result?.action === 'accept' && result.content?.confirm === true);
+      resolve(result?.action === 'accept' && (params.mode === 'url' || result.content?.confirm === true));
     }
     const cancel = () => finish(null);
     const timer = setTimeout(cancel, 110000);
     pending.set(id, finish);
     signal.addEventListener('abort', cancel, {once: true});
-    send({id, method: 'elicitation/create', params: {message, requestedSchema: {
-      type: 'object', properties: {confirm: {type: 'boolean', title: 'Confirm this action', default: false}},
-      required: ['confirm']
-    }}});
+    send({id, method: 'elicitation/create', params});
   });
+}
+
+function approve(message, signal) {
+  return elicit({message, requestedSchema: {
+    type: 'object', properties: {confirm: {type: 'boolean', title: 'Confirm this action', default: false}},
+    required: ['confirm']
+  }}, signal);
 }
 
 function start(cli, signal) {
@@ -100,9 +105,16 @@ async function accountAction(name, cli, signal) {
   changingAccount = true;
   try {
     if (name === 'login') {
-      if (!await approve('Open Entire sign-in in your local browser?', signal)) return {cancelled: true};
+      if (!await approve('Start Entire device sign-in and open your browser?', signal)) {
+        return {cancelled: true};
+      }
       let result;
-      await login(cli, undefined, event => { result = event; }, signal);
+      const elicitationId = randomUUID();
+      const open = urlPrompts ? url => elicit({
+        mode: 'url', message: 'Approve this Entire CLI login in your browser.', url, elicitationId
+      }, signal) : undefined;
+      await login(cli, open, event => { result = event; }, signal);
+      if (open) send({method: 'notifications/elicitation/complete', params: {elicitationId}});
       return result;
     }
     if (cli.binary.env.ENTIRE_TOKEN) throw Error('Environment token overrides saved logins.');
@@ -169,7 +181,7 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
       catch { extension = 'unavailable'; }
       return {checkout: cwd, executable: cli.binary.file,
         version: cli.run(['version']).split('\n')[0], extension,
-        callerAvailable: Boolean(cli.binary.env.CODEX_THREAD_ID), forms};
+        callerAvailable: Boolean(cli.binary.env.CODEX_THREAD_ID), forms, urlPrompts};
     }
     case 'capture_status': return status(cli);
     case 'account_status': return auth(cli);
@@ -191,10 +203,12 @@ async function receive({id, method, params, result}) {
   if (method === 'initialize') {
     const elicit = params?.capabilities?.elicitation;
     forms = Boolean(elicit && (elicit.form || !Object.keys(elicit).length));
+    // Codex can explicitly advertise URL support with another protocol date.
+    urlPrompts = Boolean(elicit?.url);
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.5.0'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.6.0'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
@@ -10,7 +10,7 @@
       "interface": {
         "displayName": "Entire CLI",
         "shortDescription": "Trace why code changed",
-        "longDescription": "Use the installed Entire CLI in a Codex checkout to trace decisions, inspect capture, update trails, resolve findings and manage sessions. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in requires macOS. Managed streams support macOS and Linux.",
+        "longDescription": "Use the installed Entire CLI in a Codex checkout to trace decisions, inspect capture, update trails, resolve findings and manage sessions. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in uses Codex URL prompts or a local macOS browser. Managed streams support macOS and Linux.",
         "developerName": "Entire",
         "category": "Developer Tools",
         "defaultPrompt": [
@@ -35,7 +35,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Adds nine local Codex tools for diagnostics, capture, account access and streaming with host confirmation."
+        "release_notes": "Adds Codex browser approval for device sign-in and checks the installed stream extension for compatible Codex attach and redaction support."
       }
     }
   }

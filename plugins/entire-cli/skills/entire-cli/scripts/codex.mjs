@@ -95,7 +95,7 @@ export function auth(cli) {
 }
 
 // Device login is available even when Entire suppresses prompts in agents.
-// Only send an official approval link to the local browser, never to chat.
+// Send the approval link only to a browser or host URL prompt, never a tool result.
 function openApproval(url) {
   if (process.platform !== 'darwin') return false;
   const result = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `
@@ -110,35 +110,56 @@ function openApproval(url) {
 
 export async function login(cli, open = openApproval, output = report, signal) {
   const {file, env} = cli.binary;
-  check(!env.ENTIRE_TOKEN && !env.SSH_CONNECTION && !env.SSH_CLIENT && !env.SSH_TTY &&
-    (open !== openApproval || process.platform === 'darwin'), 'Use device login in your own terminal.');
+  check(!env.ENTIRE_TOKEN, 'Environment token overrides saved logins.');
+  if (open === openApproval) {
+    check(process.platform === 'darwin' && !env.SSH_CONNECTION && !env.SSH_CLIENT && !env.SSH_TTY,
+      'Use Codex browser approval or device login in your own terminal.');
+  }
   const child = spawn(file, ['login', '--device'], {
     env, cwd: cli.binary.cwd, stdio: ['ignore', 'pipe', 'ignore'], timeout: 900000, signal
   });
-  let opened = false;
+  const exit = new Promise(resolve => {
+    child.once('error', () => resolve(null));
+    child.once('close', resolve);
+  });
+  let code;
   let next = false;
+  let opened = false;
   const lines = createInterface({input: child.stdout});
+  // Keep draining stdout during browser approval. Only one URL can be
+  // offered and its user code must match this particular CLI challenge.
+  let approval;
   lines.on('line', line => {
-    if (opened || signal?.aborted) return;
+    if (approval || signal?.aborted) return;
     if (!next) {
+      const match = /^Device code:\s*([A-Za-z0-9-]+)$/.exec(line.trim());
+      if (match) code = match[1];
       next = line.trim() === 'Login URL:';
       return;
     }
     next = false;
-    const url = line.trim();
-    if (!/^https:\/\/(?:[a-z0-9-]+\.)*entire\.(?:io|com)\/cli\/auth\?user_code=[A-Za-z0-9-]+$/.test(url) ||
-        !open(url)) {
+    const match = /^(https:\/\/(?:[a-z0-9-]+\.)*entire\.(?:io|com)\/cli\/auth)(?:\?user_code=([A-Za-z0-9-]+))?$/.exec(line.trim());
+    if (!match || !code || (match[2] && match[2] !== code)) {
+      approval = Promise.resolve(false);
       child.kill();
       return;
     }
-    opened = true;
-    output({pending: 'Complete sign-in in the local browser.'});
+    const url = match[1] + '?user_code=' + code;
+    approval = Promise.resolve().then(() => !signal?.aborted && open(url)).catch(() => false)
+      .then(accepted => {
+        if (!accepted || signal?.aborted) {
+          child.kill();
+          return false;
+        }
+        opened = true;
+        output({pending: 'Complete sign-in in the browser.'});
+        return true;
+      });
   });
-  const code = await new Promise(resolve => {
-    child.once('error', () => resolve(null));
-    child.once('close', resolve);
-  });
-  check(opened && code === 0, 'Login incomplete. Check status or use device login in your terminal.');
+  const result = await exit;
+  await approval;
+  check(opened && result === 0 && !signal?.aborted,
+    'Login incomplete. Check status or use device login in your terminal.');
   const account = auth(cli);
   check(account.loggedIn, 'Login not verified.');
   output(account);
@@ -200,8 +221,14 @@ export function preview(cli) {
     !destination.username && !destination.password && !destination.search &&
     !destination.hash && destination.pathname === '/', 'Invalid API origin.');
   const version = cli.run(['stream', 'version']);
-  check(/^entire-stream 0\.3\.0 \(b040ad2c6294\)$/.test(version),
-    'Stream build not verified for automatic attach. Check its redaction support manually.');
+  // Accept stable releases from 0.3 onward only when the installed
+  // extension still documents the foreground Codex attach contract.
+  const release = /^entire-stream (\d+)\.(\d+)\.(\d+)(?: \([a-f0-9]{7,64}\))?$/.exec(version);
+  check(release && (+release[1] > 0 || +release[2] >= 3), 'Unsupported stream version.');
+  const help = cli.run(['agent-help', 'stream', 'attach']).replace(/\s+/g, ' ');
+  check(help.includes('<agent>:<session-id>') && /\bCodex\b/.test(help) &&
+    help.includes('whole session so far with built-in, repository, and user redaction rules applied') &&
+    help.includes('runs in the foreground'), 'Cannot verify Codex attach and redaction support.');
   check(!live(cli, id), 'Session already live. Check status before resuming.');
   // Use the same machine interface as entire-stream. Retain all rule contents
   // in memory for comparison, never print them or put them in command arguments.

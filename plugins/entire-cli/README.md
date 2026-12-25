@@ -31,7 +31,7 @@ To remove this plugin, run `codex plugin remove entire-cli@entire-cli`.
 | diagnostics | Check the checkout, selected CLI, optional stream extension and host approval support |
 | capture_status | Check recording, hook coverage and configuration issues |
 | account_status | Inspect the current login without returning tokens |
-| login | Request local macOS browser sign-in |
+| login | Request browser sign-in through Codex |
 | logout | Revoke all saved CLI logins across machines after confirmation |
 | stream_check | Preview account, repository, visibility, session and redaction coverage |
 | stream_start | Ask for approval, recheck coverage and start a foreground upload |
@@ -67,15 +67,19 @@ before a write or upload.
 
 The host sees command output. Remote queries can send identifiers and
 search terms to Entire. The helper filters account and capture diagnostics.
-On local macOS, login opens supported Entire device approval links in your
-browser. Other systems and unsupported links use your own terminal for
+If Codex supports form and URL prompts, login sends the validated approval
+link to its browser prompt. The link contains a short-lived device code.
+It stays out of chat and tool results. Form-only hosts on local macOS can
+use the default browser. For other hosts or unsupported links, use
 `entire login --device`. Keep codes, tokens and private transcripts out of chat.
 
 Live streaming requires the separate Entire stream extension. The helper's
 `stream-status` and `stream-check` modes never attach. Managed attach is
-limited to macOS or Linux with a persistent server or terminal, the verified stream
-0.3.0 build b040ad2c6294, an Entire production API origin and a verified
-current Codex session. It rejects ignored settings, scanner warnings and
+available on macOS or Linux with a persistent server or terminal, an
+Entire production API origin and a verified current Codex session.
+The plugin checks for a stable entire-stream release from 0.3.0 onward
+and for installed attach help describing Codex, foreground operation
+and repository and user redaction. Changed help can block automatic attach. It rejects ignored settings, scanner warnings and
 unverified coverage. Review the audience before confirming. Prior history
 and new activity are shared. Redaction can miss secrets.
 
