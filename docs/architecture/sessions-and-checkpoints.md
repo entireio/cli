@@ -735,8 +735,8 @@ marker-only checkpoints.
   `--no-backfill`.
 - **Session copies** (`strategy/session_copy*.go`): every recorded repository
   a homeless session commits in gets a copy of its session ref, under the
-  personal ref's name (same `<hash>/<logID>`), starting at the turn of its
-  first linked commit there. On by default; the user-level
+  personal ref's name (same `<hash>/<logID>`), holding the whole session.
+  On by default; the user-level
   `session_copies.linked_repos: false` (`entire personal-repo share-copies
   --off`) turns them off, and a repository refuses them with
   `strategy_options.accept_session_copies: false`.
@@ -802,7 +802,9 @@ marker-only checkpoints.
     and writes through
     `WriteSessionRef` with the rule set and an `Entire-Writer`
     trailer. A rewrite (new rules, a regenerated transcript) is a parentless
-    commit. No token usage: the personal store keeps it. It then
+    commit. Token usage is the personal ref's, the whole session's
+    even when turns were left out, so a reader adding up repositories counts
+    a session once, by `entire_session_id`. It then
     queues the ref in the repository's own session-ref push queue
     (`entire-session-ref-push-queue.jsonl` in the common dir).
   - *Push*: the git-refs pre-push, after its checkpoint flush, reconciles

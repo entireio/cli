@@ -372,7 +372,10 @@ func WriteSessionRefCopy(ctx context.Context, req SessionCopyRequest) (bool, err
 	wrote, err := cpkg.WriteSessionRef(ctx, repo, ref, cpkg.SessionRefContent{
 		SessionID: req.SessionID, Agent: snap.Meta.Agent, AgentName: req.Agent, LogID: logID,
 		StartedAt: snap.Meta.StartedAt, Ended: snap.Meta.Ended, Turns: len(prompts),
-		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
+		// The whole session's, even when turns were left out of this copy:
+		// every copy says the same, so count a session once by its ID.
+		TokenUsage: snap.Meta.TokenUsage,
+		Prompt:     cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
 		// Without the CLI version, unlike the personal store's default: an
 		// upgrade must not rewrite and re-push every copy.
 		Ruleset: redact.ConfigFingerprint(),

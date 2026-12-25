@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
@@ -169,6 +170,48 @@ func TestSessionCopy_HoldsTheWholeSessionUnderThePersonalLogID(t *testing.T) {
 	assert.Equal(t, readTargets(t).Targets[0].Writer, snap.Writer)
 	assert.Equal(t, 1, queuedSessionCopies(context.Background(), openB(t)))
 	assert.NotContains(t, snap.Meta.RedactionRuleset, ":", "the ruleset leaves out the CLI version")
+}
+
+// The copy's metadata and prompts match the personal ref's, token usage
+// included. The whole struct is compared, so a field added to it cannot be
+// dropped from the copy unnoticed; only what each writer decides may differ.
+func TestSessionCopy_CarriesThePersonalMetadata(t *testing.T) {
+	b, _, _ := copyEnv(t, "")
+	linkCopy(t, b)
+	ctx := context.Background()
+	store, dir, err := openPersonalStore(ctx)
+	require.NoError(t, err)
+	defer store.Close()
+	ref, logID, err := cpkg.ResolveSessionRef(ctx, dir, agent.AgentNameClaudeCode, copySessionID)
+	require.NoError(t, err)
+	complete := true
+	_, err = cpkg.WriteSessionRef(ctx, store, ref, cpkg.SessionRefContent{
+		SessionID: copySessionID, Agent: agent.AgentTypeClaudeCode, AgentName: agent.AgentNameClaudeCode, LogID: logID,
+		StartedAt: copyT0, Ended: true, Turns: 1, Prompt: "fix the bug",
+		TokenUsage: &types.TokenUsage{
+			InputTokens: 11, CacheCreationTokens: 12, CacheReadTokens: 13, OutputTokens: 14, APICallCount: 2,
+			SubagentTokens: &types.TokenUsage{InputTokens: 5, OutputTokens: 6, APICallCount: 1}, SubagentTokensComplete: &complete,
+		},
+		Transcript: redact.AlreadyRedacted([]byte(`{"type":"user","message":{"role":"user","content":"fix the bug"}}` + "\n")),
+		Now:        copyT0.Add(time.Minute),
+	})
+	require.NoError(t, err)
+	want, ok, err := cpkg.ReadSessionRefTip(store, ref)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	wrote, err := WriteSessionRefCopy(ctx, copyRequest(t))
+	require.NoError(t, err)
+	require.True(t, wrote)
+	got, ok, err := cpkg.ReadSessionRefTip(openB(t), ref)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	require.NotNil(t, got.Meta.TokenUsage, "the copy has the session's token usage")
+	want.Meta.UpdatedAt, want.Meta.RedactionRuleset = got.Meta.UpdatedAt, got.Meta.RedactionRuleset
+	assert.Equal(t, want.Meta, got.Meta)
+	assert.Equal(t, want.Prompt, got.Prompt)
+	assert.Equal(t, string(want.Transcript), string(got.Transcript))
 }
 
 // B's rules redact what the personal rules let through; they cannot undo a
