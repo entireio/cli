@@ -1,0 +1,95 @@
+name: Redaction Benchmarks
+
+# On demand only, and never a required check: shared runners are too noisy to
+# gate on, and a full run takes ten minutes or more. Run it from the Actions tab
+# (any branch, any base), or add the `bench` label to a pull request. To run it
+# again after more pushes, remove the label and add it back.
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Branch, tag or commit to compare against"
+        default: main
+      pattern:
+        description: "go test -bench pattern"
+        default: "."
+      count:
+        description: "Rounds; each runs base and head once"
+        default: "10"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'bench'
+    # On the job, not the workflow: adding any other label starts a run whose
+    # job is skipped, and that run must not cancel a benchmark in progress.
+    concurrency:
+      group: redact-bench-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      - name: Install benchstat
+        run: go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260709024250-82a0b07e230d
+      # A pull request is compared with the commit it branched from, so
+      # changes merged to the base branch since then are not counted as its
+      # own.
+      - name: Resolve base
+        id: base
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          if [ -n "$PR_BASE_SHA" ]; then
+            base=$(git merge-base "$PR_BASE_SHA" HEAD)
+          elif git rev-parse --verify --quiet --end-of-options "refs/remotes/origin/${INPUT_BASE_REF}^{commit}" >/dev/null; then
+            base=$(git rev-parse "refs/remotes/origin/${INPUT_BASE_REF}")
+          else
+            base=$(git rev-parse --verify --end-of-options "${INPUT_BASE_REF}^{commit}")
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Run benchmarks
+        env:
+          BASE_REF: ${{ steps.base.outputs.sha }}
+          BENCH_PKG: ./redact
+          BENCH_PATTERN: ${{ inputs.pattern || '.' }}
+          BENCH_COUNT: ${{ inputs.count || '10' }}
+          BENCH_OUT: bench-results
+        run: |
+          PATH="$(go env GOPATH)/bin:$PATH"
+          export PATH
+          mise run bench:alternate
+      - name: Summary
+        if: always()
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          {
+            echo "## Redaction benchmarks"
+            echo ""
+            echo "Base \`${BASE_SHA}\`, head \`${HEAD_SHA}\`. Base and head ran in alternating rounds on one runner. Treat a change under a few percent, or one benchstat marks with \`~\`, as noise."
+            echo ""
+            if [ -f bench-results/benchstat.txt ]; then
+              echo '```'
+              cat bench-results/benchstat.txt
+              echo '```'
+            else
+              echo "No results: see the Run benchmarks step."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: redact-bench-results
+          path: bench-results/
+          if-no-files-found: ignore
