@@ -86,10 +86,7 @@ function start(cli, signal) {
         job.link = event.link;
         resolve({link: job.link, session: event.streaming});
       } else {
-        if (receipt) {
-          receipt.streamId ??= job.streamId;
-          cleanStop = receipt;
-        }
+        if (receipt) cleanStop = receipt;
         lastUpload = event;
         resolve(event);
       }
@@ -199,7 +196,6 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
       return preview(cli, cleanStop).scope;
     case 'stream_status': {
       const remote = remoteSession(cli);
-      if (upload?.link && remote?.you === true) upload.streamId ??= remote.streamId;
       const stopped = cleanStop?.target.id === thread && cleanStop.cwd === cwd;
       return {owned: Boolean(upload), link: upload?.link, live: Boolean(remote),
         localState: upload ? (upload.link ? 'uploading' : 'starting') : stopped ? 'stopped' : 'unowned',
@@ -223,7 +219,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.6.1'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.6.2'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});
