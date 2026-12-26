@@ -23,7 +23,7 @@ export function watchSession({env, cwd}, stop) {
 }
 
 export function endSession(home, cwd, thread) {
-  const root = privateRoot(home, cwd);
+  const root = privateRoot(home, cwd, true);
   const key = prefix(thread);
   if (!existsSync(root)) return;
   for (const entry of readdirSync(root)) {

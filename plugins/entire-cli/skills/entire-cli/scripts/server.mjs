@@ -272,12 +272,12 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
   if (!Object.hasOwn(descriptions, name) || !args || Array.isArray(args) ||
       typeof args !== 'object' || Object.keys(args).length) throw Error('Unsupported tool or arguments.');
   const {thread, cwd} = context(_meta, name === 'stream_stop');
-  if (name === 'stream_stop' && upload && upload.thread !== thread) {
-    throw Error('Only the owning thread can stop this upload.');
+  if (upload && upload.thread !== thread) {
+    throw Error('Another thread owns the upload.');
   }
-  if (upload && (upload.thread !== thread || (cwd && upload.cwd !== cwd))) {
+  if (upload && cwd && upload.cwd !== cwd) {
     upload.cancel();
-    throw Error('Thread or checkout changed. Stopping the prior upload. Verify status before starting another.');
+    throw Error('Checkout changed. Stopping the prior upload. Verify status before starting another.');
   }
   if (name === 'stream_stop') {
     const job = upload;

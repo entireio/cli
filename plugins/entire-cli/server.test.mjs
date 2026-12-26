@@ -319,12 +319,19 @@ test('a pending browser login is reused and logout can cancel it without revokin
   assert.equal(existsSync(join(s.repo, 'out')), false);
 });
 
-test('switching the host thread stops the previous upload', posix, async t => {
+test('non-owners cannot interrupt an upload but an owner checkout change stops it', posix, async t => {
   const s = await setup(t);
   result(await s.answer(await s.call('stream_start'), true));
   const other = id.replace('1','2');
   const meta = {threadId:other, 'x-codex-turn-metadata':{thread_id:other,workspaces:{[s.repo]:{}}}};
-  assert.ok((await s.call('stream_start', {}, meta)).result.isError);
+  for (const name of ['overview', 'stream_start', 'stream_stop']) {
+    assert.ok((await s.call(name, {}, meta)).result.isError);
+  }
+  assert.equal(result(await s.call('stream_status')).owned, true);
+  const otherRepo = join(s.home, 'other');
+  mkdirSync(join(otherRepo, '.git'), {recursive:true});
+  const moved = {threadId:id, 'x-codex-turn-metadata':{thread_id:id, workspaces:{[otherRepo]:{}}}};
+  assert.ok((await s.call('overview', {}, moved)).result.isError);
   for (let i = 0; i < 60 && !existsSync(join(s.repo, 'stopped')); i++) await delay(50);
   assert.ok(existsSync(join(s.repo, 'stopped')));
 });

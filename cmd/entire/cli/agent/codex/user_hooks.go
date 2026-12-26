@@ -277,10 +277,18 @@ func (*CodexAgent) HookSessionID(raw []byte) string {
 	return agent.PayloadSessionIDField(raw)
 }
 
-// PluginHooksAvailable reports that neither settings layer owns capture.
+const pluginCaptureEnv = "ENTIRE_CODEX_CAPTURE"
+
+// AllowPluginHook checks the Codex opt-in before inspecting hook files.
+func (*CodexAgent) AllowPluginHook(ctx context.Context, userRule bool, getenv func(string) string) bool {
+	mode := getenv(pluginCaptureEnv)
+	return (mode == "plugin" || (mode == "" && userRule)) && pluginHooksAvailable(ctx)
+}
+
+// pluginHooksAvailable reports that neither settings layer owns capture.
 // Never fill gaps in an incomplete or unapproved hook set: that could
 // silently bypass a trust decision, or record the same prompt twice.
-func PluginHooksAvailable(ctx context.Context) bool {
+func pluginHooksAvailable(ctx context.Context) bool {
 	user, err := userHooksFile(ctx)
 	if err != nil || user.Inspect().State != agent.UserHooksAbsent {
 		return false

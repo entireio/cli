@@ -61,7 +61,10 @@ node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --cloud
 
 Alternatively, set ENTIRE_CODEX_CLOUD=1 in a trusted, private environment
 with the plugin and its SessionStart hook approved. This opts into automatic
-installation and weekly stable release checks for the managed pair. Pins
+installation and weekly stable release checks for the managed pair.
+This environment variable is authorization to download and activate both
+executables without a separate prompt. Only set it in trusted launchers.
+Never inherit it from a checkout or an untrusted parent process. Pins
 take effect at the next startup. Existing external installs stay untouched.
 Cloud mode selects file storage on disk for plugin commands when neither
 a token nor a store is specified. Use an isolated HOME with no shared cache.
@@ -165,8 +168,8 @@ describes the local uploader. A server restart loses the in-memory stop
 record and the plugin will refuse an unrecognized open stream.
 
 Approved SessionEnd and clear or resume hooks stop the matching local
-upload. Switching threads or checkouts on the same server stops the old
-upload on the next validated tool call. Switching tabs alone may deliver
+upload. An owner changing checkouts stops its old upload on the next
+validated tool call. Calls from other threads cannot interrupt it. Switching tabs alone may deliver
 no event. Ask Codex to stop before switching. Normal shutdown
 also interrupts the server's child. A supervisor also stops the process group on server disconnect. Verify status after a crash or forced stop.
 The standalone helper's interactive stream mode requires a terminal with

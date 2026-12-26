@@ -522,7 +522,13 @@ func TestEnsureGitHookGitignore_CreatesButNeverRewrites(t *testing.T) {
 
 func TestCodexPluginCaptureRequiresEnabledCheckoutAndOptIn(t *testing.T) {
 	root := t.TempDir()
+	for _, name := range agent.CallerSessionEnvVars() {
+		t.Setenv(name, "")
+	}
 	testutil.InitRepo(t, root)
+	testutil.WriteFile(t, root, "file", "initial")
+	testutil.GitAdd(t, root, "file")
+	testutil.GitCommit(t, root, "initial")
 	t.Chdir(root)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
@@ -532,11 +538,37 @@ func TestCodexPluginCaptureRequiresEnabledCheckoutAndOptIn(t *testing.T) {
 	t.Cleanup(paths.ClearWorktreeRootCache)
 
 	t.Setenv("ENTIRE_CODEX_CAPTURE", "plugin")
-	require.False(t, allowCodexPluginHook(t.Context()))
+	require.False(t, allowPluginHook(t.Context(), agent.AgentNameCodex))
 	require.NoError(t, settings.Save(t.Context(), &settings.EntireSettings{Enabled: true}))
-	require.True(t, allowCodexPluginHook(t.Context()))
+	require.True(t, allowPluginHook(t.Context(), agent.AgentNameCodex))
 	for _, mode := range []string{"", "off", "unknown"} {
 		t.Setenv("ENTIRE_CODEX_CAPTURE", mode)
-		require.False(t, allowCodexPluginHook(t.Context()), "mode %q", mode)
+		require.False(t, allowPluginHook(t.Context(), agent.AgentNameCodex), "mode %q", mode)
 	}
+
+	t.Setenv("ENTIRE_CODEX_CAPTURE", "plugin")
+	const id = "11111111-aaaa-4aaa-8aaa-111111111111"
+	state := filepath.Join(root, ".git", session.SessionStateDirName, id+".json")
+	run := func(scope ...string) {
+		cmd := newHooksCmd()
+		args := append([]string{"codex", "--plugin-capture"}, scope...)
+		cmd.SetArgs(append(args, "user-prompt-submit"))
+		cmd.SetIn(strings.NewReader(`{"session_id":"` + id + `","hook_event_name":"UserPromptSubmit","prompt":"test"}`))
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		require.NoError(t, cmd.ExecuteContext(t.Context()))
+	}
+	run()
+	require.NoFileExists(t, state)
+	userFile := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
+	projectDir := filepath.Join(root, ".codex")
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	for _, f := range []string{userFile, filepath.Join(projectDir, "hooks.json")} {
+		require.NoError(t, os.WriteFile(f, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"entire hooks codex stop"}]}]}}`), 0o600))
+		run("--scope=user/v1")
+		require.NoFileExists(t, state)
+		require.NoError(t, os.Remove(f))
+	}
+	run("--scope=user/v1")
+	require.FileExists(t, state)
 }

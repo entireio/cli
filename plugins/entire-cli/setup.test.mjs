@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -121,4 +122,30 @@ test('cloud sessions reuse the checked pair and respect an explicit version chan
   assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, 'file');
   env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.4';
   assert.equal((await install()).version, '1.2.4');
+});
+
+test('bundled hook forwards stdin to the scoped CLI and ignores failures', posix, t => {
+  const {home, cwd, env} = fixture(t);
+  const script = fileURLToPath(new URL('./skills/entire-cli/scripts/hook.mjs', import.meta.url));
+  const payload = JSON.stringify({hook_event_name:'UserPromptSubmit', prompt:'test'});
+  const run = (verb, input) => execFileSync(process.execPath, [script, verb], {
+    cwd, env, input, encoding:'utf8'
+  });
+  assert.equal(run('user-prompt-submit', payload), '');
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  env.PATH = bin;
+  writeFileSync(join(bin, 'entire'), `#!${process.execPath}
+const input = require('node:fs').readFileSync(0, 'utf8');
+console.log(JSON.stringify({args:process.argv.slice(2), input}));
+if (process.env.FAIL) process.exitCode = 1;
+`, {mode:0o700});
+  const expected = verb => ['hooks','codex','--plugin-capture','--scope=user/v1',verb];
+  assert.deepEqual(JSON.parse(run('user-prompt-submit', payload)),
+    {args:expected('user-prompt-submit'), input:payload});
+  env.ENTIRE_CODEX_CLOUD = '1';
+  const start = JSON.stringify({hook_event_name:'SessionStart', source:'startup'});
+  assert.deepEqual(JSON.parse(run('session-start', start)), {args:expected('session-start'), input:start});
+  env.FAIL = '1';
+  assert.equal(run('user-prompt-submit', payload), '');
 });
