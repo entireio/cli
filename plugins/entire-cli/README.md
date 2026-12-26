@@ -4,14 +4,14 @@ Use Codex in your checkout to trace code decisions, manage sessions, work
 with Entire-hosted repositories and projects, create trails and resolve
 findings. Codex runs the installed CLI with your existing access. The
 [skill](skills/entire-cli/SKILL.md) consults the command map for that version.
-A local Node MCP server provides nine tools for diagnostics, account access
+A local Node MCP server provides thirteen tools for diagnostics, account access
 and streaming. Entire owns credential storage, capture hooks and redaction.
 See the [runtime design](../../docs/architecture/codex-plugin.md).
 
 ## Install from this checkout
 
 Run from the **root of this CLI repository** in a trusted local terminal
-with Codex CLI, [Entire](https://docs.entire.com/installation) and Node.js
+with Codex CLI and Node.js
 20 or later on PATH. The helper uses only the Node standard library.
 
 ```sh
@@ -24,10 +24,64 @@ the Entire CLI plugin explicitly if you also have other Entire skills.
 Installing the plugin leaves your login, hooks and recording settings alone.
 To remove this plugin, run `codex plugin remove entire-cli@entire-cli`.
 
+## Shortcuts
+
+Type `$entire` in the Codex composer and choose the skill from this plugin.
+With no arguments it shows status. Try `$entire help`, `$entire setup`,
+`$entire enable capture`, `$entire login`, `$entire logout`, `$entire stream`,
+`$entire stream status`, `$entire stream off` or `$entire why src/auth.go:42`.
+These are skill requests. Codex interprets the words following the skill.
+The existing `$entire-cli` skill remains available.
+
+## Managed installation and cloud setup
+
+On macOS or Linux with Node 20+, /usr/bin/curl and /usr/bin/tar, ask for
+`$entire setup`. An existing CLI is preserved. Otherwise approve a private
+installation of Entire and git-remote-entire. Repeat setup to update that
+pair. Set ENTIRE_PLUGIN_CLI_VERSION to a stable version such as 0.14.1 to
+pin a release. On Windows use the [official installer](https://docs.entire.com/installation).
+
+The server detects a managed installation immediately. For Git and hooks,
+start Codex with the following PATH if setup reported a managed install.
+
+```sh
+export PATH="$HOME/.entire-codex-bin/current:$PATH"
+codex
+```
+
+For [Codex Cloud](https://developers.openai.com/codex/cloud/environments/),
+provision a trusted copy of the plugin outside the task checkout. Run the
+following in the environment setup and maintenance scripts, substituting
+the location of that copy. Never run setup from an untrusted PR branch.
+
+```sh
+node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --install
+```
+
+Set PATH for the agent phase too. Setup exports alone do not persist.
+Allow release downloads from install.entire.com or GitHub during setup.
+Remote CLI operations also need access to the selected Entire API during
+the task. Do not copy setup secrets into the cached image. For headless
+device login without a keyring, explicitly choose ENTIRE_TOKEN_STORE=file
+in a private, ephemeral environment before starting Codex. This stores
+tokens on disk. Never use shared cached credentials. The CLI can use a
+preconfigured ENTIRE_TOKEN, which takes precedence over saved logins.
+Managed streaming rejects token overrides.
+
+Capture setup uses Entire's existing Codex and Git hooks. Approving it
+can create tracked configuration files. Review them before committing.
+Checkpoints may contain transcripts and can be uploaded on push. Verify
+the next session separately. Repeating setup leaves existing Codex coverage
+alone. The plugin never adds a second set of lifecycle hooks.
+
 ## Built-in tools
 
 | Tool | Purpose |
 | --- | --- |
+| overview | Combine CLI version, account, capture and local uploading state |
+| command_map | Discover shortcuts and installed command audiences |
+| setup_cli | Install or update the managed CLI and Git helper after approval |
+| enable_capture | Enable capture for this checkout without importing history |
 | diagnostics | Check the checkout, selected CLI, optional stream extension and host approval support |
 | capture_status | Check recording, hook coverage and configuration issues |
 | account_status | Inspect the current login without returning tokens |

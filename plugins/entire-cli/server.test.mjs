@@ -26,8 +26,15 @@ const id = process.env.CODEX_THREAD_ID;
 const out = value => console.log(JSON.stringify(value));
 if (process.cwd() !== ${JSON.stringify(repo)}) process.exit(3);
 switch (process.argv.slice(2).join(' ')) {
+  case 'agent-help --json':
+    out({subcommands:[{name:'why', audience:'read-only', short:'PRIVATE'}, {name:'repo'}]}); break;
   case 'version': console.log('Entire CLI example'); break;
-  case 'status --json': out({enabled:true,agents:['Codex'],user_hooks_binary:process.env.PIN}); break;
+  case 'agent-help enable': console.log('--agent --import-history'); break;
+  case 'enable --agent codex --import-history=false':
+    fs.appendFileSync('enabled','x'); break;
+  case 'status --json':
+    if (fs.existsSync('fresh') && !fs.existsSync('enabled')) out({error:'not set up'});
+    else out({enabled:true,agents:['Codex'],user_hooks_binary:process.env.PIN}); break;
   case 'session current --json':
     out({session_id:id,agent:'Codex',resolution:'caller-env',worktree_path:process.cwd(),status:'active'}); break;
   case 'repo view --json':
@@ -114,7 +121,7 @@ function result(response) {
 test('portable server uses the host workspace and refuses untrusted arguments', posix, async t => {
   const s = await setup(t);
   s.write({id: 'list', method: 'tools/list'});
-  assert.equal((await s.read()).result.tools.length, 9);
+  assert.equal((await s.read()).result.tools.length, 13);
   assert.equal(result(await s.call('diagnostics')).checkout, s.repo);
   assert.equal(result(await s.call('capture_status')).enabled, true);
   assert.ok((await s.call('capture_status', {}, {})).result.isError);
@@ -250,4 +257,43 @@ test('rechecks the remote after approval even without an intervening status call
   writeFileSync(join(s.repo, 'replaced'), '');
   assert.ok((await s.answer(prompt, true)).result.isError);
   assert.equal(readFileSync(join(s.repo, 'started'), 'utf8'), 'x');
+});
+
+test('overview and command map filter private fields and never start an upload', posix, async t => {
+  const s = await setup(t);
+  const info = result(await s.call('overview'));
+  assert.equal(info.capture.enabled, true);
+  assert.equal(info.account.account, 'demo');
+  assert.equal(info.localState, 'unowned');
+  assert.equal(JSON.stringify(info).includes('PRIVATE'), false);
+  assert.deepEqual(result(await s.call('command_map')).commands, [
+    {name:'why', audience:'read-only'}, {name:'repo', audience:'unknown'}
+  ]);
+  assert.equal(existsSync(join(s.repo, 'started')), false);
+});
+
+test('setup leaves an existing installation alone', posix, async t => {
+  const s = await setup(t);
+  assert.equal(result(await s.call('setup_cli')).preserved, true);
+});
+
+test('capture is opt-in and leaves existing coverage alone', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'fresh'), '');
+  const prompt = await s.call('enable_capture');
+  assert.match(prompt.params.message, /transcripts/i);
+  assert.equal(result(await s.answer(prompt, false)).cancelled, true);
+  assert.equal(existsSync(join(s.repo, 'enabled')), false);
+  assert.equal(result(await s.answer(await s.call('enable_capture'), true)).enabled, true);
+  assert.equal(result(await s.call('enable_capture')).enabled, true);
+  assert.equal(readFileSync(join(s.repo, 'enabled'), 'utf8'), 'x');
+});
+
+test('capture refuses a changed checkout state during approval', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'fresh'), '');
+  const prompt = await s.call('enable_capture');
+  rmSync(join(s.repo, 'fresh'));
+  assert.ok((await s.answer(prompt, true)).result.isError);
+  assert.equal(existsSync(join(s.repo, 'enabled')), false);
 });

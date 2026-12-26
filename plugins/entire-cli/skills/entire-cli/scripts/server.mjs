@@ -1,15 +1,20 @@
 // Local stdio transport. Keep the checkout, executable, scope and approval
 // outside tool arguments. Never accept an arbitrary command, PID or path.
 import {isAbsolute, join} from 'node:path';
-import {existsSync, realpathSync} from 'node:fs';
+import {existsSync, realpathSync, lstatSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {PassThrough} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {auth, installed, login, preview, remoteSession, status, stream} from './codex.mjs';
+import {setup} from './setup.mjs';
 
 const descriptions = {
+  overview: 'Show combined Entire CLI, capture, account and local upload status for this checkout.',
+  command_map: 'List Entire shortcuts and commands from the installed CLI.',
+  setup_cli: 'Request installation or update of a managed Entire CLI and git-remote-entire. Preserve existing system installs.',
   diagnostics: 'Check Entire CLI installation, selected binary, checkout and optional stream extension.',
+  enable_capture: 'Request approval to install Entire Codex and Git hooks in this checkout without history import.',
   capture_status: 'Inspect Entire capture and Codex hook health without exposing session prompts.',
   account_status: 'Check the current Entire login without returning credentials.',
   login: 'Request browser sign-in to Entire. Requires approval.',
@@ -21,7 +26,7 @@ const descriptions = {
 };
 const tools = Object.entries(descriptions).map(([name, description]) => ({
   name, description, inputSchema: {type: 'object', properties: {}, additionalProperties: false},
-  annotations: {readOnlyHint: name.endsWith('_status') || name.endsWith('_check') || name === 'diagnostics',
+  annotations: {readOnlyHint: name.endsWith('_status') || name.endsWith('_check') || ['diagnostics', 'overview', 'command_map'].includes(name),
     destructiveHint: name === 'logout'}
 }));
 
@@ -153,6 +158,50 @@ function context(meta, stopping) {
   return {thread, cwd: realpathSync(roots[0])};
 }
 
+function localState(thread, cwd) {
+  if (upload) return upload.link ? 'uploading' : 'starting';
+  return cleanStop?.target.id === thread && cleanStop.cwd === cwd ? 'stopped' : 'unowned';
+}
+
+function inspect(read) {
+  try { return read(); }
+  catch { return {error: 'unknown'}; }
+}
+
+function capturePlan(env, cwd) {
+  if (Object.keys(env).some(k => /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|CONFIG.*)$/.test(k))) {
+    throw Error('Clear Git repository or configuration overrides before capture setup.');
+  }
+  const git = lstatSync(join(cwd, '.git'));
+  if (realpathSync(cwd) !== cwd || !(git.isDirectory() || git.isFile())) throw Error('Invalid checkout.');
+  const cli = installed(env, cwd);
+  const file = lstatSync(cli.binary.file);
+  const before = status(cli);
+  if ((before.error && before.error !== 'not set up') || before.ignoredSettings) {
+    throw Error('Check capture settings before enabling.');
+  }
+  return {cli, scope: {before, git: [git.dev, git.ino], binary: [cli.binary.file, file.dev, file.ino, file.mtimeMs]}};
+}
+
+async function enableCapture(env, cwd, signal) {
+  const {cli, scope} = capturePlan(env, cwd);
+  if (scope.before.enabled && scope.before.agents?.includes('Codex')) return scope.before;
+  const help = cli.run(['agent-help', 'enable']);
+  if (!help.includes('--agent ') || !help.includes('--import-history')) throw Error('Update Entire first.');
+  if (!await approve('Enable Entire for Codex in ' + cwd +
+    '? Writes project settings and Codex and Git hooks. No history import. Future checkpoints can include transcripts ' +
+    'and upload on git push, including to public repositories. Redaction may miss secrets.', signal)) return {cancelled: true};
+  if (signal.aborted || !isDeepStrictEqual(scope, capturePlan(env, cwd).scope)) {
+    throw Error('Checkout, CLI or capture state changed. Check status and retry.');
+  }
+  cli.run(['enable', '--agent', 'codex', '--import-history=false']);
+  const after = status(cli);
+  if (!after.enabled || !after.agents?.includes('Codex')) throw Error('Capture unverified. Check hook coverage.');
+  return after;
+}
+
+let installing = false;
+
 async function invoke({name, arguments: args = {}, _meta}, signal) {
   if (!Object.hasOwn(descriptions, name) || !args || Array.isArray(args) ||
       typeof args !== 'object' || Object.keys(args).length) throw Error('Unsupported tool or arguments.');
@@ -177,8 +226,30 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
   if (!forms && ['login', 'logout', 'stream_start'].includes(name)) {
     throw Error('Host confirmation unavailable. No action taken.');
   }
-  const cli = installed({...process.env, CODEX_THREAD_ID: thread}, cwd);
+  const env = {...process.env, CODEX_THREAD_ID: thread};
+  if (installing) throw Error('CLI setup is pending.');
+  if (name === 'setup_cli' || name === 'enable_capture') {
+    if (upload || changingAccount) throw Error('Finish streaming or sign-in before setup.');
+    installing = true;
+    try {
+      if (name === 'enable_capture') return await enableCapture(env, cwd, signal);
+      return await setup(env, cwd, approve, signal);
+    } finally {
+      installing = false;
+    }
+  }
+  const cli = installed(env, cwd);
   switch (name) {
+    case 'overview':
+      return {checkout: cwd, executable: cli.binary.file, version: inspect(() => cli.run(['version']).split('\n')[0]),
+        capture: inspect(() => status(cli)), account: inspect(() => auth(cli)), localState: localState(thread, cwd)};
+    case 'command_map': {
+      const {subcommands} = cli.json('agent-help');
+      if (!Array.isArray(subcommands)) throw Error('Command map unavailable.');
+      return {shortcuts: ['status', 'help', 'setup', 'enable capture', 'login', 'logout', 'stream', 'stream off', 'stream status'],
+        commands: subcommands.filter(c => typeof c?.name === 'string' && /^[a-z0-9-]+$/.test(c.name))
+          .map(({name, audience}) => ({name, audience: ['read-only', 'task-driven', 'user-owned'].includes(audience) ? audience : 'unknown'}))};
+    }
     case 'diagnostics': {
       let extension;
       try { extension = cli.run(['stream', 'version']).split('\n')[0]; }
@@ -196,9 +267,8 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
       return preview(cli, cleanStop).scope;
     case 'stream_status': {
       const remote = remoteSession(cli);
-      const stopped = cleanStop?.target.id === thread && cleanStop.cwd === cwd;
       return {owned: Boolean(upload), link: upload?.link, live: Boolean(remote),
-        localState: upload ? (upload.link ? 'uploading' : 'starting') : stopped ? 'stopped' : 'unowned',
+        localState: localState(thread, cwd),
         lastUpload: lastThread === thread ? lastUpload : undefined};
     }
     case 'stream_start':
@@ -219,7 +289,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.6.2'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.8.0'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

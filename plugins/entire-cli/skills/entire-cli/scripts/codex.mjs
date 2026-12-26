@@ -55,7 +55,7 @@ export function installed(env = process.env, cwd = process.cwd()) {
   const home = env.HOME;
   const search = (env.PATH || '').split(delimiter);
   // Desktop launcher shells often omit the installer's default directory.
-  if (home && isAbsolute(home)) search.push(join(home, '.local', 'bin'));
+  if (home && isAbsolute(home)) search.push(join(home, '.local', 'bin'), join(home, '.entire-codex-bin', 'current'));
   const initial = client(discover({...env, PATH: search.join(delimiter)}, cwd));
   if (env.ENTIRE_CODEX_BIN) return initial;
   let settings;
