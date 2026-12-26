@@ -75,3 +75,28 @@ test('managed pair survives a failed update and a pinned reinstallation', posix,
   await install(() => archive('entire', 'git-remote-entire'));
   assert.notEqual(readlinkSync(bin), first);
 });
+
+test('unversioned setup uses stable metadata and validates GitHub fallback', posix, async t => {
+  const {env, cwd} = fixture(t);
+  delete env.ENTIRE_PLUGIN_CLI_VERSION;
+  const stable = {channel: 'stable', version: '1.2.3', tag: 'v1.2.3'};
+  for (const [manifest, fallback, expected] of [
+    [stable, null, '1.2.3'],
+    [{...stable, tag: 'v1.2.4'}, 'v2.0.0', '2.0.0'],
+    [{channel:'nightly'}, 'v1.2.3-beta', null],
+    [null, '../escape', null]
+  ]) {
+    const calls = [];
+    const get = async url => {
+      calls.push(url);
+      if (url.endsWith('stable.json')) return manifest ? JSON.stringify(manifest) : 'bad JSON';
+      assert.equal(url, 'https://api.github.com/repos/entireio/cli/releases/latest');
+      return JSON.stringify({tag_name:fallback});
+    };
+    const probe = async version => { throw Error('resolved ' + version); };
+    await assert.rejects(setup(env, cwd, () => true, signal, probe, get),
+      {message: expected ? 'resolved ' + expected : 'Unknown stable version.'});
+    assert.equal(calls[0], 'https://install.entire.com/channels/stable.json');
+    assert.equal(calls.length, fallback ? 2 : 1);
+  }
+});

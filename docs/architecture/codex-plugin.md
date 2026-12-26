@@ -33,7 +33,20 @@ an explicit path. The server never runs an installer on startup.
 
 The entire shortcut routes to the entire-cli skill. The overview keeps a
 failed account lookup independent of capture. The command map exposes names
-and audience labels from agent-help. The CLI owns repository permissions.
+and audience labels from agent-help. Authorization still belongs to the CLI
+and the service.
+
+### Shared CLI review
+
+Review the repository and project classifications in
+[agent_help_cmd.go](../../cmd/entire/cli/agent_help_cmd.go) separately from
+the Codex runtime. They match the
+[Claude change](https://entire.com/gh/entireio/-/trails/3288/changes/cli/2021)
+at 9edbf4877468 and apply to every agent using the resulting binary.
+Repository and project reads can run as needed. Creation, cloning and
+adding a local remote require a user task. Destructive and access changes
+remain user-owned. Older binaries retain their own audiences. The Codex
+plugin reads the installed command map and does not override these labels.
 
 An explicit setup request installs into a private directory under HOME.
 The setup tool requires a host form before downloading. Cloud provisioning

@@ -401,6 +401,11 @@ On a first install the install directory is not on PATH yet, and the completion 
 
 ## Tests
 
+The Codex managed installer runs against the same stable channel, archive
+and checksum fixture as the Bash installer. The release-origin suite compares
+both installed binaries byte for byte through scripts/test-codex-release.mjs.
+It uses a local transport and needs Node.js from mise.
+
 `scripts/test-release-origins.sh` (also `mise run test:release-origins`, and a
 job in `ci.yml`) runs both scripts against local fake origins: version discovery,
 download and verification from our origin, fallback to GitHub for both, a
