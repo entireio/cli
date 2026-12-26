@@ -91,7 +91,9 @@ Never supply fabricated host metadata or bypass a declined approval.
   checks recording and hook health. account_status filters login information.
 - For explicit sign-in or sign-out, use login or logout. The host asks for
   confirmation. Login uses the Codex browser prompt where available.
-  Logout affects every
+  A pending login continues in the background. Reuse it and verify with
+  account_status. During login, logout only offers to cancel that attempt.
+  Explain that file storage persists credentials on disk. Otherwise logout affects every
   saved CLI login on every machine. Verify with account_status afterward.
 - stream_check previews coverage. stream_status distinguishes server visibility
   from a locally owned upload. For a direct start request, review the preview
@@ -113,11 +115,13 @@ call setup_cli. Approval covers only the CLI and Git helper. A preserved
 installation stays on its own update channel. Verify diagnostics, check
 git-remote-entire on PATH and identify a missing stream extension separately.
 After a refusal stop. Never run a downloaded installer as a fallback.
-If the managed directory is missing from the host PATH, explain that the
-plugin can find the CLI but Codex hooks and Git need the managed directory
-on PATH in the parent environment. Show the path from setup. Never edit a
-shell profile without an explicit request. For CLI commands use the
-resolved executable and include its verified managed directory in PATH.
+For each shell invocation using Entire on macOS or Linux, synchronize PATH
+with the trusted helper below using
+`ENTIRE_PATH=$(node "$HELPER" path) && export PATH="$ENTIRE_PATH"`.
+Stop if resolution fails. Explain that standalone Git hooks may require
+the managed bin directory in the parent PATH. Never edit a shell profile
+without an explicit request. Review bundled hooks with /hooks. Capture
+requires an enabled checkout and yields to existing Entire hooks.
 On Windows use the official installer.
 
 For a headless Linux session with no keyring, explain that file storage

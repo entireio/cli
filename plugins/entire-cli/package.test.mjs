@@ -20,3 +20,17 @@ test('marketplace installs the declared skill, icons and local runtime', () => {
   const source = readFileSync(file(server.args[0].replace('${PLUGIN_ROOT}/', '')), 'utf8');
   assert.ok(source.includes("version: '" + manifest.version + "'"));
 });
+
+test('portable manifest explicitly routes all seven Codex lifecycle hooks', () => {
+  const hooks = json('plugin.json').extensions['com.openai'].hooks;
+  assert.equal(hooks, './hooks/hooks.json');
+  const events = json(hooks).hooks;
+  assert.deepEqual(Object.keys(events).sort(), [
+    'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit'
+  ]);
+  for (const [event, groups] of Object.entries(events)) {
+    const verb = event.replace(/[A-Z]/g, c => '-' + c.toLowerCase()).slice(1);
+    assert.equal(groups[0].hooks[0].command, 'node "${PLUGIN_ROOT}/skills/entire-cli/scripts/hook.mjs" ' + verb);
+  }
+  assert.ok(existsSync(file('skills/entire-cli/scripts/hook.mjs')));
+});

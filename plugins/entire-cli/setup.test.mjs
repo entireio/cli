@@ -100,3 +100,25 @@ test('unversioned setup uses stable metadata and validates GitHub fallback', pos
     assert.equal(calls.length, fallback ? 2 : 1);
   }
 });
+
+test('cloud sessions reuse the checked pair and respect an explicit version change', posix, async t => {
+  const {home, cwd, env} = fixture(t);
+  delete env.ENTIRE_PLUGIN_CLI_VERSION;
+  delete env.ENTIRE_TOKEN_STORE;
+  env.ENTIRE_CODEX_CLOUD = '1';
+  writeFileSync(join(home, 'entire'), '#!/bin/sh\necho "{}"\n');
+  writeFileSync(join(home, 'git-remote-entire'), 'helper');
+  const archive = execFileSync('/usr/bin/tar', ['-czf', '-', 'entire', 'git-remote-entire'],
+    {cwd:home, env:{PATH:'/usr/bin:/bin'}});
+  let checks = 0;
+  const install = () => setup(env, cwd, () => true, signal, () => archive, () => {
+    checks++;
+    return JSON.stringify({channel:'stable', version:'1.2.3', tag:'v1.2.3'});
+  }, true);
+  await install();
+  await install();
+  assert.equal(checks, 1);
+  assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, 'file');
+  env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.4';
+  assert.equal((await install()).version, '1.2.4');
+});

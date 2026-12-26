@@ -3,10 +3,11 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
-import {isAbsolute, join, basename, dirname} from 'node:path';
+import {join, basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync,
+import {lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync,
   symlinkSync, writeFileSync, existsSync, readlinkSync} from 'node:fs';
+import {privateRoot} from './managed.mjs';
 import {discover} from './codex.mjs';
 
 const run = promisify(execFile);
@@ -52,22 +53,6 @@ async function latest(signal, get) {
   return info.tag_name.slice(1);
 }
 
-function privateRoot(home, cwd) {
-  if (!isAbsolute(home || '')) throw Error('Absolute HOME required.');
-  const parent = realpathSync(home);
-  const root = join(parent, '.entire-codex-bin');
-  // A managed installation must not become part of a checkout.
-  for (let dir = parent; dirname(dir) !== dir; dir = dirname(dir)) {
-    if (existsSync(join(dir, '.git'))) throw Error('HOME is inside a checkout.');
-  }
-  if (realpathSync(cwd) === root) throw Error('Invalid setup location.');
-  const stat = lstatSync(root, {throwIfNoEntry: false});
-  if (stat && (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))) {
-    throw Error('Unsafe managed directory. Expected a private directory owned by this user.');
-  }
-  return root;
-}
-
 function active(root) {
   const link = join(root, 'current');
   if (!lstatSync(link, {throwIfNoEntry: false})) return;
@@ -77,7 +62,7 @@ function active(root) {
   return target;
 }
 
-export async function setup(env, cwd, approve, signal, fetchRelease = release, get = download) {
+export async function setup(env, cwd, approve, signal, fetchRelease = release, get = download, automatic = false) {
   if (!['linux', 'darwin'].includes(process.platform)) throw Error('Use the platform installer on Windows.');
   const root = privateRoot(env.HOME, cwd);
   const current = active(root);
@@ -100,9 +85,16 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
     return {cancelled: true};
   }
   signal.throwIfAborted();
-  const version = pin || await latest(signal, get);
   const bin = join(root, 'current');
-  if (current?.startsWith('v' + version + '-') && binaries.every(file => existsSync(join(bin, file)))) {
+  const complete = current && binaries.every(file => lstatSync(join(bin, file), {throwIfNoEntry:false})?.isFile());
+  const stamp = join(root, 'checked-' + current);
+  const age = Date.now() - Math.floor(lstatSync(stamp, {throwIfNoEntry:false})?.mtimeMs);
+  if (automatic && !pin && complete && age >= 0 && age < 7 * 86400000) {
+    return {bin, unchanged: true};
+  }
+  const version = pin || await latest(signal, get);
+  if (complete && current.startsWith('v' + version + '-')) {
+    if (!pin) markChecked(root, current);
     return {version, bin, unchanged: true};
   }
   const data = await fetchRelease(version, name, signal, get);
@@ -126,6 +118,7 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
     const next = join(stage, 'next');
     symlinkSync(basename(stage), next);
     renameSync(next, bin);
+    if (!pin) markChecked(root, basename(stage));
     return {version, bin};
   } catch (error) {
     rmSync(stage, {recursive: true, force: true});
@@ -133,9 +126,24 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
   }
 }
 
+// A cache failure must not roll back a published release. Never open an
+// existing path for writing: it could be a link.
+function markChecked(root, target) {
+  const name = join(root, 'checked-' + target);
+  try {
+    rmSync(name, {force:true});
+    writeFileSync(name, '', {flag:'wx', mode:0o600});
+  } catch { /* next session will check again */ }
+}
+
+export function cloudSetup(env, cwd, signal) {
+  return setup(env, cwd, () => true, signal, release, download, true);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv.length !== 3 || process.argv[2] !== '--install') throw Error('Explicit --install required.');
-  setup(process.env, process.cwd(), () => true, new AbortController().signal)
+  if (process.argv.length !== 3 || !['--install', '--cloud'].includes(process.argv[2])) throw Error('Explicit --install required.');
+  (process.argv[2] === '--cloud' ? cloudSetup(process.env, process.cwd(), new AbortController().signal) :
+    setup(process.env, process.cwd(), () => true, new AbortController().signal))
     .then(value => console.log(JSON.stringify(value))).catch(error => {
       console.error(error.code ? 'Setup failed. Check network, curl, tar and permissions.' : error.message);
       process.exitCode = 1;

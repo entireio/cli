@@ -4,7 +4,7 @@ import {mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync
 import {tmpdir} from 'node:os';
 import {delimiter, join} from 'node:path';
 import {PassThrough} from 'node:stream';
-import {auth, client, discover, login, preview, status, stream} from './skills/entire-cli/scripts/codex.mjs';
+import {auth, client, discover, installed, login, preview, status, stream} from './skills/entire-cli/scripts/codex.mjs';
 
 const id = '11111111-aaaa-4aaa-8aaa-111111111111';
 const url = 'https://entire.com/gh/demo/widget/live/' + id;
@@ -188,4 +188,17 @@ test('device login binds the approval link to its own challenge', posix, async t
   assert.equal(prompted, false);
   cli.binary.env.TEST_URL = 'https://entire.com/cli/auth';
   await login(cli, async value => value === 'https://entire.com/cli/auth?user_code=PRIVATE', () => {});
+});
+
+test('pinned CLI wins on the child PATH without exposing sibling executables', posix, t => {
+  const {env, cwd} = fixture(t).binary;
+  const dir = join(env.HOME, 'custom');
+  mkdirSync(dir);
+  const pin = join(dir, 'custom-entire');
+  writeFileSync(pin, '#!/bin/sh\nexit 0', {mode:0o700});
+  const child = installed({...env, ENTIRE_CODEX_BIN:pin}, cwd).binary.env;
+  assert.equal(discover({...child, ENTIRE_CODEX_BIN:''}, cwd).file, pin);
+  assert.ok(!child.PATH.split(delimiter).includes(dir));
+  writeFileSync(join(child.PATH.split(delimiter)[0], 'git'), '');
+  assert.throws(() => installed({...env, ENTIRE_CODEX_BIN:pin}, cwd), /Unsafe/);
 });
