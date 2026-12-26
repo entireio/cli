@@ -42,12 +42,12 @@ export async function release(version, name, signal, get = download) {
   throw Error('Entire release unavailable. Check network access.');
 }
 
-async function latest(signal) {
+async function latest(signal, get) {
   try {
-    const info = JSON.parse(await download(hosts[0] + '/channels/stable.json', 65536, signal));
+    const info = JSON.parse(await get(hosts[0] + '/channels/stable.json', 65536, signal));
     if (info.channel === 'stable' && info.tag === 'v' + info.version && semver.test(info.version)) return info.version;
   } catch { signal.throwIfAborted(); }
-  const info = JSON.parse(await download('https://api.github.com/repos/entireio/cli/releases/latest', 1048576, signal));
+  const info = JSON.parse(await get('https://api.github.com/repos/entireio/cli/releases/latest', 1048576, signal));
   if (!/^v\d+\.\d+\.\d+$/.test(info.tag_name)) throw Error('Unknown stable version.');
   return info.tag_name.slice(1);
 }
@@ -77,7 +77,7 @@ function active(root) {
   return target;
 }
 
-export async function setup(env, cwd, approve, signal, fetchRelease = release) {
+export async function setup(env, cwd, approve, signal, fetchRelease = release, get = download) {
   if (!['linux', 'darwin'].includes(process.platform)) throw Error('Use the platform installer on Windows.');
   const root = privateRoot(env.HOME, cwd);
   const current = active(root);
@@ -100,12 +100,12 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release) {
     return {cancelled: true};
   }
   signal.throwIfAborted();
-  const version = pin || await latest(signal);
+  const version = pin || await latest(signal, get);
   const bin = join(root, 'current');
   if (current?.startsWith('v' + version + '-') && binaries.every(file => existsSync(join(bin, file)))) {
     return {version, bin, unchanged: true};
   }
-  const data = await fetchRelease(version, name, signal);
+  const data = await fetchRelease(version, name, signal, get);
   signal.throwIfAborted();
   privateRoot(env.HOME, cwd);
   if (!existsSync(root)) mkdirSync(root, {mode: 0o700});

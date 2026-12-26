@@ -15,7 +15,7 @@
 #   * --version pinning, and the error text when every origin is unreachable
 #   * publish-channel-manifest.sh routing, monotonicity and idempotence
 #
-# Requires: python3, curl, tar, sha256sum or shasum.
+# Requires: python3, Node.js, curl, tar, sha256sum or shasum.
 # Usage: scripts/test-release-origins.sh
 
 set -uo pipefail
@@ -192,6 +192,10 @@ expect "verifies the archive against our origin's checksums.txt" \
 expect "installs entire" test -x "$WORK/home-ours/.local/bin/entire"
 expect "installs git-remote-entire" test -x "$WORK/home-ours/.local/bin/git-remote-entire"
 refute "does not touch GitHub when our origin answers" contains "$out" "github"
+
+mkdir -p "$WORK/home-codex"
+expect "Codex setup installs the same verified release pair as install.sh" \
+    node "$REPO_ROOT/scripts/test-codex-release.mjs" "$WORK/home-codex" "$WORK/ours" "$WORK/home-ours/.local/bin"
 
 section "install.sh — falls back to GitHub"
 
