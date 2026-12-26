@@ -1,0 +1,151 @@
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {setup, release} from './skills/entire-cli/scripts/setup.mjs';
+import {installed} from './skills/entire-cli/scripts/codex.mjs';
+
+const posix = {skip: !['darwin', 'linux'].includes(process.platform)};
+const signal = new AbortController().signal;
+const name = 'entire_darwin_arm64.tar.gz';
+const data = Buffer.from('archive');
+const sum = createHash('sha256').update(data).digest('hex') + '  ' + name;
+
+test('download fallback repeats verification at the second origin', async () => {
+  const urls = [];
+  const result = await release('1.2.3', name, signal, async url => {
+    urls.push(url);
+    if (url.endsWith('.txt')) return url.includes('github.com') ? sum : 'unrelated';
+    if (!url.includes('github.com')) throw Error('offline');
+    return data;
+  });
+  assert.equal(result, data);
+  assert.equal(urls.length, 4);
+});
+
+test('missing, ambiguous or incorrect checksums never trigger fallback', async () => {
+  for (const sums of ['', sum + '\n' + sum, 'bad  ' + name]) {
+    let calls = 0;
+    await assert.rejects(release('1.2.3', name, signal, async () => ++calls === 1 ? sums : data), /checksum/);
+    assert.equal(calls, 2);
+  }
+});
+
+function fixture(t) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'codex-setup-')));
+  t.after(() => rmSync(home, {recursive: true, force: true}));
+  const cwd = join(home, 'repo');
+  mkdirSync(join(cwd, '.git'), {recursive: true});
+  const env = {HOME: home, PATH: cwd, ENTIRE_PLUGIN_CLI_VERSION: '1.2.3',
+    ENTIRE_CONFIG_DIR: home, ENTIRE_DATA_DIR: home, XDG_CACHE_HOME: home,
+    ENTIRE_TOKEN_STORE: 'file', ENTIRE_TOKEN_STORE_PATH: join(home, 'tokens'),
+    ENTIRE_TEST_AUTH_STORE_FILE: join(home, 'auth')};
+  const root = join(home, '.entire-codex-bin');
+  return {home, cwd, env, root};
+}
+
+test('cancel, bad pins and symlinked destinations never download', posix, async t => {
+  const {home, cwd, env, root} = fixture(t);
+  const fail = () => assert.fail('unexpected download');
+  assert.deepEqual(await setup(env, cwd, () => false, signal, fail), {cancelled: true});
+  assert.equal(existsSync(root), false);
+  await assert.rejects(setup({...env, ENTIRE_PLUGIN_CLI_VERSION: '../bad'}, cwd, fail, signal, fail), /VERSION/);
+  symlinkSync(home, root);
+  await assert.rejects(setup(env, cwd, fail, signal, fail), /Unsafe/);
+});
+
+test('managed pair survives a failed update and a pinned reinstallation', posix, async t => {
+  const {home, cwd, env, root} = fixture(t);
+  writeFileSync(join(home, 'entire'), '#!/bin/sh\necho "{}"\n');
+  writeFileSync(join(home, 'git-remote-entire'), 'helper');
+  const archive = (...files) => execFileSync('/usr/bin/tar', ['-czf', '-', ...files], {cwd: home, env: {PATH: '/usr/bin:/bin'}});
+  const install = fetch => setup(env, cwd, () => true, signal, fetch);
+  const {bin} = await install(() => archive('entire', 'git-remote-entire'));
+  assert.equal(bin, join(root, 'current'));
+  const first = readlinkSync(bin);
+  assert.equal(installed(env, cwd).binary.file, join(root, first, 'entire'));
+  assert.equal((await install(() => assert.fail('duplicate download'))).unchanged, true);
+  env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.4';
+  await assert.rejects(install(() => archive('entire')));
+  assert.equal(readlinkSync(bin), first);
+  assert.equal(readFileSync(join(bin, 'git-remote-entire'), 'utf8'), 'helper');
+  await install(() => archive('entire', 'git-remote-entire'));
+  assert.notEqual(readlinkSync(bin), first);
+});
+
+test('unversioned setup uses stable metadata and validates GitHub fallback', posix, async t => {
+  const {env, cwd} = fixture(t);
+  delete env.ENTIRE_PLUGIN_CLI_VERSION;
+  const stable = {channel: 'stable', version: '1.2.3', tag: 'v1.2.3'};
+  for (const [manifest, fallback, expected] of [
+    [stable, null, '1.2.3'],
+    [{...stable, tag: 'v1.2.4'}, 'v2.0.0', '2.0.0'],
+    [{channel:'nightly'}, 'v1.2.3-beta', null],
+    [null, '../escape', null]
+  ]) {
+    const calls = [];
+    const get = async url => {
+      calls.push(url);
+      if (url.endsWith('stable.json')) return manifest ? JSON.stringify(manifest) : 'bad JSON';
+      assert.equal(url, 'https://api.github.com/repos/entireio/cli/releases/latest');
+      return JSON.stringify({tag_name:fallback});
+    };
+    const probe = async version => { throw Error('resolved ' + version); };
+    await assert.rejects(setup(env, cwd, () => true, signal, probe, get),
+      {message: expected ? 'resolved ' + expected : 'Unknown stable version.'});
+    assert.equal(calls[0], 'https://install.entire.com/channels/stable.json');
+    assert.equal(calls.length, fallback ? 2 : 1);
+  }
+});
+
+test('cloud sessions reuse the checked pair and respect an explicit version change', posix, async t => {
+  const {home, cwd, env} = fixture(t);
+  delete env.ENTIRE_PLUGIN_CLI_VERSION;
+  delete env.ENTIRE_TOKEN_STORE;
+  env.ENTIRE_CODEX_CLOUD = '1';
+  writeFileSync(join(home, 'entire'), '#!/bin/sh\necho "{}"\n');
+  writeFileSync(join(home, 'git-remote-entire'), 'helper');
+  const archive = execFileSync('/usr/bin/tar', ['-czf', '-', 'entire', 'git-remote-entire'],
+    {cwd:home, env:{PATH:'/usr/bin:/bin'}});
+  let checks = 0;
+  const install = () => setup(env, cwd, () => true, signal, () => archive, () => {
+    checks++;
+    return JSON.stringify({channel:'stable', version:'1.2.3', tag:'v1.2.3'});
+  }, true);
+  await install();
+  await install();
+  assert.equal(checks, 1);
+  assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, 'file');
+  env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.4';
+  assert.equal((await install()).version, '1.2.4');
+});
+
+test('bundled hook forwards stdin to the scoped CLI and ignores failures', posix, t => {
+  const {home, cwd, env} = fixture(t);
+  const script = fileURLToPath(new URL('./skills/entire-cli/scripts/hook.mjs', import.meta.url));
+  const payload = JSON.stringify({hook_event_name:'UserPromptSubmit', prompt:'test'});
+  const run = (verb, input) => execFileSync(process.execPath, [script, verb], {
+    cwd, env, input, encoding:'utf8'
+  });
+  assert.equal(run('user-prompt-submit', payload), '');
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  env.PATH = bin;
+  writeFileSync(join(bin, 'entire'), `#!${process.execPath}
+const input = require('node:fs').readFileSync(0, 'utf8');
+console.log(JSON.stringify({args:process.argv.slice(2), input}));
+if (process.env.FAIL) process.exitCode = 1;
+`, {mode:0o700});
+  const expected = verb => ['hooks','codex','--plugin-capture','--scope=user/v1',verb];
+  assert.deepEqual(JSON.parse(run('user-prompt-submit', payload)),
+    {args:expected('user-prompt-submit'), input:payload});
+  env.ENTIRE_CODEX_CLOUD = '1';
+  const start = JSON.stringify({hook_event_name:'SessionStart', source:'startup'});
+  assert.deepEqual(JSON.parse(run('session-start', start)), {args:expected('session-start'), input:start});
+  env.FAIL = '1';
+  assert.equal(run('user-prompt-submit', payload), '');
+});

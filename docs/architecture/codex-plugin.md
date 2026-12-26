@@ -1,0 +1,139 @@
+# Entire CLI plugin for Codex
+
+The [marketplace](../../.agents/plugins/marketplace.json) points to the
+[portable package](../../plugins/entire-cli/README.md). Its skill discovers
+CLI commands from the installed version. The local MCP server handles
+operations that benefit from filtered output, explicit host approval or
+ownership of a long-running process. The server has no network listener
+or separate login store. Bundled hooks forward events to the CLI.
+
+## Startup and checkout selection
+
+Codex starts Node over stdio using the installed plugin root. The server
+advertises tools without executing repository commands. On each request
+it takes the workspace and thread ID from Codex tool metadata. Codex
+0.179.0 launches the server in the plugin cache and supplies workspace roots
+as keys in x-codex-turn-metadata. These fields are client-specific. Missing
+or ambiguous workspace metadata prevents execution. Stop needs only the
+owning thread so it still works after a checkout is removed.
+
+The server accepts no tool arguments. It passes the workspace as the
+subprocess working directory and the validated thread ID to the CLI.
+The CLI resolves the actual session. A worktree guess, different session,
+different agent, ended session or wrong checkout blocks automatic attach.
+
+The helper accepts an absolute ENTIRE_CODEX_BIN or searches absolute PATH
+entries followed by the normal local install directory. It filters checkout
+entries and resolves symlinks. A discovered CLI reports user_hooks_binary
+through status JSON so the helper can select a healthy global pin. An
+explicit override wins. A missing bootstrap CLI requires installation or
+an explicit path. The server never runs an installer on startup.
+
+## Setup and capture
+
+The entire shortcut routes to the entire-cli skill. The overview keeps a
+failed account lookup independent of capture. The command map exposes names
+and audience labels from agent-help. Authorization still belongs to the CLI
+and the service.
+
+### Shared CLI review
+
+Review the repository and project classifications in
+[agent_help_cmd.go](../../cmd/entire/cli/agent_help_cmd.go) separately from
+the Codex runtime. They match the
+[Claude change](https://entire.com/gh/entireio/-/trails/3288/changes/cli/2021)
+at 9edbf4877468 and apply to every agent using the resulting binary.
+Repository and project reads can run as needed. Creation, cloning and
+adding a local remote require a user task. Destructive and access changes
+remain user-owned. Older binaries retain their own audiences. The Codex
+plugin reads the installed command map and does not override these labels.
+
+An explicit setup request installs into a private directory under HOME.
+The setup tool requires a host form before downloading. Cloud provisioning
+uses --cloud or an approved SessionStart hook with ENTIRE_CODEX_CLOUD=1. Both use
+the same release code. Each origin supplies its own archive and checksums.
+A checksum mismatch is terminal. Only the two named binaries are extracted
+to new files, then a single symlink rename activates the pair. Previous
+versions remain for running processes. Repeat setup to refresh the release.
+An existing external CLI is preserved. The managed directory is a fallback
+after PATH and the local installer directory. For pinned executables a
+private directory exposes only the selected CLI on the child PATH.
+Cloud mode checks unpinned managed releases weekly. ENTIRE_CODEX_CLOUD=1
+is advance authorization from the trusted launcher for unattended
+installation and updates. Do not derive it from project configuration.
+With a dotfiles checkout at HOME, temporary PATH links and session markers
+use a private, owner-checked directory under /tmp. Installation still refuses
+a HOME in a checkout. See the plugin README for cloud setup.
+
+Capture approval is scoped to a single checkout and the selected executable.
+The server rechecks their identities and the filtered capture status before
+running enable. The CLI installs hooks and owns deduplication. Already covered
+checkouts return status without reinstalling. The hidden Codex --plugin-capture
+flag requires user scope, enabled recording and a trusted user rule or
+explicit ENTIRE_CODEX_CAPTURE=plugin. Existing hooks take precedence.
+Older binaries reject the flag before dispatch. SessionEnd and resume or
+clear events independently remove private markers for the matching thread.
+The server observes marker removal even with capture off.
+
+## Approval and lifecycle
+
+Login, logout and streaming require MCP form elicitation. The server accepts
+only an affirmative reply to its outstanding request. Cancellation, timeout
+or missing form support prevents the action. When the client advertises MCP URL elicitation,
+the server sends a validated Entire approval link to the host URL prompt.
+The short-lived user code in that URL must match the CLI challenge.
+The link stays out of tool results. Clients without URL support can use
+a local macOS browser. Only the CLI polls for tokens and saves credentials. A pending login is shared within the server and can be cancelled via logout.
+A headless file-store choice applies to this server after verification.
+Otherwise logout checks the active account again after confirmation.
+
+Streaming uses a private input pipe to the same controller as the interactive
+helper. A preview records the executable identity, CLI session, API origin,
+visibility, account, stream version and effective redaction settings.
+The host receives counts and scanner names. Full rules stay in memory for
+comparison. After approval the controller repeats the checks before spawn.
+The Codex helper is a supported machine consumer of the same
+`redaction-config --json` plumbing schema used by entire-stream. This
+hidden command is not a user-facing agent-help topic. Preserve the
+`user_rules_checked`, scanners, warnings, PII, packs and rule fields when
+changing that schema. Missing positive coverage or an error in the public
+status response prevents attach. The helper checks for a stable 0.3.x extension release with a recorded commit
+and the documented foreground Codex attach and redaction contract.
+Review redaction, link format and upload behavior before expanding this range.
+Help is a compatibility check, not cryptographic attestation. The exact
+version remains part of the preview comparison before upload.
+
+One server owns at most one foreground attach. A Node supervisor launches
+the dispatcher in a private POSIX process group. If the server dies, the
+supervisor observes IPC disconnection, sends SIGTERM and escalates to
+SIGKILL after three seconds. The stop tool waits at most five seconds and
+reports uncertain state after a forced stop. It publishes the validated
+link and keeps the child handle. A stop, stdin closure or handled shutdown
+signal interrupts that child through Entire's plugin dispatcher. The
+server never reads a PID from a file. Simultaneous forced termination of server and supervisor can bypass cleanup.
+Check remote state before retrying. The live list may still contain a
+resumable session after local uploading ends.
+
+## Immediate resume
+
+The remote live list includes open sessions after attach exits. Only a
+verified clean exit records a stop in server memory. A new attach to an
+open session must match the previous workspace, thread, account, repository
+and destination. The listing must identify the owner as the caller, match
+the stream ID captured at attach and show no events after the stop.
+If the initial lookup fails, the upload can still be stopped, but the
+plugin refuses to resume an open record without a verified ID.
+Clock skew or a late event can conservatively block resume. The plugin
+rechecks the remote record and redaction settings around fresh consent.
+The extension claims its per-session state lock before announcing the link
+and resumes from its own acknowledgement cursor. No transcript is replayed
+by the plugin. The standalone helper has no previous process to vouch for
+a stopped uploader and continues to reject open sessions.
+
+## Verification
+
+The core CI job checks the marketplace, package paths, discovery, filtered
+responses and stdio protocol with isolated fake executables. Go tests check
+skill command examples against Cobra. A real Codex smoke test is separate
+because it requires a logged-in client. Follow the plugin README in an
+isolated profile and verify that diagnostics names the disposable checkout.

@@ -1,0 +1,193 @@
+# Entire CLI for Codex
+
+Use Codex in your checkout to trace code decisions, manage sessions, work
+with Entire-hosted repositories and projects, create trails and resolve
+findings. Codex runs the installed CLI with your existing access. The
+[skill](skills/entire-cli/SKILL.md) consults the command map for that version.
+A local Node MCP server provides thirteen tools for diagnostics, account access
+and streaming. Entire owns credential storage, capture hooks and redaction.
+See the [runtime design](../../docs/architecture/codex-plugin.md).
+
+## Install from this checkout
+
+Run from the **root of this CLI repository** in a trusted local terminal
+with Codex CLI and Node.js
+20 or later on PATH. The helper uses only the Node standard library.
+
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add entire-cli@entire-cli
+```
+
+Start a fresh Codex session in the repository you want to work on. Mention
+the Entire CLI plugin explicitly if you also have other Entire skills.
+Review the bundled hooks in Codex with `/hooks`. Installing the plugin does not enable recording.
+To remove this plugin, run `codex plugin remove entire-cli@entire-cli`.
+
+## Shortcuts
+
+Type `$entire` in the Codex composer and choose the skill from this plugin.
+With no arguments it shows status. Try `$entire help`, `$entire setup`,
+`$entire enable capture`, `$entire login`, `$entire logout`, `$entire stream`,
+`$entire stream status`, `$entire stream off` or `$entire why src/auth.go:42`.
+These are skill requests. Codex interprets the words following the skill.
+The existing `$entire-cli` skill remains available.
+
+## Managed installation and cloud setup
+
+On macOS or Linux with Node 20+, /usr/bin/curl and /usr/bin/tar, ask for
+`$entire setup`. An existing CLI is preserved. Otherwise approve a private
+installation of Entire and git-remote-entire. Repeat setup to update that
+pair. Set ENTIRE_PLUGIN_CLI_VERSION to a stable version such as 0.14.1 to
+pin a release. On Windows use the [official installer](https://docs.entire.com/installation).
+
+Plugin subprocesses automatically use the selected CLI on their filtered PATH.
+For Git and standalone CLI hooks outside the plugin,
+start Codex with the following PATH if setup reported a managed install.
+
+```sh
+export PATH="$HOME/.entire-codex-bin/current:$PATH"
+codex
+```
+
+For [Codex Cloud](https://developers.openai.com/codex/cloud/environments/),
+provision a trusted copy of the plugin outside the task checkout. Run the
+following in the environment setup and maintenance scripts, substituting
+the location of that copy. Never run setup from an untrusted PR branch.
+
+```sh
+node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --cloud
+```
+
+Alternatively, set ENTIRE_CODEX_CLOUD=1 in a trusted, private environment
+with the plugin and its SessionStart hook approved. This opts into automatic
+installation and weekly stable release checks for the managed pair.
+This environment variable is authorization to download and activate both
+executables without a separate prompt. Only set it in trusted launchers.
+Never inherit it from a checkout or an untrusted parent process. Pins
+take effect at the next startup. Existing external installs stay untouched.
+Cloud mode selects file storage on disk for plugin commands when neither
+a token nor a store is specified. Use an isolated HOME with no shared cache.
+
+Set PATH for the agent phase too. Setup exports alone do not persist.
+Allow release downloads from install.entire.com or GitHub during setup.
+Remote CLI operations also need access to the selected Entire API during
+the task. Do not copy setup secrets into the cached image. For headless
+device login without a keyring, explicitly choose ENTIRE_TOKEN_STORE=file
+in a private, ephemeral environment before starting Codex. This stores
+tokens on disk. Never use shared cached credentials. The CLI can use a
+preconfigured ENTIRE_TOKEN, which takes precedence over saved logins.
+Managed streaming rejects token overrides.
+
+Capture setup uses Entire's existing Codex and Git hooks. Approving it
+can create tracked configuration files. Review them before committing.
+Checkpoints may contain transcripts and can be uploaded on push. Verify
+the next session separately. Repeating setup leaves existing Codex coverage
+alone. Bundled capture requires a CLI supporting the hidden --plugin-capture
+flag. Older versions still work with CLI-installed hooks. The plugin defers
+to project and user hooks, including pending or ambiguous configurations.
+It forwards events only for enabled checkouts covered by a user or folder
+rule. Set ENTIRE_CODEX_CAPTURE=plugin to include enabled project-only
+checkouts or ENTIRE_CODEX_CAPTURE=off to disable the fallback. This does
+not install Git hooks or change the CLI's recording settings.
+
+## Built-in tools
+
+| Tool | Purpose |
+| --- | --- |
+| overview | Combine CLI version, account, capture and local uploading state |
+| command_map | Discover shortcuts and installed command audiences |
+| setup_cli | Install or update the managed CLI and Git helper after approval |
+| enable_capture | Enable capture for this checkout without importing history |
+| diagnostics | Check the checkout, selected CLI, optional stream extension and host approval support |
+| capture_status | Check recording, hook coverage and configuration issues |
+| account_status | Inspect the current login without returning tokens |
+| login | Request browser sign-in through Codex |
+| logout | Revoke all saved CLI logins across machines after confirmation |
+| stream_check | Preview account, repository, visibility, session and redaction coverage |
+| stream_start | Ask for approval, recheck coverage and start a foreground upload |
+| stream_status | Check local ownership and remote live status |
+| stream_stop | Stop the upload owned by this Codex server and thread |
+
+Use an interactive Codex session opened on a single Git checkout. The server
+checks Codex turn metadata. If your client omits it, use the CLI directly.
+Noninteractive Codex runs can reject actions requiring approval. Browser
+login, logout and upload require an affirmative host form response.
+Installing the plugin does not install the CLI or its optional extensions.
+If requested, Codex can use the official index to install the stream extension.
+
+## Try it
+
+- “Use Entire CLI to check whether Codex hooks cover this checkout.”
+- “Why did src/auth.go:42 change? Cite the checkpoint and session.”
+- “Open an intent-only trail for the parser migration without pushing a branch.”
+- “Check pending turns and stop session <ID> if it is idle with none.”
+- “Check whether this Codex session is ready to stream. Do not upload.”
+
+Ordinary commands work without Node. For the helper, run
+`node /absolute/path/to/skills/entire-cli/scripts/codex.mjs version` from
+the target checkout. It excludes relative and in-checkout PATH entries.
+Set ENTIRE_CODEX_BIN to a trusted absolute executable to select another
+install. The helper checks the CLI's global hook pin after discovering
+a bootstrap CLI on PATH or in ~/.local/bin. Streaming needs the same executable
+first on the filtered PATH. Codex may filter environment variables in MCP
+processes. Compare diagnostics and account_status with your intended environment
+before a write or upload.
+
+## What Codex can see
+
+The host sees command output. Remote queries can send identifiers and
+search terms to Entire. The helper filters account and capture diagnostics.
+If Codex supports form and URL prompts, login sends the validated approval
+link to its browser prompt. The link contains a short-lived device code.
+It stays out of chat and tool results. Form-only hosts on local macOS can
+use the default browser. For other hosts or unsupported links, use
+`entire login --device`. Keep codes, tokens and private transcripts out of chat.
+
+On headless Linux the login form can offer file storage for this server
+session. Tokens persist on disk. Set ENTIRE_TOKEN_STORE=file for future
+processes if needed. After opening the browser, login can return pending.
+Repeat login to check the same attempt or check account_status. During a
+pending login, logout offers to cancel only that attempt.
+
+Live streaming requires the separate Entire stream extension. The helper's
+`stream-status` and `stream-check` modes never attach. Managed attach is
+available on macOS or Linux with a persistent server or terminal, an
+Entire production API origin and a verified current Codex session.
+The plugin checks for a stable entire-stream 0.3.x build with a recorded commit
+and for installed attach help describing Codex, foreground operation
+and repository and user redaction. Changed help can block automatic attach. It rejects ignored settings, scanner warnings and
+unverified coverage. Review the audience before confirming. Prior history
+and new activity are shared. Redaction can miss secrets.
+
+To resume after a clean stop, ask “Resume this stream” in the same Codex
+thread while its plugin server is running. Review the new approval prompt.
+The extension resumes from the last acknowledged event. A remote session
+can remain listed as `live` while `localState` is `stopped`. The latter
+describes the local uploader. A server restart loses the in-memory stop
+record and the plugin will refuse an unrecognized open stream.
+
+Approved SessionEnd and clear or resume hooks stop the matching local
+upload. An owner changing checkouts stops its old upload on the next
+validated tool call. Calls from other threads cannot interrupt it. Switching tabs alone may deliver
+no event. Ask Codex to stop before switching. Normal shutdown
+also interrupts the server's child. A supervisor also stops the process group on server disconnect. Verify status after a crash or forced stop.
+The standalone helper's interactive stream mode requires a terminal with
+the verified Codex thread environment. Only use it directly. It waits two
+minutes for your confirmation line and accepts `stop` to interrupt upload.
+Previously uploaded data remains on Entire. Check status if control is lost.
+
+## Verify locally
+
+From the repository root, run the Go command examples and isolated Node
+tests. The runtime tests simulate authentication and uploads on Unix.
+
+```sh
+go test -race ./plugins/entire-cli
+mise run test:codex-plugin
+```
+
+For a smoke test, install with a temporary CODEX_HOME and use a disposable
+repository. Verify a known checkpoint, stop one idle test session, then
+read back both the target and an untouched second session. Avoid production
+writes and live uploads during testing.

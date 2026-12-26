@@ -1,0 +1,2 @@
+# Local Git excludes such as skills/ also match nested plugin source.
+!/skills/

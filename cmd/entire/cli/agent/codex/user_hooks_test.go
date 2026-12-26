@@ -360,3 +360,18 @@ func TestUserHooks_WindowsFormNeedsEntireExe(t *testing.T) {
 	require.ErrorContains(t, err, "entire.exe")
 	assert.NoFileExists(t, filepath.Join(home, HooksFileName))
 }
+
+func TestPluginCaptureYieldsToInstalledHooks(t *testing.T) {
+	t.Cleanup(osroot.ResetShared)
+	userCodexHome(t)
+	root := filepath.Join(t.TempDir(), "repo")
+	projectWithEntireHooks(t, root)
+	ctx := t.Context()
+	ag := &CodexAgent{}
+	assert.False(t, pluginHooksAvailable(ctx), "even untrusted project hooks take precedence")
+	require.NoError(t, ag.UninstallHooks(ctx))
+	assert.True(t, pluginHooksAvailable(ctx))
+	_, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+	assert.False(t, pluginHooksAvailable(ctx), "user hooks take precedence")
+}

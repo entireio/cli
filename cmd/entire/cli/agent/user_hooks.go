@@ -459,3 +459,14 @@ func PayloadSessionIDField(raw []byte) string {
 	}
 	return payload.SessionID
 }
+
+// PluginHookPolicy lets an agent decide whether its bundled hook may
+// handle an event in an enabled checkout. A user rule is a trusted opt-in.
+type PluginHookPolicy interface {
+	AllowPluginHook(ctx context.Context, userRule bool, getenv func(string) string) bool
+}
+
+// AsPluginHookPolicy returns the built-in agent's plugin capture policy.
+func AsPluginHookPolicy(ag Agent) (PluginHookPolicy, bool) {
+	return builtinCapability[PluginHookPolicy](ag)
+}

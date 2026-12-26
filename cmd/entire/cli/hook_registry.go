@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -60,6 +61,11 @@ func newAgentHooksCmd(agentName types.AgentName, handler agent.HookSupport) *cob
 		Hidden: true,
 	}
 
+	// A distinct flag makes old CLIs reject the plugin copy before dispatch.
+	if _, ok := agent.AsPluginHookPolicy(handler); ok {
+		cmd.PersistentFlags().Bool(pluginCaptureFlag, false, "called from an agent plugin")
+		_ = cmd.PersistentFlags().MarkHidden(pluginCaptureFlag) //nolint:errcheck // just registered
+	}
 	for _, hookName := range handler.HookNames() {
 		cmd.AddCommand(newAgentHookVerbCmdWithLogging(agentName, hookName))
 	}
@@ -245,6 +251,26 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	return hookErr
 }
 
+const pluginCaptureFlag = "plugin-capture"
+
+func isPluginHook(cmd *cobra.Command) bool {
+	enabled, err := cmd.Flags().GetBool(pluginCaptureFlag)
+	return err == nil && enabled
+}
+
+func allowPluginHook(ctx context.Context, name types.AgentName) bool {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil || !settings.IsSetUpAndEnabled(ctx) {
+		return false
+	}
+	ag, err := agent.Get(name)
+	if err != nil {
+		return false
+	}
+	policy, ok := agent.AsPluginHookPolicy(ag)
+	return ok && policy.AllowPluginHook(ctx, settings.UserTierRepoRule(ctx, root).UserTierTurnsOn(), os.Getenv)
+}
+
 // newAgentHookVerbCmdWithLogging creates a command for a specific hook verb with structured logging.
 // It uses the lifecycle dispatcher (ParseHookEvent → DispatchLifecycleEvent) as the primary path.
 // PostTodo is handled directly as it's Claude-specific and not part of the lifecycle dispatcher.
@@ -260,7 +286,7 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			// and loads redactors, so it must not run in a repo that never
 			// enabled Entire. Same fail-closed gate the git-hook tree applies
 			// before its own call.
-			if !settings.IsSetUpAndEnabled(cmd.Context()) {
+			if isPluginHook(cmd) || !settings.IsSetUpAndEnabled(cmd.Context()) {
 				return
 			}
 			if userScopeStepsAside(cmd, agentName, hookName) {
@@ -278,7 +304,11 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			cmd.SetContext(withHookSession(cmd.Context()))
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return executeAgentHook(cmd, agentName, hookName, false)
+			plugin := isPluginHook(cmd)
+			if plugin && (!hookScopeIsUser(cmd) || !allowPluginHook(cmd.Context(), agentName)) {
+				return nil
+			}
+			return executeAgentHook(cmd, agentName, hookName, plugin)
 		},
 	}
 }

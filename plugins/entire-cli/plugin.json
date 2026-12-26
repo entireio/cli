@@ -1,0 +1,43 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "entire-cli",
+  "version": "0.9.0",
+  "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
+  "author": { "name": "Entire" },
+  "repository": "https://github.com/entireio/cli",
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "Entire CLI",
+        "shortDescription": "Manage Entire from Codex",
+        "longDescription": "Use the installed Entire CLI in a Codex checkout to trace decisions, inspect capture, update trails, resolve findings and manage sessions. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in uses Codex URL prompts or a local macOS browser. Managed streams support macOS and Linux.",
+        "developerName": "Entire",
+        "category": "Developer Tools",
+        "defaultPrompt": [
+          "Show Entire status for this checkout, including capture, login and local streaming.",
+          "Which agents are recorded according to this Entire status output?",
+          "Summarize the open findings on this Entire change and flag anything stale."
+        ],
+        "websiteURL": "https://github.com/entireio/cli",
+        "supportURL": "https://github.com/entireio/cli/issues",
+        "privacyPolicyURL": "https://entire.com/privacy",
+        "termsOfServiceURL": "https://entire.com/terms",
+        "logo": "./assets/light.png",
+        "composerIcon": "./assets/light.png",
+        "logoDark": "./assets/dark.png",
+        "composerIconDark": "./assets/dark.png",
+        "brandColor": "#1C1917",
+        "brandColorDark": "#FFFFFF"
+      },
+      "review": {
+        "commerce": false,
+        "commerce_description": "The CLI is free. The plugin does not sell or process purchases. Optional paid plans on entire.com are separate."
+      },
+      "publication": {
+        "countries": [],
+        "release_notes": "Reuse pending device sign-ins, stop streams on session end and use optional capture hooks and managed cloud updates."
+      }
+    }
+  }
+}
