@@ -58,7 +58,12 @@ versions remain for running processes. Repeat setup to refresh the release.
 An existing external CLI is preserved. The managed directory is a fallback
 after PATH and the local installer directory. For pinned executables a
 private directory exposes only the selected CLI on the child PATH.
-Cloud mode checks unpinned managed releases weekly. See the plugin README for cloud setup.
+Cloud mode checks unpinned managed releases weekly. ENTIRE_CODEX_CLOUD=1
+is advance authorization from the trusted launcher for unattended
+installation and updates. Do not derive it from project configuration.
+With a dotfiles checkout at HOME, temporary PATH links and session markers
+use a private, owner-checked directory under /tmp. Installation still refuses
+a HOME in a checkout. See the plugin README for cloud setup.
 
 Capture approval is scoped to a single checkout and the selected executable.
 The server rechecks their identities and the filtered capture status before

@@ -202,3 +202,20 @@ test('pinned CLI wins on the child PATH without exposing sibling executables', p
   writeFileSync(join(child.PATH.split(delimiter)[0], 'git'), '');
   assert.throws(() => installed({...env, ENTIRE_CODEX_BIN:pin}, cwd), /Unsafe/);
 });
+
+test('dotfiles checkout still permits pin alignment and upload lifecycle markers', posix, async t => {
+  const {env, cwd, file} = fixture(t).binary;
+  mkdirSync(join(env.HOME, '.git'));
+  const {managedRoot, privateRoot} = await import('./skills/entire-cli/scripts/managed.mjs');
+  const {watchSession, endSession} = await import('./skills/entire-cli/scripts/lifecycle.mjs');
+  assert.throws(() => privateRoot(env.HOME, cwd), /checkout/);
+  const root = managedRoot(env.HOME, cwd);
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const cli = installed({...env, PATH:'', ENTIRE_CODEX_BIN:file}, cwd);
+  assert.equal(discover({...cli.binary.env, ENTIRE_CODEX_BIN:''}, cwd).file, file);
+  await new Promise(resolve => {
+    const dispose = watchSession(cli.binary, resolve);
+    t.after(dispose);
+    endSession(env.HOME, cwd, id);
+  });
+});

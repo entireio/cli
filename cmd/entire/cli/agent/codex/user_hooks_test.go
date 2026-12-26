@@ -368,10 +368,10 @@ func TestPluginCaptureYieldsToInstalledHooks(t *testing.T) {
 	projectWithEntireHooks(t, root)
 	ctx := t.Context()
 	ag := &CodexAgent{}
-	assert.False(t, PluginHooksAvailable(ctx), "even untrusted project hooks take precedence")
+	assert.False(t, pluginHooksAvailable(ctx), "even untrusted project hooks take precedence")
 	require.NoError(t, ag.UninstallHooks(ctx))
-	assert.True(t, PluginHooksAvailable(ctx))
+	assert.True(t, pluginHooksAvailable(ctx))
 	_, err := ag.EnsureUserHooks(ctx, nil)
 	require.NoError(t, err)
-	assert.False(t, PluginHooksAvailable(ctx), "user hooks take precedence")
+	assert.False(t, pluginHooksAvailable(ctx), "user hooks take precedence")
 }

@@ -2,13 +2,19 @@ import {createHash} from 'node:crypto';
 import {isAbsolute, join, dirname, delimiter} from 'node:path';
 import {lstatSync, readdirSync, mkdirSync, realpathSync, existsSync, symlinkSync, readlinkSync} from 'node:fs';
 
-export function privateRoot(home, cwd) {
+export function privateRoot(home, cwd, runtime = false) {
   if (!isAbsolute(home || '')) throw Error('Absolute HOME required.');
   const parent = realpathSync(home);
-  const root = join(parent, '.entire-codex-bin');
+  let root = join(parent, '.entire-codex-bin');
   // A managed installation must not become part of a checkout.
   for (let dir = parent; dirname(dir) !== dir; dir = dirname(dir)) {
-    if (existsSync(join(dir, '.git'))) throw Error('HOME is inside a checkout.');
+    if (!existsSync(join(dir, '.git'))) continue;
+    if (!runtime) throw Error('HOME is inside a checkout.');
+    // Dotfiles checkouts cannot host release files. Use a stable private
+    // location shared by hook and server for ephemeral markers and links.
+    const key = createHash('sha256').update(parent).digest('hex');
+    root = join(realpathSync('/tmp'), 'entire-codex-' + process.getuid() + '-' + key);
+    break;
   }
   if (realpathSync(cwd) === root) throw Error('Invalid setup location.');
   const stat = lstatSync(root, {throwIfNoEntry: false});
@@ -19,9 +25,10 @@ export function privateRoot(home, cwd) {
 }
 
 export function managedRoot(home, cwd) {
-  const root = privateRoot(home, cwd);
-  mkdirSync(root, {recursive:true, mode:0o700});
-  return root;
+  const root = privateRoot(home, cwd, true);
+  try { mkdirSync(root, {mode:0o700}); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  return privateRoot(home, cwd, true);
 }
 
 // Only expose the selected executable, never its siblings. An arbitrary
