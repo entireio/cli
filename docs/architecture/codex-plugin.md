@@ -29,6 +29,28 @@ through status JSON so the helper can select a healthy global pin. An
 explicit override wins. A missing bootstrap CLI requires installation or
 an explicit path. The server never runs an installer on startup.
 
+## Setup and capture
+
+The entire shortcut routes to the entire-cli skill. The overview keeps a
+failed account lookup independent of capture. The command map exposes names
+and audience labels from agent-help. The CLI owns repository permissions.
+
+An explicit setup request installs into a private directory under HOME.
+The setup tool requires a host form before downloading. Cloud provisioning
+uses an explicit --install invocation from a trusted plugin copy. Both use
+the same release code. Each origin supplies its own archive and checksums.
+A checksum mismatch is terminal. Only the two named binaries are extracted
+to new files, then a single symlink rename activates the pair. Previous
+versions remain for running processes. Repeat setup to refresh the release.
+An existing external CLI is preserved. The managed directory is a fallback
+after PATH and the local installer directory. Hooks require a parent PATH
+that also resolves Entire. See the plugin README for cloud setup.
+
+Capture approval is scoped to a single checkout and the selected executable.
+The server rechecks their identities and the filtered capture status before
+running enable. The CLI installs hooks and owns deduplication. Already covered
+checkouts return status without reinstalling. No plugin hook records events.
+
 ## Approval and lifecycle
 
 Login, logout and streaming require MCP form elicitation. The server accepts

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.6.2",
+  "version": "0.8.0",
   "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
@@ -9,12 +9,12 @@
     "com.openai": {
       "interface": {
         "displayName": "Entire CLI",
-        "shortDescription": "Trace why code changed",
+        "shortDescription": "Manage Entire from Codex",
         "longDescription": "Use the installed Entire CLI in a Codex checkout to trace decisions, inspect capture, update trails, resolve findings and manage sessions. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in uses Codex URL prompts or a local macOS browser. Managed streams support macOS and Linux.",
         "developerName": "Entire",
         "category": "Developer Tools",
         "defaultPrompt": [
-          "Help me trace a line of code to the Entire checkpoint that explains it.",
+          "Show Entire status for this checkout, including capture, login and local streaming.",
           "Which agents are recorded according to this Entire status output?",
           "Summarize the open findings on this Entire change and flag anything stale."
         ],
@@ -35,7 +35,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Resume a cleanly stopped stream in the same Codex session with fresh approval. Status distinguishes local uploading from a remote session left open for resume."
+        "release_notes": "Use the entire shortcut for status, commands and setup. Install a managed CLI and Git helper on macOS or Linux with approval."
       }
     }
   }
