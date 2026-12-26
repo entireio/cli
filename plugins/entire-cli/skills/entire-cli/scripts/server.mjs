@@ -7,6 +7,7 @@ import {PassThrough} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {auth, installed, login, preview, remoteSession, status, stream} from './codex.mjs';
+import {watchSession} from './lifecycle.mjs';
 import {setup} from './setup.mjs';
 
 const descriptions = {
@@ -44,7 +45,7 @@ let cleanStop;
 const pending = new Map();
 const calls = new Map();
 
-function elicit(params, signal) {
+function elicit(params, signal, read = () => true) {
   if (!forms || closed || signal.aborted) throw Error('Host confirmation unavailable. No action taken.');
   const id = randomUUID();
   return new Promise(resolve => {
@@ -52,10 +53,10 @@ function elicit(params, signal) {
       clearTimeout(timer);
       pending.delete(id);
       signal.removeEventListener('abort', cancel);
-      resolve(result?.action === 'accept' && (params.mode === 'url' || result.content?.confirm === true));
+      resolve(result?.action === 'accept' && (params.mode === 'url' || result.content?.confirm === true) && read(result.content));
     }
     const cancel = () => finish(null);
-    const timer = setTimeout(cancel, 110000);
+    const timer = setTimeout(cancel, params.mode === 'url' ? 900000 : 110000);
     pending.set(id, finish);
     signal.addEventListener('abort', cancel, {once: true});
     send({id, method: 'elicitation/create', params});
@@ -74,7 +75,8 @@ function start(cli, signal) {
   const input = new PassThrough();
   const controller = new AbortController();
   const cancel = () => { controller.abort(); input.end(); };
-  const job = {cancel, thread: cli.binary.env.CODEX_THREAD_ID};
+  const dispose = watchSession(cli.binary, cancel);
+  const job = {cancel, thread: cli.binary.env.CODEX_THREAD_ID, cwd:cli.binary.cwd};
   upload = job;
   lastThread = job.thread;
   lastUpload = undefined;
@@ -101,6 +103,7 @@ function start(cli, signal) {
       reject(error);
     }).finally(() => {
       controller.abort();
+      dispose();
       input.destroy();
       signal.removeEventListener('abort', cancel);
       upload = undefined;
@@ -109,22 +112,85 @@ function start(cli, signal) {
 }
 
 let changingAccount = false;
+let signIn;
+let sessionStore;
+let loginFailure = false;
+
+function loginApproval(env, signal) {
+  const properties = {confirm: {type:'boolean', title:'Start sign-in', default:false}};
+  const headless = process.platform === 'linux' && !env.DBUS_SESSION_BUS_ADDRESS &&
+    env.ENTIRE_TOKEN_STORE === undefined;
+  if (headless) properties.storage = {type:'string', title:'Credential storage for this plugin session',
+    enum:['configured', 'file'], default:'configured'};
+  return elicit({message:'Start Entire device sign-in and open your browser?' +
+    (headless ? ' No desktop keyring detected. File storage keeps tokens on disk. Choose configured to keep CLI defaults.' : ''),
+    requestedSchema:{type:'object', properties, required:Object.keys(properties)}}, signal,
+    content => !headless ? 'configured' : ['configured', 'file'].includes(content.storage) && content.storage);
+}
+
+async function beginLogin(cli, signal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const job = {cancel, cwd:cli.binary.cwd, file:cli.binary.file};
+  signIn = job;
+  loginFailure = false;
+  signal.addEventListener('abort', cancel, {once:true});
+  let announce;
+  const ready = new Promise(resolve => { announce = resolve; });
+  const elicitationId = randomUUID();
+  const open = urlPrompts ? url => elicit({
+    mode:'url', message:'Approve this Entire CLI login in your browser.', url, elicitationId
+  }, controller.signal) : undefined;
+  job.done = (async () => {
+    const choice = await loginApproval(cli.binary.env, controller.signal);
+    if (!choice || controller.signal.aborted) return {cancelled:true};
+    if (choice === 'file') {
+      cli.binary.env.ENTIRE_TOKEN_STORE = 'file';
+    }
+    let result;
+    await login(cli, open, event => {
+      if (event.pending) announce({pending:true, storage:choice, message:'Complete browser approval, then check account_status.'});
+      else result = event;
+    }, controller.signal);
+    if (choice === 'file') sessionStore = choice;
+    if (open && !closed) send({method:'notifications/elicitation/complete', params:{elicitationId}});
+    return result;
+  })().catch(error => {
+    loginFailure = !controller.signal.aborted;
+    throw error;
+  }).finally(() => {
+    controller.abort(); // Release a browser prompt if the device challenge expired.
+    signIn = undefined;
+    signal.removeEventListener('abort', cancel);
+  });
+  // Let fast approvals return verified account details. Once a browser
+  // has accepted the challenge, keep CLI polling independent of the call.
+  const response = await Promise.race([job.done, ready.then(async value => {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return value;
+  })]);
+  signal.removeEventListener('abort', cancel);
+  return response;
+}
+
 async function accountAction(name, cli, signal) {
   if (upload || changingAccount) throw Error('Finish the active stream or account operation first.');
+  if (signIn && (signIn.cwd !== cli.binary.cwd || signIn.file !== cli.binary.file)) {
+    throw Error('Login pending in a different checkout or installation.');
+  }
+  if (name === 'login') {
+    if (signIn) return {pending:true, message:'An Entire login is already pending. Check account_status after approval.'};
+    return beginLogin(cli, signal);
+  }
   changingAccount = true;
   try {
-    if (name === 'login') {
-      if (!await approve('Start Entire device sign-in and open your browser?', signal)) {
-        return {cancelled: true};
-      }
-      let result;
-      const elicitationId = randomUUID();
-      const open = urlPrompts ? url => elicit({
-        mode: 'url', message: 'Approve this Entire CLI login in your browser.', url, elicitationId
-      }, signal) : undefined;
-      await login(cli, open, event => { result = event; }, signal);
-      if (open) send({method: 'notifications/elicitation/complete', params: {elicitationId}});
-      return result;
+    if (signIn) {
+      const job = signIn;
+      if (!await approve('Cancel the pending login? Existing CLI logins will stay active.', signal)) return {cancelled:true};
+      if (signIn !== job) throw Error('Login already finished. Check account_status.');
+      job.cancel();
+      await job.done.catch(() => {});
+      return {loginCancelled:true};
     }
     if (cli.binary.env.ENTIRE_TOKEN) throw Error('Environment token overrides saved logins.');
     const before = auth(cli);
@@ -206,7 +272,13 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
   if (!Object.hasOwn(descriptions, name) || !args || Array.isArray(args) ||
       typeof args !== 'object' || Object.keys(args).length) throw Error('Unsupported tool or arguments.');
   const {thread, cwd} = context(_meta, name === 'stream_stop');
-  if (upload && upload.thread !== thread) throw Error('Another thread owns the upload.');
+  if (name === 'stream_stop' && upload && upload.thread !== thread) {
+    throw Error('Only the owning thread can stop this upload.');
+  }
+  if (upload && (upload.thread !== thread || (cwd && upload.cwd !== cwd))) {
+    upload.cancel();
+    throw Error('Thread or checkout changed. Stopping the prior upload. Verify status before starting another.');
+  }
   if (name === 'stream_stop') {
     const job = upload;
     if (!job) return {owned: false, lastUpload: lastThread === thread ? lastUpload : undefined};
@@ -227,9 +299,10 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
     throw Error('Host confirmation unavailable. No action taken.');
   }
   const env = {...process.env, CODEX_THREAD_ID: thread};
+  if (sessionStore) env.ENTIRE_TOKEN_STORE = sessionStore;
   if (installing) throw Error('CLI setup is pending.');
   if (name === 'setup_cli' || name === 'enable_capture') {
-    if (upload || changingAccount) throw Error('Finish streaming or sign-in before setup.');
+    if (upload || changingAccount || signIn) throw Error('Finish streaming or sign-in before setup.');
     installing = true;
     try {
       if (name === 'enable_capture') return await enableCapture(env, cwd, signal);
@@ -259,7 +332,10 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
         callerAvailable: Boolean(cli.binary.env.CODEX_THREAD_ID), forms, urlPrompts};
     }
     case 'capture_status': return status(cli);
-    case 'account_status': return auth(cli);
+    case 'account_status':
+      if (signIn) return {loginPending:true};
+      return {...auth(cli), ...(loginFailure ? {lastLoginFailed:true} : {}),
+        ...(sessionStore ? {sessionStore} : {})};
     case 'login':
     case 'logout': return accountAction(name, cli, signal);
     case 'stream_check':
@@ -272,7 +348,7 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
         lastUpload: lastThread === thread ? lastUpload : undefined};
     }
     case 'stream_start':
-      if (changingAccount) throw Error('Account change pending.');
+      if (changingAccount || signIn) throw Error('Account change pending.');
       return start(cli, signal);
   }
 }
@@ -289,7 +365,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.8.0'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.9.0'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});
@@ -321,6 +397,7 @@ function shutdown() {
   if (closed) return;
   closed = true;
   for (const controller of calls.values()) controller.abort();
+  signIn?.cancel();
   upload?.cancel();
   lines.close();
   process.stdin.pause();

@@ -1,0 +1,46 @@
+import {createHash} from 'node:crypto';
+import {isAbsolute, join, dirname, delimiter} from 'node:path';
+import {lstatSync, readdirSync, mkdirSync, realpathSync, existsSync, symlinkSync, readlinkSync} from 'node:fs';
+
+export function privateRoot(home, cwd) {
+  if (!isAbsolute(home || '')) throw Error('Absolute HOME required.');
+  const parent = realpathSync(home);
+  const root = join(parent, '.entire-codex-bin');
+  // A managed installation must not become part of a checkout.
+  for (let dir = parent; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) throw Error('HOME is inside a checkout.');
+  }
+  if (realpathSync(cwd) === root) throw Error('Invalid setup location.');
+  const stat = lstatSync(root, {throwIfNoEntry: false});
+  if (stat && (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))) {
+    throw Error('Unsafe managed directory. Expected a private directory owned by this user.');
+  }
+  return root;
+}
+
+export function managedRoot(home, cwd) {
+  const root = privateRoot(home, cwd);
+  mkdirSync(root, {recursive:true, mode:0o700});
+  return root;
+}
+
+// Only expose the selected executable, never its siblings. An arbitrary
+// directory prepended to PATH could replace git, ssh or the user's shell.
+export function alignPath(binary) {
+  const {file, env, cwd} = binary;
+  if (process.platform === 'win32') return binary;
+  const root = managedRoot(env.HOME, cwd);
+  const dir = join(root, 'path-' + createHash('sha256').update(file).digest('hex'));
+  mkdirSync(dir, {recursive:true, mode:0o700});
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) ||
+      dir.includes(delimiter) || readdirSync(dir).some(name => name !== 'entire')) {
+    throw Error('Unsafe Entire PATH directory.');
+  }
+  const link = join(dir, 'entire');
+  try { symlinkSync(file, link); }
+  catch (error) {
+    if (error.code !== 'EEXIST' || readlinkSync(link) !== file) throw Error('Unexpected Entire PATH link.');
+  }
+  return {...binary, env: {...env, PATH:[dir, env.PATH].filter(Boolean).join(delimiter)}};
+}

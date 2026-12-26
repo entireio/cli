@@ -17,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/stretchr/testify/require"
 
@@ -517,4 +518,25 @@ func TestEnsureGitHookGitignore_CreatesButNeverRewrites(t *testing.T) {
 	after, err := os.ReadFile(gitignore)
 	require.NoError(t, err)
 	require.Equal(t, old, string(after))
+}
+
+func TestCodexPluginCaptureRequiresEnabledCheckoutAndOptIn(t *testing.T) {
+	root := t.TempDir()
+	testutil.InitRepo(t, root)
+	t.Chdir(root)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	paths.ClearWorktreeRootCache()
+	entiredir.Reset()
+	t.Cleanup(entiredir.Reset)
+	t.Cleanup(paths.ClearWorktreeRootCache)
+
+	t.Setenv("ENTIRE_CODEX_CAPTURE", "plugin")
+	require.False(t, allowCodexPluginHook(t.Context()))
+	require.NoError(t, settings.Save(t.Context(), &settings.EntireSettings{Enabled: true}))
+	require.True(t, allowCodexPluginHook(t.Context()))
+	for _, mode := range []string{"", "off", "unknown"} {
+		t.Setenv("ENTIRE_CODEX_CAPTURE", mode)
+		require.False(t, allowCodexPluginHook(t.Context()), "mode %q", mode)
+	}
 }

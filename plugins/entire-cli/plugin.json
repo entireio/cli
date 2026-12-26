@@ -1,12 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
   "extensions": {
     "com.openai": {
+      "hooks": "./hooks/hooks.json",
       "interface": {
         "displayName": "Entire CLI",
         "shortDescription": "Manage Entire from Codex",
@@ -35,7 +36,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Use the entire shortcut for status, commands and setup. Install a managed CLI and Git helper on macOS or Linux with approval."
+        "release_notes": "Reuse pending device sign-ins, stop streams on session end and use optional capture hooks and managed cloud updates."
       }
     }
   }

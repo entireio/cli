@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/opencode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -60,6 +62,11 @@ func newAgentHooksCmd(agentName types.AgentName, handler agent.HookSupport) *cob
 		Hidden: true,
 	}
 
+	// A distinct flag makes old CLIs reject the plugin copy before dispatch.
+	if agentName == agent.AgentNameCodex {
+		cmd.PersistentFlags().Bool(codexPluginFlag, false, "called from the Codex plugin")
+		_ = cmd.PersistentFlags().MarkHidden(codexPluginFlag) //nolint:errcheck // just registered
+	}
 	for _, hookName := range handler.HookNames() {
 		cmd.AddCommand(newAgentHookVerbCmdWithLogging(agentName, hookName))
 	}
@@ -245,6 +252,30 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 	return hookErr
 }
 
+const codexPluginFlag = "plugin-capture"
+
+func isCodexPluginHook(cmd *cobra.Command) bool {
+	enabled, err := cmd.Flags().GetBool(codexPluginFlag)
+	return err == nil && enabled
+}
+
+func allowCodexPluginHook(ctx context.Context) bool {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil || !settings.IsSetUpAndEnabled(ctx) {
+		return false
+	}
+	switch os.Getenv("ENTIRE_CODEX_CAPTURE") {
+	case "":
+		if !settings.UserTierRepoRule(ctx, root).UserTierTurnsOn() {
+			return false
+		}
+	case "plugin": // explicit opt-in for enabled project-only repositories
+	default:
+		return false
+	}
+	return codex.PluginHooksAvailable(ctx)
+}
+
 // newAgentHookVerbCmdWithLogging creates a command for a specific hook verb with structured logging.
 // It uses the lifecycle dispatcher (ParseHookEvent → DispatchLifecycleEvent) as the primary path.
 // PostTodo is handled directly as it's Claude-specific and not part of the lifecycle dispatcher.
@@ -260,7 +291,7 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			// and loads redactors, so it must not run in a repo that never
 			// enabled Entire. Same fail-closed gate the git-hook tree applies
 			// before its own call.
-			if !settings.IsSetUpAndEnabled(cmd.Context()) {
+			if isCodexPluginHook(cmd) || !settings.IsSetUpAndEnabled(cmd.Context()) {
 				return
 			}
 			if userScopeStepsAside(cmd, agentName, hookName) {
@@ -278,7 +309,11 @@ func newAgentHookVerbCmdWithLogging(agentName types.AgentName, hookName string) 
 			cmd.SetContext(withHookSession(cmd.Context()))
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return executeAgentHook(cmd, agentName, hookName, false)
+			plugin := isCodexPluginHook(cmd)
+			if plugin && (!hookScopeIsUser(cmd) || !allowCodexPluginHook(cmd.Context())) {
+				return nil
+			}
+			return executeAgentHook(cmd, agentName, hookName, plugin)
 		},
 	}
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {spawn, execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
@@ -110,7 +110,7 @@ switch (process.argv.slice(2).join(' ')) {
   write({id: 0, method: 'initialize', params: {protocolVersion,
     capabilities: forms ? {elicitation: {form: {}, url: {}}} : {}}});
   assert.ok((await read()).result.capabilities.tools);
-  return {repo, proc, exit, call, answer, read, write, meta};
+  return {home, repo, proc, exit, call, answer, read, write, meta};
 }
 
 function result(response) {
@@ -187,7 +187,14 @@ for (const action of ['accept', 'cancel', 'decline']) {
     s.write({id: prompt.id, result: {action}});
     if (action === 'accept') {
       writeFileSync(join(s.repo, 'approved'), '');
-      const done = await s.read();
+      let done = await s.read();
+      if (done.result) {
+        assert.equal(result(done).pending, true);
+        done = await s.read();
+        assert.equal(result(await s.call('account_status')).loggedIn, true);
+        assert.equal(done.params.elicitationId, prompt.params.elicitationId);
+        return;
+      }
       assert.equal(done.method, 'notifications/elicitation/complete');
       assert.equal(done.params.elicitationId, prompt.params.elicitationId);
     }
@@ -297,3 +304,55 @@ test('capture refuses a changed checkout state during approval', posix, async t 
   assert.ok((await s.answer(prompt, true)).result.isError);
   assert.equal(existsSync(join(s.repo, 'enabled')), false);
 });
+
+test('a pending browser login is reused and logout can cancel it without revoking logins', posix, async t => {
+  const s = await setup(t);
+  const browser = await s.answer(await s.call('login'), true);
+  assert.equal(browser.params.mode, 'url');
+  assert.equal(result(await s.call('login')).pending, true);
+  assert.equal(result(await s.call('account_status')).loginPending, true);
+  const cancel = await s.call('logout');
+  assert.match(cancel.params.message, /cancel.*pending/i);
+  s.write({id: cancel.id, result:{action:'accept',content:{confirm:true}}});
+  const pair = [await s.read(), await s.read()];
+  assert.ok(pair.some(r => !r.result.isError && result(r).loginCancelled));
+  assert.equal(existsSync(join(s.repo, 'out')), false);
+});
+
+test('switching the host thread stops the previous upload', posix, async t => {
+  const s = await setup(t);
+  result(await s.answer(await s.call('stream_start'), true));
+  const other = id.replace('1','2');
+  const meta = {threadId:other, 'x-codex-turn-metadata':{thread_id:other,workspaces:{[s.repo]:{}}}};
+  assert.ok((await s.call('stream_start', {}, meta)).result.isError);
+  for (let i = 0; i < 60 && !existsSync(join(s.repo, 'stopped')); i++) await delay(50);
+  assert.ok(existsSync(join(s.repo, 'stopped')));
+});
+
+test('accepted login continues polling after returning the tool result', posix, async t => {
+  const s = await setup(t);
+  const browser = await s.answer(await s.call('login'), true);
+  s.write({id:browser.id, result:{action:'accept'}});
+  assert.equal(result(await s.read()).pending, true);
+  assert.equal(result(await s.call('login')).pending, true);
+  writeFileSync(join(s.repo, 'approved'), '');
+  assert.equal((await s.read()).method, 'notifications/elicitation/complete');
+  assert.equal(result(await s.call('account_status')).loggedIn, true);
+});
+
+for (const [verb, hook_event_name, source] of [['session-end','SessionEnd'], ['session-start','SessionStart','resume']]) {
+  test(hook_event_name + ' stops only its own upload with capture off', posix, async t => {
+    const s = await setup(t);
+    result(await s.answer(await s.call('stream_start'), true));
+    const trigger = session_id => execFileSync(process.execPath, [join(server, '..', 'hook.mjs'), verb], {
+      input:JSON.stringify({hook_event_name, session_id, source}), cwd:s.repo,
+      env:{HOME:s.home, PATH:'', ENTIRE_CODEX_CAPTURE:'off'}
+    });
+    trigger(id.replace('1', '2'));
+    await delay(350);
+    assert.equal(existsSync(join(s.repo, 'stopped')), false);
+    trigger(id);
+    for (let i = 0; i < 60 && !existsSync(join(s.repo, 'stopped')); i++) await delay(50);
+    assert.ok(existsSync(join(s.repo, 'stopped')));
+  });
+}

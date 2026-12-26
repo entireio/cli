@@ -21,7 +21,7 @@ codex plugin add entire-cli@entire-cli
 
 Start a fresh Codex session in the repository you want to work on. Mention
 the Entire CLI plugin explicitly if you also have other Entire skills.
-Installing the plugin leaves your login, hooks and recording settings alone.
+Review the bundled hooks in Codex with `/hooks`. Installing the plugin does not enable recording.
 To remove this plugin, run `codex plugin remove entire-cli@entire-cli`.
 
 ## Shortcuts
@@ -41,7 +41,8 @@ installation of Entire and git-remote-entire. Repeat setup to update that
 pair. Set ENTIRE_PLUGIN_CLI_VERSION to a stable version such as 0.14.1 to
 pin a release. On Windows use the [official installer](https://docs.entire.com/installation).
 
-The server detects a managed installation immediately. For Git and hooks,
+Plugin subprocesses automatically use the selected CLI on their filtered PATH.
+For Git and standalone CLI hooks outside the plugin,
 start Codex with the following PATH if setup reported a managed install.
 
 ```sh
@@ -55,8 +56,15 @@ following in the environment setup and maintenance scripts, substituting
 the location of that copy. Never run setup from an untrusted PR branch.
 
 ```sh
-node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --install
+node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --cloud
 ```
+
+Alternatively, set ENTIRE_CODEX_CLOUD=1 in a trusted, private environment
+with the plugin and its SessionStart hook approved. This opts into automatic
+installation and weekly stable release checks for the managed pair. Pins
+take effect at the next startup. Existing external installs stay untouched.
+Cloud mode selects file storage on disk for plugin commands when neither
+a token nor a store is specified. Use an isolated HOME with no shared cache.
 
 Set PATH for the agent phase too. Setup exports alone do not persist.
 Allow release downloads from install.entire.com or GitHub during setup.
@@ -72,7 +80,13 @@ Capture setup uses Entire's existing Codex and Git hooks. Approving it
 can create tracked configuration files. Review them before committing.
 Checkpoints may contain transcripts and can be uploaded on push. Verify
 the next session separately. Repeating setup leaves existing Codex coverage
-alone. The plugin never adds a second set of lifecycle hooks.
+alone. Bundled capture requires a CLI supporting the hidden --plugin-capture
+flag. Older versions still work with CLI-installed hooks. The plugin defers
+to project and user hooks, including pending or ambiguous configurations.
+It forwards events only for enabled checkouts covered by a user or folder
+rule. Set ENTIRE_CODEX_CAPTURE=plugin to include enabled project-only
+checkouts or ENTIRE_CODEX_CAPTURE=off to disable the fallback. This does
+not install Git hooks or change the CLI's recording settings.
 
 ## Built-in tools
 
@@ -127,6 +141,12 @@ It stays out of chat and tool results. Form-only hosts on local macOS can
 use the default browser. For other hosts or unsupported links, use
 `entire login --device`. Keep codes, tokens and private transcripts out of chat.
 
+On headless Linux the login form can offer file storage for this server
+session. Tokens persist on disk. Set ENTIRE_TOKEN_STORE=file for future
+processes if needed. After opening the browser, login can return pending.
+Repeat login to check the same attempt or check account_status. During a
+pending login, logout offers to cancel only that attempt.
+
 Live streaming requires the separate Entire stream extension. The helper's
 `stream-status` and `stream-check` modes never attach. Managed attach is
 available on macOS or Linux with a persistent server or terminal, an
@@ -144,7 +164,10 @@ can remain listed as `live` while `localState` is `stopped`. The latter
 describes the local uploader. A server restart loses the in-memory stop
 record and the plugin will refuse an unrecognized open stream.
 
-Ask Codex to stop the stream before closing the session. Normal shutdown
+Approved SessionEnd and clear or resume hooks stop the matching local
+upload. Switching threads or checkouts on the same server stops the old
+upload on the next validated tool call. Switching tabs alone may deliver
+no event. Ask Codex to stop before switching. Normal shutdown
 also interrupts the server's child. A supervisor also stops the process group on server disconnect. Verify status after a crash or forced stop.
 The standalone helper's interactive stream mode requires a terminal with
 the verified Codex thread environment. Only use it directly. It waits two

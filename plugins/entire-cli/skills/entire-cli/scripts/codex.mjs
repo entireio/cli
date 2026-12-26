@@ -1,5 +1,6 @@
 // Local Codex companion. The CLI owns credentials, repository resolution,
 // redaction and capture. Never forward raw command output to the conversation.
+import {alignPath} from './managed.mjs';
 import {fork, spawn, spawnSync} from 'node:child_process';
 import {accessSync, constants, existsSync, realpathSync, statSync} from 'node:fs';
 import {delimiter, dirname, isAbsolute, join, relative, sep} from 'node:path';
@@ -51,19 +52,29 @@ export function discover(env = process.env, cwd = process.cwd()) {
 
 // Let the CLI resolve the user's global pin. Never parse a repository's
 // settings or hook command to choose an executable.
+function selected(binary) {
+  let first;
+  try { first = discover({...binary.env, ENTIRE_CODEX_BIN:''}, binary.cwd).file; }
+  catch { /* a pin can be the only executable */ }
+  return client(first === binary.file ? binary : alignPath(binary));
+}
+
 export function installed(env = process.env, cwd = process.cwd()) {
+  if (env.ENTIRE_CODEX_CLOUD === '1' && env.ENTIRE_TOKEN_STORE === undefined && !env.ENTIRE_TOKEN) {
+    env = {...env, ENTIRE_TOKEN_STORE:'file'};
+  }
   const home = env.HOME;
   const search = (env.PATH || '').split(delimiter);
   // Desktop launcher shells often omit the installer's default directory.
   if (home && isAbsolute(home)) search.push(join(home, '.local', 'bin'), join(home, '.entire-codex-bin', 'current'));
   const initial = client(discover({...env, PATH: search.join(delimiter)}, cwd));
-  if (env.ENTIRE_CODEX_BIN) return initial;
+  if (env.ENTIRE_CODEX_BIN) return selected(initial.binary);
   let settings;
   try { settings = initial.json('status'); }
   catch { return initial; } // e.g. outside a checkout
   const pin = settings.user_hooks_binary;
   if (!pin || settings.user_hooks_binary_problem) return initial;
-  return client(discover({...env, ENTIRE_CODEX_BIN: pin}, cwd));
+  return selected(discover({...initial.binary.env, ENTIRE_CODEX_BIN: pin}, cwd));
 }
 
 export function client(binary) {
@@ -157,7 +168,7 @@ export async function login(cli, open = openApproval, output = report, signal) {
       });
   });
   const result = await exit;
-  await approval;
+  if (result === 0) await approval;
   check(opened && result === 0 && !signal?.aborted,
     'Login incomplete. Check status or use device login in your terminal.');
   const account = auth(cli);
@@ -355,6 +366,7 @@ export async function stream(cli, input = process.stdin, output = report, previo
 export async function main(action) {
   const cli = installed();
   switch (action) {
+    case 'path': return process.stdout.write(cli.binary.env.PATH);
     case 'version': return report({executable: cli.binary.file, version: cli.run(['version']).split('\n')[0]});
     case 'login': return login(cli);
     case 'auth': return report(auth(cli));
