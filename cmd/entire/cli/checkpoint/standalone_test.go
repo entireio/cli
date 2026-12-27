@@ -2,10 +2,12 @@ package checkpoint
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	git "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/x/plugin"
 	"github.com/stretchr/testify/assert"
@@ -156,6 +158,78 @@ func TestNewStandaloneRefsStore_NeverSigns(t *testing.T) { //nolint:paralleltest
 
 	assert.Empty(t, checkpointCommit(t, repo, cid).Signature, "a standalone write must leave its commit unsigned")
 	assert.Zero(t, signerAsked, "a standalone write must not load the host's signer")
+}
+
+// Every write request a standalone store accepts, not only Session, leaves
+// its commit unsigned, never loads the host's signer and queues nothing, in a
+// working directory where the CLI's own store would sign.
+func TestNewStandaloneRefsStore_EveryWriteRequestIsUnsignedAndUnqueued(t *testing.T) { //nolint:paralleltest // t.Chdir and objectSignerLoader are process-global
+	setupSigningEnv(t, false)
+	signerAsked := 0
+	objectSignerLoader = func(context.Context) (plugin.Signer, bool) {
+		signerAsked++
+		return &stubSigner{sig: []byte("FAKESIG")}, true
+	}
+	ctx := context.Background()
+	repo := newStandaloneTestRepo(t)
+	store, err := NewStandaloneRefsStore(repo)
+	require.NoError(t, err)
+
+	cid, err := id.GenerateULID()
+	require.NoError(t, err)
+	reservedCID, err := id.GenerateULID()
+	require.NoError(t, err)
+	session := standaloneSession(cid)
+	reserved := standaloneSession(reservedCID)
+
+	steps := []struct {
+		name string
+		cid  id.CheckpointID
+		req  WriteRequest
+	}{
+		{"Session", cid, session},
+		{"ReservedSession", reservedCID, ReservedSession(reserved)},
+		{"SessionTranscript", cid, SessionTranscript{
+			CheckpointID: cid,
+			SessionID:    session.SessionID,
+			Transcript:   redact.AlreadyRedacted([]byte(`{"type":"session","id":"durable-session-1","final":true}` + "\n")),
+			Prompts:      []string{"fix the bug", "and add a test"},
+		}},
+		{"SessionSummary", cid, SessionSummary{CheckpointID: cid, Summary: &Summary{Intent: "fix the bug"}}},
+		{"Tasks", cid, Tasks{CheckpointID: cid, Tasks: []TaskPayload{{
+			ToolUseID:                   "toolu_1",
+			AgentID:                     "agent1",
+			TranscriptUnavailableReason: "no subagent transcript in a durable session",
+		}}}},
+	}
+	for _, step := range steps {
+		before := checkpointTipOrZero(t, repo, step.cid)
+		require.NoError(t, store.Write(ctx, step.req), step.name)
+		commit := checkpointCommit(t, repo, step.cid)
+		require.NotEqual(t, before, commit.Hash, "%s should add a commit to its checkpoint's ref", step.name)
+		assert.Empty(t, commit.Signature, "%s must leave its commit unsigned", step.name)
+	}
+	assert.Zero(t, signerAsked, "no standalone write may load the host's signer")
+
+	q, err := PushQueueForRepo(ctx, repo)
+	require.NoError(t, err)
+	queued, err := q.Peek()
+	require.NoError(t, err)
+	assert.Empty(t, queued, "no standalone write may fill the CLI's push queue")
+}
+
+// checkpointTipOrZero returns the commit a checkpoint's ref points at, or the
+// zero hash while the checkpoint has no ref.
+func checkpointTipOrZero(t *testing.T, repo *git.Repository, cid id.CheckpointID) plumbing.Hash {
+	t.Helper()
+	name, err := LocalRefNameIn(repo, cid)
+	require.NoError(t, err)
+	ref, err := repo.Reference(name, true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return plumbing.ZeroHash
+	}
+	require.NoError(t, err)
+	return ref.Hash()
 }
 
 func TestCommitSigningSkipped(t *testing.T) {
