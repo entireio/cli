@@ -854,7 +854,7 @@ func newCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
-	cmd.Env = append(appendGitConfigEnv(cmd.Env, resolved.rewrites), CheckpointTokenEnvVar+"="+token)
+	cmd.Env = append(AppendGitConfigEnv(cmd.Env, resolved.rewrites), CheckpointTokenEnvVar+"="+token)
 	return cmd
 }
 
@@ -1122,13 +1122,13 @@ func isTokenHelperArg(arg string) bool {
 	return strings.HasSuffix(arg, ".helper="+checkpointTokenHelper)
 }
 
-// appendGitConfigEnv appends config entries (key, value) as GIT_CONFIG_* env vars.
+// AppendGitConfigEnv appends config entries (key, value) as GIT_CONFIG_* env vars.
 //
 // Existing GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries are preserved; the new
 // ones are appended from the next free index and GIT_CONFIG_COUNT is updated
 // accordingly. This keeps caller-injected git config (e.g., safe.directory,
 // custom CA settings) intact.
-func appendGitConfigEnv(baseEnv []string, entries [][2]string) []string {
+func AppendGitConfigEnv(baseEnv []string, entries [][2]string) []string {
 	if len(entries) == 0 {
 		return baseEnv
 	}

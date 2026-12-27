@@ -460,6 +460,9 @@ func addPinnedReviewWorktree(ctx context.Context, root, worktreePath, branch str
 	add := exec.CommandContext(ctx, "git", "-c", "core.hooksPath="+hooksDir,
 		"worktree", "add", "--no-checkout", worktreePath, branch)
 	add.Dir = root
+	if add.Env, err = disableConfigHooksEnv(ctx, root, os.Environ()); err != nil {
+		return err
+	}
 	if output, err := add.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to create worktree: %s: %w", strings.TrimSpace(string(output)), err)
 	}
@@ -485,13 +488,51 @@ func addPinnedReviewWorktree(ctx context.Context, root, worktreePath, branch str
 	checkout := exec.CommandContext(ctx, "git", args...)
 	checkout.Dir = worktreePath
 	if review.untrusted {
-		checkout.Env = append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
+		// Listed again from the worktree: includeIf can add hooks there.
+		env := append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
+		if checkout.Env, err = disableConfigHooksEnv(ctx, worktreePath, env); err != nil {
+			removeWorktree()
+			return err
+		}
 	}
 	if output, err := checkout.CombinedOutput(); err != nil {
 		removeWorktree()
 		return fmt.Errorf("failed to check out worktree: %s: %w", strings.TrimSpace(string(output)), err)
 	}
 	return nil
+}
+
+// disableConfigHooksEnv returns env with every hook defined in git config
+// (hook.<name>.command, git 2.54+) disabled for a git command run in dir. Those
+// hooks ignore core.hooksPath and git has no switch for all of them, so each is
+// disabled by name. GIT_CONFIG_* carries the names because git splits a -c
+// option at its first "=", which a hook name may contain.
+func disableConfigHooksEnv(ctx context.Context, dir string, env []string) ([]string, error) {
+	list := exec.CommandContext(ctx, "git", "config", "-z", "--name-only", "--get-regexp", `^hook\.`)
+	list.Dir = dir
+	list.Env = env
+	output, err := list.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return env, nil // no hook.* keys
+		}
+		return nil, gitOutputError("list hooks in git config", err)
+	}
+	var entries [][2]string
+	seen := make(map[string]bool)
+	for key := range strings.SplitSeq(string(output), "\x00") {
+		// The name can contain dots; keys such as hook.jobs have no name.
+		name := strings.TrimPrefix(key, "hook.")
+		end := strings.LastIndex(name, ".")
+		if end < 0 || seen[name[:end]] {
+			continue
+		}
+		name = name[:end]
+		seen[name] = true
+		entries = append(entries, [2]string{"hook." + name + ".enabled", "false"})
+	}
+	return remote.AppendGitConfigEnv(env, entries), nil
 }
 
 // printTrailWorktreeLocation reports where the worktree lives. On a terminal
