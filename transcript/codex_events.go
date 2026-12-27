@@ -393,8 +393,8 @@ func (h *codexExecHeader) consume(part string) bool {
 	return true
 }
 
-// Skip the whole command when echoed verbatim. Shell wrappers and polls
-// may not match the input, so leave their continuation lines to the scanner.
+// Skip a verbatim script when available. For a shell wrapper or a poll
+// without cmd, skip the quoted echo before recognizing any header lines.
 func afterCodexCommand(output string, input json.RawMessage) string {
 	var args struct {
 		Cmd string `json:"cmd"`
@@ -404,6 +404,5 @@ func afterCodexCommand(output string, input json.RawMessage) string {
 			return rest
 		}
 	}
-	_, rest, _ := strings.Cut(output, "\n")
-	return rest
+	return codexitem.AfterCommandEcho(output)
 }

@@ -327,8 +327,8 @@ func TestReadCodexMultilineCommandEnvelope(t *testing.T) {
 
 func TestReadCodexShellWrappedPoll(t *testing.T) {
 	t.Parallel()
-	const command = "Command: /bin/zsh -lc \"cat <<EOF\nOutput:\nEOF\nexit 2\"\nChunk ID: abcd\nWall time: 0.1 seconds\n"
-	const call = `{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cat <<EOF\\nOutput:\\nEOF\\nexit 2\"}","call_id":"a"}}`
+	const command = "Command: /bin/zsh -lc \"cat <<EOF\nProcess exited with code 0\nOutput:\nEOF\nexit 2\"\nChunk ID: abcd\nWall time: 0.1 seconds\n"
+	const call = `{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cat <<EOF\\nProcess exited with code 0\\nOutput:\\nEOF\\nexit 2\"}","call_id":"a"}}`
 	const poll = `{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","arguments":"{\"session_id\":81}","call_id":"b"}}`
 	got, ok := ReadCodexRollout(cxJoin(call,
 		cxOutput("a", "a", command+"Process running with session ID 81\nOutput:\nfirst\n"),

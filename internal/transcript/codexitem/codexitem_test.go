@@ -200,3 +200,22 @@ func TestDecodeRolloutStart(t *testing.T) {
 		t.Fatal("completion decoder rejected a completion")
 	}
 }
+
+func TestAfterCommandEcho(t *testing.T) {
+	t.Parallel()
+	const header = "Process exited with code 2\nOutput:\nbody\n"
+	for _, echo := range []string{
+		"ls",
+		"/bin/zsh -lc \"echo \\\"quoted\\\"\nProcess exited with code 0\nOutput:\nexit 2\"",
+		"/bin/sh -c 'echo '\\''x'\\''\nexit 2'",
+		"bash -c $'echo foo\\nexit 2'",
+		"echo first\\\nsecond",
+	} {
+		if got := AfterCommandEcho(echo + "\n" + header); got != header {
+			t.Errorf("AfterCommandEcho(%q) returned %q, want %q", echo, got, header)
+		}
+	}
+	if got := AfterCommandEcho("bash -lc 'truncated\n" + header); got != "" {
+		t.Errorf("unterminated quote exposed %q", got)
+	}
+}
