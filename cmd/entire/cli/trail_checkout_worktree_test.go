@@ -932,3 +932,79 @@ func TestDisableConfigHooksEnv(t *testing.T) {
 		t.Fatal("want an error when git config cannot be read")
 	}
 }
+
+// The env returned for a git command has to suppress the hooks on its own: an
+// inherited GIT_CONFIG hides the keys from the listing and an inherited
+// GIT_CONFIG_PARAMETERS, which git sets for the subprocesses of a `git -c ...`
+// command, outranks the entries set here.
+func TestDisableConfigHooksEnvSuppressesHooksUnderInheritedConfigEnv(t *testing.T) {
+	repoDir := newTrailWorktreeTestRepo(t)
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "ran"))
+	runGit(t, repoDir, "config", "hook.env.command", "sh -c 'echo ran >> "+marker+"'")
+	runGit(t, repoDir, "config", "hook.env.event", "post-checkout")
+	runGit(t, repoDir, "checkout", "-q", "-b", "hooked")
+	runGit(t, repoDir, "checkout", "-q", "-")
+	// The setup checkouts above ran the hook themselves.
+	if err := os.Remove(marker); err != nil {
+		t.Fatalf("remove marker: %v", err)
+	}
+
+	base := append(os.Environ(),
+		"GIT_CONFIG=/dev/null",
+		"GIT_CONFIG_PARAMETERS='hook.env.enabled'='true'")
+	env, err := disableConfigHooksEnv(context.Background(), repoDir, base)
+	if err != nil {
+		t.Fatalf("disableConfigHooksEnv: %v", err)
+	}
+
+	checkout := func(env []string, branch string) {
+		cmd := exec.CommandContext(context.Background(), "git", "checkout", "-q", branch)
+		cmd.Dir = repoDir
+		cmd.Env = env
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("checkout %s: %v: %s", branch, err, output)
+		}
+	}
+
+	checkout(env, "hooked")
+	if ran, err := os.ReadFile(marker); err == nil {
+		t.Fatalf("config hook ran with the env returned for it: %q", ran)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("read marker: %v", err)
+	}
+
+	// The same checkout runs the hook without that env, so the check above means
+	// something.
+	checkout(base, "-")
+	checkout(base, "hooked")
+	if _, err := os.ReadFile(marker); err != nil {
+		t.Fatalf("config hook did not run without the env: %v", err)
+	}
+}
+
+func TestDisableConfigHooksEnvIgnoresInheritedConfigEnv(t *testing.T) {
+	repoDir := newTrailWorktreeTestRepo(t)
+	runGit(t, repoDir, "config", "hook.env.command", "true")
+	runGit(t, repoDir, "config", "hook.env.event", "post-checkout")
+
+	env, err := disableConfigHooksEnv(context.Background(), repoDir, []string{
+		"A=b",
+		// Hides the hook keys from `git config`.
+		"GIT_CONFIG=/dev/null",
+		// Outranks the entries set here.
+		"GIT_CONFIG_PARAMETERS='hook.env.enabled'='true'",
+	})
+	if err != nil {
+		t.Fatalf("disableConfigHooksEnv: %v", err)
+	}
+	want := []string{
+		"A=b",
+		"GIT_CONFIG=/dev/null",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=hook.env.enabled",
+		"GIT_CONFIG_VALUE_0=false",
+	}
+	if !slices.Equal(env, want) {
+		t.Fatalf("env = %q, want %q", env, want)
+	}
+}

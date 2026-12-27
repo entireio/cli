@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -508,9 +509,17 @@ func addPinnedReviewWorktree(ctx context.Context, root, worktreePath, branch str
 // disabled by name. GIT_CONFIG_* carries the names because git splits a -c
 // option at its first "=", which a hook name may contain.
 func disableConfigHooksEnv(ctx context.Context, dir string, env []string) ([]string, error) {
+	// GIT_CONFIG_PARAMETERS carries the -c options of the git command that ran
+	// entire; git applies them after the entries set below, which would re-enable
+	// a hook this function disables. They stay out of everything handed back.
+	env = withoutEnv(env, "GIT_CONFIG_PARAMETERS")
 	list := exec.CommandContext(ctx, "git", "config", "-z", "--name-only", "--get-regexp", `^hook\.`)
 	list.Dir = dir
-	list.Env = env
+	// GIT_CONFIG points git config at a file of its own, which hides the keys the
+	// command is about to run from: with GIT_CONFIG=/dev/null the listing comes
+	// back empty while the hooks stay enabled. Hooks in that file never run, so
+	// only the listing drops it.
+	list.Env = withoutEnv(env, "GIT_CONFIG")
 	output, err := list.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -533,6 +542,19 @@ func disableConfigHooksEnv(ctx context.Context, dir string, env []string) ([]str
 		entries = append(entries, [2]string{"hook." + name + ".enabled", "false"})
 	}
 	return gitexec.AppendConfigEnv(env, entries), nil
+}
+
+// withoutEnv returns env without the named variables.
+func withoutEnv(env []string, names ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(names, key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // printTrailWorktreeLocation reports where the worktree lives. On a terminal
