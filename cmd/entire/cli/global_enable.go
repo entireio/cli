@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -42,8 +43,12 @@ const (
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
 func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll, flagCheckpointBackend); err != nil {
+	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll, flagCheckpointBackend, flagCodexCapture); err != nil {
 		return err
+	}
+	mode, _ := cmd.Flags().GetString(flagCodexCapture) //nolint:errcheck // registered on enable
+	if cmd.Flags().Changed(flagCodexCapture) && mode != codex.CapturePlugin && mode != codex.CaptureHooks {
+		return errors.New("--codex-capture must be plugin or hooks")
 	}
 	// Resolved before the disclosure so a bad value agrees to nothing.
 	backendType := ""
@@ -148,12 +153,10 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 
 	fmt.Fprintf(w, "Agents' user-level hooks run %s; run `entire enable --global` from another entire to switch.\n", binary)
 
-	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
-		reportUserHookInstall(cmd, installer, result)
-	})
+	captureErr := installGlobalCapture(cmd, binary, mode)
 	writeGlobalEnableCoverage(ctx, w)
 	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
-	return ruleErr
+	return errors.Join(ruleErr, captureErr)
 }
 
 // chooseRecordingRule sets which repositories global enable records: --org
@@ -421,6 +424,9 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 	w := cmd.OutOrStdout()
 	name := string(installer.Type())
 	switch {
+	case result.ViaPlugin:
+		fmt.Fprintln(w, codexCaptureReport(ctx))
+		return
 	case errors.Is(result.err, agent.ErrUserHooksNotInUse):
 		fmt.Fprintf(w, "%s is not set up here (%s not found); its hooks will be added the next time you run entire after it is.\n",
 			name, agent.UserHooksMissingDir(result.err))
@@ -447,6 +453,9 @@ func runEnableGlobalOr(global, yes *bool, checkpointBackend *string, run func(*c
 	return func(cmd *cobra.Command, args []string) error {
 		if *global {
 			return runEnableGlobal(cmd, *yes, *checkpointBackend)
+		}
+		if cmd.Flags().Changed(flagCodexCapture) {
+			return errors.New("--codex-capture requires --global")
 		}
 		if cmd.Flags().Changed(flagRecordOrg) || cmd.Flags().Changed(flagRecordAll) {
 			cmd.SilenceUsage = true
@@ -736,4 +745,19 @@ func skipsGlobalEnableHooks(cmd *cobra.Command) bool {
 		}
 	}
 	return false
+}
+
+func installGlobalCapture(cmd *cobra.Command, binary, mode string) error {
+	ctx := cmd.Context()
+	var captureErr error
+	if mode != "" {
+		captureErr = codex.SwitchCapture(ctx, mode)
+	}
+	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
+		reportUserHookInstall(cmd, installer, result)
+		if mode == codex.CaptureHooks && installer.Name() == agent.AgentNameCodex && result.err != nil {
+			captureErr = errors.Join(captureErr, fmt.Errorf("restore Codex hooks: %w", result.err))
+		}
+	})
+	return captureErr
 }

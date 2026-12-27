@@ -92,8 +92,10 @@ Never supply fabricated host metadata or bypass a declined approval.
 - For explicit sign-in or sign-out, use login or logout. The host asks for
   confirmation. Login uses the Codex browser prompt where available.
   A pending login continues in the background. Reuse it and verify with
-  account_status. During login, logout only offers to cancel that attempt.
-  Explain that file storage persists credentials on disk. Otherwise logout affects every
+  account_status. Repeat login only for an explicit reopen request in
+  the same thread. Never echo an approval link. File storage saves tokens
+  on disk. Remember-file makes this the default for future CLI processes.
+  Logout asks separately to cancel a pending attempt and to revoke every
   saved CLI login on every machine. Verify with account_status afterward.
 - stream_check previews coverage. stream_status distinguishes server visibility
   from a locally owned upload. For a direct start request, review the preview
@@ -122,6 +124,9 @@ Stop if resolution fails. Explain that standalone Git hooks may require
 the managed bin directory in the parent PATH. Never edit a shell profile
 without an explicit request. Review bundled hooks with /hooks. Capture
 requires an enabled checkout and yields to existing Entire hooks.
+For a user-requested persistent binary selection, use the installed
+setup.mjs beside the helper with --binary and the trusted absolute path,
+or --clear-binary to reset. Verify the result with diagnostics.
 On Windows use the official installer.
 
 For a headless Linux session with no keyring, explain that file storage
@@ -151,7 +156,11 @@ still work. Do not bypass the helper for automated stream starts.
   `entire enable --agent codex --import-history=false` only with explicit
   consent and supported flags. Never bypass refusal. Avoid duplicate hooks, silent history imports, telemetry
   changes and blanket defaults. Global setup that refuses agents belongs in
-  the user's terminal. Inspect the exact scope before disabling.
+  the user's terminal. When help lists --codex-capture, explain the scope of
+  global recording and show `entire enable --global --codex-capture=plugin`
+  or `entire enable --global --codex-capture=hooks` for the user to run.
+  Review /hooks and check status, doctor and agent list. A recent hook
+  alone does not prove coverage. Inspect the exact scope before disabling.
 - Use installed plugin help to list, install or update an explicitly requested
   extension from the official index. Verify its version and command map.
   For doctor, separate diagnosis from repairs. For dispatch, check the

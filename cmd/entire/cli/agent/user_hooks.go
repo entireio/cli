@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
@@ -167,7 +168,8 @@ func AsRequiredHooksReporter(ag Agent) (RequiredHooksReporter, bool) {
 
 // UserHookInstall is one EnsureUserHooks outcome.
 type UserHookInstall struct {
-	Path string
+	ViaPlugin bool
+	Path      string
 	// Changed is how many entries the install changed; 0 when already current.
 	Changed int
 	// Updated: the install replaced Entire hooks already there (an older
@@ -469,4 +471,21 @@ type PluginHookPolicy interface {
 // AsPluginHookPolicy returns the built-in agent's plugin capture policy.
 func AsPluginHookPolicy(ag Agent) (PluginHookPolicy, bool) {
 	return builtinCapability[PluginHookPolicy](ag)
+}
+
+// LockPluginCapture serializes an agent's per-user preference or switch.
+// A switch can also remove hooks, so these locks must be distinct from
+// the user-level hook installation lock.
+func LockPluginCapture(ctx context.Context, name string) (*os.Root, func(), error) {
+	root, err := (userHookState{}).root(true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open plugin capture configuration: %w", err)
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	release, err := flock.AcquireContextIn(lockCtx, root, name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock %s: %w", name, err)
+	}
+	return root, release, nil
 }

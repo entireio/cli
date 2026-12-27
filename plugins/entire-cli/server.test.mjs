@@ -13,7 +13,7 @@ const id = '11111111-aaaa-4aaa-8aaa-111111111111';
 const posix = {skip: process.platform === 'win32', timeout: 60000};
 const server = fileURLToPath(new URL('./skills/entire-cli/scripts/server.mjs', import.meta.url));
 
-async function setup(t, forms = true, protocolVersion = '2025-11-25') {
+async function setup(t, forms = true, protocolVersion = '2025-11-25', headless = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'entire-mcp-')));
   const repo = join(home, 'test checkout');
   const bin = join(home, 'bin');
@@ -40,8 +40,11 @@ switch (process.argv.slice(2).join(' ')) {
   case 'repo view --json':
     out({repoId:'abc',repo:'gh/demo/widget',private:true,apiUrl:'https://api.entire.io'}); break;
   case 'auth status --json':
-    out({logged_in:!fs.existsSync('out'),user:'demo',context:'demo',server:'auth.entire.io',token:'PRIVATE'}); break;
+    out({logged_in:!fs.existsSync('out') && (!fs.existsSync('signed-out') || fs.existsSync('approved')),user:'demo',context:'demo',server:'auth.entire.io',token:'PRIVATE'}); break;
+  case 'agent-help login': console.log('--remember-file-store'); break;
+  case 'login --device --remember-file-store':
   case 'login --device':
+    if (process.argv.includes('--remember-file-store')) fs.writeFileSync('store', process.env.ENTIRE_TOKEN_STORE);
     console.log('Device code: TEST-42');
     console.log('Login URL:');
     console.log('  https://entire.com/cli/auth?user_code=TEST-42');
@@ -78,7 +81,7 @@ switch (process.argv.slice(2).join(' ')) {
 `, {mode: 0o700});
   const proc = spawn(process.execPath, [server], {cwd: home, env: {
     PATH: bin, HOME: home, ENTIRE_CONFIG_DIR: home, ENTIRE_DATA_DIR: home, XDG_CACHE_HOME: home,
-    ENTIRE_TOKEN_STORE: 'file', ENTIRE_TOKEN_STORE_PATH: join(home, 'tokens'),
+    ENTIRE_TOKEN_STORE: headless ? undefined : 'file', ENTIRE_TOKEN_STORE_PATH: join(home, 'tokens'),
     ENTIRE_TEST_AUTH_STORE_FILE: join(home, 'auth'), PIN: executable
   }});
   const exit = once(proc, 'close');
@@ -134,6 +137,8 @@ for (const forms of [true, false]) {
   test(reason + ' prevents login, logout and streaming', posix, async t => {
     const s = await setup(t, forms);
     for (const name of ['login', 'logout', 'stream_start']) {
+      if (name === 'login') writeFileSync(join(s.repo, 'signed-out'), '');
+      else rmSync(join(s.repo, 'signed-out'), {force:true});
       const response = await s.call(name);
       if (forms) assert.equal(result(await s.answer(response, false)).cancelled, true);
       else assert.ok(response.result.isError);
@@ -179,6 +184,7 @@ for (const end of ['stream_stop', 'disconnect', 'server crash', 'stalled worker'
 for (const action of ['accept', 'cancel', 'decline']) {
   test('host browser prompt handles ' + action + ' without returning a code to chat', posix, async t => {
     const s = await setup(t);
+    writeFileSync(join(s.repo, 'signed-out'), '');
     const form = await s.call('login');
     const prompt = await s.answer(form, true);
     assert.equal(prompt.method, 'elicitation/create');
@@ -208,6 +214,7 @@ for (const action of ['accept', 'cancel', 'decline']) {
 test('explicit URL support works independently of the client protocol date', posix, async t => {
   const s = await setup(t, true, '2025-06-18');
   assert.equal(result(await s.call('diagnostics')).urlPrompts, true);
+  writeFileSync(join(s.repo, 'signed-out'), '');
   const prompt = await s.answer(await s.call('login'), true);
   assert.equal(prompt.params.mode, 'url');
   s.write({id: prompt.id, result: {action:'cancel'}});
@@ -307,6 +314,7 @@ test('capture refuses a changed checkout state during approval', posix, async t 
 
 test('a pending browser login is reused and logout can cancel it without revoking logins', posix, async t => {
   const s = await setup(t);
+  writeFileSync(join(s.repo, 'signed-out'), '');
   const browser = await s.answer(await s.call('login'), true);
   assert.equal(browser.params.mode, 'url');
   assert.equal(result(await s.call('login')).pending, true);
@@ -338,10 +346,17 @@ test('non-owners cannot interrupt an upload but an owner checkout change stops i
 
 test('accepted login continues polling after returning the tool result', posix, async t => {
   const s = await setup(t);
+  writeFileSync(join(s.repo, 'signed-out'), '');
   const browser = await s.answer(await s.call('login'), true);
   s.write({id:browser.id, result:{action:'accept'}});
   assert.equal(result(await s.read()).pending, true);
-  assert.equal(result(await s.call('login')).pending, true);
+  const again = await s.call('login');
+  assert.equal(again.params.url, browser.params.url);
+  assert.equal(again.params.mode, 'url');
+  s.write({id:again.id, result:{action:'accept'}});
+  const repeat = await s.read();
+  assert.equal(result(repeat).reopened, true);
+  assert.doesNotMatch(JSON.stringify(repeat), /user_code|TEST-42/);
   writeFileSync(join(s.repo, 'approved'), '');
   assert.equal((await s.read()).method, 'notifications/elicitation/complete');
   assert.equal(result(await s.call('account_status')).loggedIn, true);
@@ -363,3 +378,36 @@ for (const [verb, hook_event_name, source] of [['session-end','SessionEnd'], ['s
     assert.ok(existsSync(join(s.repo, 'stopped')));
   });
 }
+
+test('login reports a verified current account without a device challenge', posix, async t => {
+  const s = await setup(t);
+  assert.equal(result(await s.call('login')).alreadyLoggedIn, true);
+});
+
+test('logout after cancellation asks again before revoking an existing account', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'signed-out'), '');
+  const browser = await s.answer(await s.call('login'), true);
+  assert.equal(browser.params.mode, 'url');
+  rmSync(join(s.repo, 'signed-out'));
+  const cancel = await s.call('logout');
+  s.write({id:cancel.id, result:{action:'accept', content:{confirm:true}}});
+  const messages = [await s.read(), await s.read()];
+  const revoke = messages.find(m => m.method === 'elicitation/create');
+  assert.match(revoke.params.message, /EVERY machine/);
+  assert.equal(existsSync(join(s.repo, 'out')), false);
+  assert.equal(result(await s.answer(revoke, true)).loggedIn, false);
+});
+
+test('headless login can explicitly remember file storage through the CLI', {skip:process.platform !== 'linux', timeout:30000}, async t => {
+  const s = await setup(t, true, '2025-11-25', true);
+  writeFileSync(join(s.repo, 'signed-out'), '');
+  const form = await s.call('login');
+  assert.deepEqual(form.params.requestedSchema.properties.storage.enum, ['configured','file','remember-file']);
+  s.write({id:form.id, result:{action:'accept', content:{confirm:true, storage:'remember-file'}}});
+  const browser = await s.read();
+  assert.equal(browser.params.mode, 'url');
+  assert.equal(readFileSync(join(s.repo,'store'), 'utf8'), 'file');
+  s.write({id:browser.id, result:{action:'decline'}});
+  assert.equal((await s.read()).result.isError, true);
+});

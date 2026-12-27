@@ -1,6 +1,6 @@
 // Local Codex companion. The CLI owns credentials, repository resolution,
 // redaction and capture. Never forward raw command output to the conversation.
-import {alignPath} from './managed.mjs';
+import {alignPath, preferences} from './managed.mjs';
 import {fork, spawn, spawnSync} from 'node:child_process';
 import {accessSync, constants, existsSync, realpathSync, statSync} from 'node:fs';
 import {delimiter, dirname, isAbsolute, join, relative, sep} from 'node:path';
@@ -59,7 +59,8 @@ function selected(binary) {
   return client(first === binary.file ? binary : alignPath(binary));
 }
 
-export function installed(env = process.env, cwd = process.cwd()) {
+export function installed(env = process.env, cwd = process.cwd(), hook = false) {
+  env = preferences(env, cwd);
   if (env.ENTIRE_CODEX_CLOUD === '1' && env.ENTIRE_TOKEN_STORE === undefined && !env.ENTIRE_TOKEN) {
     env = {...env, ENTIRE_TOKEN_STORE:'file'};
   }
@@ -70,17 +71,19 @@ export function installed(env = process.env, cwd = process.cwd()) {
   const initial = client(discover({...env, PATH: search.join(delimiter)}, cwd));
   if (env.ENTIRE_CODEX_BIN) return selected(initial.binary);
   let settings;
-  try { settings = initial.json('status'); }
+  try {
+    settings = hook ? client(initial.binary, 400).json('status','--global') : initial.json('status');
+  }
   catch { return initial; } // e.g. outside a checkout
   const pin = settings.user_hooks_binary;
   if (!pin || settings.user_hooks_binary_problem) return initial;
   return selected(discover({...initial.binary.env, ENTIRE_CODEX_BIN: pin}, cwd));
 }
 
-export function client(binary) {
+export function client(binary, timeout = 20000) {
   function run(args) {
     const result = spawnSync(binary.file, args, {
-      env: binary.env, cwd: binary.cwd, encoding: 'utf8', timeout: 20000, maxBuffer: 16 * 1024 * 1024,
+      env: binary.env, cwd: binary.cwd, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
     });
     const label = args[0] === 'auth' ? 'Login state unknown. Check keyring and network.' :
@@ -119,14 +122,16 @@ function openApproval(url) {
   return result.status === 0;
 }
 
-export async function login(cli, open = openApproval, output = report, signal) {
+export async function login(cli, open = openApproval, output = report, signal, remember = false, onReady) {
   const {file, env} = cli.binary;
   check(!env.ENTIRE_TOKEN, 'Environment token overrides saved logins.');
   if (open === openApproval) {
     check(process.platform === 'darwin' && !env.SSH_CONNECTION && !env.SSH_CLIENT && !env.SSH_TTY,
       'Use Codex browser approval or device login in your own terminal.');
   }
-  const child = spawn(file, ['login', '--device'], {
+  const args = ['login', '--device'];
+  if (remember) args.push('--remember-file-store');
+  const child = spawn(file, args, {
     env, cwd: cli.binary.cwd, stdio: ['ignore', 'pipe', 'ignore'], timeout: 900000, signal
   });
   const exit = new Promise(resolve => {
@@ -163,6 +168,7 @@ export async function login(cli, open = openApproval, output = report, signal) {
           return false;
         }
         opened = true;
+        onReady?.(() => !signal?.aborted && open(url));
         output({pending: 'Complete sign-in in the browser.'});
         return true;
       });
@@ -214,7 +220,7 @@ export function status(cli) {
   }
   return {enabled: s.enabled, enabledBy: s.enabled_by, agents: s.agents, backend: s.checkpoint_backend,
     uncovered: s.uncovered_agents, outdated: s.hooks_outdated,
-    shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
+    codexPlugin: s.codex_plugin, shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
     ignoredSettings: Boolean(s.user_settings_error || s.user_settings_ignored?.length)};
 }
 

@@ -33,6 +33,25 @@ With no arguments it shows status. Try `$entire help`, `$entire setup`,
 These are skill requests. Codex interprets the words following the skill.
 The existing `$entire-cli` skill remains available.
 
+## Capture through the plugin
+
+Use a CLI whose `entire agent-help enable` lists `--codex-capture`.
+Install the plugin in your Codex profile and review all seven hooks in
+`/hooks` first. In your own terminal, choose one of these commands.
+Both enable global recording, which can upload checkpoints on push.
+
+- `entire enable --global --codex-capture=plugin` removes only Entire's
+  user-level Codex hooks. Project hooks continue to take precedence.
+- `entire enable --global --codex-capture=hooks` restores the CLI hooks.
+  Review the new definitions in `/hooks` before relying on them.
+
+The choice persists for this CODEX_HOME across subsequent global enables.
+Check `entire status --global`, `entire agent list` and `entire doctor`.
+A last-seen timestamp means a plugin hook reached the CLI in an enabled
+checkout. It does not verify every event. After 14 days without a hook,
+check the selected profile and trust settings. Global disable stops global
+recording and retains your preference for the next global enable.
+
 ## Managed installation and cloud setup
 
 On macOS or Linux with Node 20+, /usr/bin/curl and /usr/bin/tar, ask for
@@ -41,6 +60,10 @@ installation of Entire and git-remote-entire. Repeat setup to update that
 pair. Set ENTIRE_PLUGIN_CLI_VERSION to a stable version such as 0.14.1 to
 pin a release. On Windows use the [official installer](https://docs.entire.com/installation).
 
+To select a trusted executable across sessions, use
+`node /absolute/plugin/skills/entire-cli/scripts/setup.mjs --binary /absolute/path/to/entire`.
+Use `--clear-binary` to remove this selection. ENTIRE_CODEX_BIN takes priority.
+The selection applies to this HOME. Only select a binary you control.
 Plugin subprocesses automatically use the selected CLI on their filtered PATH.
 For Git and standalone CLI hooks outside the plugin,
 start Codex with the following PATH if setup reported a managed install.
@@ -59,9 +82,15 @@ the location of that copy. Never run setup from an untrusted PR branch.
 node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --cloud
 ```
 
+Use `--cloud-auto` in place of `--cloud` to remember this isolated HOME
+as a cloud environment. This authorizes unattended setup and file token
+storage for future sessions. Use `--cloud-off` to remove that marker.
+ENTIRE_CODEX_CLOUD=0 suppresses automatic behavior for a process.
 Alternatively, set ENTIRE_CODEX_CLOUD=1 in a trusted, private environment
 with the plugin and its SessionStart hook approved. This opts into automatic
 installation and weekly stable release checks for the managed pair.
+Until the CLI advertises --codex-capture, checks run daily. Explicitly
+pinned versions stay pinned.
 This environment variable is authorization to download and activate both
 executables without a separate prompt. Only set it in trusted launchers.
 Never inherit it from a checkout or an untrusted parent process. Pins
@@ -144,11 +173,17 @@ It stays out of chat and tool results. Form-only hosts on local macOS can
 use the default browser. For other hosts or unsupported links, use
 `entire login --device`. Keep codes, tokens and private transcripts out of chat.
 
-On headless Linux the login form can offer file storage for this server
-session. Tokens persist on disk. Set ENTIRE_TOKEN_STORE=file for future
-processes if needed. After opening the browser, login can return pending.
-Repeat login to check the same attempt or check account_status. During a
-pending login, logout offers to cancel only that attempt.
+On headless Linux, choose configured to keep CLI defaults or file to
+use disk storage for this server. With a compatible CLI, remember-file
+also sets token_store in the CLI's config.json after successful sign-in.
+This applies to future CLI processes. It preserves a configured keyring.
+Tokens persist on disk even for the session-only option.
+
+Login checks the current account first. Repeat login in the same thread
+to reopen an accepted browser challenge while the server is still polling.
+Use account_status to check progress without reopening it. Logout first
+asks to cancel a pending attempt. Revoking saved logins on all machines
+requires a separate confirmation.
 
 Live streaming requires the separate Entire stream extension. The helper's
 `stream-status` and `stream-check` modes never attach. Managed attach is

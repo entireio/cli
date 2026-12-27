@@ -375,3 +375,24 @@ func TestPluginCaptureYieldsToInstalledHooks(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, pluginHooksAvailable(ctx), "user hooks take precedence")
 }
+
+func TestPluginCaptureIsProfileLocal(t *testing.T) {
+	home := userCodexHome(t)
+	ctx := t.Context()
+	require.NoError(t, SwitchCapture(ctx, CapturePlugin))
+	notePluginRun(ctx)
+	saved, err := ReadPluginProfile()
+	require.NoError(t, err)
+	require.Equal(t, CapturePlugin, saved.Mode)
+	require.False(t, saved.LastSeen.IsZero())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	other, err := ReadPluginProfile()
+	require.NoError(t, err)
+	require.Empty(t, other.Mode)
+	t.Setenv("CODEX_HOME", home)
+	require.NoError(t, SwitchCapture(ctx, CaptureHooks))
+	restored, err := ReadPluginProfile()
+	require.NoError(t, err)
+	require.Equal(t, CaptureHooks, restored.Mode)
+	require.Equal(t, saved.LastSeen, restored.LastSeen)
+}

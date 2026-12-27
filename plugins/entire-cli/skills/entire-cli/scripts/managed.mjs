@@ -51,3 +51,22 @@ export function alignPath(binary) {
   }
   return {...binary, env: {...env, PATH:[dir, env.PATH].filter(Boolean).join(delimiter)}};
 }
+
+// Runtime preferences live beside the managed pair and never come from
+// workspace settings. Explicit process overrides win over local preferences.
+export function preferences(env, cwd) {
+  if (process.platform === 'win32' || !env.HOME) return env;
+  let root;
+  try { root = privateRoot(env.HOME, cwd); }
+  catch { return env; } // e.g. a dotfiles checkout
+  const selected = join(root, 'selected');
+  const cloud = join(root, 'cloud-auto');
+  const result = {...env};
+  if (!env.ENTIRE_CODEX_BIN && lstatSync(selected, {throwIfNoEntry:false})?.isSymbolicLink()) {
+    result.ENTIRE_CODEX_BIN = readlinkSync(selected);
+  }
+  if (env.ENTIRE_CODEX_CLOUD === undefined && lstatSync(cloud, {throwIfNoEntry:false})?.isDirectory()) {
+    result.ENTIRE_CODEX_CLOUD = '1';
+  }
+  return result;
+}

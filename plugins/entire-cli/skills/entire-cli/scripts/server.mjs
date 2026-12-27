@@ -116,22 +116,28 @@ let signIn;
 let sessionStore;
 let loginFailure = false;
 
-function loginApproval(env, signal) {
+function loginApproval(cli, signal) {
+  const {env} = cli.binary;
   const properties = {confirm: {type:'boolean', title:'Start sign-in', default:false}};
   const headless = process.platform === 'linux' && !env.DBUS_SESSION_BUS_ADDRESS &&
     env.ENTIRE_TOKEN_STORE === undefined;
-  if (headless) properties.storage = {type:'string', title:'Credential storage for this plugin session',
-    enum:['configured', 'file'], default:'configured'};
+  const stores = ['configured', 'file'];
+  if (headless && inspect(() => cli.run(['agent-help','login']).includes('--remember-file-store')) === true) {
+    stores.push('remember-file');
+  }
+  if (headless) properties.storage = {type:'string', title:'Credential storage',
+    enum:stores, default:'configured'};
   return elicit({message:'Start Entire device sign-in and open your browser?' +
-    (headless ? ' No desktop keyring detected. File storage keeps tokens on disk. Choose configured to keep CLI defaults.' : ''),
+    (headless ? ' No desktop keyring detected. File storage keeps tokens on disk. Choose configured for CLI defaults or file for this server.' +
+      (stores.includes('remember-file') ? ' Remember-file changes the default for future Entire CLI sessions on this machine.' : '') : ''),
     requestedSchema:{type:'object', properties, required:Object.keys(properties)}}, signal,
-    content => !headless ? 'configured' : ['configured', 'file'].includes(content.storage) && content.storage);
+    content => !headless ? 'configured' : stores.includes(content.storage) && content.storage);
 }
 
 async function beginLogin(cli, signal) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  const job = {cancel, cwd:cli.binary.cwd, file:cli.binary.file};
+  const job = {cancel, cwd:cli.binary.cwd, file:cli.binary.file, thread:cli.binary.env.CODEX_THREAD_ID};
   signIn = job;
   loginFailure = false;
   signal.addEventListener('abort', cancel, {once:true});
@@ -142,17 +148,22 @@ async function beginLogin(cli, signal) {
     mode:'url', message:'Approve this Entire CLI login in your browser.', url, elicitationId
   }, controller.signal) : undefined;
   job.done = (async () => {
-    const choice = await loginApproval(cli.binary.env, controller.signal);
+    const choice = await loginApproval(cli, controller.signal);
     if (!choice || controller.signal.aborted) return {cancelled:true};
-    if (choice === 'file') {
+    if (choice !== 'configured') {
       cli.binary.env.ENTIRE_TOKEN_STORE = 'file';
+    }
+    const existing = inspect(() => auth(cli));
+    if (existing.loggedIn) {
+      if (choice !== 'configured') sessionStore = 'file';
+      return {...existing, alreadyLoggedIn:true, preferenceSaved:false};
     }
     let result;
     await login(cli, open, event => {
       if (event.pending) announce({pending:true, storage:choice, message:'Complete browser approval, then check account_status.'});
       else result = event;
-    }, controller.signal);
-    if (choice === 'file') sessionStore = choice;
+    }, controller.signal, choice === 'remember-file', reopen => { job.reopen = reopen; });
+    if (choice !== 'configured') sessionStore = 'file';
     if (open && !closed) send({method:'notifications/elicitation/complete', params:{elicitationId}});
     return result;
   })().catch(error => {
@@ -179,24 +190,35 @@ async function accountAction(name, cli, signal) {
     throw Error('Login pending in a different checkout or installation.');
   }
   if (name === 'login') {
-    if (signIn) return {pending:true, message:'An Entire login is already pending. Check account_status after approval.'};
+    if (signIn) {
+      const job = signIn;
+      if (!job.reopen || job.reopening || job.thread !== cli.binary.env.CODEX_THREAD_ID) return {pending:true};
+      job.reopening = true;
+      try {
+        const reopened = await job.reopen();
+        return {pending:signIn === job, reopened:Boolean(reopened), message:'Check account_status after approval.'};
+      } finally { job.reopening = false; }
+    }
+    const current = inspect(() => auth(cli));
+    if (current.loggedIn) return {...current, alreadyLoggedIn:true};
     return beginLogin(cli, signal);
   }
   changingAccount = true;
+  let loginCancelled = false;
   try {
     if (signIn) {
       const job = signIn;
-      if (!await approve('Cancel the pending login? Existing CLI logins will stay active.', signal)) return {cancelled:true};
+      if (!await approve('Cancel the pending login? Revoking saved logins requires separate confirmation.', signal)) return {cancelled:true};
       if (signIn !== job) throw Error('Login already finished. Check account_status.');
       job.cancel();
       await job.done.catch(() => {});
-      return {loginCancelled:true};
+      loginCancelled = true;
     }
     if (cli.binary.env.ENTIRE_TOKEN) throw Error('Environment token overrides saved logins.');
     const before = auth(cli);
-    if (!before.loggedIn) return before;
+    if (!before.loggedIn) return loginCancelled ? {...before, loginCancelled} : before;
     if (!await approve('Revoke ALL saved Entire CLI logins on EVERY machine, including ' +
-      before.account + '? Browser logins remain.', signal)) return {cancelled: true};
+      before.account + '? Browser logins remain.', signal)) return {cancelled:true, loginCancelled};
     if (signal.aborted || !isDeepStrictEqual(auth(cli), before)) throw Error('Account changed or cancelled.');
     cli.run(['logout']);
     return auth(cli);
@@ -365,7 +387,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.9.0'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.10.0'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

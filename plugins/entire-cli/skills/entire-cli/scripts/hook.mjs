@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
-import {join, delimiter} from 'node:path';
-import {discover} from './codex.mjs';
+import {preferences} from './managed.mjs';
+import {installed} from './codex.mjs';
 import {cloudSetup} from './setup.mjs';
 import {endSession} from './lifecycle.mjs';
 
@@ -10,7 +10,7 @@ const verbs = new Set(['session-start', 'session-end', 'user-prompt-submit', 'st
 async function run(verb) {
   if (!verbs.has(verb)) return;
   const cwd = process.cwd();
-  const env = process.env;
+  const env = preferences(process.env, cwd);
   if (verb === 'session-start' && env.ENTIRE_CODEX_CLOUD === '1') {
     try { await cloudSetup(env, cwd, AbortSignal.timeout(90000)); }
     catch { console.error('Entire cloud setup unavailable. Check the release network and run $entire setup.'); }
@@ -35,12 +35,10 @@ async function run(verb) {
   if (env.ENTIRE_CODEX_CAPTURE === 'off') return;
   // Never turn a workspace executable into a trusted hook. The CLI handles
   // eligibility, project/user hook precedence and stdin parsing.
-  const search = [env.PATH];
-  if (env.HOME) search.push(join(env.HOME, '.local/bin'), join(env.HOME, '.entire-codex-bin/current'));
-  const binary = discover({...env, PATH:search.join(delimiter)}, cwd);
+  const {binary} = installed(env, cwd, true);
   const child = spawnSync(binary.file, ['hooks', 'codex', '--plugin-capture', '--scope=user/v1', verb],
     {cwd, env:binary.env, stdio:[input ? 'pipe' : 'inherit', 'pipe', 'ignore'], input,
-      timeout:verb === 'session-end' ? 2400 : 27000, maxBuffer:1024 * 1024});
+      timeout:verb === 'session-end' ? 2100 : 27000, maxBuffer:1024 * 1024});
   if (child.status === 0 && child.stdout.length) process.stdout.write(child.stdout);
 }
 

@@ -58,7 +58,11 @@ versions remain for running processes. Repeat setup to refresh the release.
 An existing external CLI is preserved. The managed directory is a fallback
 after PATH and the local installer directory. For pinned executables a
 private directory exposes only the selected CLI on the child PATH.
-Cloud mode checks unpinned managed releases weekly. ENTIRE_CODEX_CLOUD=1
+Cloud mode checks unpinned managed releases weekly, or daily when
+agent-help enable lacks --codex-capture. A trusted provisioning script
+can mark this private HOME with --cloud-auto. The plugin reads this marker
+and the optional selected executable link from the managed directory.
+A process override wins. No cloud status is inferred from CI or SSH. ENTIRE_CODEX_CLOUD=1
 is advance authorization from the trusted launcher for unattended
 installation and updates. Do not derive it from project configuration.
 With a dotfiles checkout at HOME, temporary PATH links and session markers
@@ -75,6 +79,16 @@ Older binaries reject the flag before dispatch. SessionEnd and resume or
 clear events independently remove private markers for the matching thread.
 The server observes marker removal even with capture off.
 
+## Global capture
+
+The CLI stores mode and a daily last-seen timestamp by resolved CODEX_HOME
+in codex-plugin.json under its user config root. The switch serializes
+mode changes and records plugin mode before removing user hooks. The
+installer rechecks mode under its write lock. Project hooks remain in place.
+Status, agent list and doctor distinguish selection from a recently seen
+hook and flag explicit disablement or 14 days of inactivity. A CLI that
+predates this preference can still install user hooks. They take precedence.
+
 ## Approval and lifecycle
 
 Login, logout and streaming require MCP form elicitation. The server accepts
@@ -84,7 +98,11 @@ the server sends a validated Entire approval link to the host URL prompt.
 The short-lived user code in that URL must match the CLI challenge.
 The link stays out of tool results. Clients without URL support can use
 a local macOS browser. Only the CLI polls for tokens and saves credentials. A pending login is shared within the server and can be cancelled via logout.
-A headless file-store choice applies to this server after verification.
+The owning thread can reopen a validated challenge while the same CLI
+process polls. The server never sends the URL in a tool result. Headless
+file storage applies to this server after verification. Explicit remember-file
+uses the CLI login flag --remember-file-store to save the preference only
+after successful authentication. Revocation always needs a separate form.
 Otherwise logout checks the active account again after confirmation.
 
 Streaming uses a private input pipe to the same controller as the interactive

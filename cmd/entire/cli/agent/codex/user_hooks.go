@@ -126,7 +126,18 @@ func (c *CodexAgent) EnsureUserHooks(ctx context.Context, wanted func(context.Co
 	if err != nil {
 		return agent.UserHookInstall{}, err
 	}
-	return file.Ensure(ctx, wanted) //nolint:wrapcheck // names the file or its lock
+	profile, err := ReadPluginProfile()
+	if err != nil {
+		return agent.UserHookInstall{}, err
+	}
+	if profile.Mode == CapturePlugin {
+		return agent.UserHookInstall{ViaPlugin: true, Path: file.Path}, nil
+	}
+	stillWanted := func(ctx context.Context) bool {
+		current, readErr := ReadPluginProfile()
+		return readErr == nil && current.Mode != CapturePlugin && (wanted == nil || wanted(ctx))
+	}
+	return file.Ensure(ctx, stillWanted) //nolint:wrapcheck // names the file or its lock
 }
 
 // RemoveUserHooks implements agent.UserHookInstaller.
@@ -281,6 +292,11 @@ const pluginCaptureEnv = "ENTIRE_CODEX_CAPTURE"
 
 // AllowPluginHook checks the Codex opt-in before inspecting hook files.
 func (*CodexAgent) AllowPluginHook(ctx context.Context, userRule bool, getenv func(string) string) bool {
+	profile, err := ReadPluginProfile()
+	if err != nil || profile.Mode == CaptureHooks {
+		return false
+	}
+	notePluginRun(ctx)
 	mode := getenv(pluginCaptureEnv)
 	return (mode == "plugin" || (mode == "" && userRule)) && pluginHooksAvailable(ctx)
 }

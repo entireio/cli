@@ -5,8 +5,8 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {setup, release} from './skills/entire-cli/scripts/setup.mjs';
+import {utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {configure, setup, release} from './skills/entire-cli/scripts/setup.mjs';
 import {installed} from './skills/entire-cli/scripts/codex.mjs';
 
 const posix = {skip: !['darwin', 'linux'].includes(process.platform)};
@@ -119,6 +119,15 @@ test('cloud sessions reuse the checked pair and respect an explicit version chan
   await install();
   await install();
   assert.equal(checks, 1);
+  const stamp = join(home, '.entire-codex-bin', 'checked-' + readlinkSync(join(home, '.entire-codex-bin/current')));
+  const previous = new Date(Date.now() - 2 * 86400000);
+  utimesSync(stamp, previous, previous);
+  await install();
+  assert.equal(checks, 2, 'older CLI gets a daily check');
+  writeFileSync(join(home, '.entire-codex-bin/current/entire'), '#!/bin/sh\necho --codex-capture\n');
+  utimesSync(stamp, previous, previous);
+  await install();
+  assert.equal(checks, 2, 'compatible CLI waits a week');
   assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, 'file');
   env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.4';
   assert.equal((await install()).version, '1.2.4');
@@ -148,4 +157,21 @@ if (process.env.FAIL) process.exitCode = 1;
   assert.deepEqual(JSON.parse(run('session-start', start)), {args:expected('session-start'), input:start});
   env.FAIL = '1';
   assert.equal(run('user-prompt-submit', payload), '');
+});
+
+test('trusted setup selects a binary for later shells and scopes cloud automation to this HOME', posix, async t => {
+  const {env, cwd, home} = fixture(t);
+  delete env.ENTIRE_TOKEN_STORE;
+  const file = join(home, 'external-cli');
+  writeFileSync(file, '#!/bin/sh\necho "{}"\n', {mode:0o700});
+  await configure(env, cwd, ['--binary', file]);
+  assert.equal(installed(env, cwd).binary.file, file);
+  assert.equal((await configure(env, cwd, ['--cloud-auto'])).preserved, true);
+  assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, 'file');
+  assert.equal(installed({...env, ENTIRE_CODEX_CLOUD:'0'}, cwd).binary.env.ENTIRE_TOKEN_STORE, undefined);
+  await configure(env, cwd, ['--cloud-off']);
+  assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, undefined);
+  await configure(env, cwd, ['--clear-binary']);
+  assert.throws(() => installed(env, cwd), /unavailable/);
+  await assert.rejects(configure(env, cwd, ['--binary','./entire']), /absolute/);
 });

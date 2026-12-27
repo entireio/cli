@@ -1412,3 +1412,34 @@ func TestEnableLocal_KeepsTheExactOffEntry(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, s.Enabled, "this worktree is on through its local file")
 }
+
+func TestCodexPluginGlobalSwitch(t *testing.T) {
+	homes := isolateAgentUserHomes(t)
+	require.NoError(t, os.MkdirAll(homes.codex, 0o750))
+	hooks := filepath.Join(homes.codex, "hooks.json")
+	_, _, _, out, err := runGlobalCmd(t, true, "", "enable", "--global", "--yes")
+	require.NoError(t, err, out)
+	require.FileExists(t, hooks)
+	run := func(args ...string) string {
+		root := NewRootCmd()
+		var buf bytes.Buffer
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		require.NoError(t, root.Execute(), buf.String())
+		return buf.String()
+	}
+	require.Contains(t, run("enable", "--global", "--yes", "--codex-capture=plugin"), "No plugin hook seen")
+	require.NoFileExists(t, hooks)
+	require.Contains(t, run("agent", "list"), "Codex plugin selected")
+	require.Contains(t, run("status", "--json"), "codex_plugin")
+	require.Contains(t, run("status", "--global", "--json"), "codex_plugin")
+	require.NoError(t, os.WriteFile(filepath.Join(homes.codex, "config.toml"), []byte("[plugins.\"entire-cli@entire-cli\"]\nenabled=false\n"), 0o600))
+	require.Contains(t, run("agent", "list"), "disabled in user settings")
+	require.NoFileExists(t, hooks)
+	run("enable", "--global", "--yes")
+	require.NoFileExists(t, hooks)
+	run("enable", "--global", "--yes", "--codex-capture=hooks")
+	require.FileExists(t, hooks)
+	require.NotContains(t, run("agent", "list"), "Codex plugin selected")
+}

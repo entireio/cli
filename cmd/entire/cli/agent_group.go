@@ -76,6 +76,10 @@ func runAgentList(ctx context.Context, w io.Writer) error {
 	external.DiscoverAndRegister(ctx)
 	scopes := resolveAgentHookScopes(ctx)
 
+	capture := codexCaptureReport(ctx)
+	if capture != "" {
+		fmt.Fprintln(w, capture)
+	}
 	fmt.Fprintln(w, "Agents:")
 	for _, name := range agent.StringList() {
 		marker, scope := "  ", agentHookScopeLabel(scopes, types.AgentName(name))
@@ -86,7 +90,7 @@ func runAgentList(ctx context.Context, w io.Writer) error {
 		fmt.Fprintf(w, "  %s%s%s\n", marker, name, scope)
 	}
 	switch {
-	case len(scopes.project) == 0 && len(scopes.userLevel) == 0:
+	case capture == "" && len(scopes.project) == 0 && len(scopes.userLevel) == 0:
 		fmt.Fprintln(w, "\nNo agents installed. Use 'entire agent add <name>' to install hooks.")
 	case len(scopes.userLevel) > 0:
 		fmt.Fprintln(w, "\nGlobal hooks come from 'entire enable --global' and apply in every repository; those agents need no 'entire agent add'.")

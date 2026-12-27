@@ -5,9 +5,9 @@ import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {join, basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync,
+import {lstatSync, mkdirSync, mkdtempSync, rmdirSync, renameSync, rmSync,
   symlinkSync, writeFileSync, existsSync, readlinkSync} from 'node:fs';
-import {privateRoot} from './managed.mjs';
+import {privateRoot, preferences} from './managed.mjs';
 import {discover} from './codex.mjs';
 
 const run = promisify(execFile);
@@ -64,6 +64,7 @@ function active(root) {
 
 export async function setup(env, cwd, approve, signal, fetchRelease = release, get = download, automatic = false) {
   if (!['linux', 'darwin'].includes(process.platform)) throw Error('Use the platform installer on Windows.');
+  env = preferences(env, cwd);
   const root = privateRoot(env.HOME, cwd);
   const current = active(root);
   let existing;
@@ -89,7 +90,8 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
   const complete = current && binaries.every(file => lstatSync(join(bin, file), {throwIfNoEntry:false})?.isFile());
   const stamp = join(root, 'checked-' + current);
   const age = Date.now() - Math.floor(lstatSync(stamp, {throwIfNoEntry:false})?.mtimeMs);
-  if (automatic && !pin && complete && age >= 0 && age < 7 * 86400000) {
+  if (automatic && !pin && complete && age >= 0 && age < 7 * 86400000 &&
+      (age < 86400000 || await supportsCapture(join(root, current, 'entire'), env, cwd, signal))) {
     return {bin, unchanged: true};
   }
   const version = pin || await latest(signal, get);
@@ -140,10 +142,49 @@ export function cloudSetup(env, cwd, signal) {
   return setup(env, cwd, () => true, signal, release, download, true);
 }
 
+async function supportsCapture(file, env, cwd, signal) {
+  try {
+    const {stdout} = await run(file, ['agent-help', 'enable'], {cwd, env, signal, timeout:5000});
+    return stdout.includes('--codex-capture');
+  } catch { return false; }
+}
+
+export async function configure(env, cwd, args) {
+  const [action, value] = args;
+  if (args.length !== (action === '--binary' ? 2 : 1)) throw Error('Unexpected setup arguments.');
+  const signal = AbortSignal.timeout(90000);
+  if (action === '--install') return setup(env, cwd, () => true, signal);
+  if (action === '--cloud') return cloudSetup(env, cwd, signal);
+  if (!['--binary', '--clear-binary', '--cloud-auto', '--cloud-off'].includes(action)) throw Error('Unknown setup action.');
+  const root = privateRoot(env.HOME, cwd);
+  mkdirSync(root, {recursive:true, mode:0o700});
+  const selected = join(root, 'selected');
+  if (action === '--clear-binary') {
+    rmSync(selected, {force:true});
+    return {cleared:true};
+  }
+  if (action === '--binary') {
+    if (!value) throw Error('An absolute CLI path is required.');
+    const {file} = discover({...env, ENTIRE_CODEX_BIN:value}, cwd);
+    const stage = mkdtempSync(join(root, 'select-'));
+    try {
+      symlinkSync(file, join(stage, 'next'));
+      renameSync(join(stage, 'next'), selected);
+    } finally { rmSync(stage, {recursive:true, force:true}); }
+    return {selected:file};
+  }
+  const marker = join(root, 'cloud-auto');
+  if (action === '--cloud-off') {
+    if (lstatSync(marker, {throwIfNoEntry:false})?.isDirectory()) rmdirSync(marker);
+    return {cloudAuto:false};
+  }
+  const result = await cloudSetup(env, cwd, signal);
+  mkdirSync(marker, {mode:0o700, recursive:true});
+  return {...result, cloudAuto:true};
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv.length !== 3 || !['--install', '--cloud'].includes(process.argv[2])) throw Error('Explicit --install required.');
-  (process.argv[2] === '--cloud' ? cloudSetup(process.env, process.cwd(), new AbortController().signal) :
-    setup(process.env, process.cwd(), () => true, new AbortController().signal))
+  configure(process.env, process.cwd(), process.argv.slice(2))
     .then(value => console.log(JSON.stringify(value))).catch(error => {
       console.error(error.code ? 'Setup failed. Check network, curl, tar and permissions.' : error.message);
       process.exitCode = 1;

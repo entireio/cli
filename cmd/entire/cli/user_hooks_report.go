@@ -48,9 +48,16 @@ func checkUserLevelHooks(cmd *cobra.Command) {
 	if !settings.UserTierEnablesEverywhere(ctx) {
 		return
 	}
+	capture := codexCaptureReport(ctx)
+	if capture != "" {
+		fmt.Fprintln(w, capture)
+	}
 	rewriter := userHookRewriter()
 	installed := false
 	for _, installer := range userHookInstallers() {
+		if capture != "" && installer.Name() == agent.AgentNameCodex {
+			continue
+		}
 		report := installer.InspectUserHooks(ctx)
 		writeUserHookReport(w, installer, report, rewriter)
 		installed = installed || report.State == agent.UserHooksCurrent || report.State == agent.UserHooksOutdated
