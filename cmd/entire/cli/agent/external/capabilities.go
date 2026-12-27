@@ -108,6 +108,12 @@ func (w *wrappedAgent) PrepareTranscript(ctx context.Context, ref string) error 
 	return w.ea.PrepareTranscript(ctx, ref)
 }
 
+// --- TranscriptFetcher ---
+
+func (w *wrappedAgent) FetchTranscript(ctx context.Context, sessionID string) (string, error) {
+	return w.ea.FetchTranscript(ctx, sessionID)
+}
+
 // --- TokenCalculator ---
 
 func (w *wrappedAgent) CalculateTokenUsage(data []byte, offset int) (*agent.TokenUsage, error) {
@@ -160,6 +166,7 @@ var (
 	_ agent.HookSupport            = (*wrappedAgent)(nil)
 	_ agent.TranscriptAnalyzer     = (*wrappedAgent)(nil)
 	_ agent.TranscriptPreparer     = (*wrappedAgent)(nil)
+	_ agent.TranscriptFetcher      = (*wrappedAgent)(nil)
 	_ agent.TokenCalculator        = (*wrappedAgent)(nil)
 	_ agent.TextGenerator          = (*wrappedAgent)(nil)
 	_ agent.TranscriptCompactor    = (*wrappedAgent)(nil)

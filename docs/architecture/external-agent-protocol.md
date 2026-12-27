@@ -67,6 +67,7 @@ Returns agent metadata and declared capabilities.
     "hooks": true,
     "transcript_analyzer": true,
     "transcript_preparer": false,
+    "transcript_fetcher": false,
     "token_calculator": false,
     "text_generator": false,
     "hook_response_writer": false,
@@ -335,6 +336,25 @@ Prepares/processes a transcript file (e.g., converting from raw format).
 - `--session-ref` — Path to the transcript file
 
 **Output:** Exit 0 on success.
+
+### Capability: `transcript_fetcher`
+
+Required when `capabilities.transcript_fetcher` is `true`. Versions that do not know it ignore it.
+
+#### `fetch-transcript --session-id <id>`
+
+Writes the transcript of a session that hooks did not report, and returns its path. `entire session attach` calls it when `resolve-session-file` names no existing file and the user chose this agent. It is never called to find out which agent a session belongs to.
+
+**Arguments:**
+- `--session-id` — Session identifier
+
+**Output (stdout):** JSON
+
+```json
+{"session_file": "/path/to/session/file.jsonl"}
+```
+
+On failure, stderr is shown to the user, so keep it short.
 
 ### Capability: `compact_transcript`
 

@@ -1424,3 +1424,40 @@ esac
 		t.Errorf("ENTIRE_MAX_TRANSCRIPT_BYTES = %q, %v; want %s", got, err, want)
 	}
 }
+
+func TestFetchTranscript(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	wrapped := func(info string) agent.Agent {
+		ag, err := Wrap(newExternalAgent(t, testBinaryDir(t, `#!/bin/sh
+case "$1 $2 $3" in
+  info*) echo '`+info+`' ;;
+  "fetch-transcript --session-id s1") echo '{"session_file":"/tmp/s1.jsonl"}' ;;
+  "fetch-transcript --session-id empty") echo '{}' ;;
+  fetch-transcript*) echo "no such session" >&2; exit 1 ;;
+esac
+`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ag
+	}
+	if _, ok := agent.AsTranscriptFetcher(wrapped(validInfoJSON)); ok {
+		t.Error("an agent that does not declare transcript_fetcher is asked to fetch")
+	}
+	fetcher, ok := agent.AsTranscriptFetcher(wrapped(strings.Replace(validInfoJSON, `"capabilities": {`, `"capabilities": {"transcript_fetcher": true,`, 1)))
+	if !ok {
+		t.Fatal("transcript_fetcher is not recognized")
+	}
+	if path, err := fetcher.FetchTranscript(context.Background(), "s1"); err != nil || path != "/tmp/s1.jsonl" {
+		t.Errorf("FetchTranscript = %q, %v", path, err)
+	}
+	if _, err := fetcher.FetchTranscript(context.Background(), "empty"); err == nil {
+		t.Error("an empty path must be an error")
+	}
+	if _, err := fetcher.FetchTranscript(context.Background(), "s2"); err == nil || !strings.Contains(err.Error(), "no such session") {
+		t.Errorf("err = %v, want the plugin's reason", err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -377,6 +378,25 @@ func (e *Agent) PrepareTranscript(ctx context.Context, sessionRef string) error 
 		return fmt.Errorf("prepare-transcript: %w", err)
 	}
 	return nil
+}
+
+// --- TranscriptFetcher methods ---
+
+// FetchTranscript asks the plugin for a session that its hooks did not report.
+// Its reason for failing is shown to the user as it is.
+func (e *Agent) FetchTranscript(ctx context.Context, sessionID string) (string, error) {
+	stdout, err := e.run(ctx, nil, "fetch-transcript", "--session-id", sessionID)
+	if err != nil {
+		return "", err
+	}
+	var resp SessionFileResponse
+	if err := json.Unmarshal(stdout, &resp); err != nil {
+		return "", fmt.Errorf("fetch-transcript: invalid JSON: %w", err)
+	}
+	if resp.SessionFile == "" {
+		return "", errors.New("fetch-transcript: the agent returned no transcript")
+	}
+	return resp.SessionFile, nil
 }
 
 // --- TokenCalculator methods ---

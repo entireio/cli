@@ -59,7 +59,6 @@ type CapabilityDeclarer interface {
 //   - SubagentTranscriptFetcher
 //   - TaskTranscriptMatcher
 //   - ToolInvocationScanner
-//   - TranscriptFetcher
 //   - TranscriptSanitizer
 //   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
@@ -75,6 +74,7 @@ type DeclaredCaps struct {
 	Hooks                  bool `json:"hooks"`
 	TranscriptAnalyzer     bool `json:"transcript_analyzer"`
 	TranscriptPreparer     bool `json:"transcript_preparer"`
+	TranscriptFetcher      bool `json:"transcript_fetcher"`
 	TokenCalculator        bool `json:"token_calculator"`
 	CompactTranscript      bool `json:"compact_transcript"`
 	TextGenerator          bool `json:"text_generator"`
@@ -236,16 +236,16 @@ func SanitizeTranscriptForStorage(ag Agent, data []byte) []byte {
 	return sanitized
 }
 
-// AsTranscriptFetcher returns the agent as TranscriptFetcher if it implements
-// the interface. This is an optional capability (materializing a transcript on
-// demand for sessions with no hook-cached file), so it resolves by type
-// assertion alone with no DeclaredCaps gate.
+// AsTranscriptFetcher returns the agent as TranscriptFetcher if it both
+// implements the interface and (for CapabilityDeclarer agents) has declared the
+// capability: materializing a transcript on demand for sessions with no
+// hook-cached file.
 func AsTranscriptFetcher(ag Agent) (TranscriptFetcher, bool) {
-	return builtinCapability[TranscriptFetcher](ag)
+	return declaredCapability[TranscriptFetcher](ag, func(c DeclaredCaps) bool { return c.TranscriptFetcher })
 }
 
 // AsSubagentTranscriptFetcher returns the agent as SubagentTranscriptFetcher if
-// it implements the interface. Built-in only, like TranscriptFetcher.
+// it implements the interface. Built-in only.
 func AsSubagentTranscriptFetcher(ag Agent) (SubagentTranscriptFetcher, bool) {
 	return builtinCapability[SubagentTranscriptFetcher](ag)
 }
