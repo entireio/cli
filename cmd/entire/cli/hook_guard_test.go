@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -107,4 +109,70 @@ func TestExecuteAgentHook_SkipsWhenTranscriptPathBelongsToOtherAgent(t *testing.
 	hintPath := filepath.Join(cwd, ".git", "entire-sessions", "abc-session.agent")
 	_, hintErr := os.Stat(hintPath)
 	require.True(t, os.IsNotExist(hintErr), "agent hint must not be written when the hook is forwarded (got: %v)", hintErr)
+}
+
+// Devin runs Claude Code's hooks next to its own, with no transcript path in
+// the payload. Claude Code's must step aside only while Devin's own hooks work,
+// or the session would not be recorded at all.
+func TestShouldSkipForwardedHook_DevinRunsClaudeCodeHooks(t *testing.T) {
+	// Cannot use t.Parallel: mutates $PATH, cwd, env, and the agent registry.
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	// The plugin registered below must not outlive its TempDir.
+	t.Cleanup(agent.SnapshotRegistryForTesting())
+	setupStopTestRepo(t)
+	require.NoError(t, os.MkdirAll(".entire", 0o755))
+	allowPlugins := func(allowed bool) {
+		content := fmt.Sprintf(`{"enabled":true,"external_agents":%t}`, allowed)
+		require.NoError(t, os.WriteFile(filepath.Join(".entire", "settings.local.json"), []byte(content), 0o600))
+	}
+
+	// The plugin reports its hooks as installed while the marker exists.
+	pluginDir := t.TempDir()
+	marker := filepath.Join(pluginDir, "installed")
+	ran := filepath.Join(pluginDir, "ran")
+	script := `#!/bin/sh
+echo "$1" >> '` + ran + `'
+case "$1" in
+  info) echo '{"protocol_version":1,"name":"devin","type":"Devin","description":"d","protected_dirs":[],"hook_names":["stop"],"capabilities":{"hooks":true}}' ;;
+  are-hooks-installed) if [ -e '` + marker + `' ]; then echo '{"installed":true}'; else echo '{"installed":false}'; fi ;;
+esac
+`
+	claude, err := agent.Get(agent.AgentNameClaudeCode)
+	require.NoError(t, err)
+	cursor, err := agent.Get(agent.AgentNameCursor)
+	require.NoError(t, err)
+	event := &agent.Event{Type: agent.TurnStart, SessionID: "snowy-efraasia", Prompt: "hi"}
+	skips := func(ag agent.Agent, ev *agent.Event) bool {
+		return shouldSkipForwardedHook(context.Background(), ag, ev)
+	}
+
+	t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+	allowPlugins(true)
+	require.False(t, skips(claude, event), "plugin not installed: Claude Code's hook must record the session")
+
+	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-devin"), []byte(script), 0o755))
+	t.Setenv("PATH", pluginDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	allowPlugins(false)
+	require.False(t, skips(claude, event), "external agents not allowed")
+	require.NoFileExists(t, ran, "a plugin must not run without external_agents")
+
+	allowPlugins(true)
+	require.False(t, skips(claude, event), "Devin's hooks not installed here")
+
+	require.NoError(t, os.WriteFile(marker, nil, 0o600))
+	require.True(t, skips(claude, event), "Devin's own hook handles this event")
+	require.False(t, skips(cursor, event), "only Claude Code's hooks are run by Devin")
+
+	devin, err := agent.Get("devin")
+	require.NoError(t, err)
+	require.False(t, skips(devin, event), "Devin must record its own session")
+
+	nested := *event
+	nested.SessionRef = filepath.Join(t.TempDir(), "claude.jsonl")
+	require.False(t, skips(claude, &nested), "a Claude Code session started inside Devin names its transcript")
+
+	t.Setenv("DEVIN_PROJECT_DIR", "")
+	require.False(t, skips(claude, event), "not running under Devin")
 }
