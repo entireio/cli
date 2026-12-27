@@ -3011,8 +3011,16 @@ func CreateCommit(ctx context.Context, repo *git.Repository, treeHash, parentHas
 
 // SignCommitBestEffort signs the commit using an on-demand object signer.
 // If signing is disabled, no signer can be created, or signing fails, the commit
-// is left unsigned and the error is logged.
+// is left unsigned and the error is logged. Signing is enabled by the settings
+// resolved from ctx (else the process's working directory) and uses the host's
+// system and global git signing configuration; stores built by
+// NewStandaloneRefsStore skip it entirely.
 func SignCommitBestEffort(ctx context.Context, commit *object.Commit) {
+	// Checked first: a standalone store's caller has no settings file, and the
+	// settings read would resolve one from the process's working directory.
+	if commitSigningSkipped(ctx) {
+		return
+	}
 	if !settings.IsSignCheckpointCommitsEnabled(ctx) {
 		return
 	}

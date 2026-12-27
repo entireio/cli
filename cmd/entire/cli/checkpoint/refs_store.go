@@ -62,6 +62,11 @@ type gitRefsStore struct {
 	// long-lived fetcher-wired store would need an expiry before reusing this.
 	fetchFailureMu sync.Mutex
 	fetchFailure   error
+
+	// standalone marks a store built by NewStandaloneRefsStore for a writer
+	// outside any CLI checkout: its writes never sign their commits and never
+	// enqueue their refs for the CLI's pre-push.
+	standalone bool
 }
 
 // newGitRefsStore constructs the per-checkpoint-ref store for a repository.
@@ -115,11 +120,14 @@ func remoteListDiscoveryEnabled(ctx context.Context) bool {
 // Write dispatches a persistent write request to the matching ref operation,
 // mirroring the git-branch store's Write.
 func (s *gitRefsStore) Write(ctx context.Context, req WriteRequest) error {
+	if s.standalone {
+		ctx = withoutCommitSigning(ctx)
+	}
 	switch r := req.(type) {
 	case Session:
-		return s.writeSession(ctx, WriteOptions(r))
+		return s.writeStandaloneChecked(ctx, WriteOptions(r))
 	case ReservedSession:
-		return s.writeSession(ctx, WriteOptions(r))
+		return s.writeStandaloneChecked(ctx, WriteOptions(r))
 	case SessionTranscript:
 		return s.backfillTranscript(ctx, UpdateOptions(r))
 	case SessionSummary:
@@ -129,6 +137,17 @@ func (s *gitRefsStore) Write(ctx context.Context, req WriteRequest) error {
 	default:
 		return fmt.Errorf("checkpoint: unsupported write request %T", req)
 	}
+}
+
+// writeStandaloneChecked refuses a session write a standalone store cannot
+// make (see NewStandaloneRefsStore), then writes it.
+func (s *gitRefsStore) writeStandaloneChecked(ctx context.Context, opts WriteOptions) error {
+	if s.standalone {
+		if err := standaloneWriteError(opts); err != nil {
+			return err
+		}
+	}
+	return s.writeSession(ctx, opts)
 }
 
 // refBase resolves a checkpoint ref's current tip commit (the parent for the
@@ -585,7 +604,9 @@ func (s *gitRefsStore) updateCheckpointRef(
 	if err != nil {
 		return err
 	}
-	s.enqueueForPush(ctx, refName)
+	if !s.standalone {
+		s.enqueueForPush(ctx, refName)
+	}
 	return nil
 }
 
