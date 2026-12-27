@@ -76,6 +76,17 @@ test('device URL goes only to browser and login is rechecked', posix, async t =>
   await assert.rejects(login(cli, () => assert.fail('unexpected browser launch')), /incomplete/);
 });
 
+test('closing the host prompt after device approval reports the verified login', posix, async t => {
+  const cli = fixture(t);
+  const events = [];
+  // The fixture CLI exits successfully before the host prompt is dismissed.
+  const dismiss = () => new Promise(resolve => setTimeout(() => resolve(false), 150));
+  await login(cli, dismiss, event => events.push(event));
+  assert.deepEqual(events.map(event => event.loggedIn), [true]);
+  cli.data.auth = {logged_in:false};
+  await assert.rejects(login(cli, dismiss, () => assert.fail('unexpected success')), /not verified/);
+});
+
 for (const [name, change] of Object.entries({
   fallback: c => c.data.session.resolution = 'worktree',
   other: c => c.data.session.session_id = 'other',
@@ -133,6 +144,27 @@ for (const stop of ['stop', 'EOF']) {
     assert.doesNotMatch(JSON.stringify(events), /PRIVATE/);
   });
 }
+
+test('capture lists user and project hooks once and distinguishes plugin health', () => {
+  const data = {enabled:true, enabled_by:'global', agents:[], user_hooks:['Codex']};
+  const cli = {json: () => data};
+  assert.deepEqual(status(cli).agents, ['Codex']);
+  assert.deepEqual(status(cli).projectAgents, []);
+  data.agents = ['Codex', 'Pi'];
+  assert.deepEqual(status(cli).agents, ['Codex', 'Pi']);
+  data.agents = [];
+  data.user_hooks = [];
+  for (const report of ['Codex plugin selected but disabled in user settings.',
+    'Codex plugin selected. No recent plugin hook confirmed in the past 14 days.',
+    'Codex plugin selected. No plugin hook seen yet.']) {
+    data.plugin_capture = report;
+    assert.deepEqual(status(cli).agents, []);
+  }
+  data.plugin_capture = 'Codex plugin selected. Last hook seen 2026-12-27T22:56:57Z. Check /hooks for event coverage.';
+  assert.deepEqual(status(cli).agents, ['Codex']);
+  data.enabled = false;
+  assert.deepEqual(status(cli).agents, []);
+});
 
 test('reports hook discovery issues without returning prompts or full paths', posix, t => {
   const cli = fixture(t);

@@ -57,6 +57,35 @@ function fixture(t) {
   return {home, cwd, env, root};
 }
 
+test('cloud provisioning checks native plugin identity before managed setup', posix, t => {
+  const {home, cwd, env, root} = fixture(t);
+  const script = fileURLToPath(new URL('../../scripts/setup-codex-cloud.mjs', import.meta.url));
+  const plugin = fileURLToPath(new URL('./', import.meta.url));
+  const codex = join(home, 'codex');
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'entire'), '#!/bin/sh\nexit 0\n', {mode:0o700});
+  writeFileSync(codex, `#!${process.execPath}
+const fs = require('node:fs');
+const plugin = ${JSON.stringify(plugin)};
+const args = process.argv.slice(2);
+if (args.join(' ') === 'plugin marketplace add ' + process.cwd()) {
+  fs.writeFileSync(process.env.HOME + '/registered', '');
+} else if (args.join(' ') === 'plugin add entire-cli@entire-cli --json' &&
+           fs.existsSync(process.env.HOME + '/registered')) {
+  const version = JSON.parse(fs.readFileSync(plugin + 'plugin.json')).version;
+  console.log(JSON.stringify({pluginId:'entire-cli@entire-cli', installedPath:plugin,
+    version:process.env.BAD_VERSION || version}));
+} else process.exit(1);
+`, {mode:0o700});
+  const run = bad => execFileSync(process.execPath, [script, codex], {cwd, stdio:'pipe',
+    env:{...env, CODEX_HOME:join(home, 'profile'), PATH:bin, BAD_VERSION:bad}});
+  assert.throws(() => run('invalid'), /does not match/);
+  assert.equal(existsSync(join(root, 'cloud-auto')), false);
+  assert.equal(JSON.parse(run()).setup.preserved, true);
+  assert.equal(JSON.parse(run()).setup.cloudAuto, true);
+});
+
 test('cancel, bad pins and symlinked destinations never download', posix, async t => {
   const {home, cwd, env, root} = fixture(t);
   const fail = () => assert.fail('unexpected download');

@@ -89,6 +89,9 @@ Never supply fabricated host metadata or bypass a declined approval.
 
 - diagnostics checks the binary and optional stream extension. capture_status
   checks recording and hook health. account_status filters login information.
+  The agents list combines projectAgents, userHooks and recent plugin activity.
+  Inspect pluginCapture, shadowed and uncovered before claiming coverage.
+  A recent hook alone does not verify every event.
 - For explicit sign-in or sign-out, use login or logout. The host asks for
   confirmation. Login uses the Codex browser prompt where available.
   A pending login continues in the background. Reuse it and verify with
@@ -103,14 +106,26 @@ Never supply fabricated host metadata or bypass a declined approval.
   sharing prior history and future activity. Verify the link and status.
   On stop or failed verification, use stream_stop immediately. Only the
   owning server can stop that upload. Closing it interrupts its child.
-  When localState is stopped, report that local upload ended. The server
-  can still list the session as live so it can resume. Do not poll for
+  Report localState and localUploading first. If stopped and remoteOpen,
+  say "Local upload stopped. The remote session remains open." The legacy
+  live flag describes only the remote listing. An unowned session may
+  have another uploader. Do not infer resumability from remoteOpen alone or poll for
   removal. For an explicit resume in the same thread use stream_check
   followed by stream_start and fresh approval. Never auto-resume.
   If host confirmation is unavailable, leave the start to the user's
   terminal. Never fall back to an automated shell start after refusal.
 
 ## Managed setup
+
+In a hosted workspace, check which tools and hooks the host actually loaded.
+If only skills are available, use an existing trusted CLI for ordinary reads
+via agent-help. If the helper is missing, use only a verified installation
+outside the checkout. For native provisioning, a trusted environment setup
+script can run `node /opt/entire/scripts/setup-codex-cloud.mjs /absolute/path/to/codex`
+from a trusted marketplace snapshot with a private HOME and CODEX_HOME.
+Start a new session with that profile and review /hooks. Never load scripts
+from the task repository or bypass missing approval tools. Installing into
+the VM cannot enable tools on a host that does not load that profile.
 
 For an explicit CLI setup or managed update request on macOS or Linux,
 call setup_cli. Approval covers only the CLI and Git helper. A preserved

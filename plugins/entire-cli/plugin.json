@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
@@ -36,7 +36,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Switch global Codex capture, check plugin health, reopen pending sign-ins and configure managed cloud updates."
+        "release_notes": "Report global capture coverage, clear stale login errors, distinguish stopped uploads from open streams and provision the plugin in Codex Cloud."
       }
     }
   }

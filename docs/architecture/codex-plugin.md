@@ -30,7 +30,7 @@ caller by ancestry. Stopping an owned stream still needs only its thread.
 Codex can omit `CODEX_HOME` from the stdio environment. For those launches,
 the server derives the profile from its own installed location under
 `plugins/cache/<marketplace>/entire-cli/<version>` and passes it to the
-stream extension. An explicit home takes precedence. Source checkouts
+CLI for hook discovery, capture health and streaming. An explicit home takes precedence. Source checkouts
 outside that layout retain the CLI default.
 
 The helper accepts an absolute ENTIRE_CODEX_BIN or searches absolute PATH
@@ -61,6 +61,12 @@ Repository and project reads can run as needed. Creation, cloning and
 adding a local remote require a user task. Destructive and access changes
 remain user-owned. Older binaries retain their own audiences. The Codex
 plugin reads the installed command map and does not override these labels.
+
+For native cloud provisioning, run `scripts/setup-codex-cloud.mjs` from a
+trusted marketplace snapshot with the absolute Codex executable path. It
+registers the marketplace, installs through Codex, checks the installed
+version, then runs managed setup from the original trusted snapshot.
+This does not grant hook trust or change an already running host's tools.
 
 An explicit setup request installs into a private directory under HOME.
 The setup tool requires a host form before downloading. Cloud provisioning
@@ -97,6 +103,12 @@ The server observes marker removal even with capture off.
 
 ## Global capture
 
+The plugin reports project agents and user hooks separately. Its combined
+`agents` list includes Codex when the CLI reports a recent plugin hook.
+The CLI currently exposes this signal only in the English plugin health
+report. An unknown report does not imply coverage. Only project agents
+count toward the checkout-specific enablement check.
+
 Each built-in PluginHookPolicy supplies its capture switch and health
 report. The CLI registers a flag using the agent name and reports the
 selected modes in the plugin_capture field of status JSON.
@@ -109,6 +121,10 @@ hook and flag explicit disablement or 14 days of inactivity. A CLI that
 predates this preference can still install user hooks. They take precedence.
 
 ## Approval and lifecycle
+
+Successful account verification clears previous login failures. A dismissed
+browser prompt cannot establish success on its own. Device login must exit
+successfully and the CLI must verify the account.
 
 Login, logout and streaming require MCP form elicitation. The server accepts
 only an affirmative reply to its outstanding request. Cancellation, timeout
@@ -153,7 +169,9 @@ resumable session after local uploading ends.
 
 ## Immediate resume
 
-The remote live list includes open sessions after attach exits. Only a
+The remote live list includes open sessions after attach exits. The MCP
+server reports `localUploading` from its own uploader and `remoteOpen` from
+this listing. The old `live` field aliases only the remote value. Only a
 verified clean exit records a stop in server memory. A new attach to an
 open session must match the previous workspace, thread, account, repository
 and destination. The listing must identify the owner as the caller, match

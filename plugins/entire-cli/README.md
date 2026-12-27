@@ -74,9 +74,23 @@ codex
 ```
 
 For [Codex Cloud](https://developers.openai.com/codex/cloud/environments/),
-provision a trusted copy of the plugin outside the task checkout. Run the
-following in the environment setup and maintenance scripts, substituting
-the location of that copy. Never run setup from an untrusted PR branch.
+place a trusted snapshot of this marketplace at `/opt/entire` outside the
+task checkout. In a private Linux environment with an absolute HOME and
+CODEX_HOME, run this in setup and maintenance, using the trusted Codex path.
+
+```sh
+node /opt/entire/scripts/setup-codex-cloud.mjs /absolute/path/to/codex
+```
+
+This registers the local marketplace, installs the plugin through Codex
+and opts into managed CLI updates and file storage via `--cloud-auto`.
+Keep the snapshot at the same path for updates. Setup leaves an existing
+marketplace registered at another location alone. Start Codex with the same profile,
+review the seven hooks in `/hooks`, and verify the Entire tools in `/mcp`.
+Hosts that expose only skills may still require a separate host-side install.
+No hook trust is granted by the script. Never run setup from an untrusted PR.
+
+For CLI provisioning alone, run the following with the path to your plugin.
 
 ```sh
 node /opt/entire-cli/skills/entire-cli/scripts/setup.mjs --cloud
@@ -202,8 +216,9 @@ and new activity are shared. Redaction can miss secrets.
 To resume after a clean stop, ask “Resume this stream” in the same Codex
 thread while its plugin server is running. Review the new approval prompt.
 The extension resumes from the last acknowledged event. A remote session
-can remain listed as `live` while `localState` is `stopped`. The latter
-describes the local uploader. A server restart loses the in-memory stop
+can remain open after `localUploading` becomes false. Check `localState`
+for this uploader and `remoteOpen` for the remote listing. The legacy
+`live` field aliases `remoteOpen`. A server restart loses the in-memory stop
 record and the plugin will refuse an unrecognized open stream.
 
 Approved SessionEnd and clear or resume hooks stop the matching local

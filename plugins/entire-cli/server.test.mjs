@@ -36,6 +36,10 @@ switch (process.argv.slice(2).join(' ')) {
   case 'enable --agent codex --import-history=false':
     fs.appendFileSync('enabled','x'); break;
   case 'status --json':
+    if (fs.existsSync('global-only')) {
+      const covered = process.env.CODEX_HOME === ${JSON.stringify(profile)};
+      out({enabled:true,enabled_by:'global',agents:[],user_hooks:covered ? ['Codex'] : []}); break;
+    }
     if (fs.existsSync('fresh') && !fs.existsSync('enabled')) out({error:'not set up'});
     else out({enabled:true,agents:['Codex'],user_hooks_binary:process.env.PIN}); break;
   case 'session current --json':
@@ -218,6 +222,29 @@ for (const action of ['accept', 'cancel', 'decline']) {
   });
 }
 
+test('global coverage appears in the overview without masking project setup', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'global-only'), '');
+  assert.deepEqual(result(await s.call('overview')).capture.agents, ['Codex']);
+  assert.deepEqual(result(await s.call('capture_status')).userHooks, ['Codex']);
+  assert.equal(result(await s.answer(await s.call('enable_capture'), false)).cancelled, true);
+});
+
+test('a failed login flag clears on verified recovery and stays clear after logout', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'signed-out'), '');
+  const browser = await s.answer(await s.call('login'), true);
+  s.write({id:browser.id, result:{action:'cancel'}});
+  assert.ok((await s.read()).result.isError);
+  assert.equal(result(await s.call('account_status')).lastLoginFailed, true);
+  writeFileSync(join(s.repo, 'approved'), '');
+  const recovered = result(await s.call('account_status'));
+  assert.equal(recovered.loggedIn, true);
+  assert.equal(recovered.lastLoginFailed, undefined);
+  assert.equal(result(await s.answer(await s.call('logout'), true)).loggedIn, false);
+  assert.equal(result(await s.call('account_status')).lastLoginFailed, undefined);
+});
+
 test('explicit URL support works independently of the client protocol date', posix, async t => {
   const s = await setup(t, true, '2025-06-18');
   assert.equal(result(await s.call('diagnostics')).urlPrompts, true);
@@ -254,12 +281,15 @@ test('a clean stop permits immediate resume with a new approval while the server
   assert.equal(stopped.owned, false);
   assert.equal(stopped.live, true);
   assert.equal(stopped.localState, 'stopped');
+  assert.equal(stopped.remoteOpen, true);
+  assert.equal(stopped.localUploading, false);
   assert.equal(result(await s.call('stream_check')).resume, true);
   const prompt = await s.call('stream_start');
   assert.match(prompt.params.message, /resume/i);
   assert.equal(result(await s.answer(prompt, false)).cancelled, true);
   const resumed = result(await s.answer(await s.call('stream_start'), true));
   assert.equal(resumed.link, first.link);
+  assert.equal(result(await s.call('stream_status')).localUploading, true);
   assert.equal(readFileSync(join(s.repo, 'started'), 'utf8'), 'xx');
   assert.ok((await s.call('stream_start')).result.isError);
   assert.equal(result(await s.call('stream_stop')).localUploadStopped, id);

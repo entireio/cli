@@ -150,7 +150,7 @@ export async function login(cli, open = openApproval, output = report, signal, r
   });
   let code;
   let next = false;
-  let opened = false;
+  let offered = false;
   const lines = createInterface({input: child.stdout});
   // Keep draining stdout during browser approval. Only one URL can be
   // offered and its user code must match this particular CLI challenge.
@@ -171,13 +171,13 @@ export async function login(cli, open = openApproval, output = report, signal, r
       return;
     }
     const url = match[1] + '?user_code=' + code;
+    offered = true;
     approval = Promise.resolve().then(() => !signal?.aborted && open(url)).catch(() => false)
       .then(accepted => {
         if (!accepted || signal?.aborted) {
           child.kill();
           return false;
         }
-        opened = true;
         onReady?.(() => !signal?.aborted && open(url));
         output({pending: 'Complete sign-in in the browser.'});
         return true;
@@ -185,7 +185,9 @@ export async function login(cli, open = openApproval, output = report, signal, r
   });
   const result = await exit;
   if (result === 0) await approval;
-  check(opened && result === 0 && !signal?.aborted,
+  // A user may approve in a different browser and then dismiss the URL
+  // prompt. Only a completed device login and verified account count.
+  check(offered && result === 0 && !signal?.aborted,
     'Login incomplete. Check status or use device login in your terminal.');
   const account = auth(cli);
   check(account.loggedIn, 'Login not verified.');
@@ -228,7 +230,14 @@ export function status(cli) {
       'failed to load settings or invalid status';
     return {error: reason};
   }
-  return {enabled: s.enabled, enabledBy: s.enabled_by, agents: s.agents, backend: s.checkpoint_backend,
+  const projectAgents = Array.isArray(s.agents) ? s.agents : [];
+  const userHooks = Array.isArray(s.user_hooks) ? s.user_hooks : [];
+  const agents = new Set([...projectAgents, ...userHooks]);
+  // Older CLIs expose plugin health only as a report. Selection alone
+  // does not establish that an enabled plugin has delivered a hook.
+  if (s.enabled && /^Codex plugin selected\. Last hook seen /m.test(s.plugin_capture)) agents.add('Codex');
+  return {enabled: s.enabled, enabledBy: s.enabled_by, agents: [...agents], projectAgents, userHooks,
+    backend: s.checkpoint_backend,
     uncovered: s.uncovered_agents, outdated: s.hooks_outdated,
     pluginCapture: s.plugin_capture, shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
     ignoredSettings: Boolean(s.user_settings_error || s.user_settings_ignored?.length)};
@@ -387,7 +396,10 @@ export async function main(action) {
     case 'login': return login(cli);
     case 'auth': return report(auth(cli));
     case 'status': return report(status(cli));
-    case 'stream-status': return report({live: live(cli)});
+    case 'stream-status': {
+      const remoteOpen = live(cli);
+      return report({remoteOpen, localState:'unknown', live:remoteOpen});
+    }
     case 'stream-check': return report(preview(cli).scope);
     case 'stream': return stream(cli);
     default: throw new Error('Expected version, auth, login, status, stream-status, stream-check or stream.');

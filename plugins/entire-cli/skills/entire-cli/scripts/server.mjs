@@ -22,7 +22,7 @@ const descriptions = {
   login: 'Request browser sign-in to Entire. Requires approval.',
   logout: 'Revoke all saved Entire CLI logins across machines. Requires approval.',
   stream_check: 'Check readiness and redaction coverage for this Codex session without uploading.',
-  stream_status: 'Check localState for this uploader. live means Entire lists an open session, including stopped resumable sessions.',
+  stream_status: 'Report localState and localUploading first. remoteOpen (legacy live) can remain true after upload stops.',
   stream_start: 'Request approval to start or resume uploading prior and future activity of this Codex session to Entire.',
   stream_stop: 'Stop only the upload owned by this server. Does not erase uploaded history.'
 };
@@ -117,6 +117,12 @@ let signIn;
 let sessionStore;
 let loginFailure = false;
 
+function readAccount(cli) {
+  const account = auth(cli);
+  if (account.loggedIn) loginFailure = false;
+  return account;
+}
+
 function loginApproval(cli, signal) {
   const {env} = cli.binary;
   const properties = {confirm: {type:'boolean', title:'Start sign-in', default:false}};
@@ -200,7 +206,7 @@ async function accountAction(name, cli, signal) {
         return {pending:signIn === job, reopened:Boolean(reopened), message:'Check account_status after approval.'};
       } finally { job.reopening = false; }
     }
-    const current = inspect(() => auth(cli));
+    const current = inspect(() => readAccount(cli));
     if (current.loggedIn) return {...current, alreadyLoggedIn:true};
     return beginLogin(cli, signal);
   }
@@ -216,7 +222,7 @@ async function accountAction(name, cli, signal) {
       loginCancelled = true;
     }
     if (cli.binary.env.ENTIRE_TOKEN) throw Error('Environment token overrides saved logins.');
-    const before = auth(cli);
+    const before = readAccount(cli);
     if (!before.loggedIn) return loginCancelled ? {...before, loginCancelled} : before;
     if (!await approve('Revoke ALL saved Entire CLI logins on EVERY machine, including ' +
       before.account + '? Browser logins remain.', signal)) return {cancelled:true, loginCancelled};
@@ -283,7 +289,7 @@ function capturePlan(env, cwd) {
 
 async function enableCapture(env, cwd, signal) {
   const {cli, scope} = capturePlan(env, cwd);
-  if (scope.before.enabled && scope.before.agents?.includes('Codex')) return scope.before;
+  if (scope.before.enabled && scope.before.projectAgents?.includes('Codex')) return scope.before;
   const help = cli.run(['agent-help', 'enable']);
   if (!help.includes('--agent ') || !help.includes('--import-history')) throw Error('Update Entire first.');
   if (!await approve('Enable Entire for Codex in ' + cwd +
@@ -294,7 +300,7 @@ async function enableCapture(env, cwd, signal) {
   }
   cli.run(['enable', '--agent', 'codex', '--import-history=false']);
   const after = status(cli);
-  if (!after.enabled || !after.agents?.includes('Codex')) throw Error('Capture unverified. Check hook coverage.');
+  if (!after.enabled || !after.projectAgents?.includes('Codex')) throw Error('Capture unverified. Check hook coverage.');
   return after;
 }
 
@@ -331,14 +337,15 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
     throw Error('Host confirmation unavailable. No action taken.');
   }
   const env = {...process.env, CODEX_THREAD_ID: thread};
+  // Hook discovery and health are profile-specific just like streaming.
+  const profile = installedProfile();
+  if (!env.CODEX_HOME && profile) env.CODEX_HOME = profile;
   if (name.startsWith('stream_')) {
     // Forks and subagents can have a thread distinct from the root.
     // Without root metadata leave identification to CLI ancestry.
     const roots = [...sessions, env.CODEX_SESSION_ID].filter(id => id !== undefined);
     if (roots.some(id => id !== thread)) throw Error('Cannot stream a different Codex root session.');
     if (roots.length) env.CODEX_SESSION_ID = thread;
-    const profile = installedProfile();
-    if (!env.CODEX_HOME && profile) env.CODEX_HOME = profile;
   }
   if (sessionStore) env.ENTIRE_TOKEN_STORE = sessionStore;
   if (installing) throw Error('CLI setup is pending.');
@@ -356,7 +363,7 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
   switch (name) {
     case 'overview':
       return {checkout: cwd, executable: cli.binary.file, version: inspect(() => cli.run(['version']).split('\n')[0]),
-        capture: inspect(() => status(cli)), account: inspect(() => auth(cli)), localState: localState(thread, cwd)};
+        capture: inspect(() => status(cli)), account: inspect(() => readAccount(cli)), localState: localState(thread, cwd)};
     case 'command_map': {
       const {subcommands} = cli.json('agent-help');
       if (!Array.isArray(subcommands)) throw Error('Command map unavailable.');
@@ -375,7 +382,7 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
     case 'capture_status': return status(cli);
     case 'account_status':
       if (signIn) return {loginPending:true};
-      return {...auth(cli), ...(loginFailure ? {lastLoginFailed:true} : {}),
+      return {...readAccount(cli), ...(loginFailure ? {lastLoginFailed:true} : {}),
         ...(sessionStore ? {sessionStore} : {})};
     case 'login':
     case 'logout': return accountAction(name, cli, signal);
@@ -383,9 +390,10 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
       if (upload) throw Error('Already starting or streaming.');
       return preview(cli, cleanStop).scope;
     case 'stream_status': {
-      const remote = remoteSession(cli);
-      return {owned: Boolean(upload), link: upload?.link, live: Boolean(remote),
-        localState: localState(thread, cwd),
+      const remoteOpen = Boolean(remoteSession(cli));
+      const state = localState(thread, cwd);
+      return {localState:state, localUploading:state === 'uploading', remoteOpen,
+        owned: Boolean(upload), link: upload?.link, live:remoteOpen,
         lastUpload: lastThread === thread ? lastUpload : undefined};
     }
     case 'stream_start':
@@ -406,7 +414,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.10.1'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.10.2'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});
