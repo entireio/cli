@@ -1,6 +1,7 @@
 // Local stdio transport. Keep the checkout, executable, scope and approval
 // outside tool arguments. Never accept an arbitrary command, PID or path.
-import {isAbsolute, join} from 'node:path';
+import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {existsSync, realpathSync, lstatSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {PassThrough} from 'node:stream';
@@ -243,7 +244,16 @@ function context(meta, stopping) {
   if (roots.length !== 1 || !isAbsolute(roots[0]) || !existsSync(join(roots[0], '.git'))) {
     throw Error('Open a single Git checkout in Codex or use the CLI in the target checkout.');
   }
-  return {thread, cwd: realpathSync(roots[0])};
+  return {thread, cwd: realpathSync(roots[0]), sessions:[meta.sessionId, turn.session_id]};
+}
+
+// Codex filters CODEX_HOME out of the stdio environment. Only infer it
+// from this installed module, never from tool arguments or the workspace.
+function installedProfile() {
+  const plugin = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
+  const cache = resolve(plugin, '../../..');
+  if (basename(dirname(plugin)) === 'entire-cli' && basename(cache) === 'cache' &&
+      basename(dirname(cache)) === 'plugins') return resolve(cache, '../..');
 }
 
 function localState(thread, cwd) {
@@ -293,7 +303,7 @@ let installing = false;
 async function invoke({name, arguments: args = {}, _meta}, signal) {
   if (!Object.hasOwn(descriptions, name) || !args || Array.isArray(args) ||
       typeof args !== 'object' || Object.keys(args).length) throw Error('Unsupported tool or arguments.');
-  const {thread, cwd} = context(_meta, name === 'stream_stop');
+  const {thread, cwd, sessions} = context(_meta, name === 'stream_stop');
   if (upload && upload.thread !== thread) {
     throw Error('Another thread owns the upload.');
   }
@@ -321,6 +331,15 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
     throw Error('Host confirmation unavailable. No action taken.');
   }
   const env = {...process.env, CODEX_THREAD_ID: thread};
+  if (name.startsWith('stream_')) {
+    // Forks and subagents can have a thread distinct from the root.
+    // Without root metadata leave identification to CLI ancestry.
+    const roots = [...sessions, env.CODEX_SESSION_ID].filter(id => id !== undefined);
+    if (roots.some(id => id !== thread)) throw Error('Cannot stream a different Codex root session.');
+    if (roots.length) env.CODEX_SESSION_ID = thread;
+    const profile = installedProfile();
+    if (!env.CODEX_HOME && profile) env.CODEX_HOME = profile;
+  }
   if (sessionStore) env.ENTIRE_TOKEN_STORE = sessionStore;
   if (installing) throw Error('CLI setup is pending.');
   if (name === 'setup_cli' || name === 'enable_capture') {
@@ -387,7 +406,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.10.0'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.10.1'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

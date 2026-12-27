@@ -15,10 +15,20 @@ const hosts = ['https://install.entire.com', 'https://github.com/entireio/cli/re
 const binaries = ['entire', 'git-remote-entire'];
 const semver = /^\d+\.\d+\.\d+$/;
 
+// Hosted workspaces can require a proxy for all outbound HTTPS.
+// Keep unrelated credentials, curl configuration and TLS overrides out of the child.
+export function curlEnvironment(env) {
+  const result = {PATH: '/usr/bin:/bin'};
+  for (const key of ['https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NO_PROXY']) {
+    if (env[key] !== undefined) result[key] = env[key];
+  }
+  return result;
+}
+
 async function download(url, maxBuffer, signal) {
   const {stdout} = await run('/usr/bin/curl', ['-q', '--proto', '=https', '--proto-redir',
     '=https', '-fsSL', '--max-time', '60', '--connect-timeout', '10', url],
-    {encoding: 'buffer', maxBuffer, signal, env: {PATH: '/usr/bin:/bin'}});
+    {encoding: 'buffer', maxBuffer, signal, env: curlEnvironment(process.env)});
   return stdout;
 }
 

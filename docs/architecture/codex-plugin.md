@@ -21,6 +21,17 @@ The server accepts no tool arguments. It passes the workspace as the
 subprocess working directory and the validated thread ID to the CLI.
 The CLI resolves the actual session. A worktree guess, different session,
 different agent, ended session or wrong checkout blocks automatic attach.
+For stream checks, status and start, the server compares the host's
+`sessionId`, turn `session_id` and inherited `CODEX_SESSION_ID` with the
+thread. Any disagreement blocks streaming. A matching root ID is passed to
+the CLI as `CODEX_SESSION_ID`. Without a root ID the CLI must identify the
+caller by ancestry. Stopping an owned stream still needs only its thread.
+
+Codex can omit `CODEX_HOME` from the stdio environment. For those launches,
+the server derives the profile from its own installed location under
+`plugins/cache/<marketplace>/entire-cli/<version>` and passes it to the
+stream extension. An explicit home takes precedence. Source checkouts
+outside that layout retain the CLI default.
 
 The helper accepts an absolute ENTIRE_CODEX_BIN or searches absolute PATH
 entries followed by the normal local install directory. It filters checkout
@@ -54,7 +65,9 @@ plugin reads the installed command map and does not override these labels.
 An explicit setup request installs into a private directory under HOME.
 The setup tool requires a host form before downloading. Cloud provisioning
 uses --cloud or an approved SessionStart hook with ENTIRE_CODEX_CLOUD=1. Both use
-the same release code. Each origin supplies its own archive and checksums.
+the same release code. Release downloads pass HTTPS_PROXY, ALL_PROXY,
+NO_PROXY and their lowercase forms to curl alongside a fixed PATH.
+Each origin supplies its own archive and checksums.
 A checksum mismatch is terminal. Only the two named binaries are extracted
 to new files, then a single symlink rename activates the pair. Previous
 versions remain for running processes. Repeat setup to refresh the release.

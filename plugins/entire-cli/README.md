@@ -189,6 +189,10 @@ Live streaming requires the separate Entire stream extension. The helper's
 `stream-status` and `stream-check` modes never attach. Managed attach is
 available on macOS or Linux with a persistent server or terminal, an
 Entire production API origin and a verified current Codex session.
+Start streaming from the root Codex thread. The plugin checks the root
+session identity even when only bundled hooks are active. Marketplace
+installs support custom Codex profiles without copying transcripts to
+`~/.codex`.
 The plugin checks for a stable entire-stream 0.3.x build with a recorded commit
 and for installed attach help describing Codex, foreground operation
 and repository and user redaction. Changed help can block automatic attach. It rejects ignored settings, scanner warnings and

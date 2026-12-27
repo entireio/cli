@@ -5,9 +5,9 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync} from 'node:fs';
+import {cpSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 
 const id = '11111111-aaaa-4aaa-8aaa-111111111111';
 const posix = {skip: process.platform === 'win32', timeout: 60000};
@@ -17,6 +17,9 @@ async function setup(t, forms = true, protocolVersion = '2025-11-25', headless =
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'entire-mcp-')));
   const repo = join(home, 'test checkout');
   const bin = join(home, 'bin');
+  const profile = join(home, 'custom profile');
+  const scripts = join(profile, 'plugins', 'cache', 'local', 'entire-cli', '1.0.0', 'skills', 'entire-cli', 'scripts');
+  cpSync(dirname(server), scripts, {recursive:true});
   mkdirSync(join(repo, '.git'), {recursive: true});
   mkdirSync(bin);
   const executable = join(bin, 'entire');
@@ -36,6 +39,9 @@ switch (process.argv.slice(2).join(' ')) {
     if (fs.existsSync('fresh') && !fs.existsSync('enabled')) out({error:'not set up'});
     else out({enabled:true,agents:['Codex'],user_hooks_binary:process.env.PIN}); break;
   case 'session current --json':
+    if (fs.existsSync('plugin-only') && process.env.CODEX_SESSION_ID !== id) {
+      out({session_id:id,agent:'Codex',resolution:'worktree',worktree_path:process.cwd(),status:'active'}); break;
+    }
     out({session_id:id,agent:'Codex',resolution:'caller-env',worktree_path:process.cwd(),status:'active'}); break;
   case 'repo view --json':
     out({repoId:'abc',repo:'gh/demo/widget',private:true,apiUrl:'https://api.entire.io'}); break;
@@ -68,6 +74,7 @@ switch (process.argv.slice(2).join(' ')) {
   case 'redaction-config --json':
     out({scanners:{betterleaks:true},user_rules_checked:true,user_rules:['PRIVATE']}); break;
   case 'stream attach codex:' + id:
+    if (process.env.CODEX_HOME !== ${JSON.stringify(profile)}) process.exit(4);
     process.on('SIGTERM', () => {
       fs.writeFileSync('stopped','');
       if (!fs.existsSync('ignore-term')) process.exit(0);
@@ -79,7 +86,7 @@ switch (process.argv.slice(2).join(' ')) {
   default: process.exit(2);
 }
 `, {mode: 0o700});
-  const proc = spawn(process.execPath, [server], {cwd: home, env: {
+  const proc = spawn(process.execPath, [join(scripts, 'server.mjs')], {cwd: home, env: {
     PATH: bin, HOME: home, ENTIRE_CONFIG_DIR: home, ENTIRE_DATA_DIR: home, XDG_CACHE_HOME: home,
     ENTIRE_TOKEN_STORE: headless ? undefined : 'file', ENTIRE_TOKEN_STORE_PATH: join(home, 'tokens'),
     ENTIRE_TEST_AUTH_STORE_FILE: join(home, 'auth'), PIN: executable
@@ -219,6 +226,23 @@ test('explicit URL support works independently of the client protocol date', pos
   assert.equal(prompt.params.mode, 'url');
   s.write({id: prompt.id, result: {action:'cancel'}});
   assert.equal((await s.read()).result.isError, true);
+});
+
+test('plugin-only capture uses host root identity and the installed profile for attach', posix, async t => {
+  const s = await setup(t);
+  writeFileSync(join(s.repo, 'plugin-only'), '');
+  assert.ok((await s.call('stream_check')).result.isError);
+  const turn = JSON.parse(s.meta['x-codex-turn-metadata']);
+  const meta = {...s.meta, sessionId:id, 'x-codex-turn-metadata':{...turn, session_id:id}};
+  const other = id.replace('1', '2');
+  for (const bad of [{...meta, sessionId:other},
+    {...meta, 'x-codex-turn-metadata':{...turn, session_id:other}}]) {
+    assert.ok((await s.call('stream_start', {}, bad)).result.isError);
+  }
+  assert.equal(result(await s.call('stream_check', {}, meta)).id, id);
+  assert.equal(result(await s.answer(await s.call('stream_start', {}, meta), true)).session, id);
+  assert.equal(result(await s.call('stream_status', {}, meta)).owned, true);
+  assert.equal(result(await s.call('stream_stop')).localUploadStopped, id);
 });
 
 test('a clean stop permits immediate resume with a new approval while the server stays open', posix, async t => {

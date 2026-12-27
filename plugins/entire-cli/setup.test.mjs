@@ -6,11 +6,20 @@ import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {configure, setup, release} from './skills/entire-cli/scripts/setup.mjs';
+import {configure, curlEnvironment, setup, release} from './skills/entire-cli/scripts/setup.mjs';
 import {installed} from './skills/entire-cli/scripts/codex.mjs';
 
 const posix = {skip: !['darwin', 'linux'].includes(process.platform)};
 const signal = new AbortController().signal;
+
+test('release curl keeps proxy routing without inheriting unrelated settings', () => {
+  const proxies = {HTTPS_PROXY:'http://proxy.invalid', https_proxy:'http://lower.invalid',
+    ALL_PROXY:'http://fallback.invalid', all_proxy:'http://other.invalid', NO_PROXY:'localhost', no_proxy:''};
+  assert.deepEqual(curlEnvironment({...proxies, PATH:'.', HOME:'/checkout', ENTIRE_TOKEN:'secret',
+    SSL_CERT_FILE:'local', CURL_CA_BUNDLE:'local', CURL_HOME:'local', LD_PRELOAD:'local'}),
+    {PATH:'/usr/bin:/bin', ...proxies});
+});
+
 const name = 'entire_darwin_arm64.tar.gz';
 const data = Buffer.from('archive');
 const sum = createHash('sha256').update(data).digest('hex') + '  ' + name;
