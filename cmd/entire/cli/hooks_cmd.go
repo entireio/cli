@@ -40,9 +40,10 @@ func newHooksCmd() *cobra.Command {
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if printBinary && len(args) == 0 {
-				binary, err := agent.UserHookBinary()
-				if err != nil {
-					return fmt.Errorf("read hook binary: %w", err)
+				report := inspectHookBinary(cmd.Context(), false)
+				binary := report.binary
+				if report.problem != "" {
+					binary = ""
 				}
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(binary); err != nil {
 					return fmt.Errorf("report hook binary: %w", err)

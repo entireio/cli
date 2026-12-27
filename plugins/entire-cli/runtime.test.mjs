@@ -220,7 +220,7 @@ test('dotfiles checkout still permits pin alignment and upload lifecycle markers
   });
 });
 
-test('hook discovery reads the global pin without running status and falls back on timeout', posix, t => {
+test('hook discovery uses a healthy pin and falls back on timeout or a vanished pin', posix, t => {
   const {env, cwd, file} = fixture(t).binary;
   const pin = join(env.HOME, 'pinned');
   writeFileSync(pin, '#!/bin/sh\nexit 0', {mode:0o700});
@@ -231,4 +231,6 @@ console.log(JSON.stringify(process.env.PIN));
 `);
   assert.equal(installed({...env, PIN:pin}, cwd, true).binary.file, pin);
   assert.equal(installed({...env, PIN:pin, STALL:'1'}, cwd, true).binary.file, file);
+  rmSync(pin);
+  assert.equal(installed({...env, PIN:pin}, cwd, true).binary.file, file);
 });

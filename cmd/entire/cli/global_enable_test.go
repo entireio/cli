@@ -1447,3 +1447,24 @@ func TestCodexPluginGlobalSwitch(t *testing.T) {
 	require.FileExists(t, hooks)
 	require.NotContains(t, run("agent", "list"), "Codex plugin selected")
 }
+
+func TestHookBinaryQueryRejectsUnhealthyPins(t *testing.T) {
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	pin := pinUserHooksForTest(t)
+	query := func() string {
+		cmd := newHooksCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{"--print-binary"})
+		require.NoError(t, cmd.ExecuteContext(t.Context()))
+		var path string
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &path))
+		return path
+	}
+	require.Equal(t, pin, query())
+	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{temp: []string{filepath.Dir(pin)}} }
+	require.Empty(t, query())
+	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{} }
+	require.NoError(t, os.Remove(pin))
+	require.Empty(t, query())
+}

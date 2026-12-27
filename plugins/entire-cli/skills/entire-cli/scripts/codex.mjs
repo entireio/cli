@@ -80,7 +80,14 @@ export function installed(env = process.env, cwd = process.cwd(), hook = false) 
   catch { return initial; } // e.g. outside a checkout
   const pin = settings.user_hooks_binary;
   if (typeof pin !== 'string' || !pin || settings.user_hooks_binary_problem) return initial;
-  return selected(discover({...initial.binary.env, ENTIRE_CODEX_BIN: pin}, cwd));
+  try {
+    return selected(discover({...initial.binary.env, ENTIRE_CODEX_BIN: pin}, cwd));
+  } catch (error) {
+    // A pin can disappear after the CLI checks it. Keep hook capture
+    // available through the already verified bootstrap executable.
+    if (hook) return initial;
+    throw error;
+  }
 }
 
 export function client(binary, timeout = 20000) {
