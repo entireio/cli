@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/changelog"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
@@ -22,10 +23,16 @@ func newChangelogCmdWithClient(client *changelog.Client) *cobra.Command {
 	var limit int
 	var asJSON bool
 	var onlyCLI bool
+	var since string
 	run := func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		if limit <= 0 {
 			return errors.New("--limit must be positive")
+		}
+		if cmd.Flags().Changed("since") {
+			if _, err := time.Parse(time.DateOnly, since); err != nil {
+				return fmt.Errorf("--since must be a date in YYYY-MM-DD format, got %q", since)
+			}
 		}
 		query := ""
 		if len(args) > 0 {
@@ -46,7 +53,7 @@ func newChangelogCmdWithClient(client *changelog.Client) *cobra.Command {
 			}
 			stop = startSpinner(cmd.ErrOrStderr(), message)
 		}
-		entries, err := client.Read(cmd.Context(), limit, query, onlyCLI)
+		entries, err := client.Read(cmd.Context(), limit, query, onlyCLI, since)
 		stop(false)
 		if err != nil {
 			return fmt.Errorf("read product changelog: %w", err)
@@ -64,7 +71,7 @@ func newChangelogCmdWithClient(client *changelog.Client) *cobra.Command {
 	cmd.PersistentFlags().IntVar(&limit, "limit", 5, "Maximum number of entries (positive integer)")
 	cmd.PersistentFlags().BoolVar(&onlyCLI, "only-cli", false, "Show only CLI releases")
 	cmd.PersistentFlags().BoolVar(&asJSON, "json", false, "Output full entries as a JSON array")
-	cmd.AddCommand(newChangelogSearchCmd(run))
+	cmd.AddCommand(newChangelogSearchCmd(run, &since))
 	return cmd
 }
 

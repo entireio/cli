@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -138,7 +139,9 @@ func (c *Client) fetch(ctx context.Context, address string, index bool) ([]byte,
 // Read returns up to limit posts matching a case-insensitive literal substring,
 // newest first. An empty query lists entries without text filtering.
 // onlyCLI skips the product feed and returns only CLI releases.
-func (c *Client) Read(ctx context.Context, limit int, query string, onlyCLI bool) ([]Entry, error) {
+// A non-empty since (YYYY-MM-DD) drops entries published before that date
+// without downloading them.
+func (c *Client) Read(ctx context.Context, limit int, query string, onlyCLI bool, since string) ([]Entry, error) {
 	if limit <= 0 {
 		return nil, errors.New("--limit must be positive")
 	}
@@ -163,6 +166,8 @@ func (c *Client) Read(ctx context.Context, limit int, query string, onlyCLI bool
 	}
 	entries = append(entries, cliEntries...)
 	sortEntries(entries)
+	// Entries are newest first, and ISO dates compare chronologically as strings.
+	entries = entries[:sort.Search(len(entries), func(i int) bool { return entries[i].Date < since })]
 	if query == "" {
 		entries = entries[:min(limit, len(entries))]
 	}

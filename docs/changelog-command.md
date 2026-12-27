@@ -12,10 +12,14 @@ entire changelog --only-cli
 entire changelog search "Windows" --only-cli --json
 entire changelog search subagent
 entire changelog search "git network" --limit 10 --json
+entire changelog search subagent --since 2026-09-01
 ```
 
 `--only-cli` lists or searches only CLI releases and skips the product feed.
 The filter applies before `--limit`.
+
+`changelog search --since YYYY-MM-DD` skips entries published before that date.
+The date itself is included, and older product posts are not downloaded.
 
 Search matches a case-insensitive literal substring in the title, description,
 or Markdown body. Quote multiword queries to search for a phrase. Results are

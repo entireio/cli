@@ -72,7 +72,7 @@ func TestReadMergedReleases(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, err := NewClient(server.Client(), server.URL)
 			require.NoError(t, err)
-			entries, err := client.Read(t.Context(), tc.limit, tc.query, false)
+			entries, err := client.Read(t.Context(), tc.limit, tc.query, false, "")
 			require.NoError(t, err)
 			slugs := make([]string, 0, len(entries))
 			for _, entry := range entries {
@@ -108,7 +108,7 @@ func TestReleaseFetchFailures(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, err := NewClient(server.Client(), server.URL)
 			require.NoError(t, err)
-			entries, err := client.Read(t.Context(), 1, "", false)
+			entries, err := client.Read(t.Context(), 1, "", false, "")
 			require.Error(t, err)
 			require.Nil(t, entries)
 		})

@@ -68,6 +68,10 @@ func TestChangelogCommand(t *testing.T) {
 		{name: "extra arg", args: []string{"extra"}, bad: true},
 		{name: "blank", args: []string{"search", " \t"}, bad: true},
 		{name: "missing query", args: []string{"search"}, bad: true},
+		{name: "since malformed", args: []string{"search", "body", "--since", "09/01/2026"}, bad: true},
+		{name: "since impossible date", args: []string{"search", "body", "--since", "2026-02-30"}, bad: true},
+		{name: "since empty", args: []string{"search", "body", "--since", ""}, bad: true},
+		{name: "since is search only", args: []string{"--since", "2026-09-01"}, bad: true},
 		{name: "extra query", args: []string{"search", "one", "two"}, bad: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,6 +232,52 @@ func TestChangelogAgentHelp(t *testing.T) {
 	root.SetArgs([]string{"--help"})
 	require.NoError(t, root.ExecuteContext(t.Context()))
 	require.Contains(t, out.String(), "changelog")
+}
+
+func TestChangelogSearchSince(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		since string
+		slugs []string
+	}{
+		{"inclusive", "2026-09-01", []string{"new", "cli-2.0.0"}},
+		{"between dates", "2026-08-15", []string{"new", "cli-2.0.0"}},
+		{"after all", "2026-09-11", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/CHANGELOG.md":
+					fmt.Fprint(w, "# Changelog\n\n## [2.0.0] - 2026-09-01\n\nNew fix\n\n## [1.0.0] - 2026-08-01\n\nOld fix\n")
+				case "/blog.md":
+					fmt.Fprintf(w, "# Changelog\n\n- [New](http://%[1]s/blog/new.md) (2026-09-10): New\n- [Old](http://%[1]s/blog/old.md) (2026-08-01): Old\n", r.Host)
+				case "/blog/new.md":
+					fmt.Fprint(w, "---\ncategory: Changelog\n---\n\nProduct fix\n")
+				default:
+					t.Errorf("fetched post older than --since: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := changelog.NewClient(server.Client(), server.URL)
+			require.NoError(t, err)
+			cmd := newChangelogCmdWithClient(client)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"search", "fix", "--since", tc.since, "--json"})
+			require.NoError(t, cmd.ExecuteContext(t.Context()))
+			var entries []changelog.Entry
+			require.NoError(t, json.Unmarshal(out.Bytes(), &entries))
+			slugs := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				slugs = append(slugs, entry.Slug)
+			}
+			require.Equal(t, tc.slugs, slugs)
+		})
+	}
 }
 
 func TestChangelogOnlyCLI(t *testing.T) {
