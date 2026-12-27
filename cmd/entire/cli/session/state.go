@@ -559,6 +559,13 @@ type State struct {
 	LastTurnStartKey string     `json:"last_turn_start_key,omitempty"`
 	LastTurnStartAt  *time.Time `json:"last_turn_start_at,omitempty"`
 
+	// LastPromptKey identifies the last prompt added to the session's prompt
+	// record (a hash of the session ID and the prompt), and LastPromptAgent the
+	// agent whose hook reported it. A host that also runs another agent's hooks
+	// reports each prompt twice; the second report is recognized by these.
+	LastPromptKey   string          `json:"last_prompt_key,omitempty"`
+	LastPromptAgent types.AgentType `json:"last_prompt_agent,omitempty"`
+
 	// SessionIntent tracks the session intent Entire publishes to entire-api.
 	// nil until the agent first states one with session_intent on.
 	SessionIntent *IntentState `json:"session_intent,omitempty"`
