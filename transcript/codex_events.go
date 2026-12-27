@@ -23,7 +23,8 @@ type CodexRollout struct {
 // CodexToolEvent represents a call (Result and Usage nil), a delivery (Result
 // set), or a usage delta (Usage set). CallID pairs a tool call with its own
 // delivery. ExecutionID links a yielded command to later polls. Partial marks
-// output that did not finish the execution.
+// output that did not finish the execution. For Bash items, Input.command
+// is a script string or a literal argv array.
 type CodexToolEvent struct {
 	Timestamp   string
 	CallID      string
@@ -152,11 +153,18 @@ func (l *codexToolLog) records(line []byte, records []Record, running bool) {
 	// The adapters already validated the line. As in Convert a missing
 	// or non-string timestamp must not suppress the records themselves.
 	var header codexLine
-	var ts string
-	if err := json.Unmarshal(line, &header); err == nil {
-		ts = header.ts()
+	if err := json.Unmarshal(line, &header); err != nil {
+		header = codexLine{}
 	}
+	lineTS := header.ts()
 	for _, r := range records {
+		// Item records already prefer started_at_ms or completed_at_ms.
+		// Response records can carry an earlier call's time, so use the
+		// source line for those and for usage deltas.
+		ts := lineTS
+		if header.Type == codexTypeEventMsg && r.SourceID != "" && len(r.TS) > 0 {
+			ts = codexLine{Timestamp: r.TS}.ts()
+		}
 		if d := r.Usage; d != nil {
 			l.Usage.InputTokens += d.InputTokens
 			l.Usage.CacheReadTokens += d.CacheReadTokens
@@ -174,7 +182,7 @@ func (l *codexToolLog) records(line []byte, records []Record, running bool) {
 			}
 			for _, b := range blocks {
 				if b.Type == BlockToolUse {
-					l.issue(ts, b)
+					l.issue(ts, b, header)
 				}
 			}
 		}
@@ -209,10 +217,44 @@ func codexExecTool(name string) (exec, poll bool) {
 	}
 }
 
-func (l *codexToolLog) issue(ts string, b codexItemToolUse) {
+// The compact block is for display. Recover distinctions needed to interpret
+// commands from the issuing line, without changing the compact wire format.
+func (b *codexItemToolUse) restoreCallDetails(line codexLine) {
+	switch line.Type {
+	case codexTypeEventMsg:
+		if b.Name != codexCommandTool {
+			return
+		}
+		var p struct {
+			Item struct {
+				Command []string `json:"command"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(line.Payload, &p) == nil && p.Item.Command != nil && !codexitem.IsShellScript(p.Item.Command) {
+			b.Input = mustJSON(p.Item)
+		}
+	case codexTypeResponseItem:
+		var p struct {
+			Namespace string `json:"namespace"`
+		}
+		if json.Unmarshal(line.Payload, &p) != nil {
+			return
+		}
+		// Keep Codex's own wrapper and collaboration tool names. Qualify
+		// external tools so their inputs and outputs stay opaque.
+		switch p.Namespace {
+		case "", "functions", "collaboration":
+			return
+		}
+		b.Name = p.Namespace + "." + b.Name
+	}
+}
+
+func (l *codexToolLog) issue(ts string, b codexItemToolUse, header codexLine) {
 	if _, ok := l.calls[b.ID]; ok && b.ID != "" {
 		return
 	}
+	b.restoreCallDetails(header)
 	e := CodexToolEvent{Timestamp: ts, CallID: b.ID, Name: b.Name, Input: b.Input}
 	if _, poll := codexExecTool(b.Name); poll {
 		var args struct {
@@ -233,7 +275,8 @@ func (l *codexToolLog) issue(ts string, b codexItemToolUse) {
 
 func (l *codexToolLog) deliver(line []byte, e CodexToolEvent) {
 	id, r := e.CallID, e.Result
-	if call, ok := l.calls[id]; ok && !e.Orphan && id != "" {
+	call, ok := l.calls[id]
+	if ok && !e.Orphan && id != "" {
 		e.Name, e.ExecutionID = call.Name, call.ExecutionID
 	} else {
 		e.Orphan = true
@@ -255,7 +298,7 @@ func (l *codexToolLog) deliver(line []byte, e CodexToolEvent) {
 	l.seen[key] = r
 	e.DeliveryID = hex.EncodeToString(source[:])
 	// Item outputs are cumulative, whereas exec_command polls are chunks.
-	if e.Name == "Bash" {
+	if e.Name == codexCommandTool {
 		snapshot := r.Output
 		if delta, extends := strings.CutPrefix(snapshot, l.itemOutput[id]); extends {
 			r.Output = delta
@@ -271,7 +314,7 @@ func (l *codexToolLog) deliver(line []byte, e CodexToolEvent) {
 		}
 	}
 	if exec, _ := codexExecTool(e.Name); exec && r.ExitCode == nil {
-		e.execDelivery()
+		e.execDelivery(call.Input)
 	}
 	l.Events = append(l.Events, e)
 }
@@ -280,17 +323,16 @@ func (l *codexToolLog) deliver(line []byte, e CodexToolEvent) {
 // recognized header with an output marker, a yield, or a Command: line.
 // Do not re-parse program output from decoded JSON envelopes. Leave arbitrary
 // output (including lines resembling an exit status) untouched.
-func (e *CodexToolEvent) execDelivery() {
-	header, body, ok := strings.Cut(e.Result.Output, "\nOutput:\n")
+func (e *CodexToolEvent) execDelivery(input json.RawMessage) {
+	output, command := strings.CutPrefix(e.Result.Output, "Command: ")
+	if command {
+		output = afterCodexCommand(output, input)
+	}
+	header, body, ok := strings.Cut(output, "\nOutput:\n")
 	if !ok {
 		// Codex can yield without a body. Do not treat plain program
 		// output resembling an exit status as an envelope.
-		header = strings.TrimSuffix(e.Result.Output, "\n")
-	}
-	// Older Command: envelopes omit the output marker on empty results.
-	command := strings.HasPrefix(header, "Command: ")
-	if command {
-		_, header, _ = strings.Cut(header, "\n")
+		header = strings.TrimSuffix(output, "\n")
 	}
 	var running string
 	var exit *int
@@ -326,4 +368,20 @@ func (e *CodexToolEvent) execDelivery() {
 	if exit != nil && *exit != 0 {
 		e.Result.Status = ToolStatusError
 	}
+}
+
+// Legacy envelopes echo the command verbatim. Remove it before looking for
+// the output marker, which can itself occur inside a multiline script.
+func afterCodexCommand(output string, input json.RawMessage) string {
+	var args struct {
+		Cmd string `json:"cmd"`
+	}
+	if json.Unmarshal(input, &args) == nil && args.Cmd != "" {
+		if rest, ok := strings.CutPrefix(output, args.Cmd+"\n"); ok {
+			return rest
+		}
+	}
+	// Older rollouts may only have a single-line command description.
+	_, rest, _ := strings.Cut(output, "\n")
+	return rest
 }

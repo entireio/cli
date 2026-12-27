@@ -223,3 +223,81 @@ func TestReadCodexDeliveryID(t *testing.T) {
 		t.Fatalf("delivery identities: %+v", es)
 	}
 }
+
+func TestReadCodexLiteralCommand(t *testing.T) {
+	t.Parallel()
+	const argv = `["rg","pattern; entire graph query --query x","two words",""]`
+	const script = `["/bin/bash","-lc","rg pattern; entire graph query --query x"]`
+	const prefix = `{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u"}}}`
+	got, ok := ReadCodexRollout(cxJoin(prefix,
+		`{"type":"event_msg","payload":{"type":"item_started","item":{"type":"CommandExecution","id":"a","command":`+argv+`}}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"b","command":`+argv+`}}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c","command":`+script+`}}}`))
+	if !ok || len(got.Events) != 5 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	for i, want := range map[int]string{0: `{"command":` + argv + `}`, 1: `{"command":` + argv + `}`, 3: `{"command":"rg pattern; entire graph query --query x"}`} {
+		if e := got.Events[i]; e.Name != "Bash" || string(e.Input) != want {
+			t.Errorf("call %d: %s %s, want Bash %s", i, e.Name, e.Input, want)
+		}
+	}
+}
+
+func TestReadCodexItemTimes(t *testing.T) {
+	t.Parallel()
+	got, ok := ReadCodexRollout(cxJoin(
+		`{"type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u"}}}`,
+		`{"type":"event_msg","payload":{"type":"item_started","started_at_ms":100,"item":{"type":"CommandExecution","id":"a","command":["ls"]}}}`,
+		`{"timestamp":"later","type":"event_msg","payload":{"type":"item_completed","started_at_ms":100,"completed_at_ms":200,"item":{"type":"CommandExecution","id":"a","command":["ls"]}}}`,
+		cxTokens("usage", 10, 1, 2)))
+	if !ok || len(got.Events) != 3 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	for i, want := range []string{"1970-01-01T00:00:00.100Z", "1970-01-01T00:00:00.200Z", "usage"} {
+		if ts := got.Events[i].Timestamp; ts != want {
+			t.Errorf("timestamp %d: %q, want %q", i, ts, want)
+		}
+	}
+}
+
+func TestReadCodexNamespacedExec(t *testing.T) {
+	t.Parallel()
+	const output = "Process exited with code 1\nOutput:\nexample"
+	got, ok := ReadCodexRollout(cxJoin(
+		`{"type":"response_item","payload":{"type":"function_call","namespace":"mcp__ci","name":"exec_command","arguments":"{}","call_id":"a"}}`,
+		cxOutput("a", "a", output),
+		`{"type":"response_item","payload":{"type":"function_call","namespace":"mcp__ci","name":"wait","arguments":"{\"cell_id\":42}","call_id":"b"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","namespace":"functions","name":"wait","arguments":"{\"cell_id\":42}","call_id":"c"}}`,
+		cxOutput("c", "c", "Script completed\nOutput:\nok")))
+	if !ok || len(got.Events) != 5 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	es := got.Events
+	if r := es[1].Result; es[0].Name != "mcp__ci.exec_command" || es[1].Name != es[0].Name || r == nil || r.Output != output || r.ExitCode != nil || r.Status != ToolStatusSuccess {
+		t.Errorf("MCP exec: %+v, result: %+v", es[:2], r)
+	}
+	if es[2].ExecutionID != "" || es[3].ExecutionID != "42" || es[4].Result == nil || es[4].Result.Output != "ok" {
+		t.Errorf("polls: %+v", es[2:])
+	}
+}
+
+func TestReadCodexMultilineCommandEnvelope(t *testing.T) {
+	t.Parallel()
+	const call = `{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cat <<EOF\\nOutput:\\nEOF\\nfalse\"}","call_id":"a"}}`
+	const header = "Command: cat <<EOF\nOutput:\nEOF\nfalse\nWall time: 0.001 seconds\nProcess exited with code 1"
+	for _, body := range []string{"", "Output:\nmore\n"} {
+		output := header
+		if body != "" {
+			output += "\nOutput:\n" + body
+		}
+		got, ok := ReadCodexRollout(cxJoin(call, cxOutput("b", "a", output)))
+		if !ok || len(got.Events) != 2 {
+			t.Fatalf("events: %+v", got.Events)
+		}
+		if r := got.Events[1].Result; r == nil || r.Output != body || r.ExitCode == nil || *r.ExitCode != 1 || r.Status != ToolStatusError {
+			t.Errorf("body %q: %+v", body, r)
+		}
+	}
+}

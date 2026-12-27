@@ -13,10 +13,16 @@ import (
 // joined with spaces, so both encodings read the same. A daemon string that
 // shellWords can't split is returned whole.
 func scriptOfArgv(argv []string) string {
-	if len(argv) == 3 && isShell(argv[0]) && (argv[1] == "-lc" || argv[1] == "-c") {
+	if IsShellScript(argv) {
 		return argv[2]
 	}
 	return strings.Join(argv, " ")
+}
+
+// IsShellScript reports whether argv wraps a single shell script. Otherwise
+// callers interpreting commands must preserve the literal argument boundaries.
+func IsShellScript(argv []string) bool {
+	return len(argv) == 3 && isShell(argv[0]) && (argv[1] == "-lc" || argv[1] == "-c")
 }
 
 func scriptOfString(cmd string) string {
