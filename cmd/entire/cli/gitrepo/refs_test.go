@@ -121,3 +121,34 @@ func TestUpdateRefs_AppliesEveryUpdateOrNone(t *testing.T) {
 		"refs/entire/checkpoints/cd/0000000000cd": one,
 	}, list())
 }
+
+func TestUpdateRefs_CreatesUpdatesAndDeletesInASHA256Repository(t *testing.T) {
+	t.Parallel()
+	dir := initGitlinkRepo(t, "--object-format=sha256")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "one")
+	one := headOf(t, dir)
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "two")
+	two := headOf(t, dir)
+	gitIn(t, dir, "update-ref", "refs/entire/checkpoints/ab/0000000000ab", one.String())
+	gitIn(t, dir, "update-ref", "refs/entire/checkpoints/ef/0000000000ef", one.String())
+
+	require.NoError(t, UpdateRefs(t.Context(), dir, []RefUpdate{
+		{Name: "refs/entire/checkpoints/cd/0000000000cd", New: one},
+		{Name: "refs/entire/checkpoints/ab/0000000000ab", Old: one},
+		{Name: "refs/entire/checkpoints/ef/0000000000ef", New: two, Old: one},
+	}))
+
+	refs, err := ListRefs(t.Context(), dir, "refs/entire/checkpoints/")
+	require.NoError(t, err)
+	assert.Equal(t, map[plumbing.ReferenceName]plumbing.Hash{
+		"refs/entire/checkpoints/cd/0000000000cd": one,
+		"refs/entire/checkpoints/ef/0000000000ef": two,
+	}, refs)
+
+	require.Error(t, UpdateRefs(t.Context(), dir, []RefUpdate{
+		{Name: "refs/entire/checkpoints/cd/0000000000cd", New: two},
+	}), "a zero Old refuses a ref that already exists")
+	require.Error(t, UpdateRefs(t.Context(), dir, []RefUpdate{
+		{Name: "refs/entire/checkpoints/cd/0000000000cd", Old: two},
+	}), "a delete checks the old value")
+}

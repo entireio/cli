@@ -65,7 +65,15 @@ func UpdateRefs(ctx context.Context, repoRoot string, updates []RefUpdate) error
 	}
 	var stdin strings.Builder
 	for _, u := range updates {
-		fmt.Fprintf(&stdin, "update %s %s %s\n", u.Name, u.New, u.Old)
+		// A zero Hash prints 40 zeros, which git refuses in a SHA-256 repository.
+		switch {
+		case u.Old.IsZero():
+			fmt.Fprintf(&stdin, "create %s %s\n", u.Name, u.New)
+		case u.New.IsZero():
+			fmt.Fprintf(&stdin, "delete %s %s\n", u.Name, u.Old)
+		default:
+			fmt.Fprintf(&stdin, "update %s %s %s\n", u.Name, u.New, u.Old)
+		}
 	}
 	cmd := worktreeGitCommand(ctx, repoRoot, "update-ref", "--stdin")
 	cmd.Stdin = strings.NewReader(stdin.String())

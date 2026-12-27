@@ -24,10 +24,10 @@ func gitIn(t *testing.T, dir string, args ...string) {
 
 // initGitlinkRepo creates a repository with a local identity so commits work
 // with the process's git config isolated.
-func initGitlinkRepo(t *testing.T) string {
+func initGitlinkRepo(t *testing.T, initArgs ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, append([]string{"init", "-q"}, initArgs...)...)
 	gitIn(t, dir, "config", "user.name", "Test User")
 	gitIn(t, dir, "config", "user.email", "test@example.com")
 	gitIn(t, dir, "config", "commit.gpgsign", "false")
