@@ -27,6 +27,11 @@ import (
 // and attach exits successfully.
 var errAttachDeclined = errors.New("attach declined")
 
+// unreportedSessionWarning is shown before a session is saved whole that no hook
+// reported in this repository. An agent keeps one folder for a session, which
+// says where it was last, not where each message was written.
+const unreportedSessionWarning = "No hook reported this session here, so Entire can't tell which folder each part of it was written in. The whole session is saved, including anything done elsewhere."
+
 // confirmAttach prints what attach is about to do and asks before doing it.
 // With --force it proceeds after printing. Without a terminal to ask on (an
 // agent or a script), it changes nothing and exits non-zero, telling the

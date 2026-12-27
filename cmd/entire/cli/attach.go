@@ -353,7 +353,11 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 		warnEmptyTranscriptMetadata(errW, ag.Name(), meta, opts)
 	}
 
-	if err := confirmAttach(w, errW, attachWarning(ctx, plan, sessionID, checkpointID, isExistingCheckpoint, window), opts.Force); err != nil {
+	warning := attachWarning(ctx, plan, sessionID, checkpointID, isExistingCheckpoint, window)
+	if existingState == nil && external.IsExternal(ag) {
+		warning = append(warning, unreportedSessionWarning)
+	}
+	if err := confirmAttach(w, errW, warning, opts.Force); err != nil {
 		if errors.Is(err, errAttachDeclined) {
 			return nil
 		}

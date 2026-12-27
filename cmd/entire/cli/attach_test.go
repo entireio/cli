@@ -2356,3 +2356,61 @@ func TestConfirmCheckpointDelivered_HexCheckpointOnMetadataBranch(t *testing.T) 
 		t.Fatalf("confirmCheckpointDelivered: %v", err)
 	}
 }
+
+// A session no hook reported may hold work from elsewhere, so attach says that
+// all of it is saved, and without a terminal waits for the user's agreement. It
+// says so again when the agent has already written the transcript.
+func TestAttach_UnreportedExternalSessionNeedsAgreement(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	// Agents found on PATH stay registered, so other tests would see this one.
+	const child = "ENTIRE_TEST_UNREPORTED_SESSION"
+	if os.Getenv(child) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "PASS") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	setupAttachTestRepo(t)
+	t.Setenv("ENTIRE_TEST_TTY", "0")
+	dir := mustGetwd(t)
+	if err := os.WriteFile(filepath.Join(dir, ".entire", "settings.local.json"), []byte(`{"external_agents":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const name = "attachtest-unreported-agent"
+	bin, session := t.TempDir(), filepath.Join(t.TempDir(), "s1.jsonl")
+	script := `#!/bin/sh
+case "$1" in
+  info) echo '{"protocol_version":1,"name":"` + name + `","type":"Unreported Test Agent","description":"x","protected_dirs":[],"hook_names":[],"capabilities":{"transcript_fetcher":true}}' ;;
+  get-session-dir) echo '{"session_dir":"` + filepath.Dir(session) + `"}' ;;
+  resolve-session-file) echo '{"session_file":"` + session + `"}' ;;
+  fetch-transcript) echo '{"type":"user","message":{"content":"hello"}}' >'` + session + `'; echo '{"session_file":"` + session + `"}' ;;
+  read-transcript) cat '` + session + `' ;;
+  chunk-transcript) printf '{"chunks":["%s"]}' "$(base64 | tr -d '\n')" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "entire-agent-"+name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	attach := func(args ...string) (string, error) {
+		cmd := newAttachCmd()
+		cmd.SetArgs(append([]string{"--agent", name, "s1"}, args...))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	for _, when := range []string{"first", "transcript already written"} {
+		if out, err := attach(); err == nil || !strings.Contains(out, unreportedSessionWarning) || !strings.Contains(out, "Nothing was changed") {
+			t.Fatalf("%s: %v\n%s", when, err, out)
+		}
+	}
+	if out, err := attach("--force"); err != nil || !strings.Contains(out, "Attached session s1") {
+		t.Fatalf("--force: %v\n%s", err, out)
+	}
+}

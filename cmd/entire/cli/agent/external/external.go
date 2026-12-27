@@ -548,7 +548,7 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 
-	maxOutputBytes := 10 * 1024 * 1024 // 10 MB
+	maxOutputBytes := defaultMaxOutputBytes
 	switch args[0] {
 	case "read-transcript", "read-session", "chunk-transcript", "reassemble-transcript", "compact-transcript":
 		// Room for a base64 transcript up to the chunk size, plus JSON.
@@ -570,11 +570,16 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 	}
 
 	if stdoutLW.truncated {
+		if maxOutputBytes != defaultMaxOutputBytes {
+			return nil, fmt.Errorf("%s: the session's transcript is over the limit of %d MB", args[0], agent.MaxChunkSize/(1024*1024))
+		}
 		return nil, fmt.Errorf("%s: output exceeded %d byte limit", args[0], maxOutputBytes)
 	}
 
 	return stdoutBuf.Bytes(), nil
 }
+
+const defaultMaxOutputBytes = 10 * 1024 * 1024 // 10 MB
 
 // repoRootEnvVar names the repository root to a plugin subcommand.
 const repoRootEnvVar = "ENTIRE_REPO_ROOT"
@@ -599,15 +604,17 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 		w.truncated = true
 		return len(p), nil // discard, but report success so the process isn't killed
 	}
+	written := len(p)
 	if len(p) > remaining {
 		p = p[:remaining]
 		w.truncated = true
 	}
-	n, err := w.buf.Write(p)
-	if err != nil {
+	if n, err := w.buf.Write(p); err != nil {
 		return n, fmt.Errorf("writing to limited buffer: %w", err)
 	}
-	return n, nil
+	// All of p, as above: a short count would close the pipe, and the process
+	// would die of that instead of the caller reporting the limit.
+	return written, nil
 }
 
 func marshalHookInput(input *agent.HookInput) ([]byte, error) {

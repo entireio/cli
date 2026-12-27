@@ -1408,6 +1408,27 @@ esac
 	}
 }
 
+// Over the limit, the reason is the limit, not the plugin dying of a closed pipe.
+func TestRun_OutputOverTheLimitNamesIt(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	ea := newExternalAgent(t, testBinaryDir(t, `#!/bin/sh
+case "$1" in
+  info) echo '`+validInfoJSON+`' ;;
+  get-session-dir) head -c 11000000 /dev/zero ;;
+  read-transcript) head -c 80000000 /dev/zero ;;
+esac
+`))
+	if _, err := ea.run(context.Background(), nil, "get-session-dir"); err == nil || !strings.Contains(err.Error(), "output exceeded 10485760 byte limit") {
+		t.Errorf("get-session-dir: %v", err)
+	}
+	if _, err := ea.ReadTranscript("/dev/null"); err == nil || !strings.Contains(err.Error(), "over the limit of 50 MB") {
+		t.Errorf("read-transcript: %v", err)
+	}
+}
+
 func TestRun_TellsThePluginTheTranscriptLimit(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
