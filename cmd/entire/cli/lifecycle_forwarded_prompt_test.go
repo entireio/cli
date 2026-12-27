@@ -92,6 +92,17 @@ func TestTurnStart_PromptReportedByTwoAgentsIsRecordedOnce(t *testing.T) {
 	}
 }
 
+// Once the session is known to be the owner's, its own hook is never taken for a
+// forwarded one, so what keeps the prompt from being recorded again is that the
+// other agent's hook has already done it.
+func TestTurnStart_OwnersHookAfterTheForwardedOne(t *testing.T) {
+	r := newForwardedPromptRepo(t)
+	r.prompt(r.owner, "first")
+	r.prompt(r.forwarder, "second")
+	r.prompt(r.owner, "second")
+	require.Equal(t, "first\n\n---\n\nsecond", r.recorded())
+}
+
 // The turn's start position belongs to the agent that owns the session. A
 // forwarded hook knows no transcript, and must not reset it.
 func TestTurnStart_ForwardedHookKeepsTheOwnersTurn(t *testing.T) {
