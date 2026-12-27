@@ -532,7 +532,7 @@ func disableConfigHooksEnv(ctx context.Context, dir string, env []string) ([]str
 		seen[name] = true
 		entries = append(entries, [2]string{"hook." + name + ".enabled", "false"})
 	}
-	return remote.AppendGitConfigEnv(env, entries), nil
+	return gitexec.AppendConfigEnv(env, entries), nil
 }
 
 // printTrailWorktreeLocation reports where the worktree lives. On a terminal

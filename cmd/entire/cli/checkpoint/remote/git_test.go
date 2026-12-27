@@ -487,40 +487,6 @@ func TestCheckpointTokenArgs(t *testing.T) {
 	}, checkpointTokenArgs([]string{"https://a.example.com:8443", "https://b.example.com"}))
 }
 
-func TestAppendGitConfigEnv(t *testing.T) {
-	t.Parallel()
-	entries := [][2]string{{"new.key", "new-value"}}
-
-	t.Run("no entries leave the env alone", func(t *testing.T) {
-		t.Parallel()
-		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=1"}
-		assert.Equal(t, env, AppendGitConfigEnv(env, nil))
-	})
-
-	t.Run("preserves existing entries and appends at next index", func(t *testing.T) {
-		t.Parallel()
-		assert.Equal(t, []string{
-			"PATH=/usr/bin",
-			"GIT_CONFIG_KEY_0=some.key",
-			"GIT_CONFIG_VALUE_0=some-value",
-			"GIT_CONFIG_COUNT=2",
-			"GIT_CONFIG_KEY_1=new.key",
-			"GIT_CONFIG_VALUE_1=new-value",
-		}, AppendGitConfigEnv([]string{
-			"PATH=/usr/bin",
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=some.key",
-			"GIT_CONFIG_VALUE_0=some-value",
-		}, entries))
-	})
-
-	t.Run("invalid GIT_CONFIG_COUNT falls back to zero", func(t *testing.T) {
-		t.Parallel()
-		env := AppendGitConfigEnv([]string{"GIT_CONFIG_COUNT=not-a-number"}, entries)
-		assert.Equal(t, []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=new.key", "GIT_CONFIG_VALUE_0=new-value"}, env)
-	})
-}
-
 func TestIsValidToken(t *testing.T) {
 	t.Parallel()
 

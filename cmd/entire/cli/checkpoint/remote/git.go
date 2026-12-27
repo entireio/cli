@@ -12,12 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitexec"
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
@@ -854,7 +854,7 @@ func newCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
-	cmd.Env = append(AppendGitConfigEnv(cmd.Env, resolved.rewrites), CheckpointTokenEnvVar+"="+token)
+	cmd.Env = append(gitexec.AppendConfigEnv(cmd.Env, resolved.rewrites), CheckpointTokenEnvVar+"="+token)
 	return cmd
 }
 
@@ -1120,47 +1120,6 @@ func checkpointTokenArgs(origins []string) []string {
 
 func isTokenHelperArg(arg string) bool {
 	return strings.HasSuffix(arg, ".helper="+checkpointTokenHelper)
-}
-
-// AppendGitConfigEnv appends config entries (key, value) as GIT_CONFIG_* env vars.
-//
-// Existing GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries are preserved; the new
-// ones are appended from the next free index and GIT_CONFIG_COUNT is updated
-// accordingly. This keeps caller-injected git config (e.g., safe.directory,
-// custom CA settings) intact.
-func AppendGitConfigEnv(baseEnv []string, entries [][2]string) []string {
-	if len(entries) == 0 {
-		return baseEnv
-	}
-	existingCount := 0
-	for _, e := range baseEnv {
-		rest, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT=")
-		if !ok {
-			continue
-		}
-		if n, err := strconv.Atoi(rest); err == nil && n > 0 {
-			existingCount = n
-		}
-	}
-
-	// Strip the old GIT_CONFIG_COUNT entry (we'll emit a new one) but keep
-	// GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries in place.
-	env := make([]string, 0, len(baseEnv)+1+2*len(entries))
-	for _, e := range baseEnv {
-		if strings.HasPrefix(e, "GIT_CONFIG_COUNT=") {
-			continue
-		}
-		env = append(env, e)
-	}
-
-	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", existingCount+len(entries)))
-	for i, entry := range entries {
-		env = append(env,
-			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", existingCount+i, entry[0]),
-			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", existingCount+i, entry[1]),
-		)
-	}
-	return env
 }
 
 // isValidToken returns false if the token contains control characters (bytes < 0x20
