@@ -399,6 +399,10 @@ func defaultReviewProfileForInstalledAgents(
 	return profile, nil
 }
 
+// devinAgentName is the external agent the review/devin runner launches; that
+// package imports this one.
+const devinAgentName = "devin"
+
 const defaultAgentReviewPrompt = "Review the change according to the profile task."
 
 func defaultReviewAgentConfig(profileName, agentName string) settings.ReviewConfig {
@@ -409,7 +413,7 @@ func defaultReviewAgentConfig(profileName, agentName string) settings.ReviewConf
 			return settings.ReviewConfig{Skills: []string{"/security-review"}}
 		}
 		return settings.ReviewConfig{Skills: []string{"/review"}, Prompt: focus}
-	case string(agent.AgentNameCodex), string(agent.AgentNamePi):
+	case string(agent.AgentNameCodex), string(agent.AgentNamePi), devinAgentName:
 		prompt := defaultAgentReviewPrompt
 		if focus != "" {
 			prompt += " " + focus

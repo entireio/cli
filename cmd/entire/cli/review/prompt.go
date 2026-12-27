@@ -76,6 +76,9 @@ func ComposeReviewPrompt(cfg reviewtypes.RunConfig) string {
 			"Scope: review the commits unique to this branch vs "+cfg.ScopeBaseRef+
 				", plus any uncommitted changes in the working tree. Ignore code outside this scope.")
 	}
+	if cfg.ScopeDiff != "" {
+		sections = append(sections, cfg.ScopeDiff)
+	}
 	if trimmed := strings.TrimRight(cfg.CheckpointContext, "\n\r "); trimmed != "" {
 		sections = append(sections, trimmed)
 	}

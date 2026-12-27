@@ -27,6 +27,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/gitexec"
 	cliReview "github.com/entireio/cli/cmd/entire/cli/review"
+	"github.com/entireio/cli/cmd/entire/cli/review/devin"
 	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 	"github.com/entireio/cli/redact"
 )
@@ -57,8 +58,10 @@ const (
 )
 
 const (
-	trustCodexConfig = ".codex/config.toml"
-	trustHooksKey    = "hooks"
+	trustCodexConfig  = ".codex/config.toml"
+	trustMCPFile      = ".mcp.json"
+	trustClaudeSkills = ".claude/skills"
+	trustHooksKey     = "hooks"
 )
 
 // Inspection reads branch data before approval, so it is bounded: larger files
@@ -73,7 +76,8 @@ const (
 var errTrustTooLarge = errors.New("too large to inspect")
 
 // trustRoots are the only paths the inventory reads.
-var trustRoots = []string{".claude", ".codex", ".pi", ".agents", ".mcp.json", trustClaudeMD, "CLAUDE.local.md", trustAgentsMD, "AGENTS.override.md"}
+var trustRoots = []string{".claude", ".codex", ".pi", ".agents", trustMCPFile, trustClaudeMD, "CLAUDE.local.md", trustAgentsMD, "AGENTS.override.md",
+	".devin", ".cursor", ".windsurf", ".codeium", ".github", ".kiro", ".zed", "opencode.json", "AGENTS.local.md", "AGENT.md", ".windsurfrules"}
 
 // inspectReviewTrust implements review.Deps.InspectTrust.
 func inspectReviewTrust(ctx context.Context, source cliReview.TrustSource, agents []cliReview.TrustAgent) (cliReview.TrustInventory, error) {
@@ -100,6 +104,7 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 	// reviewer runner don't count either way.
 	inv.Isolated = true
 	ran := false
+	instructions := []string{trustClaudeMD, "CLAUDE.local.md", ".claude/" + trustClaudeMD, trustAgentsMD, "AGENTS.override.md"}
 	for _, a := range agents {
 		var (
 			entries []cliReview.TrustEntry
@@ -109,7 +114,7 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 		case a.Name == string(agent.AgentNameClaudeCode) && a.Isolated:
 			// The profile's config replaces the checkout's settings and MCP
 			// servers; its skills and commands still load as a plugin.
-			entries = instructionDirEntries(files, a.Name, []string{".claude/skills", ".claude/commands"})
+			entries = instructionDirEntries(files, a.Name, []string{trustClaudeSkills, ".claude/commands"})
 		case a.Name == string(agent.AgentNameClaudeCode):
 			entries, err = claudeTrustEntries(files)
 		case a.Name == string(agent.AgentNameCodex) && a.Isolated:
@@ -127,6 +132,9 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 					return e.Kind == cliReview.TrustKindExtension
 				})
 			}
+		case a.Name == devin.AgentName:
+			entries, err = devinTrustEntries(files)
+			instructions = append(instructions, devinInstructions...)
 		default:
 			// Other agents have no reviewer runner and run nothing.
 			continue
@@ -150,7 +158,7 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 		inv.Entries = append(inv.Entries, entries...)
 	}
 	inv.Isolated = inv.Isolated && ran
-	for _, rel := range []string{trustClaudeMD, "CLAUDE.local.md", ".claude/" + trustClaudeMD, trustAgentsMD, "AGENTS.override.md"} {
+	for _, rel := range instructions {
 		k, err := files.kind(rel)
 		if err != nil {
 			return cliReview.TrustInventory{}, err
@@ -252,7 +260,7 @@ func claudeTrustEntries(files trustFiles) ([]cliReview.TrustEntry, error) {
 		}
 	}
 
-	data, unknown, ok, err := readTrustFile(files, agentName, ".mcp.json")
+	data, unknown, ok, err := readTrustFile(files, agentName, trustMCPFile)
 	if err != nil {
 		return nil, err
 	}
@@ -262,10 +270,10 @@ func claudeTrustEntries(files trustFiles) ([]cliReview.TrustEntry, error) {
 		servers, serversOK := jsonObject(doc["mcpServers"])
 		switch {
 		case !docOK || (doc["mcpServers"] != nil && !serversOK):
-			out = append(out, unknownTrustEntry(agentName, ".mcp.json", "could not parse"))
+			out = append(out, unknownTrustEntry(agentName, trustMCPFile, "could not parse"))
 		default:
 			for _, name := range trustSortedKeys(servers) {
-				out = append(out, cliReview.TrustEntry{Agent: agentName, Kind: cliReview.TrustKindMCP, Name: name, Command: mcpServerCommand(servers[name]), Source: ".mcp.json"})
+				out = append(out, cliReview.TrustEntry{Agent: agentName, Kind: cliReview.TrustKindMCP, Name: name, Command: mcpServerCommand(servers[name]), Source: trustMCPFile})
 			}
 		}
 	}
@@ -273,7 +281,7 @@ func claudeTrustEntries(files trustFiles) ([]cliReview.TrustEntry, error) {
 }
 
 // claudeInstructionDirs hold skills, commands, subagents, and local plugins.
-var claudeInstructionDirs = []string{".claude/commands", ".claude/skills", ".claude/agents", ".claude/plugins"}
+var claudeInstructionDirs = []string{".claude/commands", trustClaudeSkills, ".claude/agents", ".claude/plugins"}
 
 func claudePermissionEntries(source string, raw json.RawMessage) ([]cliReview.TrustEntry, bool) {
 	perms, ok := jsonObject(raw)

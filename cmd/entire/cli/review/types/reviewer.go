@@ -1,7 +1,7 @@
 // Package types defines the per-agent abstraction interfaces for `entire review`.
 //
 // AgentReviewer is the contract every supported agent (claude-code, codex,
-// pi, future additions) implements in its own package. The orchestrator
+// pi, devin, future additions) implements in its own package. The orchestrator
 // in cmd/entire/cli/review/run.go consumes this interface, never importing
 // concrete agent packages — that's how new agents land as additive files
 // without touching shared code.
@@ -140,6 +140,11 @@ type RunConfig struct {
 	// machine-read findings line that trail posting consumes. Set only when
 	// the run's output is posted to the trail.
 	TrailFindingsJSON bool
+
+	// ScopeDiff, when set by Prepare, is a prompt section with the changes in
+	// scope, for an agent that cannot run git itself. It follows the scope
+	// clause.
+	ScopeDiff string
 
 	// StartingSHA is HEAD at invocation time, propagated to the lifecycle
 	// hook via ENTIRE_REVIEW_STARTING_SHA so checkpoint metadata records

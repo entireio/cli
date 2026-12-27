@@ -12,6 +12,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/review"
+	"github.com/entireio/cli/cmd/entire/cli/review/devin"
 	reviewtypes "github.com/entireio/cli/cmd/entire/cli/review/types"
 )
 
@@ -30,7 +31,9 @@ func TestReviewers_PromptNeverInArgv(t *testing.T) {
 	}
 
 	checked := 0
-	for _, name := range agent.List() {
+	// Devin's reviewer is built in although the agent is external.
+	names := append(agent.List(), devin.AgentName)
+	for _, name := range names {
 		reviewer := launchableReviewerFor(string(name))
 		if reviewer == nil {
 			continue

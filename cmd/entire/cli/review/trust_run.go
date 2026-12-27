@@ -60,7 +60,7 @@ func reviewSettingsContext(ctx context.Context) context.Context {
 }
 
 // knownReviewAgents are the agents a review can launch.
-var knownReviewAgents = []string{"claude-code", "codex", "pi"}
+var knownReviewAgents = []string{"claude-code", "codex", "pi", devinAgentName}
 
 // profileTrustAgents lists the reviewer agents a profile launches (or just
 // --agent). The judge runs from a temp directory, so it is not included. An
