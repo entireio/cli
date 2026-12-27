@@ -28,21 +28,31 @@ var trailFailedCheckConclusions = map[string]bool{
 // per gate, and a checks summary listing only the failed runs. `--json`
 // carries every run and full gate rows. Server-supplied strings are sanitized
 // because they are printed straight to the terminal.
-func printTrailMergeability(w io.Writer, styles statusStyles, label func(string) string, mg *api.TrailMergeability) {
+//
+// finished is set for a merged or closed trail, whose verdict and conflict
+// status are left out: the server no longer checks conflicts there and always
+// answers unknown and not mergeable. The gates stay, as history.
+func printTrailMergeability(w io.Writer, styles statusStyles, label func(string) string, mg *api.TrailMergeability, finished bool) {
 	if mg == nil {
-		fmt.Fprintf(w, "  %s%s\n", label("Mergeable:  "), "unknown")
+		if !finished {
+			fmt.Fprintf(w, "  %s%s\n", label("Mergeable:  "), "unknown")
+		}
 		return
 	}
 
-	mergeable := styles.render(styles.red, "no")
-	if mg.Mergeable {
-		mergeable = styles.render(styles.green, "yes")
+	if !finished {
+		mergeable := styles.render(styles.red, "no")
+		if mg.Mergeable {
+			mergeable = styles.render(styles.green, "yes")
+		}
+		fmt.Fprintf(w, "  %s%s\n", label("Mergeable:  "), mergeable)
 	}
-	fmt.Fprintf(w, "  %s%s\n", label("Mergeable:  "), mergeable)
 	if mg.HeadSHA != nil && strings.TrimSpace(*mg.HeadSHA) != "" {
 		fmt.Fprintf(w, "  %s%s\n", label("Head:       "), shortSHA(tuiutil.SanitizeDisplayText(*mg.HeadSHA)))
 	}
-	fmt.Fprintf(w, "  %s%s\n", label("Conflicts:  "), trailConflictDisplay(styles, mg.ConflictStatus))
+	if !finished {
+		fmt.Fprintf(w, "  %s%s\n", label("Conflicts:  "), trailConflictDisplay(styles, mg.ConflictStatus))
+	}
 
 	printTrailGates(w, styles, label, mg.Gates)
 	printTrailChecks(w, styles, label, mg.Checks)
