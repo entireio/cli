@@ -1,6 +1,7 @@
 package external
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1349,5 +1351,76 @@ esac
 	}
 	if len(got.Transcript) != 9000000 {
 		t.Fatalf("transcript length = %d, want 9000000", len(got.Transcript))
+	}
+}
+
+// A transcript can be as large as a checkpoint takes. Every subcommand that
+// returns one must let it through, or the turn is lost.
+func TestTranscriptSubcommands_AllowOutputOverDefaultCap(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	const size = 12_000_000
+	script := `#!/bin/sh
+case "$1" in
+  info)
+    echo '` + validInfoJSON + `'
+    ;;
+  read-transcript|reassemble-transcript)
+    head -c 12000000 /dev/zero | tr '\0' x
+    ;;
+  read-session)
+    printf '{"session_id":"s","native_data":"%s"}' "$(head -c 12000000 /dev/zero | base64 | tr -d '\n')"
+    ;;
+  chunk-transcript)
+    cat >/dev/null
+    printf '{"chunks":["%s"]}' "$(head -c 12000000 /dev/zero | base64 | tr -d '\n')"
+    ;;
+  get-session-id)
+    printf '{"session_id":"%s"}' "$(head -c 12000000 /dev/zero | tr '\0' x)"
+    ;;
+esac
+`
+	ea := newExternalAgent(t, testBinaryDir(t, script))
+	for name, read := range map[string]func() ([]byte, error){
+		"read-transcript":       func() ([]byte, error) { return ea.ReadTranscript("/dev/null") },
+		"reassemble-transcript": func() ([]byte, error) { return ea.ReassembleTranscript([][]byte{[]byte("x")}) },
+		"read-session": func() ([]byte, error) {
+			session, err := ea.ReadSession(&agent.HookInput{SessionID: "s"})
+			if err != nil {
+				return nil, err
+			}
+			return session.NativeData, nil
+		},
+		"chunk-transcript": func() ([]byte, error) {
+			chunks, err := ea.ChunkTranscript(context.Background(), []byte("x"), agent.MaxChunkSize)
+			return bytes.Join(chunks, nil), err
+		},
+	} {
+		got, err := read()
+		if err != nil || len(got) != size {
+			t.Errorf("%s: %d bytes, %v; want %d", name, len(got), err, size)
+		}
+	}
+	if id := ea.GetSessionID(&agent.HookInput{SessionID: "s"}); id != "" {
+		t.Errorf("get-session-id returned %d bytes; other subcommands keep the smaller cap", len(id))
+	}
+}
+
+func TestRun_TellsThePluginTheTranscriptLimit(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	script := `#!/bin/sh
+case "$1" in
+  info) echo '` + validInfoJSON + `' ;;
+  read-transcript) printf '%s' "$ENTIRE_MAX_TRANSCRIPT_BYTES" ;;
+esac
+`
+	got, err := newExternalAgent(t, testBinaryDir(t, script)).ReadTranscript("/dev/null")
+	if want := strconv.Itoa(agent.MaxChunkSize); err != nil || string(got) != want {
+		t.Errorf("ENTIRE_MAX_TRANSCRIPT_BYTES = %q, %v; want %s", got, err, want)
 	}
 }

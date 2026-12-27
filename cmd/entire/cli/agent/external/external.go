@@ -510,6 +510,7 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 	cmd.Env = append(cmd.Environ(),
 		"ENTIRE_PROTOCOL_VERSION="+strconv.Itoa(ProtocolVersion),
 		"ENTIRE_CLI_VERSION="+versioninfo.Version,
+		maxTranscriptEnvVar+"="+strconv.Itoa(agent.MaxChunkSize),
 	)
 	if isolatedDir != "" {
 		cmd.Dir = isolatedDir
@@ -528,8 +529,9 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 	}
 
 	maxOutputBytes := 10 * 1024 * 1024 // 10 MB
-	if len(args) > 0 && args[0] == "compact-transcript" {
-		// Room for a base64 transcript up to the compact blob cap, plus JSON.
+	switch args[0] {
+	case "read-transcript", "read-session", "chunk-transcript", "reassemble-transcript", "compact-transcript":
+		// Room for a base64 transcript up to the chunk size, plus JSON.
 		maxOutputBytes = base64.StdEncoding.EncodedLen(agent.MaxChunkSize) + 1024*1024
 	}
 
@@ -556,6 +558,10 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 
 // repoRootEnvVar names the repository root to a plugin subcommand.
 const repoRootEnvVar = "ENTIRE_REPO_ROOT"
+
+// maxTranscriptEnvVar tells a plugin how large a transcript may be, so that one
+// that has to shorten its own does not do so for no reason.
+const maxTranscriptEnvVar = "ENTIRE_MAX_TRANSCRIPT_BYTES"
 
 // --- Helpers ---
 

@@ -25,6 +25,7 @@ Every subcommand invocation except `generate-text` sets:
 |---|---|
 | `ENTIRE_REPO_ROOT` | Absolute path to the git repository root |
 | `ENTIRE_PROTOCOL_VERSION` | Protocol version (`1`) |
+| `ENTIRE_MAX_TRANSCRIPT_BYTES` | Largest transcript that Entire reads from an agent. Unset by versions that stop at 10 MB of output, base64 and JSON included |
 
 The working directory is set to the repository root.
 
