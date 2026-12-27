@@ -214,7 +214,7 @@ func TestRefreshCodexInventory_MultiTurnChildRefreshesCompletedTaskRecord(t *tes
 		}}},
 	}
 
-	_, version := refreshCodexInventory(ctx, ag, sessionID, nil, 0)
+	_, version, _ := refreshCodexInventory(ctx, ag, sessionID, nil, 0)
 	require.NotNil(t, version)
 	require.Equal(t, uint64(2), *version)
 
@@ -279,7 +279,7 @@ func TestRefreshCodexInventory_ChildFilesDropStaleTouchedFileHashes(t *testing.T
 		}}},
 	}
 
-	_, version := refreshCodexInventory(ctx, ag, sessionID, nil, 0)
+	_, version, _ := refreshCodexInventory(ctx, ag, sessionID, nil, 0)
 	require.NotNil(t, version)
 
 	state, err := strategy.LoadSessionState(ctx, sessionID)
@@ -419,7 +419,7 @@ func TestRefreshCodexInventory_UsesCurrentCompletenessWhenPersistingUsage(t *tes
 		},
 	}
 
-	usage, version := refreshCodexInventory(ctx, ag, sessionID, nil, 0)
+	usage, version, _ := refreshCodexInventory(ctx, ag, sessionID, nil, 0)
 	require.NotNil(t, version)
 	assert.Equal(t, uint64(2), *version)
 	require.NotNil(t, usage)
@@ -5019,7 +5019,7 @@ func TestRefreshCodexInventory_RejectsStaleReturnedCoverage(t *testing.T) {
 	ag := &mockInventoryAgent{mockLifecycleAgent: newMockAgent(), extraction: agent.InventoryExtraction{TokenUsage: &agent.TokenUsage{SubagentTokensComplete: &complete, SubagentTokens: &agent.TokenUsage{InputTokens: 99}}}, beforeReturn: func() {
 		require.NoError(t, strategy.MutateSessionState(ctx, id, func(s *strategy.SessionState) error { s.RegisterSubagent("new-child", "new-turn"); return nil }))
 	}}
-	usage, _ := refreshCodexInventory(ctx, ag, id, nil, 0)
+	usage, _, _ := refreshCodexInventory(ctx, ag, id, nil, 0)
 	require.NotNil(t, usage)
 	require.False(t, *usage.SubagentTokensComplete)
 	require.Nil(t, usage.SubagentTokens)

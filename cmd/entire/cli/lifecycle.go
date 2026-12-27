@@ -392,6 +392,24 @@ func codexSessionStartNotice(ctx context.Context, ag agent.Agent) string {
 	return userLevelHookSessionStartWarning(ctx, ag)
 }
 
+// startTurnWithSnapshot starts the turn under the session lock
+// (initializeTurnSession), then saves snapshot, taken before it, as the
+// turn's pre-prompt state. stop ends the turn start there: the event repeats
+// the running turn's turn-start (err is nil), or the save failed. A repeat
+// leaves the running turn's snapshot as it is: it can arrive after the agent
+// changed files, which would then read as dirty before the turn and drop out
+// of its attribution (#3011).
+func startTurnWithSnapshot(ctx, logCtx context.Context, strat *strategy.ManualCommitStrategy, ag agent.Agent, event *agent.Event, snapshot *PrePromptState) (started strategy.StartedTurn, stop bool, err error) {
+	started, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event)
+	if repeated {
+		return started, true, nil
+	}
+	if err := savePromptStartSnapshot(ctx, snapshot, started); err != nil {
+		return started, true, err
+	}
+	return started, false, nil
+}
+
 // initializeTurnSession starts the session's turn for this prompt and
 // reports the started turn and whether it repeats one already handled: a second Entire install
 // (user-level beside project hooks) fired for it, and the first turn-start
@@ -794,7 +812,9 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 
 // normalizeToolUsePaths converts hook-payload paths to repo-root-relative form.
 // Codex apply_patch envelopes carry cwd-relative paths, so we join them against
-// eventCWD before FilterAndNormalizePaths rewrites against repoRoot.
+// eventCWD before FilterAndNormalizePaths rewrites against repoRoot. A path
+// rooted without a drive letter (/c/Users/... or /Users/... from MSYS on
+// Windows) is not cwd-relative: ToRelativePath places it.
 func normalizeToolUsePaths(files []string, eventCWD, repoRoot string) []string {
 	if len(files) == 0 {
 		return nil
@@ -804,7 +824,7 @@ func normalizeToolUsePaths(files []string, eventCWD, repoRoot string) []string {
 		if f == "" {
 			continue
 		}
-		if filepath.IsAbs(f) || eventCWD == "" {
+		if filepath.IsAbs(f) || eventCWD == "" || os.IsPathSeparator(f[0]) || filepath.VolumeName(f) != "" {
 			resolved = append(resolved, f)
 			continue
 		}
@@ -1159,7 +1179,8 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 
 	// Capture pre-prompt state (including transcript position via TranscriptAnalyzer)
 	_, captureSpan := perf.Start(ctx, "capture_pre_prompt_state")
-	if err := CapturePrePromptState(ctx, ag, sessionID, event.SessionRef); err != nil {
+	snapshot, err := takePrePromptState(ctx, ag, sessionID, event.SessionRef)
+	if err != nil {
 		captureSpan.RecordError(err)
 		captureSpan.End()
 		return err
@@ -1169,10 +1190,10 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// Initialize session (setup already ran above, before the first status read)
 	_, initSpan := perf.Start(ctx, "init_session")
 	strat := GetStrategy(ctx)
-	startedTurn, repeated := initializeTurnSession(ctx, logCtx, strat, ag, event)
-	if repeated {
+	startedTurn, stop, err := startTurnWithSnapshot(ctx, logCtx, strat, ag, event, snapshot)
+	if stop {
 		initSpan.End()
-		return nil
+		return err
 	}
 	// Commits this agent makes in other repositories find the session
 	// through this pointer (global enable only).
@@ -1524,8 +1545,8 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 
 	// Filter and normalize all paths
 	_, normalizeSpan := perf.Start(ctx, "filter_and_normalize_paths")
-	relModifiedFiles := FilterAndNormalizePaths(modifiedFiles, repoRoot)
-	var relNewFiles, relDeletedFiles []string
+	relModifiedFiles := normalizeToolUsePaths(modifiedFiles, event.CWD, repoRoot)
+	var statusModifiedFiles, relNewFiles, relDeletedFiles []string
 	if changes != nil {
 		relNewFiles = FilterAndNormalizePaths(changes.New, repoRoot)
 		relDeletedFiles = FilterAndNormalizePaths(changes.Deleted, repoRoot)
@@ -1534,12 +1555,40 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		// Transcript parsing is the primary source for modified files, but it can miss
 		// files if the agent uses an unrecognized tool or the transcript format changes.
 		// Git status catches any tracked file with working-tree changes.
-		relModifiedFiles = mergeUnique(relModifiedFiles, FilterAndNormalizePaths(changes.Modified, repoRoot))
+		statusModifiedFiles = FilterAndNormalizePaths(changes.Modified, repoRoot)
 	}
 	// Pre-existing untracked files the turn changed: git status lists them as
 	// untracked both before and after, so neither New nor Modified carries
 	// them, and a shell edit leaves no trace in the transcript.
-	relModifiedFiles = mergeUnique(relModifiedFiles, FilterAndNormalizePaths(preState.ChangedUntrackedFiles(repoRoot), repoRoot))
+	statusModifiedFiles = mergeUnique(statusModifiedFiles, FilterAndNormalizePaths(preState.ChangedUntrackedFiles(repoRoot), repoRoot))
+	// Codex owns an authoritative child ledger. Refresh it before the
+	// no-files gate: a read-only child can finish without producing a turn-end
+	// step, but its exact availability still must replace stale coverage. It
+	// also runs before the claim below, which counts the paths the session's
+	// children edited as named, as the parent's own are, both as written
+	// (placed under the event's directory) and through the filesystem: a
+	// child's edit is otherwise left out during an overlap, and a path the
+	// child wrote relative to a subdirectory or through a link inside the
+	// repository never reaches a commit as written.
+	var codexInventoryUsage *agent.TokenUsage
+	var codexLedgerVersion *uint64
+	var codexChildPaths []string
+	if ag.Type() == agent.AgentTypeCodex {
+		inventoryOffset := 0
+		if preState != nil {
+			inventoryOffset = preState.TranscriptOffset
+		}
+		codexInventoryUsage, codexLedgerVersion, codexChildPaths = refreshCodexInventory(ctx, ag, sessionID, transcriptData, inventoryOffset)
+	}
+
+	// git status lists every dirty file in the worktree, including ones the
+	// turn did not change: see statusClaim.
+	subagentLink, isSubagentSession := resolveSubagentSessionLink(ctx, ag, transcriptRef)
+	namedFiles := mergeUnique(slices.Clone(relModifiedFiles), normalizeToolUsePaths(codexChildPaths, event.CWD, repoRoot))
+	namedPaths := agentPaths{paths: append(slices.Clone(modifiedFiles), codexChildPaths...), cwd: event.CWD}
+	statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, sessionID, namedFiles, namedPaths, subagentLink.ParentSessionID).
+		narrow(ctx, statusModifiedFiles, relNewFiles, relDeletedFiles)
+	relModifiedFiles = mergeUnique(relModifiedFiles, statusModifiedFiles)
 
 	// Filter detected changes to exclude state already committed to HEAD.
 	// When an agent commits files mid-turn, those changes are condensed by
@@ -1559,19 +1608,6 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	relModifiedFiles, relNewFiles, relDeletedFiles = strategy.FilterTrackableChanges(ctx, repoRoot, relModifiedFiles, relNewFiles, relDeletedFiles)
 	normalizeSpan.End()
 
-	// Codex owns an authoritative child ledger. Refresh it before the
-	// no-files gate: a read-only child can finish without producing a turn-end
-	// step, but its exact availability still must replace stale coverage.
-	var codexInventoryUsage *agent.TokenUsage
-	var codexLedgerVersion *uint64
-	if ag.Type() == agent.AgentTypeCodex {
-		inventoryOffset := 0
-		if preState != nil {
-			inventoryOffset = preState.TranscriptOffset
-		}
-		codexInventoryUsage, codexLedgerVersion = refreshCodexInventory(ctx, ag, sessionID, transcriptData, inventoryOffset)
-	}
-
 	// Agents that run subagents as sessions of their own (Factory AI Droid's
 	// Workers) reach turn-end here for the subagent's own turn. Attribute that
 	// work to the parent task invocation instead of minting a top-level session
@@ -1582,9 +1618,9 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// parent's next checkpoint. Its usage goes on that record and the parent's
 	// subagent total, never on the Worker's own session total, so it is
 	// counted once.
-	if link, isSubagent := resolveSubagentSessionLink(ctx, ag, transcriptRef); isSubagent {
+	if isSubagentSession {
 		return saveSubagentSessionTaskStep(ctx, subagentSessionStep{
-			link:          link,
+			link:          subagentLink,
 			sessionID:     sessionID,
 			event:         event,
 			transcriptRef: transcriptRef,
@@ -1928,7 +1964,7 @@ func handleLifecycleSessionEnd(ctx context.Context, ag agent.Agent, event *agent
 			defer cancel()
 		}
 		// Only child evidence is persisted here; rereading the parent is unused.
-		_, _ = refreshCodexInventory(ctx, ag, event.SessionID, nil, 0)
+		_, _, _ = refreshCodexInventory(ctx, ag, event.SessionID, nil, 0)
 		finalizeCodexObservedAtSessionEnd(ctx, event.SessionID)
 		completeLiveTaskRecords(ctx, ag, event.SessionID, event.SessionRef)
 		pruneRemovedWorktreesAtEnd(ctx, event.SessionID)
@@ -2103,16 +2139,16 @@ func codexRefreshCandidates(sessions []*strategy.SessionState) []*strategy.Sessi
 // potentially slow filesystem analysis outside its lock, then applies only
 // path enrichment and terminal evidence if no new child observation raced it.
 // It never manufactures an exact-empty result for an unknown/legacy ledger.
-func refreshCodexInventory(ctx context.Context, ag agent.Agent, sessionID string, parent []byte, fromOffset int) (*agent.TokenUsage, *uint64) {
+func refreshCodexInventory(ctx context.Context, ag agent.Agent, sessionID string, parent []byte, fromOffset int) (*agent.TokenUsage, *uint64, []string) {
 	state, err := strategy.LoadSessionState(ctx, sessionID)
 	if err != nil || state == nil || state.SubagentInventoryComplete == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	refs := strategy.SubagentReferences(state)
 	version := state.SubagentLedgerVersion
 	extraction, ok := agent.ExtractWithSubagentInventory(ctx, ag, parent, fromOffset, refs, state.AgentHome)
 	if !ok {
-		return nil, &version
+		return nil, &version, nil
 	}
 
 	usage := types.WithClearedSubagentTokens(extraction.TokenUsage, false)
@@ -2168,7 +2204,17 @@ func refreshCodexInventory(ctx context.Context, ag agent.Agent, sessionID string
 	}); err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
 		logging.Debug(ctx, "failed to persist codex inventory evidence", slog.String("error", err.Error()))
 	}
-	return usage, &version
+	return usage, &version, childModifiedFiles(extraction.Children)
+}
+
+// childModifiedFiles returns the paths children edited, as their rollouts
+// name them.
+func childModifiedFiles(children []agent.SubagentAnalysis) []string {
+	var paths []string
+	for _, child := range children {
+		paths = append(paths, child.ModifiedFiles...)
+	}
+	return paths
 }
 
 // processStart approximates when this hook process began. Package
@@ -2984,7 +3030,7 @@ func completeSubagentTaskRecord(logCtx context.Context, ag agent.Agent, event *a
 	// filterToUncommittedFiles is the same guard the turn-end path already applies
 	// for this exact reason; it fails open, so a git error keeps the list as-is
 	// rather than silently dropping a real checkpoint.
-	subagentFiles := FilterAndNormalizePaths(modifiedFiles, repoRoot)
+	subagentFiles := normalizeToolUsePaths(modifiedFiles, event.CWD, repoRoot)
 	uncommittedSubagentFiles := filterToUncommittedFiles(logCtx, subagentFiles, repoRoot)
 	relModifiedFiles := uncommittedSubagentFiles
 	var relNewFiles, relDeletedFiles []string
@@ -2992,7 +3038,10 @@ func completeSubagentTaskRecord(logCtx context.Context, ag agent.Agent, event *a
 		// changes come from git status, so they are uncommitted by construction.
 		relNewFiles = FilterAndNormalizePaths(changes.New, repoRoot)
 		relDeletedFiles = FilterAndNormalizePaths(changes.Deleted, repoRoot)
-		relModifiedFiles = mergeUnique(relModifiedFiles, FilterAndNormalizePaths(changes.Modified, repoRoot))
+		var statusModifiedFiles []string
+		statusModifiedFiles, relNewFiles, relDeletedFiles = preState.statusClaim(repoRoot, event.SessionID, subagentFiles, agentPaths{paths: modifiedFiles, cwd: event.CWD}).
+			narrow(logCtx, FilterAndNormalizePaths(changes.Modified, repoRoot), relNewFiles, relDeletedFiles)
+		relModifiedFiles = mergeUnique(relModifiedFiles, statusModifiedFiles)
 	}
 	if opts.analyzerFilesOnly && opts.claimUnrecordedNewFiles {
 		relNewFiles = mergeUnique(relNewFiles, unrecordedNewFilesSinceLaunch(logCtx, event, repoRoot))
