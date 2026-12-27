@@ -76,7 +76,7 @@ func runAgentList(ctx context.Context, w io.Writer) error {
 	external.DiscoverAndRegister(ctx)
 	scopes := resolveAgentHookScopes(ctx)
 
-	capture := codexCaptureReport(ctx)
+	capture := pluginCaptureReport(ctx, true)
 	if capture != "" {
 		fmt.Fprintln(w, capture)
 	}

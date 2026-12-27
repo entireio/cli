@@ -25,7 +25,10 @@ different agent, ended session or wrong checkout blocks automatic attach.
 The helper accepts an absolute ENTIRE_CODEX_BIN or searches absolute PATH
 entries followed by the normal local install directory. It filters checkout
 entries and resolves symlinks. A discovered CLI reports user_hooks_binary
-through status JSON so the helper can select a healthy global pin. An
+through status JSON so the helper can select a healthy global pin. Hook
+processes instead call the hidden hooks --print-binary query, which skips
+foreground hook installation. If the query times out or the CLI predates
+it, they retain the trusted bootstrap executable. An
 explicit override wins. A missing bootstrap CLI requires installation or
 an explicit path. The server never runs an installer on startup.
 
@@ -81,7 +84,10 @@ The server observes marker removal even with capture off.
 
 ## Global capture
 
-The CLI stores mode and a daily last-seen timestamp by resolved CODEX_HOME
+Each built-in PluginHookPolicy supplies its capture switch and health
+report. The CLI registers a flag using the agent name and reports the
+selected modes in the plugin_capture field of status JSON.
+Codex stores mode and a daily last-seen timestamp by resolved CODEX_HOME
 in codex-plugin.json under its user config root. The switch serializes
 mode changes and records plugin mode before removing user hooks. The
 installer rechecks mode under its write lock. Project hooks remain in place.

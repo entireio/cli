@@ -167,6 +167,10 @@ type browserAuthFlow interface {
 }
 
 func newLoginCmd() *cobra.Command {
+	return newLoginCmdWithRunner(runLoginCommand)
+}
+
+func newLoginCmdWithRunner(run func(context.Context, io.Writer, io.Writer, string, bool, bool) error) *cobra.Command {
 	var (
 		insecureHTTPAuth bool
 		useDevice        bool
@@ -180,7 +184,7 @@ func newLoginCmd() *cobra.Command {
 			if remember && os.Getenv(tokenstore.BackendEnvVar) != userconfig.TokenStoreFile {
 				return errors.New("--remember-file-store requires ENTIRE_TOKEN_STORE=file")
 			}
-			if err := runLoginCommand(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), server, insecureHTTPAuth, useDevice); err != nil || !remember {
+			if err := run(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), server, insecureHTTPAuth, useDevice); err != nil || !remember {
 				return err
 			}
 			if err := userconfig.RememberFileStore(); err != nil {

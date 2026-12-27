@@ -379,7 +379,7 @@ func TestPluginCaptureYieldsToInstalledHooks(t *testing.T) {
 func TestPluginCaptureIsProfileLocal(t *testing.T) {
 	home := userCodexHome(t)
 	ctx := t.Context()
-	require.NoError(t, SwitchCapture(ctx, CapturePlugin))
+	require.NoError(t, (&CodexAgent{}).SwitchCapture(ctx, CapturePlugin))
 	notePluginRun(ctx)
 	saved, err := ReadPluginProfile()
 	require.NoError(t, err)
@@ -390,7 +390,7 @@ func TestPluginCaptureIsProfileLocal(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, other.Mode)
 	t.Setenv("CODEX_HOME", home)
-	require.NoError(t, SwitchCapture(ctx, CaptureHooks))
+	require.NoError(t, (&CodexAgent{}).SwitchCapture(ctx, CaptureHooks))
 	restored, err := ReadPluginProfile()
 	require.NoError(t, err)
 	require.Equal(t, CaptureHooks, restored.Mode)

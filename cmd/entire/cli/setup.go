@@ -1425,7 +1425,7 @@ branch if it already has one and uses refs otherwise.`,
 
 	cmd.Flags().StringSlice(flagRecordOrg, nil, "With --global, record only repositories in this org (host/org, e.g. github.com/entireio; repeatable)")
 	cmd.Flags().Bool(flagRecordAll, false, "With --global, record every repository (clears --org)")
-	cmd.Flags().String(flagCodexCapture, "", "With --global, select plugin or hooks for this Codex profile. Review plugin hooks in /hooks first.")
+	registerCaptureFlags(cmd)
 	cmd.Flags().BoolVar(&enableGlobal, flagGlobal, false, "Enable Entire in every repository you work in for Claude Code, Codex, Pi and OpenCode (sets global_enable in your Entire user settings and installs their user-level hooks)")
 	cmd.Flags().BoolVar(&ignoreUntracked, "ignore-untracked", false, "Commit all new files without tracking pre-existing untracked files")
 	cmd.Flags().StringVar(&opts.CheckpointPushRemote, flagCheckpointPushRemote, "", "Git remote for checkpoint uploads (saved to .entire/settings.local.json, even with --project)")

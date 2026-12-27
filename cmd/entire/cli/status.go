@@ -1370,7 +1370,7 @@ func normalizeWorktreePath(path string) string {
 
 // statusJSON is the JSON output for `entire status --json`.
 type statusJSON struct {
-	CodexPlugin    string             `json:"codex_plugin,omitempty"`
+	PluginCapture  string             `json:"plugin_capture,omitempty"`
 	Enabled        bool               `json:"enabled"`
 	Agents         []string           `json:"agents"`
 	ActiveSessions []sessionBriefJSON `json:"active_sessions"`
@@ -1728,10 +1728,10 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	if len(agents.project) > 0 {
 		result.Agents = agents.project
 	}
-	result.CodexPlugin = codexCaptureReport(ctx)
+	result.PluginCapture = pluginCaptureReport(ctx, true)
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
-	if len(agents.userLevel) > 0 || result.CodexPlugin != "" {
+	if len(agents.userLevel) > 0 || result.PluginCapture != "" {
 		binary := inspectHookBinary(ctx, false)
 		result.UserHooksBinary = binary.binary
 		result.UserHooksBinaryProblem = binary.problem
@@ -1753,10 +1753,7 @@ func userSettingsErrorText(ctx context.Context) string {
 type globalStatusJSON struct {
 	settings.RecordingRule
 
-	UserHooksBinary        string `json:"user_hooks_binary,omitempty"`
-	UserHooksBinaryProblem string `json:"user_hooks_binary_problem,omitempty"`
-
-	CodexPlugin string `json:"codex_plugin,omitempty"`
+	PluginCapture string `json:"plugin_capture,omitempty"`
 
 	UserHooks         []string `json:"user_hooks"`
 	UserSettingsError string   `json:"user_settings_error,omitempty"`
@@ -1772,12 +1769,7 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		UserSettingsError: userSettingsErrorText(ctx),
 	}
 	if result.GlobalEnable {
-		result.CodexPlugin = codexCaptureScope(ctx, false)
-		if jsonOutput && result.CodexPlugin != "" {
-			binary := inspectHookBinary(ctx, false)
-			result.UserHooksBinary = binary.binary
-			result.UserHooksBinaryProblem = binary.problem
-		}
+		result.PluginCapture = pluginCaptureReport(ctx, false)
 		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
 	}
 	if jsonOutput {
@@ -1790,11 +1782,11 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
 	} else {
 		fmt.Fprintln(w, "Global enable: on")
-		if result.CodexPlugin != "" {
-			fmt.Fprintln(w, result.CodexPlugin)
+		if result.PluginCapture != "" {
+			fmt.Fprintln(w, result.PluginCapture)
 		}
 		switch {
-		case len(result.UserHooks) == 0 && result.CodexPlugin != "":
+		case len(result.UserHooks) == 0 && result.PluginCapture != "":
 			fmt.Fprintln(w, "No other user-level hooks installed.")
 		case len(result.UserHooks) == 0:
 			fmt.Fprintln(w, "User-level hooks: not installed yet")
@@ -1807,7 +1799,7 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 }
 
 func writeCaptureScopes(ctx context.Context, b *strings.Builder, sty statusStyles) {
-	if report := codexCaptureReport(ctx); report != "" {
+	if report := pluginCaptureReport(ctx, true); report != "" {
 		b.WriteString("\n  " + report)
 	}
 	agents := resolveStatusAgents(ctx)

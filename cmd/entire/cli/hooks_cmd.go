@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 )
 
 func newHooksCmd() *cobra.Command {
+	var printBinary bool
 	cmd := &cobra.Command{
 		Use:    "hooks",
 		Short:  "Hook handlers",
@@ -37,6 +39,16 @@ func newHooksCmd() *cobra.Command {
 		// it falls back to this RunE with args ["my-ext-agent", "stop"].
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if printBinary && len(args) == 0 {
+				binary, err := agent.UserHookBinary()
+				if err != nil {
+					return fmt.Errorf("read hook binary: %w", err)
+				}
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(binary); err != nil {
+					return fmt.Errorf("report hook binary: %w", err)
+				}
+				return nil
+			}
 			if len(args) < 2 {
 				return cmd.Help()
 			}
@@ -69,6 +81,7 @@ func newHooksCmd() *cobra.Command {
 
 	// Hook commands in an agent's user-level config say so, for
 	// userScopeStepsAside. Hidden: only Entire's installers write it.
+	cmd.Flags().BoolVar(&printBinary, "print-binary", false, "Print the pinned user hook executable as JSON without installing hooks")
 	cmd.PersistentFlags().String(hooksScopeFlag, "", "where the hook command is configured (user-level hooks set user/v<N>)")
 	_ = cmd.PersistentFlags().MarkHidden(hooksScopeFlag) //nolint:errcheck // the flag was just defined
 

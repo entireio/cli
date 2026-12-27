@@ -1431,9 +1431,13 @@ func TestCodexPluginGlobalSwitch(t *testing.T) {
 	}
 	require.Contains(t, run("enable", "--global", "--yes", "--codex-capture=plugin"), "No plugin hook seen")
 	require.NoFileExists(t, hooks)
+	var binary string
+	require.NoError(t, json.Unmarshal([]byte(run("hooks", "--print-binary")), &binary))
+	require.NotEmpty(t, binary)
+	require.NoFileExists(t, hooks)
 	require.Contains(t, run("agent", "list"), "Codex plugin selected")
-	require.Contains(t, run("status", "--json"), "codex_plugin")
-	require.Contains(t, run("status", "--global", "--json"), "codex_plugin")
+	require.Contains(t, run("status", "--json"), "plugin_capture")
+	require.Contains(t, run("status", "--global", "--json"), "plugin_capture")
 	require.NoError(t, os.WriteFile(filepath.Join(homes.codex, "config.toml"), []byte("[plugins.\"entire-cli@entire-cli\"]\nenabled=false\n"), 0o600))
 	require.Contains(t, run("agent", "list"), "disabled in user settings")
 	require.NoFileExists(t, hooks)

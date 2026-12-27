@@ -72,11 +72,14 @@ export function installed(env = process.env, cwd = process.cwd(), hook = false) 
   if (env.ENTIRE_CODEX_BIN) return selected(initial.binary);
   let settings;
   try {
-    settings = hook ? client(initial.binary, 400).json('status','--global') : initial.json('status');
+    // The hidden hook query skips foreground hook repair. Older CLIs
+    // reject the flag, so retain the trusted bootstrap binary on failure.
+    settings = hook ? {user_hooks_binary:JSON.parse(client(initial.binary, 400).run(['hooks','--print-binary']))}
+      : initial.json('status');
   }
   catch { return initial; } // e.g. outside a checkout
   const pin = settings.user_hooks_binary;
-  if (!pin || settings.user_hooks_binary_problem) return initial;
+  if (typeof pin !== 'string' || !pin || settings.user_hooks_binary_problem) return initial;
   return selected(discover({...initial.binary.env, ENTIRE_CODEX_BIN: pin}, cwd));
 }
 
@@ -220,7 +223,7 @@ export function status(cli) {
   }
   return {enabled: s.enabled, enabledBy: s.enabled_by, agents: s.agents, backend: s.checkpoint_backend,
     uncovered: s.uncovered_agents, outdated: s.hooks_outdated,
-    codexPlugin: s.codex_plugin, shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
+    pluginCapture: s.plugin_capture, shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
     ignoredSettings: Boolean(s.user_settings_error || s.user_settings_ignored?.length)};
 }
 

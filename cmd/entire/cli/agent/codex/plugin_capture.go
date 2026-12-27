@@ -105,7 +105,7 @@ func updateProfile(ctx context.Context, change func(*PluginProfile)) error {
 
 // SwitchCapture leaves committed project hooks untouched. Serialize switches
 // separately from presence updates so a concurrent restore cannot race removal.
-func SwitchCapture(ctx context.Context, mode string) error {
+func (*CodexAgent) SwitchCapture(ctx context.Context, mode string) error {
 	if mode != CapturePlugin && mode != CaptureHooks {
 		return errors.New("--codex-capture must be plugin or hooks")
 	}
@@ -158,4 +158,38 @@ func PluginDisabled() bool {
 	}
 	enabled := config.Plugins["entire-cli@entire-cli"].Enabled
 	return enabled != nil && !*enabled
+}
+
+// PluginCaptureReport distinguishes selection from observed coverage.
+func (ag *CodexAgent) PluginCaptureReport(ctx context.Context, project bool) string {
+	profile, err := ReadPluginProfile()
+	if err != nil {
+		return "Codex capture preference unavailable. Check codex-plugin.json and run entire doctor."
+	}
+	if profile.Mode != CapturePlugin {
+		return ""
+	}
+
+	if project && ag.ProjectHooksSupersede(ctx) {
+		return "Codex project hooks take precedence over the plugin."
+	}
+	if ag.InspectUserHooks(ctx).State != agent.UserHooksAbsent {
+		return "Codex plugin selected. Check user hooks and retry entire enable --global --codex-capture=plugin."
+	}
+	if PluginDisabled() {
+		return "Codex plugin selected but disabled in user settings. Enable Entire CLI and review /hooks, or run entire enable --global --codex-capture=hooks."
+	}
+	return "Codex plugin selected. " + codexPluginHealth(profile, time.Now())
+}
+
+func codexPluginHealth(profile PluginProfile, now time.Time) string {
+	const remedy = " Review the Entire CLI plugin in /hooks or restore hooks with entire enable --global --codex-capture=hooks."
+	switch {
+	case profile.LastSeen.IsZero():
+		return "No plugin hook seen yet." + remedy
+	case profile.LastSeen.After(now) || now.Sub(profile.LastSeen) >= 14*24*time.Hour:
+		return "No recent plugin hook confirmed in the past 14 days." + remedy
+	default:
+		return "Last hook seen " + profile.LastSeen.UTC().Format(time.RFC3339) + ". Check /hooks for event coverage."
+	}
 }
