@@ -328,50 +328,73 @@ func (e *CodexToolEvent) execDelivery(input json.RawMessage) {
 	if command {
 		output = afterCodexCommand(output, input)
 	}
-	header, body, ok := strings.Cut(output, "\nOutput:\n")
-	if !ok {
-		// Codex can yield without a body. Do not treat plain program
-		// output resembling an exit status as an envelope.
-		header = strings.TrimSuffix(output, "\n")
-	}
-	var running string
-	var exit *int
-	complete := false
-	for part := range strings.SplitSeq(header, "\n") {
-		switch {
-		case strings.HasPrefix(part, "Process running with session ID "):
-			running = strings.TrimPrefix(part, "Process running with session ID ")
-		case strings.HasPrefix(part, "Script running with cell ID "):
-			running = strings.TrimPrefix(part, "Script running with cell ID ")
-		case strings.HasPrefix(part, "Process exited with code "):
-			n, err := strconv.Atoi(strings.TrimPrefix(part, "Process exited with code "))
-			if err != nil {
+	var h codexExecHeader
+	var body string
+	marked := false
+	for output != "" {
+		part, rest, _ := strings.Cut(output, "\n")
+		output = rest
+		if part == "Output:" && h.hasStatus() {
+			body, marked = rest, true
+			break
+		}
+		if !h.consume(part) {
+			if !command {
 				return
 			}
-			exit = &n
-		case part == "Script completed":
-			complete = true
-		case strings.HasPrefix(part, "Chunk ID: "), strings.HasPrefix(part, "Wall time: "), strings.HasPrefix(part, "Original token count: "):
-		default:
-			return
+			// A shell-wrapped echo can span several lines, including an
+			// Output: line. Only the consecutive header after it counts.
+			h = codexExecHeader{}
 		}
 	}
-	if running == "" && ((!ok && !command) || (exit == nil && !complete)) {
+	if !h.hasStatus() || (!marked && !command && h.running == "") {
 		return
 	}
-	if running != "" {
+	if h.running != "" {
 		e.Partial = true
-		e.ExecutionID = running
+		e.ExecutionID = h.running
 	}
 	e.Result.Output = body
-	e.Result.ExitCode = exit
-	if exit != nil && *exit != 0 {
+	e.Result.ExitCode = h.exit
+	if h.exit != nil && *h.exit != 0 {
 		e.Result.Status = ToolStatusError
 	}
 }
 
-// Legacy envelopes echo the command verbatim. Remove it before looking for
-// the output marker, which can itself occur inside a multiline script.
+type codexExecHeader struct {
+	running  string
+	exit     *int
+	complete bool
+}
+
+func (h *codexExecHeader) hasStatus() bool {
+	return h.running != "" || h.exit != nil || h.complete
+}
+
+func (h *codexExecHeader) consume(part string) bool {
+	switch {
+	case strings.HasPrefix(part, "Process running with session ID "):
+		h.running = strings.TrimPrefix(part, "Process running with session ID ")
+	case strings.HasPrefix(part, "Script running with cell ID "):
+		h.running = strings.TrimPrefix(part, "Script running with cell ID ")
+	case strings.HasPrefix(part, "Process exited with code "):
+		n, err := strconv.Atoi(strings.TrimPrefix(part, "Process exited with code "))
+		if err != nil {
+			return false
+		}
+		h.exit = &n
+	case part == "Script completed":
+		h.complete = true
+	case strings.HasPrefix(part, "Chunk ID: "), strings.HasPrefix(part, "Wall time: "),
+		strings.HasPrefix(part, "Wall time "), strings.HasPrefix(part, "Original token count: "):
+	default:
+		return false
+	}
+	return true
+}
+
+// Skip the whole command when echoed verbatim. Shell wrappers and polls
+// may not match the input, so leave their continuation lines to the scanner.
 func afterCodexCommand(output string, input json.RawMessage) string {
 	var args struct {
 		Cmd string `json:"cmd"`
@@ -381,7 +404,6 @@ func afterCodexCommand(output string, input json.RawMessage) string {
 			return rest
 		}
 	}
-	// Older rollouts may only have a single-line command description.
 	_, rest, _ := strings.Cut(output, "\n")
 	return rest
 }

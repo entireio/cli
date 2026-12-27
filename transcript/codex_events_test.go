@@ -71,16 +71,39 @@ func TestCodexToolMetadata(t *testing.T) {
 func TestReadCodexRolloutWrappedWait(t *testing.T) {
 	t.Parallel()
 	const raw = `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"await tools.exec_command({cmd:'ls'})","call_id":"one"}}
-{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"one","output":{"type":"text","text":"Script running with cell ID 42"}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"one","output":[{"type":"input_text","text":"Script running with cell ID 42\nWall time 31.0 seconds\nOutput:\n"},{"type":"input_text","text":"part 1\n"}]}}
 {"type":"response_item","payload":{"type":"function_call","name":"wait","arguments":"{\"cell_id\":\"42\"}","call_id":"poll"}}
-{"type":"response_item","payload":{"type":"function_call_output","call_id":"poll","output":"Script completed\nWall time: 1 seconds\nOutput:\ntext"}}`
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"poll","output":[{"type":"input_text","text":"Script completed\nWall time 0.3 seconds\nOutput:\n"},{"type":"input_text","text":"part "},{"type":"input_image","text":"PRIVATE"},{"type":"input_text","text":"2\n"}]}}`
 	got, ok := ReadCodexRollout([]byte(raw))
 	if !ok || len(got.Events) != 4 {
 		t.Fatalf("events: %+v", got)
 	}
 	es := got.Events
-	if !es[1].Partial || es[1].Result.Output != "" || es[1].ExecutionID != "42" || es[2].ExecutionID != "42" || es[3].Result.Output != "text" || es[3].Partial {
+	if !es[1].Partial || es[1].Result.Output != "part 1\n" || es[1].ExecutionID != "42" ||
+		es[2].ExecutionID != "42" || es[3].ExecutionID != "42" || es[3].Result.Output != "part 2\n" || es[3].Partial {
 		t.Errorf("wait: %+v", es)
+	}
+	compact, err := Convert([]byte(raw), agentOpts("codex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(compact), `Output:\npart 1\n`) || !strings.Contains(string(compact), `Output:\npart 2\n`) || strings.Contains(string(compact), "PRIVATE") {
+		t.Errorf("compact output: %s", compact)
+	}
+}
+
+func TestReadCodexEmptyScriptYield(t *testing.T) {
+	t.Parallel()
+	const call = `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"one","input":"text(1)"}}`
+	for _, label := range []string{"Wall time", "Wall time:"} {
+		raw := cxJoin(call, cxCustomOutput("b", "one", "Script running with cell ID 5\n"+label+" 31.0 seconds\nOutput:\n"))
+		got, ok := ReadCodexRollout(raw)
+		if !ok || len(got.Events) != 2 {
+			t.Fatalf("events: %+v", got.Events)
+		}
+		if e := got.Events[1]; !e.Partial || e.ExecutionID != "5" || e.Result == nil || e.Result.Output != "" {
+			t.Errorf("%s: %+v", label, e)
+		}
 	}
 }
 
@@ -298,6 +321,32 @@ func TestReadCodexMultilineCommandEnvelope(t *testing.T) {
 		}
 		if r := got.Events[1].Result; r == nil || r.Output != body || r.ExitCode == nil || *r.ExitCode != 1 || r.Status != ToolStatusError {
 			t.Errorf("body %q: %+v", body, r)
+		}
+	}
+}
+
+func TestReadCodexShellWrappedPoll(t *testing.T) {
+	t.Parallel()
+	const command = "Command: /bin/zsh -lc \"cat <<EOF\nOutput:\nEOF\nexit 2\"\nChunk ID: abcd\nWall time: 0.1 seconds\n"
+	const call = `{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"cat <<EOF\\nOutput:\\nEOF\\nexit 2\"}","call_id":"a"}}`
+	const poll = `{"type":"response_item","payload":{"type":"function_call","name":"write_stdin","arguments":"{\"session_id\":81}","call_id":"b"}}`
+	got, ok := ReadCodexRollout(cxJoin(call,
+		cxOutput("a", "a", command+"Process running with session ID 81\nOutput:\nfirst\n"),
+		poll, cxOutput("b", "b", command+"Process exited with code 2\nOriginal token count: 4\nOutput:\nlast\nOutput:\n"),
+		cxCall("c", "c"), cxOutput("d", "c", command+"Process exited with code 2")))
+	if !ok || len(got.Events) != 6 {
+		t.Fatalf("events: %+v", got.Events)
+	}
+	if e := got.Events[1]; !e.Partial || e.ExecutionID != "81" || e.Result.Output != "first\n" {
+		t.Errorf("yield: %+v", e)
+	}
+	if got.Events[3].ExecutionID != "81" {
+		t.Errorf("poll lost execution ID: %+v", got.Events[3])
+	}
+	for i, want := range map[int]string{3: "last\nOutput:\n", 5: ""} {
+		e := got.Events[i]
+		if r := e.Result; e.Partial || r.Output != want || r.ExitCode == nil || *r.ExitCode != 2 || r.Status != ToolStatusError {
+			t.Errorf("completion %d: %+v", i, r)
 		}
 	}
 }
