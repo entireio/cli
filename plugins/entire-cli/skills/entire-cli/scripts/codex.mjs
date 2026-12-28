@@ -222,6 +222,12 @@ export function live(cli) {
   return Boolean(remoteSession(cli));
 }
 
+// Only pass known state codes through. Cloud messages or session details can
+// contain repository data, and older CLIs have no per-caller report.
+const cloudStates = new Set(['disabled', 'unavailable', 'unidentified', 'unobserved',
+  'worktree_mismatch', 'profile_mismatch', 'ended', 'stale', 'degraded', 'no_turn',
+  'active', 'recorded']);
+
 export function status(cli) {
   const s = cli.json('status');
   if (s.error || typeof s.enabled !== 'boolean') {
@@ -240,6 +246,9 @@ export function status(cli) {
   }
   return {enabled: s.enabled, enabledBy: s.enabled_by, agents: [...agents], projectAgents, userHooks,
     backend: s.checkpoint_backend,
+    ...(s.codex_cloud == null ? {} : {
+      codexCloudState: cloudStates.has(s.codex_cloud.state) ? s.codex_cloud.state : 'unknown'
+    }),
     uncovered: s.uncovered_agents, outdated: s.hooks_outdated,
     pluginCapture: s.plugin_capture, shadowed: s.user_hooks_shadowed, codexHookIssue: s.codex_hooks?.state,
     ignoredSettings: Boolean(s.user_settings_error || s.user_settings_ignored?.length)};

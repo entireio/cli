@@ -11,7 +11,9 @@ Keep answers scoped to the requested repository and change.
 
 ## Shortcuts and first run
 
-For a bare Entire request or status, call overview. Show capture, login and
+For a bare Entire request or status, call overview when available. If MCP
+is unavailable, use the trusted CLI checks below. Never require MCP login
+to inspect or use capture. Show capture, login and
 local upload independently. Unknown login does not mean logged out. For
 help use command_map and the relevant installed agent-help page. If the
 CLI is missing, show setup and help from the shortcut skill. Do not install
@@ -274,11 +276,22 @@ Without verified identity, scope and redaction coverage, do not start.
 
 ## Check capture
 
-For capture alone use capture_status or filter `entire status --json`. Report
+For capture alone use the installed helper's status command, capture_status
+or filtered `entire status --json`. Report
 whether capture is enabled, where it was enabled and which agents are covered
 when known. Check for ignored settings, outdated hooks, shadowed user hooks
 and uncovered agents. A project hook can take precedence over a user hook.
 Enabled alone does not prove a particular session was captured or synced.
+
+Read codexCloudState (raw CLI codex_cloud.state) separately from hook trust.
+An absent field means no Cloud report. An active turn has started, recorded
+means earlier turns exist, and unobserved means no matching session record.
+For a resume check compare the exact caller and completed turn count using
+`entire session current --json` before and after a completed prompt. Keep
+prompts and IDs private. If no record exists, report an unknown count.
+Review trust in /hooks on the coordinating host where available. If it cannot
+run command hooks, report the limitation. Never simulate events, edit trust
+records or reconnect MCP to make capture appear healthy.
 
 ## Trace a decision
 

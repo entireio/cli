@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {copyFileSync, utimesSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {configure, curlEnvironment, setup, release} from './skills/entire-cli/scripts/setup.mjs';
 import {installed} from './skills/entire-cli/scripts/codex.mjs';
 
@@ -171,9 +171,16 @@ test('cloud sessions reuse the checked pair and respect an explicit version chan
   assert.equal((await install()).version, '1.2.4');
 });
 
-test('bundled hook forwards stdin to the scoped CLI and ignores failures', posix, t => {
+test('all bundled hooks forward stdin without MCP and honor capture opt-out', posix, t => {
   const {home, cwd, env} = fixture(t);
-  const script = fileURLToPath(new URL('./skills/entire-cli/scripts/hook.mjs', import.meta.url));
+  // Ship only hook dependencies into this fixture, without mcp.json or server.mjs.
+  const source = new URL('./skills/entire-cli/scripts/', import.meta.url);
+  const dir = join(home, 'hooks');
+  mkdirSync(dir);
+  for (const file of ['hook.mjs', 'codex.mjs', 'managed.mjs', 'setup.mjs', 'lifecycle.mjs']) {
+    copyFileSync(new URL(file, source), join(dir, file));
+  }
+  const script = join(dir, 'hook.mjs');
   const payload = JSON.stringify({hook_event_name:'UserPromptSubmit', prompt:'test'});
   const run = (verb, input) => execFileSync(process.execPath, [script, verb], {
     cwd, env, input, encoding:'utf8'
@@ -188,8 +195,18 @@ console.log(JSON.stringify({args:process.argv.slice(2), input}));
 if (process.env.FAIL) process.exitCode = 1;
 `, {mode:0o700});
   const expected = verb => ['hooks','codex','--plugin-capture','--scope=user/v1',verb];
-  assert.deepEqual(JSON.parse(run('user-prompt-submit', payload)),
-    {args:expected('user-prompt-submit'), input:payload});
+  const {hooks} = JSON.parse(readFileSync(new URL('hooks/hooks.json', import.meta.url), 'utf8'));
+  for (const [event, groups] of Object.entries(hooks)) {
+    const verb = groups[0].hooks[0].command.split(' ').at(-1);
+    const sources = event === 'SessionStart' ? ['startup', 'resume'] : [undefined];
+    for (const source of sources) {
+      const input = JSON.stringify({hook_event_name:event, session_id:'fixture', source});
+      assert.deepEqual(JSON.parse(run(verb, input)), {args:expected(verb), input});
+    }
+  }
+  env.ENTIRE_CODEX_CAPTURE = 'off';
+  assert.equal(run('user-prompt-submit', payload), '');
+  delete env.ENTIRE_CODEX_CAPTURE;
   env.ENTIRE_CODEX_CLOUD = '1';
   const start = JSON.stringify({hook_event_name:'SessionStart', source:'startup'});
   assert.deepEqual(JSON.parse(run('session-start', start)), {args:expected('session-start'), input:start});

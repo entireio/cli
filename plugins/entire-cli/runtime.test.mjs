@@ -169,6 +169,20 @@ test('capture lists user and project hooks once and distinguishes plugin health'
   assert.deepEqual(status(cli).agents, []);
 });
 
+test('capture reports only recognized Cloud evidence and never infers a recorded agent', () => {
+  const data = {enabled:true, codex_hooks:{state:'trust_review_needed'}};
+  const cli = {json: () => data};
+  assert.ok(!('codexCloudState' in status(cli)));
+  for (const state of ['active', 'recorded', 'unobserved', 'ended', 'profile_mismatch', 'PRIVATE']) {
+    data.codex_cloud = {state, message:'PRIVATE'};
+    const result = status(cli);
+    assert.equal(result.codexCloudState, state === 'PRIVATE' ? 'unknown' : state);
+    assert.equal(result.codexHookIssue, 'trust_review_needed');
+    assert.deepEqual(result.agents, []);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});
+
 test('reports hook discovery issues without returning prompts or full paths', posix, t => {
   const cli = fixture(t);
   cli.data.status.codex_hooks = {state: 'worktree_path_not_discovered', discovered_path: 'PRIVATE'};

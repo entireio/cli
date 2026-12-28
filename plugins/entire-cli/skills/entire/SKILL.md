@@ -19,7 +19,7 @@ or hook access until this session exposes it.
 
 | Request | Action |
 | --- | --- |
-| status | Call overview. Report capture, login and local upload separately. |
+| status | Use overview when available or the trusted CLI status checks. Report capture, login and local upload separately. |
 | help | Call command_map. Show these shortcuts and relevant installed commands. |
 | setup or update CLI | Follow the managed setup section. |
 | enable capture | Follow capture setup for this checkout only. |

@@ -414,7 +414,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.11.0'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.11.1'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

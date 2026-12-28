@@ -19,8 +19,11 @@ endpoint twice. This package uses the global endpoint. If you require a
 jurisdiction-specific endpoint, review [Entire's connection guide](https://docs.entire.com/guides/mcp/connect)
 before enabling it.
 
-Local `entire-cli` tools and the seven bundled hooks run independently of
-hosted sign-in. To verify automatic tracking, review the hooks in `/hooks`,
+The marketplace defers authentication until use. All seven command hooks
+invoke the installed CLI directly, even when both MCP servers are unavailable.
+Check `entire status --json` for configuration and `entire session current --json`
+for the exact caller. Compare completed turns across a prompt and resume.
+Avoid sharing raw output because it may include prompts. To verify automatic tracking, review the hooks in `/hooks`,
 enable capture as described below and check a new session after a prompt.
 A connected remote server cannot observe lifecycle events on its own.
 Hosts that only load skills or remote tools cannot provide plugin capture.

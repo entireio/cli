@@ -56,6 +56,12 @@ an explicit path. The server never runs an installer on startup.
 
 ## Setup and capture
 
+The marketplace requests authentication on use. The command hooks have no
+MCP dependency. The status helper exposes a recognized CLI `codex_cloud.state`
+as `codexCloudState` separately from trust and agent coverage. It omits the
+field for older CLIs and drops the free-text message. A hosted coordinator
+must deliver lifecycle events for capture, regardless of VM installation.
+
 The entire shortcut routes to the entire-cli skill. The overview keeps a
 failed account lookup independent of capture. The command map exposes names
 and audience labels from agent-help. Authorization still belongs to the CLI
