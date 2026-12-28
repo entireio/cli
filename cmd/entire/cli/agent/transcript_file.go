@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -37,6 +38,33 @@ func ReadTranscriptFile(filePath string) ([]byte, error) {
 		return nil, fmt.Errorf("open %s for transcript %s: %w", paths.EntireDir, filePath, err)
 	}
 	return entiredir.ReadFile(root, name) //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
+}
+
+// ReadTranscriptHead reads at most limit bytes from the start of a transcript,
+// opening it as ReadTranscriptFile does. A missing file satisfies
+// os.IsNotExist.
+func ReadTranscriptHead(filePath string, limit int64) ([]byte, error) {
+	f, err := openTranscriptFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit)) //nolint:wrapcheck // os error carries op and path
+}
+
+func openTranscriptFile(filePath string) (*os.File, error) {
+	if _, _, underEntire := entiredir.Split(filePath); !underEntire {
+		return os.Open(filePath) //nolint:gosec,wrapcheck // external agent transcript path is the caller's selected input; os error carries op and path
+	}
+	abs, err := filepath.Abs(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve transcript path %s: %w", filePath, err)
+	}
+	root, name, err := entiredir.OpenPathForRead(abs)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // os.IsNotExist does not unwrap
+	}
+	return osroot.OpenNoFollow(root, name) //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
 }
 
 // StatTranscriptFile is the metadata-only counterpart to ReadTranscriptFile.

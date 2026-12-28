@@ -189,13 +189,18 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// Provide the live Pi session file as SessionRef so state.TranscriptPath
 		// is populated before any mid-turn commits. Without this, the
 		// post-commit hook cannot condense before the first turn end.
+		sessionRef, refused := payload.SessionFile, false
+		if sessionRef != "" && refuseSessionFile(ctx, sessionID, sessionRef) {
+			sessionRef, refused = "", true
+		}
 		return &agent.Event{
-			Type:        agent.TurnStart,
-			SessionID:   sessionID,
-			SessionRef:  payload.SessionFile,
-			Prompt:      payload.Prompt,
-			Timestamp:   now,
-			SkillEvents: piSkillEvents(payload.SkillEvents),
+			Type:              agent.TurnStart,
+			SessionID:         sessionID,
+			SessionRef:        sessionRef,
+			TranscriptRefused: refused,
+			Prompt:            payload.Prompt,
+			Timestamp:         now,
+			SkillEvents:       piSkillEvents(payload.SkillEvents),
 		}, nil
 
 	case HookNameAgentEnd:
@@ -205,13 +210,14 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// other agents (or test harnesses) stage under .entire/tmp/.
 		// Outside a repository nothing is staged, so there is no reference
 		// and the model is not read.
-		sessionRef := captureTranscript(ctx, sessionID, payload.SessionFile)
+		sessionRef, refused := captureTranscript(ctx, sessionID, payload.SessionFile)
 		return &agent.Event{
-			Type:       agent.TurnEnd,
-			SessionID:  sessionID,
-			SessionRef: sessionRef,
-			Model:      extractModelFromPiSessionFile(sessionRef),
-			Timestamp:  now,
+			Type:              agent.TurnEnd,
+			SessionID:         sessionID,
+			SessionRef:        sessionRef,
+			TranscriptRefused: refused,
+			Model:             extractModelFromPiSessionFile(sessionRef),
+			Timestamp:         now,
 		}, nil
 
 	case HookNameSessionIntent:
@@ -314,11 +320,12 @@ func extractModelFromPiSessionFile(path string) string {
 // captureTranscript copies the Pi JSONL session file to
 // <repo>/.entire/tmp/pi/<id>.json so Entire has a stable transcript
 // reference. Returns the path to the cached file, or "" if either input is
-// missing. The pi/ namespace under .entire/tmp/ is intentional — see
-// GetSessionDir / piHookCacheSubdir for the rationale.
-func captureTranscript(ctx context.Context, sessionID, piSessionFile string) string {
+// missing or nothing was captured; refused reports that the file is not a Pi
+// session (checkSessionFile). The pi/ namespace under .entire/tmp/ is
+// intentional — see GetSessionDir / piHookCacheSubdir for the rationale.
+func captureTranscript(ctx context.Context, sessionID, piSessionFile string) (ref string, refused bool) {
 	if sessionID == "" || piSessionFile == "" {
-		return ""
+		return "", false
 	}
 	// sessionID comes from the hook payload and is used to build dst below,
 	// before the lifecycle dispatcher validates it. Validate here at the choke
@@ -327,19 +334,22 @@ func captureTranscript(ctx context.Context, sessionID, piSessionFile string) str
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		logging.Warn(ctx, "pi: refusing to capture transcript for unsafe session ID",
 			slog.String("session_id", sessionID), slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	worktreeRoot, ok := resolveSessionDir(ctx)
 	if !ok {
-		return ""
+		return "", false
+	}
+	if refuseSessionFile(ctx, sessionID, piSessionFile) {
+		return "", true
 	}
 	root, err := entiredir.OpenAt(worktreeRoot)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	if err := osroot.MkdirAllNoSymlink(root, sessionCacheDir, 0o750); err != nil {
 		logging.Debug(ctx, "pi: session cache mkdir", slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	name := sessionCacheDir + "/" + sessionID + ".json"
 	//nolint:gosec // G703: piSessionFile from trusted Pi extension stdin payload
@@ -347,17 +357,31 @@ func captureTranscript(ctx context.Context, sessionID, piSessionFile string) str
 	if err != nil {
 		logging.Warn(ctx, "pi: capture transcript read failed",
 			slog.String("src", piSessionFile), slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	if err := entiredir.WriteFile(root, name, data, 0o600); err != nil {
 		logging.Warn(ctx, "pi: capture transcript write failed",
 			slog.String("dst", name), slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	// Absolute on purpose: the framework records this as the session's
 	// SessionRef, which travels into checkpoint metadata and back out to
 	// callers that resolve it from anywhere in the repo.
-	return filepath.Join(worktreeRoot, paths.EntireDir, filepath.FromSlash(name))
+	return filepath.Join(worktreeRoot, paths.EntireDir, filepath.FromSlash(name)), false
+}
+
+// refuseSessionFile reports whether path must not be used as sessionID's
+// transcript (checkSessionFile), and logs why.
+func refuseSessionFile(ctx context.Context, sessionID, path string) bool {
+	err := checkSessionFile(path)
+	if err == nil {
+		return false
+	}
+	logging.Warn(ctx, "pi: refusing session file; continuing without a transcript",
+		slog.String("session_id", sessionID),
+		slog.String("path", path),
+		slog.String("reason", err.Error()))
+	return true
 }
 
 // payloadSessionID is the session a payload names: its session_id, else the
