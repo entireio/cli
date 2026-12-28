@@ -49,6 +49,11 @@ const (
 	// lookup failed. Nothing is recorded, so the next write decides again, and
 	// the v1 branch is never created on a guess.
 	CheckpointsSourceAutoUnresolved CheckpointsSource = "auto-unresolved"
+	// CheckpointsSourceClaudeCloud is git-branch in place of a git-refs block
+	// in settings.json or settings.local.json, for a process in a Claude Code
+	// cloud session: that environment's GitHub proxy rejects pushes to
+	// refs/entire/*. It is never recorded or written to a file.
+	CheckpointsSourceClaudeCloud CheckpointsSource = "claude-cloud"
 	// CheckpointsSourceDefault is the legacy git-branch fallback: a repository
 	// with its own settings file and no checkpoints block, or no repository.
 	CheckpointsSourceDefault CheckpointsSource = "default"

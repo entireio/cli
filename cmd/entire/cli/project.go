@@ -29,7 +29,7 @@ func newProjectCmd() *cobra.Command {
 	cmd.AddCommand(newProjectGrantCmd())
 	cmd.AddCommand(newProjectInviteCmd())
 	cmd.AddCommand(newProjectAgentCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 // projectColumns is the human table/field view of a project. REF is how every

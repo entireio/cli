@@ -72,6 +72,62 @@ func TestLocalIdentityCacheKey_EnvToken(t *testing.T) {
 	}
 }
 
+// A cluster-addressed request may act as a saved login other than the
+// selected one, so replacing that login must change the key even though the
+// selected login stays the same.
+func TestLoginSetCacheKey_CoversEverySavedLogin(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("ENTIRE_CONFIG_DIR", cfgDir)
+	t.Setenv(EnvTokenVar, "")
+	save := func(otherSub string) {
+		t.Helper()
+		if err := contexts.Save(cfgDir, &contexts.File{CurrentContext: "A", Contexts: []*contexts.Context{
+			{Name: "A", CoreURL: "https://core1.partial.to", Sub: "alice", KeychainService: "kc:A"},
+			{Name: "B", CoreURL: "https://us.auth.entire.io", Sub: otherSub, KeychainService: "kc:B"},
+		}}); err != nil {
+			t.Fatalf("save contexts: %v", err)
+		}
+	}
+	key := func() string {
+		t.Helper()
+		k, err := LoginSetCacheKey()
+		if err != nil {
+			t.Fatalf("LoginSetCacheKey: %v", err)
+		}
+		return k
+	}
+
+	save("bob")
+	bob := key()
+	if again := key(); again != bob {
+		t.Fatalf("key changed without a login change: %q then %q", bob, again)
+	}
+	active, err := LocalIdentityCacheKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(bob, active+"|") {
+		t.Fatalf("key %q does not start with the selected login's key %q", bob, active)
+	}
+	save("carol")
+	if carol := key(); carol == bob {
+		t.Fatalf("key %q unchanged after another saved login was replaced", carol)
+	}
+}
+
+func TestLoginSetCacheKey_EnvTokenDecidesAlone(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv(EnvTokenVar, makeJWT(t, `{"iss":"https://core.example.com/","sub":"svc-1","handle":"robot","aud":"https://api.example.com"}`))
+
+	got, err := LoginSetCacheKey()
+	if err != nil {
+		t.Fatalf("LoginSetCacheKey: %v", err)
+	}
+	if want := "env|https://core.example.com|svc-1|robot|https://api.example.com"; got != want {
+		t.Fatalf("cache key = %q, want %q", got, want)
+	}
+}
+
 // RecordLoginContext must persist the refresh token before the access token,
 // so a failed access write never commits a fresh access JWT against a stale
 // refresh token left over from an earlier login.

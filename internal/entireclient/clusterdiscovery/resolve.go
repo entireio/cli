@@ -61,7 +61,7 @@ func ResolveContextForCluster(ctx context.Context, configDir, cacheDir, clusterH
 	}
 
 	return selectLoginContext(f, "cluster "+clusterHost, clusterHost,
-		loginTargets{coreURLs: entry.CoreURLs, loginURL: entry.LoginURL, autoSelect: true}, debugf)
+		loginTargets{coreURLs: entry.CoreURLs, loginURL: entry.LoginURL, autoSelect: true, quiet: LoginNoticeSilenced(ctx)}, debugf)
 }
 
 // ResolveClusterCores returns the cluster's discovery entry — the trusted
@@ -261,7 +261,9 @@ func selectLoginContext(f *contexts.File, subject, host string, t loginTargets, 
 			debugf("%s -> sole eligible context %s", subject, eligible[0].Name)
 			// Tier 2 already returned if the stored default fit, so the login
 			// acting here is never the one the user set. Say which it is.
-			fmt.Fprintf(autoSelectNoticeW, "Using context '%s'.\n", eligible[0].Name)
+			if !t.quiet {
+				fmt.Fprintf(autoSelectNoticeW, "Using context '%s'.\n", eligible[0].Name)
+			}
 			return eligible[0], nil
 		}
 		if len(eligible) > 1 {
@@ -292,6 +294,24 @@ var autoSelectSites = []string{"entire.io", "partial.to", "localhost"}
 // autoSelectAllowed reports whether host is under one of autoSelectSites.
 func autoSelectAllowed(host string) bool {
 	return slices.Contains(autoSelectSites, registrableDomain(host))
+}
+
+type loginNoticeSilencedKey struct{}
+
+// WithoutLoginNotice returns a context on which resolving a login for a
+// cluster names it nowhere: not the auto-selection line here, and not the
+// auth package's acting-login line. It is for a background lookup the user did
+// not ask for, run from `entire status` or a git hook, whose answer only
+// steers where a later git operation goes. That operation resolves the login
+// again and says which it acts as.
+func WithoutLoginNotice(ctx context.Context) context.Context {
+	return context.WithValue(ctx, loginNoticeSilencedKey{}, true)
+}
+
+// LoginNoticeSilenced reports whether ctx came from WithoutLoginNotice.
+func LoginNoticeSilenced(ctx context.Context) bool {
+	silenced, ok := ctx.Value(loginNoticeSilencedKey{}).(bool)
+	return ok && silenced
 }
 
 // autoSelectNoticeW receives the line naming the login selectLoginContext

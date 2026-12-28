@@ -139,6 +139,7 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"trail comment":   {agentHelpAudienceTaskDriven, false},
 	"trail finding":   {agentHelpAudienceTaskDriven, false},
 	"trail merge":     {agentHelpAudienceUserOwned, false},
+	"trail close":     {agentHelpAudienceUserOwned, false},
 	"trail resume":    {agentHelpAudienceTaskDriven, false},
 	"trail link":      {agentHelpAudienceUserOwned, false},
 	"trail unlink":    {agentHelpAudienceUserOwned, false},
@@ -206,6 +207,13 @@ var agentHelpClassification = map[string]agentHelpFacts{
 	"service-account":     {agentHelpAudienceUserOwned, false},
 	"project agent setup": {agentHelpAudienceUserOwned, false},
 	"project agent serve": {agentHelpAudienceUserOwned, false},
+	// Deletes the user's stored sessions started outside a repository.
+	"personal-repo":         {agentHelpAudienceUserOwned, false},
+	"personal-repo reset":   {agentHelpAudienceUserOwned, false},
+	"personal-repo set":     {agentHelpAudienceUserOwned, false},
+	"personal-repo status":  {agentHelpAudienceUserOwned, false},
+	"personal-repo disable": {agentHelpAudienceUserOwned, false},
+	"personal-repo push":    {agentHelpAudienceUserOwned, false},
 }
 
 // agentHelpGuidance is agent-only advice about WHEN to reach for a command,

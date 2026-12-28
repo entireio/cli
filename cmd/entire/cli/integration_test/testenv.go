@@ -128,6 +128,12 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	// Note: Don't use t.Setenv here - it's incompatible with t.Parallel()
 	// CLI commands receive ENTIRE_TEST_*_PROJECT_DIR via cmd.Env instead
 
+	// Any session start may spawn the detached session sweep (its daily
+	// temp sweep is due in every fresh repository), and the child writes
+	// under RepoDir. Registered after the temp dirs so it waits before
+	// their removal.
+	trackDetachedChildren(t, env)
+
 	return env
 }
 

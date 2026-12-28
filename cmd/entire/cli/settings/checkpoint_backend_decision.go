@@ -35,9 +35,12 @@ func EnsureCheckpointBackendDecided(ctx context.Context) {
 	case CheckpointsSourceAutoUndecided:
 		claimCheckpointBackend(ctx, false)
 	case CheckpointsSourceEnv, CheckpointsSourceLocal, CheckpointsSourceProject,
-		CheckpointsSourceAuto, CheckpointsSourceAutoUnresolved, CheckpointsSourceDefault:
+		CheckpointsSourceClaudeCloud, CheckpointsSourceAuto, CheckpointsSourceAutoUnresolved,
+		CheckpointsSourceDefault:
 		// Configured, already decided, not a repository the auto decision
-		// covers, or the ref lookup failed (decide again next time).
+		// covers, or the ref lookup failed (decide again next time). The
+		// Claude Code cloud backend stands in for a settings file's block and
+		// is never recorded.
 	}
 }
 

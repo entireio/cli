@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -954,6 +955,7 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 		TurnID:                      "source-turn",
 		TurnCheckpointIDs:           []string{"abc123def456"},
 		LastCheckpointID:            id.MustCheckpointID("abc123def456"),
+		CheckpointIDs:               []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f"), id.MustCheckpointID("abc123def456")},
 		CondensationAttempt: &session.CondensationAttempt{
 			CheckpointID:    id.MustCheckpointID("fedcba987654"),
 			RecoveryPending: true,
@@ -1027,6 +1029,11 @@ func TestSessionAdopt_ResetsSourceCheckpointWindow(t *testing.T) {
 	}
 	if !adopted.LastCheckpointID.IsEmpty() {
 		t.Fatalf("LastCheckpointID = %s, want empty", adopted.LastCheckpointID.String())
+	}
+	// Adopted from another repository: the checkpoint list starts afresh
+	// (TestSessionAdopt_CrossRepoStartsAFreshCheckpointList).
+	if len(adopted.CheckpointIDs) != 0 {
+		t.Fatalf("CheckpointIDs = %v, want none after a cross-repository adopt", adopted.CheckpointIDs)
 	}
 	if adopted.CondensationAttempt != nil {
 		t.Fatalf("CondensationAttempt = %#v, want nil", adopted.CondensationAttempt)
@@ -1521,6 +1528,181 @@ func TestSameAdoptStoreCanonicalizesGitCommonDirSymlinks(t *testing.T) {
 	}
 }
 
+// An adopt from another repository starts a fresh checkpoint list: the
+// session's earlier checkpoints are stored in the source repository, so the
+// first checkpoint here records no predecessor rather than one this
+// repository never receives. The retired source keeps its list.
+func TestSessionAdopt_CrossRepoStartsAFreshCheckpointList(t *testing.T) {
+	sourceRepo := setupAdoptRepo(t)
+	targetRepo := setupAdoptRepo(t)
+
+	sessionID := "test-adopt-cross-repo-list"
+	sourceList := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f"), id.MustCheckpointID("abc123def456")}
+	lastInteraction := time.Now().Add(-1 * time.Minute)
+	sourceStore := session.NewStateStoreWithDir(filepath.Join(sourceRepo, ".git", session.SessionStateDirName))
+	if err := sourceStore.Save(context.Background(), &session.State{
+		SessionID:           sessionID,
+		AgentType:           agent.AgentTypeClaudeCode,
+		StartedAt:           time.Now().Add(-5 * time.Minute),
+		LastInteractionTime: &lastInteraction,
+		Phase:               session.PhaseActive,
+		BaseCommit:          testutil.GetHeadHash(t, sourceRepo),
+		WorktreePath:        sourceRepo,
+		CheckpointIDs:       sourceList,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteFile(t, targetRepo, "feature.txt", "agent change\n")
+	t.Chdir(targetRepo)
+	var out bytes.Buffer
+	if err := runAdopt(context.Background(), &out, sessionID, adoptOptions{FromWorktree: sourceRepo, Force: true}); err != nil {
+		t.Fatalf("runAdopt failed: %v", err)
+	}
+
+	targetStore, err := session.NewStateStore(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted, err := targetStore.Load(context.Background(), sessionID)
+	if err != nil || adopted == nil {
+		t.Fatalf("adopted state = %v, %v", adopted, err)
+	}
+	if len(adopted.CheckpointIDs) != 0 {
+		t.Fatalf("CheckpointIDs = %v, want none after a cross-repository adopt", adopted.CheckpointIDs)
+	}
+	if prev := adopted.PreviousCheckpointIDFor(id.MustCheckpointID("111111111111")); !prev.IsEmpty() {
+		t.Fatalf("first checkpoint here would follow %s, want none", prev)
+	}
+	retired, err := sourceStore.Load(context.Background(), sessionID)
+	if err != nil || retired == nil {
+		t.Fatalf("retired source state = %v, %v", retired, err)
+	}
+	if !slices.Equal(retired.CheckpointIDs, sourceList) {
+		t.Fatalf("retired source CheckpointIDs = %v, want its list %v kept", retired.CheckpointIDs, sourceList)
+	}
+}
+
+// A --force adopt from another repository into one that already has a state
+// for the session (adopted back after a round trip) keeps that repository's
+// list: those checkpoints are stored here, so the next one follows them.
+func TestSessionAdopt_CrossRepoKeepsTheTargetRepositorysList(t *testing.T) {
+	sourceRepo := setupAdoptRepo(t)
+	targetRepo := setupAdoptRepo(t)
+
+	sessionID := "test-adopt-cross-repo-round-trip"
+	sourceList := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f")}
+	targetList := []id.CheckpointID{id.MustCheckpointID("abc123def456"), id.MustCheckpointID("123456abcdef")}
+	lastInteraction := time.Now().Add(-1 * time.Minute)
+	sourceStore := session.NewStateStoreWithDir(filepath.Join(sourceRepo, ".git", session.SessionStateDirName))
+	if err := sourceStore.Save(context.Background(), &session.State{
+		SessionID:           sessionID,
+		AgentType:           agent.AgentTypeClaudeCode,
+		StartedAt:           time.Now().Add(-5 * time.Minute),
+		LastInteractionTime: &lastInteraction,
+		Phase:               session.PhaseActive,
+		BaseCommit:          testutil.GetHeadHash(t, sourceRepo),
+		WorktreePath:        sourceRepo,
+		CheckpointIDs:       sourceList,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The record this repository kept when the session was adopted away.
+	ended := time.Now().Add(-3 * time.Minute)
+	targetStore := session.NewStateStoreWithDir(filepath.Join(targetRepo, ".git", session.SessionStateDirName))
+	if err := targetStore.Save(context.Background(), &session.State{
+		SessionID:      sessionID,
+		AgentType:      agent.AgentTypeClaudeCode,
+		StartedAt:      time.Now().Add(-10 * time.Minute),
+		EndedAt:        &ended,
+		Phase:          session.PhaseEnded,
+		FullyCondensed: true,
+		BaseCommit:     testutil.GetHeadHash(t, targetRepo),
+		WorktreePath:   targetRepo,
+		CheckpointIDs:  targetList,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteFile(t, targetRepo, "feature.txt", "agent change\n")
+	t.Chdir(targetRepo)
+	var out bytes.Buffer
+	if err := runAdopt(context.Background(), &out, sessionID, adoptOptions{FromWorktree: sourceRepo, Force: true}); err != nil {
+		t.Fatalf("runAdopt failed: %v", err)
+	}
+
+	adopted, err := targetStore.Load(context.Background(), sessionID)
+	if err != nil || adopted == nil {
+		t.Fatalf("adopted state = %v, %v", adopted, err)
+	}
+	if !slices.Equal(adopted.CheckpointIDs, targetList) {
+		t.Fatalf("CheckpointIDs = %v, want this repository's list %v", adopted.CheckpointIDs, targetList)
+	}
+	if prev := adopted.PreviousCheckpointIDFor(id.MustCheckpointID("111111111111")); prev != targetList[1] {
+		t.Fatalf("next checkpoint would follow %q, want %s", prev, targetList[1])
+	}
+}
+
+// An adopt within the same repository (another worktree) keeps the
+// checkpoint list: the session's checkpoints are this repository's, so its
+// next checkpoint follows the last one.
+func TestSessionAdopt_SameRepoKeepsTheCheckpointList(t *testing.T) {
+	sourceRepo := setupAdoptRepo(t)
+	targetWorktree := filepath.Join(t.TempDir(), "target-worktree")
+	runAdoptGit(t, sourceRepo, "worktree", "add", targetWorktree, "-b", "target-worktree")
+	resolvedTargetWorktree, err := filepath.EvalSymlinks(targetWorktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetWorktree = resolvedTargetWorktree
+	t.Cleanup(func() {
+		runAdoptGit(t, sourceRepo, "worktree", "remove", targetWorktree, "--force")
+	})
+	sourceWorktreeID, err := paths.GetWorktreeID(sourceRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sessionID := "test-adopt-same-repo-list"
+	sourceList := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f"), id.MustCheckpointID("abc123def456")}
+	lastInteraction := time.Now().Add(-1 * time.Minute)
+	store := session.NewStateStoreWithDir(filepath.Join(sourceRepo, ".git", session.SessionStateDirName))
+	if err := store.Save(context.Background(), &session.State{
+		SessionID:           sessionID,
+		AgentType:           agent.AgentTypeClaudeCode,
+		StartedAt:           time.Now().Add(-5 * time.Minute),
+		LastInteractionTime: &lastInteraction,
+		Phase:               session.PhaseActive,
+		BaseCommit:          testutil.GetHeadHash(t, sourceRepo),
+		WorktreePath:        sourceRepo,
+		WorktreeID:          sourceWorktreeID,
+		CheckpointIDs:       sourceList,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteFile(t, targetWorktree, "feature.txt", "agent change\n")
+	t.Chdir(targetWorktree)
+	var out bytes.Buffer
+	if err := runAdopt(context.Background(), &out, sessionID, adoptOptions{FromWorktree: sourceRepo, Force: true}); err != nil {
+		t.Fatalf("runAdopt failed: %v", err)
+	}
+
+	adopted, err := store.Load(context.Background(), sessionID)
+	if err != nil || adopted == nil {
+		t.Fatalf("adopted state = %v, %v", adopted, err)
+	}
+	if adopted.WorktreePath != targetWorktree {
+		t.Fatalf("WorktreePath = %q, want the adopting worktree %q", adopted.WorktreePath, targetWorktree)
+	}
+	if !slices.Equal(adopted.CheckpointIDs, sourceList) {
+		t.Fatalf("CheckpointIDs = %v, want the session's list %v kept", adopted.CheckpointIDs, sourceList)
+	}
+	if prev := adopted.PreviousCheckpointIDFor(id.MustCheckpointID("111111111111")); prev != sourceList[1] {
+		t.Fatalf("next checkpoint would follow %q, want %s", prev, sourceList[1])
+	}
+}
+
 func TestSessionAdopt_SameStoreReloadsSourceStateUnderLock(t *testing.T) {
 	sourceRepo := setupAdoptRepo(t)
 	targetWorktree := filepath.Join(t.TempDir(), "target-worktree")
@@ -1575,6 +1757,7 @@ func TestSessionAdopt_SameStoreReloadsSourceStateUnderLock(t *testing.T) {
 		WorktreeID:          sourceWorktreeID,
 		LastPrompt:          "fresh hook prompt",
 		SessionTurnCount:    9,
+		CheckpointIDs:       []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f")},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1611,6 +1794,9 @@ func TestSessionAdopt_SameStoreReloadsSourceStateUnderLock(t *testing.T) {
 	}
 	if loaded.SessionTurnCount != 9 {
 		t.Fatalf("loaded SessionTurnCount = %d, want fresh source value", loaded.SessionTurnCount)
+	}
+	if want := []id.CheckpointID{id.MustCheckpointID("0a0b0c0d0e0f")}; !slices.Equal(loaded.CheckpointIDs, want) {
+		t.Fatalf("loaded CheckpointIDs = %v, want the session's history %v kept", loaded.CheckpointIDs, want)
 	}
 }
 

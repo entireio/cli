@@ -669,6 +669,29 @@ func TestResolve_AutoSelectionIsAnnounced(t *testing.T) {
 	assert.Empty(t, buf.String(), "the active context acting is not news")
 }
 
+// A background lookup resolves the same login without naming it.
+//
+// Swaps the package-global writer, so no t.Parallel.
+func TestResolve_WithoutLoginNoticeSelectsSilently(t *testing.T) {
+	srv := httptest.NewServer(coresHandler(t, nil, "https://eu.auth.entire.io"))
+	defer srv.Close()
+
+	configDir := t.TempDir()
+	require.NoError(t, contexts.Save(configDir, &contexts.File{
+		CurrentContext: "paul@unrelated",
+		Contexts: []*contexts.Context{
+			{Name: "paul@unrelated", CoreURL: "https://eu.auth.partial.to", Sub: "paul", KeychainService: "kc:unrelated"},
+			{Name: "prod-eu", CoreURL: "https://eu.auth.entire.io", Sub: "paul", KeychainService: "kc:prod"},
+		},
+	}))
+
+	buf := captureAutoSelectNotice(t)
+	c, err := ResolveContextForCluster(WithoutLoginNotice(t.Context()), configDir, t.TempDir(), "aws-eu-central-1.entire.io", hostPinningClient(t, srv), t.Logf)
+	require.NoError(t, err)
+	assert.Equal(t, "prod-eu", c.Name)
+	assert.Empty(t, buf.String())
+}
+
 // TestResolve_ExplicitSelectionIsNotAnnounced: the user named the identity on
 // this very command, so repeating it back is noise — and nothing was chosen for
 // them, which is the only thing the notice reports.

@@ -372,6 +372,8 @@ func FetchAndCheckoutRemoteBranch(ctx context.Context, branchName string) error 
 		Remote:   "origin",
 		RefSpecs: []string{refSpec},
 		NoFilter: true,
+		// The user's branch, not checkpoint data.
+		RecurseSubmodules: true,
 	})
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {

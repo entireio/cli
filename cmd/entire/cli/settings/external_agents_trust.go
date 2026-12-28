@@ -65,14 +65,15 @@ func enforceExternalAgentsTrust(ctx context.Context, s *EntireSettings, localSet
 // localSetsExternalAgents reports whether the local override file explicitly
 // sets external_agents.
 //
-// Presence of the key is what matters, not the merged value: both files may
-// set true, and comparing effective values after the merge would credit the
-// project layer for the local file's grant. A malformed local file yields
-// false, the safe direction — the merge reports the parse error separately.
+// A non-null value under the key is what matters, not the merged value: both
+// files may set true, and comparing effective values after the merge would
+// credit the project layer for the local file's grant. A null leaves the
+// project value in place, so it is unset. A malformed local file yields false,
+// the safe direction — the merge reports the parse error separately.
 func localSetsExternalAgents(data []byte) bool {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return false
 	}
-	return rawHasKey(raw, "external_agents")
+	return rawHasValue(raw, "external_agents")
 }

@@ -19,9 +19,13 @@ const detachedChildExitTimeout = 30 * time.Second
 // those processes to exit. Detached children outlive the hook that starts
 // them and may still write under the test's temp directories; waiting here
 // keeps t.TempDir removal from racing them. Call it after the temp
-// directories exist so this cleanup runs before theirs.
+// directories exist so this cleanup runs before theirs. NewTestEnv already
+// calls it, so a second call is a no-op.
 func trackDetachedChildren(t *testing.T, env *TestEnv) {
 	t.Helper()
+	if env.DetachedPIDDir != "" {
+		return
+	}
 	pidDir := t.TempDir()
 	env.DetachedPIDDir = pidDir
 	env.ExtraEnv = append(env.ExtraEnv, execx.DetachedPIDDirEnv+"="+pidDir)

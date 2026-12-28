@@ -133,6 +133,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	if ps.primaryIsRefs {
 		return s.prePushCheckpointRefs(ctx, ps, pendingCapture, protectFirstUserBranch)
 	}
+	warnQueuedRefsUndeliverableInClaudeCloud(ctx, ps, os.Stderr)
 
 	// git-branch primary: entire/checkpoints/v1 is a real refs/heads branch, so
 	// on an otherwise-empty remote a forge like GitHub would select it as the
@@ -1176,4 +1177,46 @@ func (res *refRetryResult) recordFailure(ctx, flushCtx context.Context, target s
 	}
 	res.failed = append(res.failed, ref)
 	res.errs[ref.name] = err
+}
+
+// warnQueuedRefsUndeliverableInClaudeCloud says when per-checkpoint refs wait
+// in the push queue of a Claude Code cloud session that writes to the v1
+// branch (ps.claudeCloudBranch); otherwise it does nothing. The git-branch pre-push never drains that queue, and the cloud's
+// GitHub proxy rejects refs/entire/*. A ref lands there when a checkpoint is
+// written by a process without the cloud env, or with an ID reserved by one.
+func warnQueuedRefsUndeliverableInClaudeCloud(ctx context.Context, ps pushSettings, w io.Writer) {
+	if !ps.claudeCloudBranch {
+		return
+	}
+	refs, err := peekCheckpointPushQueue(ctx)
+	if err != nil {
+		logging.Warn(ctx, "Claude Code cloud session: could not check the checkpoint push queue",
+			slog.String("error", err.Error()))
+		return
+	}
+	if len(refs) == 0 {
+		return
+	}
+	logging.Warn(ctx, "checkpoint refs queued in a Claude Code cloud session cannot be pushed from it",
+		slog.Int("queued", len(refs)))
+	fmt.Fprintf(w, "[entire] %d checkpoint ref(s) stay queued: Claude Code cloud's GitHub proxy rejects refs/entire/*, so this session cannot push them.\n", len(refs))
+}
+
+// peekCheckpointPushQueue returns the refs queued for push in the current
+// repository without draining them.
+func peekCheckpointPushQueue(ctx context.Context) ([]plumbing.ReferenceName, error) {
+	repo, err := OpenRepository(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open repository: %w", err)
+	}
+	defer repo.Close()
+	queue, err := checkpoint.PushQueueForRepo(ctx, repo)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the failure
+	}
+	refs, err := queue.Peek()
+	if err != nil {
+		return nil, fmt.Errorf("read push queue: %w", err)
+	}
+	return refs, nil
 }

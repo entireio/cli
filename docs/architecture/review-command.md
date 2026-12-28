@@ -138,7 +138,8 @@ approval first.
   and pinned in your checkout, the gate inspects the pinned commit's tree, and
   only then is the worktree created: added with `--no-checkout` and no hooks,
   its head checked against the pin, then checked out. For someone else's
-  branch the checkout runs with an empty `core.hooksPath`, no submodule
+  branch the checkout runs with an empty `core.hooksPath`, every hook defined
+  in git config (`hook.<name>.command`, git 2.54+) disabled, no submodule
   recursion, and `GIT_LFS_SKIP_SMUDGE=1`, and `.worktreeinclude` files are not
   copied. A reused worktree is inspected on disk instead.
 - **Settings.** The re-run inside the worktree reads review settings (profiles,

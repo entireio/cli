@@ -312,6 +312,34 @@ func TestCondenseSessionByID_SkippedPreservesState(t *testing.T) {
 	assert.Equal(t, session.PhaseIdle, state.Phase, "Phase should be preserved when condensation is skipped")
 }
 
+// Condense-by-ID clears a state with nothing pending, but not one that lists
+// checkpoints: without it the session's next checkpoint would record itself as
+// the first. Only the reservation the condense made goes.
+func TestCondenseSessionByID_NoPendingWorkKeepsCheckpointHistory(t *testing.T) {
+	dir := setupGitRepo(t)
+	t.Chdir(dir)
+
+	s := &ManualCommitStrategy{}
+	ctx := context.Background()
+	listed := []id.CheckpointID{id.MustCheckpointID("0123456789ab"), id.MustCheckpointID("123456789abc")}
+	require.NoError(t, s.saveSessionState(ctx, &SessionState{
+		SessionID:     "test-byid-history",
+		BaseCommit:    "abc1234",
+		StartedAt:     time.Now(),
+		Phase:         session.PhaseEnded,
+		CheckpointIDs: listed,
+	}))
+
+	require.NoError(t, s.CondenseSessionByID(ctx, "test-byid-history"))
+
+	state, err := s.loadSessionState(ctx, "test-byid-history")
+	require.NoError(t, err)
+	require.NotNil(t, state, "a state with a checkpoint history was cleared")
+	assert.Equal(t, listed, state.CheckpointIDs)
+	assert.Nil(t, state.CondensationAttempt, "the reservation must not outlive the condense")
+	assert.True(t, state.FullyCondensed)
+}
+
 func TestCondenseAndMarkFullyCondensed_SkippedMarksFullyCondensed(t *testing.T) {
 	dir := setupGitRepo(t)
 	t.Chdir(dir)

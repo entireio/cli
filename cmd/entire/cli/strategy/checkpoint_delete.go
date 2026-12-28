@@ -112,7 +112,8 @@ type CheckpointDeleteSession struct {
 type CheckpointDeleteState struct {
 	SessionID string
 	// Active is true for a session that has not ended and whose agent may
-	// still be running.
+	// still be running, when a field other than its checkpoint history holds
+	// the ID: those are the ones the session could write it back from.
 	Active bool
 	// Fields names the state fields that will be cleared.
 	Fields []string
@@ -677,12 +678,17 @@ func collectDeleteStates(ctx context.Context, plan *CheckpointDeletePlan) error 
 		}
 		plan.SessionStates = append(plan.SessionStates, CheckpointDeleteState{
 			SessionID: st.SessionID,
-			Active:    !st.IsEnded() && !st.OwnerExited(),
-			Fields:    fields,
+			// Only a field the running session could write the ID back from
+			// makes it block the delete; its checkpoint history cannot.
+			Active: !st.IsEnded() && !st.OwnerExited() && slices.ContainsFunc(fields, func(f string) bool { return f != checkpointHistoryField }),
+			Fields: fields,
 		})
 	}
 	return nil
 }
+
+// checkpointHistoryField is State.CheckpointIDs's name in a delete plan.
+const checkpointHistoryField = "checkpoint_ids"
 
 // deleteStateFields names the fields of st that hold cid. These are the only
 // fields a delete clears: token offsets, usage and baselines are never touched,
@@ -698,6 +704,9 @@ func deleteStateFields(st *SessionState, cid id.CheckpointID) []string {
 	}
 	if slices.Contains(st.TurnCheckpointIDs, cid.String()) {
 		fields = append(fields, "turn_checkpoint_ids")
+	}
+	if slices.Contains(st.CheckpointIDs, cid) {
+		fields = append(fields, checkpointHistoryField)
 	}
 	return fields
 }
@@ -716,6 +725,12 @@ func clearDeletedCheckpointFromState(st *SessionState, cid id.CheckpointID) bool
 	}
 	if i := slices.Index(st.TurnCheckpointIDs, cid.String()); i >= 0 {
 		st.TurnCheckpointIDs = slices.DeleteFunc(st.TurnCheckpointIDs, func(s string) bool { return s == cid.String() })
+		changed = true
+	}
+	// Out of the checkpoint history too, so the session's next checkpoint
+	// does not name as its previous one a checkpoint no reader will receive.
+	if slices.Contains(st.CheckpointIDs, cid) {
+		st.CheckpointIDs = slices.DeleteFunc(st.CheckpointIDs, func(c id.CheckpointID) bool { return c == cid })
 		changed = true
 	}
 	return changed

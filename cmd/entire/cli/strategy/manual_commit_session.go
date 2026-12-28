@@ -170,8 +170,13 @@ func (s *ManualCommitStrategy) listAllSessionStates(ctx context.Context) ([]*Ses
 // no files clears LastCheckpointID without adding pending work. Deleting that
 // state would lose the turn's tokens and restart the offsets at 0, so the next
 // checkpoint would store the earlier turns a second time.
+//
+// A state with a checkpoint history (CheckpointIDs) was condensed, whatever
+// LastCheckpointID says (a new prompt or `checkpoint delete` clears that), and
+// is kept too: deleting it would make the session's next checkpoint record
+// itself as the first.
 func isOrphanedSessionState(state *SessionState) bool {
-	return isEndedWithoutContent(state) &&
+	return isEndedWithoutContent(state) && len(state.CheckpointIDs) == 0 &&
 		!HasTokenUsageData(state.CheckpointTokenUsage) && !HasTokenUsageData(state.SubagentTokensBaseline) && !state.TokenLedger.HasPending() &&
 		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0 &&
 		!sessionIntentEndUnsent(state)
@@ -899,34 +904,13 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			// recorded task content and accounting before the parent session
 			// initializes, so a fresh replacement would silently discard
 			// durable child state.
+			repairPartialSessionState(existing, state)
 			state = existing
-			state.CLIVersion = versioninfo.Version
-			state.BaseCommit = headHash
-			state.WorktreePath = worktreePath
-			state.WorktreeID = worktreeID
-			state.WorktreeIncarnation = worktreeIncarnation
-			if state.StartedAt.IsZero() {
-				state.StartedAt = now
-			}
-			state.LastInteractionTime = &now
-			state.TurnID = turnID.String()
-			state.AgentType = agentType
-			if model != "" {
-				state.ModelName = model
-			}
-			if transcriptPath != "" {
-				state.TranscriptPath = transcriptPath
-			}
-			if userPrompt != "" {
-				state.LastPrompt = truncatePromptForStorage(userPrompt)
-			}
-
-			// This is a repair, not an authoritative SessionStart inventory.
-			// Keep the ledger and token data but retain conservative coverage
-			// markers.
-			incomplete := false
-			state.SubagentInventoryComplete = &incomplete
-			state.SubagentTokensBaselineComplete = &incomplete
+		} else if existing != nil {
+			// The fresh state replaces this one (an imported session now
+			// resumed, say), but the checkpoints the session already has stay
+			// its history, so its next checkpoint follows them.
+			state.CheckpointIDs = existing.CheckpointIDs
 		}
 		remember := updateSessionAgentHome(ctx, state)
 		return remember, s.saveSessionState(ctx, state)
@@ -936,6 +920,39 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 	}
 	rememberAgentHome(ctx, state.AgentType, remember)
 	return nil
+}
+
+// repairPartialSessionState completes partial, a base-less state, from fresh,
+// the state turn start would otherwise save in its place: it takes fresh's
+// base, worktree and turn, and its model, transcript and prompt when they are
+// known, and keeps everything partial already recorded.
+func repairPartialSessionState(partial, fresh *SessionState) {
+	partial.CLIVersion = fresh.CLIVersion
+	partial.BaseCommit = fresh.BaseCommit
+	partial.WorktreePath = fresh.WorktreePath
+	partial.WorktreeID = fresh.WorktreeID
+	partial.WorktreeIncarnation = fresh.WorktreeIncarnation
+	if partial.StartedAt.IsZero() {
+		partial.StartedAt = fresh.StartedAt
+	}
+	partial.LastInteractionTime = fresh.LastInteractionTime
+	partial.TurnID = fresh.TurnID
+	partial.AgentType = fresh.AgentType
+	if fresh.ModelName != "" {
+		partial.ModelName = fresh.ModelName
+	}
+	if fresh.TranscriptPath != "" {
+		partial.TranscriptPath = fresh.TranscriptPath
+	}
+	if fresh.LastPrompt != "" {
+		partial.LastPrompt = fresh.LastPrompt
+	}
+
+	// This is a repair, not an authoritative SessionStart inventory. Keep the
+	// ledger and token data but retain conservative coverage markers.
+	incomplete := false
+	partial.SubagentInventoryComplete = &incomplete
+	partial.SubagentTokensBaselineComplete = &incomplete
 }
 
 // updateSessionAgentHome sets state.AgentHome for state.AgentType and

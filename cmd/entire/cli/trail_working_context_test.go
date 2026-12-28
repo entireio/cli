@@ -259,7 +259,7 @@ func TestWorkingTrailWriteListsChangesInsteadOfGuessing(t *testing.T) {
 	// agent budget, asks the same way.
 	for _, args := range [][]string{
 		{"ready", "42"}, {"retarget", "42", "--base", "main"},
-		{"update-branch", "42"}, {"ci-pr", "42"}, {"rerun-review", "42"}, {"auto-merge", "42"},
+		{"update-branch", "42"}, {"ci-pr", "42"}, {"rerun-review", "42"}, {"auto-merge", "42"}, {"close", "42"},
 	} {
 		_, _, err := executeProjectTrailTest(t, args...)
 		require.Error(t, err, args[0])

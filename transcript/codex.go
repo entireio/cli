@@ -17,6 +17,7 @@ const (
 	codexTypeCustomToolCall       = "custom_tool_call"
 	codexTypeCustomToolCallOutput = "custom_tool_call_output"
 	codexTypeReasoning            = "reasoning"
+	codexTypeSessionMeta          = "session_meta"
 	codexTypeTurnContext          = "turn_context"
 	codexTypeInputText            = "input_text"
 	codexTypeOutputText           = "output_text"
@@ -39,7 +40,7 @@ func isCodexFormat(content []byte) bool {
 			continue
 		}
 		switch probe.Type {
-		case "session_meta", codexTypeResponseItem, codexTypeEventMsg, codexTypeTurnContext:
+		case codexTypeSessionMeta, codexTypeResponseItem, codexTypeEventMsg, codexTypeTurnContext:
 			return true
 		default:
 			return false
@@ -80,7 +81,6 @@ type codexPayload struct {
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
 	CallID    string          `json:"call_id"`
-	Output    string          `json:"output"`
 	Namespace string          `json:"namespace"`
 }
 
@@ -381,23 +381,8 @@ func unwrapCodexExecOutput(entry *toolResultEntry) {
 	entry.isError = *exitCode != 0
 }
 
-// codexToolOutputText extracts the output text from a tool call output payload.
-// For function_call_output, the output field is a plain string.
-// For custom_tool_call_output, it is an object {"type":"text","text":"..."}.
-func codexToolOutputText(payload json.RawMessage, outputType string) string {
-	if outputType == codexTypeCustomToolCallOutput {
-		return codexCustomOutputText(payload)
-	}
-	var p codexPayload
-	if json.Unmarshal(payload, &p) == nil {
-		return p.Output
-	}
-	return ""
-}
-
-// codexCallIDAndType extracts just the type and call_id from a payload without
-// failing on fields with unexpected types (e.g., custom_tool_call_output has an
-// object "output" field that can't unmarshal into codexPayload.Output string).
+// codexCallIDAndType reads just the discriminator and call ID, independent
+// of the shape of the tool's arguments or output.
 func codexCallIDAndType(payload json.RawMessage) (callID, typ string) {
 	var p struct {
 		Type   string `json:"type"`
@@ -428,45 +413,48 @@ func codexCustomToolUseBlock(p codexPayload) map[string]json.RawMessage {
 	return block
 }
 
-// codexCustomOutputText extracts the output text from a custom_tool_call_output payload.
-// The output field may be a string, a text block, or an array of text blocks.
-func codexCustomOutputText(payload json.RawMessage) string {
+// codexToolOutputText reads string and block-list output from both function
+// and custom tools. Custom tools can also return a single text block.
+func codexToolOutputText(payload json.RawMessage, outputType string) string {
 	var p struct {
 		Output json.RawMessage `json:"output"`
 	}
-	if json.Unmarshal(payload, &p) != nil || p.Output == nil {
+	if json.Unmarshal(payload, &p) != nil || len(p.Output) == 0 {
 		return ""
 	}
-	// Try as plain string first (for forward compatibility).
-	var s string
-	if json.Unmarshal(p.Output, &s) == nil {
-		return s
-	}
-	// Try as object with "text" field.
-	var obj struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(p.Output, &obj) == nil {
-		if obj.Type == "text" {
-			return obj.Text
+	var blocks []codexTextBlock
+	switch p.Output[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(p.Output, &s) == nil {
+			return s
 		}
-		return ""
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(p.Output, &blocks) == nil {
-		var texts []string
-		for _, block := range blocks {
-			if block.Type == "text" && block.Text != "" {
-				texts = append(texts, block.Text)
-			}
+	case '{':
+		var block codexTextBlock
+		if outputType == codexTypeCustomToolCallOutput && json.Unmarshal(p.Output, &block) == nil {
+			blocks = append(blocks, block)
 		}
-		return strings.Join(texts, "\n\n")
+	case '[':
+		if json.Unmarshal(p.Output, &blocks) != nil {
+			return ""
+		}
 	}
-	return ""
+
+	// Code-mode input_text blocks are consecutive chunks of one delivery.
+	// Only legacy text paragraphs have an implicit blank line between them.
+	var out strings.Builder
+	paragraph := false
+	for _, block := range blocks {
+		if block.Text == "" || (block.Type != BlockText && block.Type != codexTypeInputText) {
+			continue
+		}
+		if paragraph && block.Type == BlockText {
+			out.WriteString("\n\n")
+		}
+		out.WriteString(block.Text)
+		paragraph = block.Type == BlockText
+	}
+	return out.String()
 }
 
 // mustJSON marshals v to JSON, panicking on error (only used for simple types).

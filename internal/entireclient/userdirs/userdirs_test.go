@@ -197,3 +197,82 @@ func TestCacheRoot_RefusesRelativeOverride(t *testing.T) {
 		t.Error("CacheRoot() created the directory it was refusing")
 	}
 }
+
+func TestDataDir_OverrideBeatsPlatformVariable(t *testing.T) {
+	override := t.TempDir()
+	t.Setenv(userdirs.EnvDataDir, override)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	got, err := userdirs.DataDirChecked()
+	if err != nil {
+		t.Fatalf("DataDirChecked: %v", err)
+	}
+	if got != override {
+		t.Errorf("DataDirChecked = %q, want %q", got, override)
+	}
+}
+
+func TestDataDir_PlatformVariable(t *testing.T) {
+	t.Setenv(userdirs.EnvDataDir, "")
+	parent := t.TempDir()
+	varName := "XDG_DATA_HOME"
+	if runtime.GOOS == goosWindows {
+		varName = "LOCALAPPDATA"
+	}
+	t.Setenv(varName, parent)
+	got, err := userdirs.DataDirChecked()
+	if err != nil {
+		t.Fatalf("DataDirChecked: %v", err)
+	}
+	if want := filepath.Join(parent, "entire"); got != want {
+		t.Errorf("DataDirChecked = %q, want %q", got, want)
+	}
+}
+
+func TestDataDir_TestRunsNeverResolveRealDir(t *testing.T) {
+	t.Setenv(userdirs.EnvDataDir, "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("LOCALAPPDATA", "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no home dir: %v", err)
+	}
+	got, err := userdirs.DataDirChecked()
+	if err != nil {
+		t.Fatalf("DataDirChecked: %v", err)
+	}
+	for _, realDir := range []string{
+		filepath.Join(home, ".local", "share", "entire"),
+		filepath.Join(home, "AppData", "Local", "entire"),
+	} {
+		if got == realDir || strings.HasPrefix(got, realDir+string(os.PathSeparator)) {
+			t.Fatalf("data dir %q resolves to the real %q during tests", got, realDir)
+		}
+	}
+}
+
+func TestDataRoot_RefusesRelativeOverrideAndCreatesPrivate(t *testing.T) {
+	t.Setenv(userdirs.EnvDataDir, "relative-data")
+	if _, err := userdirs.DataRoot(); err == nil {
+		t.Fatal("DataRoot() = nil error, want a rejected override")
+	}
+	if _, err := os.Stat("relative-data"); err == nil {
+		t.Error("DataRoot() created the directory it was refusing")
+	}
+
+	dir := filepath.Join(t.TempDir(), "data")
+	t.Setenv(userdirs.EnvDataDir, dir)
+	if _, err := userdirs.DataRootForRead(); !os.IsNotExist(err) {
+		t.Fatalf("DataRootForRead on a missing dir = %v, want not-exist", err)
+	}
+	if _, err := userdirs.DataRoot(); err != nil {
+		t.Fatalf("DataRoot: %v", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if runtime.GOOS != goosWindows && info.Mode().Perm() != 0o700 {
+		t.Errorf("data dir mode = %o, want 0700", info.Mode().Perm())
+	}
+}

@@ -153,3 +153,51 @@ func TestNew_EnvSecretRenewsBearer(t *testing.T) {
 		t.Errorf("bearers = %v, want a freshly resolved token per request", seen)
 	}
 }
+
+// hangingExchange never answers the secret exchange until the request is
+// cancelled, and counts the attempts.
+type hangingExchange struct{ n atomic.Int32 }
+
+func (h *hangingExchange) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.n.Add(1)
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// Building a client for a service account secret exchanges nothing, so a
+// caller's deadline bounds the exchange: it happens on the first request,
+// under that request's context.
+//
+// Not parallel: sets ENTIRE_TOKEN and the exchange seam (process-global).
+func TestNewForCluster_EnvSecretExchangesPerRequest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	exchange := &hangingExchange{}
+	t.Cleanup(auth.UseSecretExchangeTransportForTesting(exchange))
+	t.Setenv(auth.EnvTokenVar, testSecret)
+
+	c, err := NewForCluster(context.Background(), "in.entire.io")
+	if err != nil {
+		t.Fatalf("NewForCluster: %v", err)
+	}
+	if got := c.CoreOrigin(); got != "https://us.auth.entire.io" {
+		t.Fatalf("CoreOrigin = %q, want the secret's jurisdiction core", got)
+	}
+	if n := exchange.n.Load(); n != 0 {
+		t.Fatalf("exchanges while building the client = %d, want 0", n)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := c.GetMe(ctx); err == nil {
+		t.Fatal("GetMe succeeded with a hanging exchange")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("GetMe took %v, want it bounded by the request's deadline", elapsed)
+	}
+	if n := exchange.n.Load(); n == 0 {
+		t.Fatal("the request never tried the exchange")
+	}
+}

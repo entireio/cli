@@ -186,6 +186,16 @@ func adoptFromExternalSessionStore(
 		if existing != nil && !opts.Force {
 			return fmt.Errorf("session %s is already tracked in this repo; rerun with --force to replace it", next.SessionID)
 		}
+		// Another repository: the source's checkpoints are stored there, and
+		// this repository's server would wait forever for a predecessor that
+		// is never pushed here. The list continues the one this repository
+		// already has for the session (adopted back after a round trip, say),
+		// and otherwise starts empty, so the first checkpoint here records
+		// none (""). The retired source keeps its list.
+		next.CheckpointIDs = nil
+		if existing != nil {
+			next.CheckpointIDs = slices.Clone(existing.CheckpointIDs)
+		}
 		if err := targetStore.Save(ctx, next); err != nil {
 			return fmt.Errorf("save adopted session state: %w", err)
 		}
@@ -749,6 +759,11 @@ func buildAdoptedSessionState(ctx context.Context, source *session.State, home a
 	adopted.PendingTaskAttachments = nil
 	adopted.LastCheckpointID = id.EmptyCheckpointID
 	adopted.ClearCondensationAttempt()
+	// CheckpointIDs is kept: they are the agent session's history, not
+	// bookkeeping for this worktree, and nothing operates on the checkpoints
+	// they name. Adoption within this repository continues the same session,
+	// so its next checkpoint follows the source's last one. An adoption from
+	// another repository starts the list afresh (adoptFromExternalSessionStore).
 	// Token accounting continues from the source's last checkpoint, unlike the
 	// transcript window above: the retired source never condenses again, so
 	// tokens it used but never checkpointed (TokenTranscriptStart, pending
@@ -777,6 +792,7 @@ func cloneAdoptSourceState(source *session.State) session.State {
 	adopted.LastInteractionTime = cloneTimePtr(source.LastInteractionTime)
 	adopted.ReviewSkills = slices.Clone(source.ReviewSkills)
 	adopted.TurnCheckpointIDs = slices.Clone(source.TurnCheckpointIDs)
+	adopted.CheckpointIDs = slices.Clone(source.CheckpointIDs)
 	adopted.FilesTouched = slices.Clone(source.FilesTouched)
 	adopted.TouchedFileHashes = maps.Clone(source.TouchedFileHashes)
 	adopted.TokenLedger = source.TokenLedger.Clone()

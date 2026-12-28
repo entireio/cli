@@ -112,8 +112,6 @@ func resolveRepoRule(matches []repoMatch, localData []byte, globalEnable bool) R
 		on := true
 		rule.Source, rule.Enabled = RuleGlobal, &on
 	}
-	// A local `"enabled": null` is still what `entire enable` wrote:
-	// it claims the repository, as localSetsEnabled has always counted it.
 	rule.Claimed = rule.Source == RuleExact || localSetsEnabled(localData)
 	return rule
 }

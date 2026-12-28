@@ -26,7 +26,7 @@ func newOrgCmd() *cobra.Command {
 	cmd.AddCommand(newOrgGrantCmd())
 	cmd.AddCommand(newOrgInviteCmd())
 	cmd.AddCommand(newOrgTeamCmd())
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 // orgColumns is the human table/field view of an org, shared by list and

@@ -37,6 +37,7 @@ var configCheckLedger = map[string]configCheckEntry{
 	"entire hooks":                          {configCheckSkip, true, "agent and git hooks must never exit non-zero"},
 	"entire __send_analytics":               {configCheckSkip, false, "detached; nobody sees its failure"},
 	"entire __sweep_sessions":               {configCheckSkip, false, "detached from session-start; nobody sees its failure"},
+	"entire __session_ref":                  {configCheckSkip, false, "detached from turn end outside a repository; nobody sees its failure"},
 	"entire __send_session_intent":          {configCheckSkip, false, "detached from tool and turn hooks; nobody sees its failure"},
 	"entire __fetch_session_intent_overlap": {configCheckSkip, false, "detached from session start; nobody sees its failure"},
 	"entire redaction-config":               {configCheckSkip, false, "plumbing command for plugins; reads settings.json, never touches the token store"},

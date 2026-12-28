@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
+	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
 
 // testPluginName is the bare plugin name used across managed-store tests.
@@ -659,5 +660,26 @@ func TestPluginParentDir_RejectsRelativePlatformOverride(t *testing.T) { //nolin
 		if err == nil {
 			t.Errorf("pluginParentDir with %s=%q = %q, nil error; want error", varName, value, got)
 		}
+	}
+}
+
+// Managed plugins and the per-user data directory resolve one parent, so the
+// two cannot drift apart.
+func TestPluginParentDir_SharesTheDataDirParent(t *testing.T) { //nolint:paralleltest // mutates env
+	parent := t.TempDir()
+	t.Setenv(pluginEnvPluginDir, "")
+	t.Setenv(userdirs.EnvDataDir, "")
+	t.Setenv("XDG_DATA_HOME", parent)
+	t.Setenv("LOCALAPPDATA", parent)
+	plugins, err := pluginParentDir()
+	if err != nil {
+		t.Fatalf("pluginParentDir: %v", err)
+	}
+	data, err := userdirs.DataDirChecked()
+	if err != nil {
+		t.Fatalf("DataDirChecked: %v", err)
+	}
+	if filepath.Dir(plugins) != data {
+		t.Errorf("plugins under %q, data directory %q: want one parent", plugins, data)
 	}
 }

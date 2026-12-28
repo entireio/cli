@@ -341,8 +341,9 @@ func ListAllItems(ctx context.Context) ([]CleanupItem, error) {
 		})
 	}
 
-	// The redaction prefix cache accumulates one small entry per session and is
-	// never superseded, so without this it would survive every `entire clean`.
+	// The redaction prefix cache holds a redacted copy of each recent session's
+	// transcript. Stores evict idle sessions after a week (checkpoint's
+	// redactCacheIdleExpiry), but only this reclaims it at once.
 	if dir, err := redactCacheDir(ctx); err == nil && dir != "" {
 		if _, statErr := os.Stat(dir); statErr == nil {
 			cleanupItems = append(cleanupItems, CleanupItem{

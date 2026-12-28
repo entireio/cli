@@ -325,7 +325,7 @@ to `os.ReadFile`/`os.WriteFile`/`os.MkdirAll`/`os.ReadDir`/`filepath.Walk`.**
 | an agent's hook config | `agent.HookConfigFile` | worktree root (`.claude/`, `.cursor/`, `.github/hooks/`, `.factory/`, `.codex/`, `.opencode/plugin/`, `.pi/extensions/entire/`, `.agents/`; also `.gemini/` for the retired Gemini CLI hook cleanup) |
 | an agent's session store | `agent.SessionStore` | the agent's own `GetSessionDir` |
 | the active git hooks dir | `strategy.hooksRootForInstall` / `ForRemoval` | `git rev-parse --git-path hooks`, absolutized |
-| per-user config / cache | `userdirs.ConfigRoot` / `CacheRoot` | `$ENTIRE_CONFIG_DIR` else `~/.config/entire`; `$XDG_CACHE_HOME/entire` else `~/.cache/entire` |
+| per-user config / cache / data | `userdirs.ConfigRoot` / `CacheRoot` / `DataRoot` | `$ENTIRE_CONFIG_DIR` else `~/.config/entire`; `$XDG_CACHE_HOME/entire` else `~/.cache/entire`; `$ENTIRE_DATA_DIR` else `$XDG_DATA_HOME/entire` (`%LOCALAPPDATA%\entire` on Windows) else `~/.local/share/entire` (personal session store) |
 | managed plugin tree | `pluginRoot` (`plugin_store.go`) | `pluginParentDir()` — `$ENTIRE_PLUGIN_DIR`, `%LOCALAPPDATA%`, or `$XDG_DATA_HOME` |
 
 **An `os.Root`'s base directory must always be a trusted path — one a resolver
@@ -400,6 +400,8 @@ the second half of the same defence — it requires the suffix to be *entirely*
 digits, because `fmt.Sscanf("%03d")` stopped at the first non-digit and so read
 `full.jsonl.123abc….tmp` back as chunk 123 and reassembled it into the
 transcript.
+
+**Skipping an orphaned temp is not enough; something has to delete it.** In `.entire/metadata/<session>` an orphan is a full-size copy of the session transcript, and on a multi-GiB transcript whose Stop hook keeps exceeding the agent's timeout there is one per turn (#3450). `jsonutil.RemoveStaleTemps` deletes `IsTempName` regular files that have gone unmodified for `jsonutil.StaleTempAge` (an hour): a writer bumps the modification time as it streams, and the step after its last write takes microseconds, so a quiet temp has no live writer. It runs on the session's directory at every turn end (`strategy.RemoveStaleSessionTemps`, before the new copy is written) and after condensation releases the staged files (`clearStagedFilesIn`), and over every session directory in the detached session sweep (`strategy.SweepAllSessionTemps` from `runSessionSweep`), which the first session start of the day in each worktree spawns even when no session is a zombie (`sessionTempSweepDue`, a marker in the git common dir named for the worktree root), with `--temps-only` when that is its only reason; that pass is what reaches ended sessions. In the redaction prefix cache every store first removes stale temps of any key (`redactCache.removeStaleTemps`), ahead of its own write so they go even when every store is killed or fails; after a store succeeds, `redactCache.prune` removes payloads no entry names once they are older than `StaleTempAge`, and every key whose entry has gone unwritten for a week. Never widen either sweep to a bare `.tmp` suffix or drop the age check.
 
 **The test is "is there a containment boundary?", not "is traversal reachable
 today?"** A root is cheap and it is what keeps a *future* change safe: the names

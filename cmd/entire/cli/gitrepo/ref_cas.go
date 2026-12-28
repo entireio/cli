@@ -83,7 +83,7 @@ func prepareRefCAS(
 		oldValue = expectedHash.String()
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "update-ref", "--stdin")
+	cmd := exec.CommandContext(ctx, "git", append(explicitGitDirArgs(ctx, repoRoot), "update-ref", "--stdin")...)
 	cmd.Dir = repoRoot
 	cmd.Env = gitPlumbingEnv()
 	stdin, err := cmd.StdinPipe()
@@ -261,7 +261,7 @@ func refIsAbsent(repoRoot string, refName plumbing.ReferenceName) (bool, error) 
 }
 
 func symbolicRefTarget(ctx context.Context, repoRoot string, refName plumbing.ReferenceName) (string, bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "symbolic-ref", "-q", "--end-of-options", refName.String())
+	cmd := exec.CommandContext(ctx, "git", append(explicitGitDirArgs(ctx, repoRoot), "symbolic-ref", "-q", "--end-of-options", refName.String())...)
 	cmd.Dir = repoRoot
 	cmd.Env = gitPlumbingEnv()
 	target, err := cmd.Output()

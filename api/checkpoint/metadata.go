@@ -162,6 +162,31 @@ type WriteOptions struct {
 	// same checkpoint keeps the existing entries and adds new ones.
 	LinkedCommits []LinkedCommit
 
+	// WrittenByCommits records the commits whose post-commit hook wrote this
+	// checkpoint: full lowercase SHAs, oldest first, without duplicates. It is
+	// a record of where the checkpoint was written, so a reader can find the
+	// commit's own `[branch abc1234] subject` output in the session log and
+	// place the checkpoint inside its turn.
+	//
+	// It is NON-ATTRIBUTING. Readers must never treat an entry as a commit
+	// link: the Entire-Checkpoint trailer and LinkedCommits remain the only
+	// links. A commit listed here can have been amended or rebased away, and
+	// an entry proves nothing about which commit carries the checkpoint now.
+	// Nor does a missing entry prove no commit carries it: when post-commit
+	// dies before its write (a hook timeout), doctor or session-end
+	// condensation later writes the same reserved checkpoint without one.
+	//
+	// Set only by post-commit, to the commit being made: by condensation, and
+	// by a cross-repository marker, which records the same commit as its own
+	// CrossRepo.CommitSHA so every checkpoint carries it here. Writes that no
+	// commit makes (attach, import, doctor and session-end
+	// condensation, snapshots, backfills) leave it empty. A rewrite of the
+	// same checkpoint by a later commit (an amend that keeps the trailer and
+	// carries new session work) appends that commit and keeps the earlier
+	// ones, whose output is still in the log. This comment is the canonical
+	// description; CheckpointSummary.WrittenByCommits points back here.
+	WrittenByCommits []string
+
 	// Transcript is the session transcript content (full.jsonl).
 	// Must be pre-redacted (via redact.JSONLBytes or redact.AlreadyRedacted for trusted sources).
 	Transcript redact.RedactedBytes
@@ -224,6 +249,12 @@ type WriteOptions struct {
 
 	// TurnID correlates checkpoints from the same agent turn.
 	TurnID string
+
+	// PreviousCheckpointID is this session's checkpoint before this one, or a
+	// pointer to EmptyCheckpointID for the session's first; nil writes no
+	// value. A rewrite of an existing session slot keeps the value already
+	// stored there. See Metadata.PreviousCheckpointID.
+	PreviousCheckpointID *id.CheckpointID
 
 	// Transcript position at checkpoint start - tracks what was added during this checkpoint
 	TranscriptIdentifierAtStart string // Last identifier when checkpoint started (UUID for Claude, message ID for Gemini)
@@ -465,6 +496,32 @@ type Metadata struct {
 	// but they share the same TurnID for future aggregation/deduplication.
 	TurnID string `json:"turn_id,omitempty"`
 
+	// PreviousCheckpointID is the checkpoint this session contributed to
+	// before this one: the last entry of the session's checkpoint list
+	// (session.State.CheckpointIDs) when this checkpoint was added to it.
+	// Readers take this checkpoint's part of the session log as everything
+	// after the previous checkpoint's last turn, up to this checkpoint's last
+	// turn (turn_id, located by the turn anchors in the log). A previous
+	// checkpoint the reader has not received yet, for example from an
+	// unpushed branch, means that part is not complete yet.
+	//
+	// Three states, which is why it is a pointer:
+	//   - absent: not recorded: written by an older CLI, or a
+	//     cross-repository marker (CrossRepo set). This CLI never writes it on
+	//     a marker; a later one may record the session's previous checkpoint
+	//     there, so readers should not treat it as invalid on a marker.
+	//   - "": this is the session's first checkpoint, as far as its list
+	//     knows. A session already running when the CLI was upgraded, or
+	//     whose state was recreated mid-session (resumed on another machine,
+	//     or after its state file was lost or expired a week after the
+	//     session ended), also records "" for its first checkpoint after
+	//     that, so readers should check for earlier turns of the session.
+	//   - an ID: the previous checkpoint.
+	//
+	// A rewrite of an existing session slot (turn-end finalize, a second
+	// commit into the same checkpoint, an amend restoring the trailer) keeps
+	// the stored value; only an absent one is filled in.
+	PreviousCheckpointID *id.CheckpointID `json:"previous_checkpoint_id,omitempty"`
 	// CrossRepo is set on a marker checkpoint (see CrossRepoMarker).
 	CrossRepo *CrossRepoMarker `json:"cross_repo,omitempty"`
 
@@ -629,6 +686,10 @@ type CheckpointSummary struct {
 	Redaction *redact.Counts `json:"redaction,omitempty"`
 	// LinkedCommits: attributing trailer-less links; see WriteOptions.LinkedCommits.
 	LinkedCommits []LinkedCommit `json:"linked_commits,omitempty"`
+	// WrittenByCommits: NON-ATTRIBUTING record of the commits whose
+	// post-commit wrote this checkpoint, never a link; see
+	// WriteOptions.WrittenByCommits.
+	WrittenByCommits []string `json:"written_by_commits,omitempty"`
 
 	// LegacyCombinedAttribution carries the combined_attribution older CLIs
 	// wrote into the root summary through rewrites, byte for byte; see

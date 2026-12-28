@@ -202,6 +202,8 @@ type loginTargets struct {
 	// pins the host, so the login follows it. Every other API follows the
 	// selected login instead.
 	autoSelect bool
+	// quiet drops the line naming an auto-selected login (WithoutLoginNotice).
+	quiet bool
 }
 
 // renderLoginHint formats a fatal-ready "no auth context for <subject>"

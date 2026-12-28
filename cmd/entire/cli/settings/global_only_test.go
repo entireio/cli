@@ -64,6 +64,7 @@ func TestEnabledOnlyByGlobal(t *testing.T) {
 		"local enabled true":          {local: `{"enabled": true}`, user: global, wantEnabled: true},
 		"local enabled false":         {local: `{"enabled": false}`, user: global},
 		"local without enabled":       {local: `{"commit_linking": "always"}`, user: global, wantGlobalOnly: true, wantEnabled: true},
+		"local enabled null":          {local: `{"enabled": null}`, user: global, wantGlobalOnly: true, wantEnabled: true},
 		"tracked local enabled":       {local: `{"enabled": true}`, trackLocal: true, user: global, wantGlobalOnly: true, wantEnabled: true},
 		"repos entry without enabled": {user: `{"global_enable": true, "repos": {ROOT: {"log_level": "debug"}}}`, wantGlobalOnly: true, wantEnabled: true},
 		"repos entry with enabled":    {user: `{"global_enable": true, "repos": {ROOT: {"enabled": true}}}`, wantEnabled: true},
@@ -161,6 +162,37 @@ func TestGlobalOnly_CommittedKeysApplyOnceClaimedOrGlobalOff(t *testing.T) {
 			require.NotNil(t, s.Telemetry)
 			assert.True(t, *s.Telemetry)
 			assert.Empty(t, s.CommittedKeysIgnoredForGlobalEnable())
+		})
+	}
+}
+
+// A local null leaves the repository unclaimed, so the committed keys stay
+// withheld.
+func TestGlobalOnly_LocalEnabledNullIsNotAClaim(t *testing.T) {
+	s := loadGlobalOnlyCase(t, committedWithIgnorableKeys, `{"enabled": null}`, false, `{"global_enable": true}`)
+	assert.True(t, s.Enabled)
+	assert.True(t, s.UnclaimedByDeveloper())
+	assert.Nil(t, s.Telemetry)
+	assert.Nil(t, s.SummaryGeneration)
+	assert.False(t, s.IsSummarizeEnabled())
+}
+
+func TestLocalClaimsSetUp(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		local string
+		want  bool
+	}{
+		"true":   {`{"enabled": true}`, true},
+		"false":  {`{"enabled": false}`, true},
+		"null":   {`{"enabled": null}`, false},
+		"absent": {`{"commit_linking": "always"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, _, local := newOPFRepo(t)
+			writeSettingsFile(t, local, tc.local)
+			assert.Equal(t, tc.want, LocalClaimsSetUp(t.Context(), root))
 		})
 	}
 }

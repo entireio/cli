@@ -30,6 +30,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/redact"
 )
 
@@ -1567,7 +1568,7 @@ func clonePreferencesRoot(filePath string) (*os.Root, string, error) {
 // applyClonePreferenceAgentConfigs overlays clone-local reviewer configs on
 // the effective profiles. It runs after the local file is merged, since that
 // file replaces a profile it defines; a config the local file sets itself
-// wins.
+// wins, including a null, which clears the clone-local one.
 func applyClonePreferenceAgentConfigs(settings *EntireSettings, prefs *ClonePreferences, localData []byte) {
 	if prefs == nil {
 		return
@@ -2959,7 +2960,8 @@ func DeleteKeyInAnyCase(raw map[string]json.RawMessage, key string) {
 // as `entire configure`. It never adds an "enabled" key the file did not
 // already have: LoadFromFile defaults a missing file to Enabled=true, and
 // persisting that would claim a repository that is on only through global
-// enable. An existing "enabled" key is written back unchanged.
+// enable. A stored null is dropped like a missing key; any other existing
+// "enabled" is written back as stored (see storedEnabled).
 func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) error {
 	var label string
 	switch file {
@@ -2982,9 +2984,12 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("marshal %s settings: %w", label, err)
 	}
-	if _, had := existing["enabled"]; !had {
-		delete(raw, "enabled")
+	delete(raw, "enabled")
+	enabled, err := storedEnabled(path, file, existing)
+	if err != nil {
+		return err
 	}
+	maps.Copy(raw, enabled)
 	// A stored false turns session intent on over a user-wide opt-out, or
 	// the overlap check off, and omitempty would drop it. No typed writer
 	// changes these keys, so the file keeps every spelling as written.
@@ -3001,6 +3006,43 @@ func SaveOptionsToFile(ctx context.Context, s *EntireSettings, file string) erro
 		}
 	}
 	return saveRawOrdered(ctx, path, label, raw, order)
+}
+
+// storedEnabled returns the "enabled" entries to write back so that the file
+// reads as it did before. existing is the file decoded as a map.
+//
+// The project file is decoded into a struct: any spelling sets the value, a
+// null leaves it alone, and the last one that is not null decides. The local
+// merge reads the lowercase key from a map, so there the last occurrence
+// decides, null included, and other spellings are kept but have no effect.
+func storedEnabled(path, file string, existing map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	const key = "enabled"
+	found := map[string]json.RawMessage{}
+	if file == EntireSettingsLocalFile {
+		for k, v := range existing {
+			if strings.EqualFold(k, key) && !usersettings.IsJSONNull(v) {
+				found[k] = v
+			}
+		}
+		return found, nil
+	}
+	data, err := readConfined(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return found, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading project settings: %w", err)
+	}
+	members, err := jsonutil.ObjectMembers(data)
+	if err != nil {
+		return nil, fmt.Errorf("parsing project settings: %w", err)
+	}
+	for _, m := range members {
+		if strings.EqualFold(m.Key, key) && !usersettings.IsJSONNull(m.Value) {
+			found = map[string]json.RawMessage{m.Key: m.Value}
+		}
+	}
+	return found, nil
 }
 
 // topLevelKeyOrder returns the top-level keys of a JSON object in file order,

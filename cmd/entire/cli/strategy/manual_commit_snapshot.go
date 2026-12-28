@@ -44,6 +44,10 @@ var ErrPendingFileChanges = errors.New("session has uncommitted file changes")
 // The crash-recovery reservation machinery therefore does not apply either — an
 // interrupted write leaves at most an orphaned checkpoint, never a stuck session.
 //
+// The one change a snapshot does save is its ID in the session's checkpoint
+// history (State.CheckpointIDs), still under the lock that computed its
+// previous checkpoint, so no other checkpoint can claim the same one.
+//
 // Callers must configure redaction first (EnsureRedactionConfigured).
 func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, sessionID string) (id.CheckpointID, error) {
 	logCtx := logging.WithComponent(ctx, "checkpoint")
@@ -74,7 +78,10 @@ func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, ses
 		if condErr != nil {
 			return fmt.Errorf("failed to create checkpoint: %w", condErr)
 		}
-		return ErrMutationSkip // a snapshot never saves the session back
+		if !result.Skipped {
+			recordSnapshotInHistory(logCtx, sessionID, result.CheckpointID)
+		}
+		return ErrMutationSkip // the condensed state is never saved back
 	})
 	if errors.Is(mutErr, ErrStateNotFound) {
 		return id.EmptyCheckpointID, fmt.Errorf("session not found: %s", sessionID)
@@ -93,4 +100,30 @@ func (s *ManualCommitStrategy) CreateSnapshotCheckpoint(ctx context.Context, ses
 		slog.String("checkpoint_id", result.CheckpointID.String()),
 	)
 	return result.CheckpointID, nil
+}
+
+// recordSnapshotInHistory appends a snapshot's checkpoint ID to the session's
+// checkpoint history. It runs inside the snapshot's MutateSessionState, which
+// discards the condensed state, so it saves a fresh copy of the stored state
+// with only the ID added; the session lock is still held, so nothing can have
+// changed that copy. A failure only leaves the snapshot out of the list; the
+// checkpoint exists.
+func recordSnapshotInHistory(ctx context.Context, sessionID string, cid id.CheckpointID) {
+	err := func() error {
+		stored, err := LoadSessionState(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			return ErrStateNotFound
+		}
+		stored.RecordCheckpointID(cid)
+		return SaveSessionState(ctx, stored)
+	}()
+	if err != nil {
+		logging.Warn(ctx, "snapshot checkpoint not recorded in session checkpoint list",
+			slog.String("session_id", sessionID),
+			slog.String("checkpoint_id", cid.String()),
+			slog.String("error", err.Error()))
+	}
 }

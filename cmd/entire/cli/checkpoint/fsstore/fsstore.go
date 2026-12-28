@@ -444,6 +444,7 @@ func metadataFromWriteOptions(opts cp.WriteOptions) cp.Metadata {
 		Agent:                       opts.Agent,
 		Model:                       opts.Model,
 		TurnID:                      opts.TurnID,
+		PreviousCheckpointID:        opts.PreviousCheckpointID,
 		CrossRepo:                   opts.CrossRepo,
 		TranscriptIdentifierAtStart: opts.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   opts.CheckpointTranscriptStart,
@@ -468,6 +469,7 @@ func upsertSession(sessions []storedSession, session storedSession) []storedSess
 		// session through the overwrite, as the git store does.
 		session.Metadata.LegacyInitialAttribution = sessions[idx].Metadata.LegacyInitialAttribution
 		session.Metadata.LegacyPromptAttributions = sessions[idx].Metadata.LegacyPromptAttributions
+		session.Metadata.PreviousCheckpointID = checkpoint.KeepPreviousCheckpointID(sessions[idx].Metadata.PreviousCheckpointID, session.Metadata.PreviousCheckpointID)
 		sessions[idx] = session
 		return sessions
 	}

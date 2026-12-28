@@ -811,6 +811,17 @@ func (s *EntireSettings) UserLayerRejections() []string {
 	return s.userLayerRejections
 }
 
+// UserTierLogLevel returns the log level the user settings file's
+// `preferences` block sets, or "" when it sets none. It reads no repository
+// settings, so a caller outside any repository spawns no git for it.
+func UserTierLogLevel(ctx context.Context) string {
+	overlay := loadUserOverlay(ctx)
+	if overlay.preferences == nil {
+		return ""
+	}
+	return overlay.preferences.LogLevel
+}
+
 // UserTierEnablesEverywhere reports whether the user settings file turns
 // Entire on machine-wide (`global_enable: true`, set by `entire enable
 // --global`). That is the one flag that sets up every repository the user
@@ -955,8 +966,9 @@ func committedSetsEnabledTrue(settingsFileAbs string) bool {
 }
 
 // localSetsEnabled reports whether an honored local settings file carries an
-// `enabled` key, which is what `entire enable` and `entire disable` write. A
-// file that does not parse is reported by the merge that follows.
+// `enabled` value, which is what `entire enable` and `entire disable` write. A
+// null is unset. A file that does not parse is reported by the merge that
+// follows.
 func localSetsEnabled(localData []byte) bool {
 	if localData == nil {
 		return false
@@ -965,8 +977,7 @@ func localSetsEnabled(localData []byte) bool {
 	if err := json.Unmarshal(localData, &raw); err != nil {
 		return false
 	}
-	_, ok := raw["enabled"]
-	return ok
+	return rawHasValue(raw, "enabled")
 }
 
 // Preference keys `entire enable --global` and the first summary-provider

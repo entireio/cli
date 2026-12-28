@@ -268,6 +268,9 @@ func TestRun_StampsLinkCommitSHA(t *testing.T) {
 	if root.CommitSHA != commitSHA {
 		t.Fatalf("root commit_sha = %q, want %q", root.CommitSHA, commitSHA)
 	}
+	if len(root.WrittenByCommits) != 0 {
+		t.Fatalf("root written_by_commits = %v: an import anchors with commit_sha, no commit wrote it", root.WrittenByCommits)
+	}
 }
 
 // TestRun_AnchorsTurnToRecordedCommit proves a turn whose transcript records a

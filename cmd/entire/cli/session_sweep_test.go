@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
@@ -308,12 +309,20 @@ func TestMaybeSpawnSessionSweep_SeamAndThrottle(t *testing.T) {
 	dir := setupGitRepoForPhaseTest(t)
 	t.Chdir(dir)
 	ctx := context.Background()
+	// This test is about the zombie trigger, so take the day's temp sweep
+	// (the other reason to spawn) off the table first.
+	commonDir, err := session.GetGitCommonDir(ctx)
+	require.NoError(t, err)
+	root, err := paths.WorktreeRoot(ctx) // the hook's own spelling of dir (/private/var on macOS)
+	require.NoError(t, err)
+	require.True(t, sessionTempSweepDue(root, commonDir, time.Now()))
 
 	var spawns atomic.Int32
 	var gotRoot atomic.Value
 	prevSpawn := sweepSpawn
 	prevGitCommonDir := sweepGitCommonDir
-	sweepSpawn = func(worktreeRoot string) {
+	sweepSpawn = func(worktreeRoot string, tempsOnly bool) {
+		assert.False(t, tempsOnly, "a zombie spawn runs the full sweep")
 		spawns.Add(1)
 		gotRoot.Store(worktreeRoot)
 	}

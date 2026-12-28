@@ -48,8 +48,10 @@ type FetchURLOptions struct {
 // If strategy_options.checkpoint_remote is configured AND the ownership check
 // confirms it is ours rather than inherited with the clone (see
 // checkpointRemoteIsInherited), the returned URL is derived from the origin
-// remote's protocol/host and the configured checkpoint repo. Otherwise, the
-// caller-supplied read candidate or the origin remote URL is returned directly.
+// remote's protocol/host and the configured checkpoint repo (for an entire://
+// origin, on a cluster that mirrors the checkpoint repo; see
+// deriveCheckpointURL). Otherwise, the caller-supplied read candidate or the
+// origin remote URL is returned directly.
 //
 // If ENTIRE_CHECKPOINT_TOKEN is set and a checkpoint remote is configured, HTTPS is
 // forced so the token can be used even when origin is configured via SSH.
@@ -82,9 +84,11 @@ func FetchURL(ctx context.Context, opts ...FetchURLOptions) (string, error) {
 // needs to explain WHY cannot read it off this bool; the reasons are logged
 // where they are decided.
 //
-// Local-only, like FetchURL: git config and settings reads, no dialing. An
-// error means no read URL resolves at all — distinct from false, which means
-// reads resolve somewhere else.
+// Local-only, like FetchURL: git config and settings reads, no dialing — save
+// the cached mirror placement lookup an entire:// origin makes on a context
+// carrying WithMirrorPlacementLookup (see deriveCheckpointURL). An error means
+// no read URL resolves at all — distinct from false, which means reads resolve
+// somewhere else.
 func ReadsDedicatedStore(ctx context.Context, leadReadRemote string) (bool, error) {
 	_, authoritative, err := fetchURLAuthoritative(ctx, FetchURLOptions{LeadReadRemote: leadReadRemote})
 	return authoritative, err
@@ -250,11 +254,12 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 		return originURL, false, false, nil
 	}
 
-	checkpointURL, err := deriveCheckpointURLFromInfo(info, config)
+	checkpointURL, err := deriveCheckpointURL(ctx, info, config)
 	if err != nil {
 		// Origin's protocol can't be mapped to a checkpoint URL (e.g. file://,
-		// or an entire:// mirror of a different forge than the configured
-		// provider). Honor the configured checkpoint_remote by targeting the
+		// an entire:// mirror of a different forge than the configured
+		// provider, or an entire:// origin when no cluster mirrors the
+		// checkpoint repository). Honor the configured checkpoint_remote by targeting the
 		// provider's canonical host over HTTPS rather than falling back to origin.
 		if providerURL, ok := resolveProviderCheckpointURL(ctx, config, opt.WorktreeRoot); ok {
 			return providerURL, true, false, nil
@@ -495,11 +500,12 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		}
 	}
 
-	pushURL, err := deriveCheckpointURLFromInfo(pushInfo, config)
+	pushURL, err := deriveCheckpointURL(ctx, pushInfo, config)
 	if err != nil {
 		// The push remote's protocol can't be mapped to a checkpoint URL
-		// (e.g. file://, or an entire:// mirror of a different forge than the
-		// configured provider).
+		// (e.g. file://, an entire:// mirror of a different forge than the
+		// configured provider, or an entire:// remote when no cluster mirrors
+		// the checkpoint repository).
 		return routeToProvider(ctx, config, err)
 	}
 

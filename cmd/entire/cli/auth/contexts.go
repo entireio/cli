@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -193,6 +195,29 @@ func LocalIdentityCacheKey() (string, error) {
 		c.KeychainAccount(),
 		c.KeychainService,
 	}, "|"), nil
+}
+
+// LoginSetCacheKey is LocalIdentityCacheKey for a cache of answers to
+// cluster-addressed requests. Such a request can act as a login cluster
+// discovery picks for the cluster rather than the selected one (see
+// clusterdiscovery.ResolveContextForCluster), so the key also covers every
+// saved login: saving, replacing or deleting any of them changes it. A
+// non-blank ENTIRE_TOKEN decides the identity alone, as it does for those
+// requests.
+func LoginSetCacheKey() (string, error) {
+	key, err := LocalIdentityCacheKey()
+	if err != nil || strings.TrimSpace(os.Getenv(EnvTokenVar)) != "" {
+		return key, err
+	}
+	all, _, err := StoredContexts()
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, c := range all {
+		fmt.Fprintf(h, "%q %q %q %q %q\n", c.Name, strings.TrimRight(c.CoreURL, "/"), c.Sub, c.KeychainAccount(), c.KeychainService)
+	}
+	return key + "|logins:" + hex.EncodeToString(h.Sum(nil))[:16], nil
 }
 
 // LoginTokenForContext returns the login JWT stored for c, read from the

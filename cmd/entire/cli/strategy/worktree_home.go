@@ -178,6 +178,9 @@ func rehome(ctx context.Context, state *SessionState, root string) {
 	state.WorktreeIncarnation = marker
 	state.FilesTouched, state.TouchedFileHashes = nil, nil
 	state.LastCheckpointID = ""
+	// CheckpointIDs stays: the checkpoints made from the removed worktree
+	// are this session's, in this repository's store, and still come before
+	// its next one.
 	state.StepCount = 0
 	// A turn that ended here before this one found no confirmed home and
 	// left the session's stored copy here; it holds the removed home's turns.

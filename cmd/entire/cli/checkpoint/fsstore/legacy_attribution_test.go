@@ -62,3 +62,30 @@ func TestStore_RewritesKeepLegacyAttribution(t *testing.T) {
 	assert.Empty(t, got.Sessions[sessionIndexByID(got.Sessions, "attached-session")].Metadata.LegacyInitialAttribution,
 		"a session this version writes carries none")
 }
+
+// The filesystem store records the previous checkpoint like the git store:
+// "" for a session's first checkpoint, and a rewrite of the same session keeps
+// the stored value.
+func TestStore_PreviousCheckpointID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := New(t.TempDir())
+	cid := id.MustCheckpointID("a1b2c3d4e5f6")
+	later := id.MustCheckpointID("0a0b0c0d0e0f")
+	write := func(previous id.CheckpointID) {
+		t.Helper()
+		require.NoError(t, store.Write(ctx, cp.Session{
+			CheckpointID: cid, SessionID: "s", Strategy: "manual-commit",
+			Transcript: redact.AlreadyRedacted([]byte("t")), FilesTouched: []string{"a.go"},
+			PreviousCheckpointID: &previous,
+		}))
+	}
+	write(id.EmptyCheckpointID)
+	write(later)
+
+	got, err := store.load(cid)
+	require.NoError(t, err)
+	prev := got.Sessions[sessionIndexByID(got.Sessions, "s")].Metadata.PreviousCheckpointID
+	require.NotNil(t, prev)
+	assert.True(t, prev.IsEmpty(), "the rewrite keeps the stored first-checkpoint marker")
+}

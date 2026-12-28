@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 
-	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/spf13/cobra"
 )
 
@@ -29,12 +28,6 @@ Examples:
   entire checkpoint tokens <id>
   entire checkpoint search "fix login"
   entire checkpoint delete <id> --dry-run`,
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
-				return errors.New("not a git repository")
-			}
-			return nil
-		},
 	}
 
 	cmd.AddCommand(newCheckpointListCmd())
@@ -45,8 +38,9 @@ Examples:
 	cmd.AddCommand(newCheckpointSearchCmd())
 	cmd.AddCommand(newCheckpointDeleteCmd())
 	cmd.AddCommand(newCheckpointPushCmd())
+	cmd.PersistentPreRunE = requireWorktreeBelow(cmd)
 
-	return cmd
+	return requireSubcommand(cmd)
 }
 
 func newCheckpointSearchCmd() *cobra.Command {

@@ -109,15 +109,22 @@ func clientFromEnvToken() (*Client, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	coreURL, envToken, err := auth.ParseEnvToken(raw)
-	if err != nil {
-		return nil, true, err //nolint:wrapcheck // auth.ParseEnvToken already prefixes with EnvTokenVar
-	}
 	if source := auth.EnvTokenSource(raw); source != nil {
 		// A service account secret's exchanged token lives minutes: renew it
 		// per request, and drop it from the cache when the core refuses it.
+		// The secret names its core, so building the client exchanges
+		// nothing: the first request does, bounded by that request's context
+		// rather than a fixed exchange timeout here.
+		coreURL, err := auth.EnvTokenCoreURL(raw)
+		if err != nil {
+			return nil, true, err //nolint:wrapcheck // the auth package names EnvTokenVar in its errors
+		}
 		client, err := newWithTokenSource(coreURL, source)
 		return client, true, err
+	}
+	coreURL, envToken, err := auth.ParseEnvToken(raw)
+	if err != nil {
+		return nil, true, err //nolint:wrapcheck // auth.ParseEnvToken already prefixes with EnvTokenVar
 	}
 	client, err := NewWithBearer(coreURL, envToken)
 	return client, true, err

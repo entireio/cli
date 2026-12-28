@@ -848,3 +848,87 @@ func TestCheckoutReviewWorktreeChecksOutPinNotMovedHead(t *testing.T) {
 		t.Fatalf("pinned commit's files missing: %v", err)
 	}
 }
+
+// Hooks defined in git config (git 2.54+) ignore core.hooksPath, so one that
+// names a script by relative path would run the reviewed branch's copy.
+func TestCheckoutReviewWorktreeRunsNoConfigHooksForUntrustedBranch(t *testing.T) {
+	repoDir := newTrailWorktreeTestRepo(t)
+	marker := filepath.ToSlash(filepath.Join(t.TempDir(), "ran"))
+	runGit(t, repoDir, "checkout", "-b", "feature/hooked")
+	testutil.WriteFile(t, repoDir, "hook.sh", "echo \"$1\" >> '"+marker+"'\n")
+	// InitRepo sets core.autocrlf; CRLF in the script would change the marker path.
+	testutil.WriteFile(t, repoDir, ".gitattributes", "hook.sh -text\n")
+	testutil.GitAdd(t, repoDir, "hook.sh", ".gitattributes")
+	testutil.GitCommit(t, repoDir, "add hook script")
+	runGit(t, repoDir, "checkout", "-")
+
+	addHook := func(file, name, event string) {
+		runGit(t, repoDir, "config", "--file", file, "hook."+name+".command", "sh ./hook.sh "+event+" #")
+		runGit(t, repoDir, "config", "--file", file, "hook."+name+".event", event)
+	}
+	addHook(filepath.Join(repoDir, ".git", "config"), "dotted.name=x", "post-checkout")
+	// Only in effect on the reviewed branch, so not visible from the main checkout.
+	branchConfig := filepath.Join(t.TempDir(), "branch.config")
+	addHook(branchConfig, "on-branch", "post-index-change")
+	runGit(t, repoDir, "config", "includeIf.onbranch:feature/hooked.path", filepath.ToSlash(branchConfig))
+
+	list := exec.CommandContext(context.Background(), "git", "hook", "list", "post-checkout")
+	list.Dir = repoDir
+	if out, err := list.Output(); err != nil || !strings.Contains(string(out), "dotted.name=x") {
+		t.Skip("installed git does not run hooks defined in config")
+	}
+
+	t.Chdir(repoDir)
+	worktreePath, err := checkoutReviewWorktree(context.Background(), io.Discard, io.Discard, "feature/hooked", branchHeadForTest(t, "feature/hooked"), true)
+	if err != nil {
+		t.Fatalf("checkoutReviewWorktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(worktreePath, "hook.sh")); err != nil {
+		t.Fatalf("branch files missing: %v", err)
+	}
+	if ran, err := os.ReadFile(marker); err == nil {
+		t.Fatalf("branch script ran from config hooks: %q", ran)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("read marker: %v", err)
+	}
+
+	// Without the override the same checkout runs both, so the check above can fail.
+	runGit(t, worktreePath, "checkout", "-f", "HEAD", "--", ".")
+	ran, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("config hooks did not run without the override: %v", err)
+	}
+	for _, event := range []string{"post-checkout", "post-index-change"} {
+		if !strings.Contains(string(ran), event) {
+			t.Fatalf("hooks run without the override = %q, want %s", ran, event)
+		}
+	}
+}
+
+func TestDisableConfigHooksEnv(t *testing.T) {
+	repoDir := newTrailWorktreeTestRepo(t)
+
+	env, err := disableConfigHooksEnv(context.Background(), repoDir, []string{"A=b"})
+	if err != nil {
+		t.Fatalf("no hooks configured: %v", err)
+	}
+	if !slices.Equal(env, []string{"A=b"}) {
+		t.Fatalf("env = %q, want it unchanged", env)
+	}
+
+	runGit(t, repoDir, "config", "hook.Dotted.name=x.command", "true")
+	runGit(t, repoDir, "config", "hook.Dotted.name=x.event", "post-checkout")
+	runGit(t, repoDir, "config", "hook.jobs", "2")
+	env, err = disableConfigHooksEnv(context.Background(), repoDir, []string{"A=b"})
+	if err != nil {
+		t.Fatalf("disableConfigHooksEnv: %v", err)
+	}
+	want := []string{"A=b", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=hook.Dotted.name=x.enabled", "GIT_CONFIG_VALUE_0=false"}
+	if !slices.Equal(env, want) {
+		t.Fatalf("env = %q, want %q", env, want)
+	}
+
+	if _, err := disableConfigHooksEnv(context.Background(), filepath.Join(repoDir, "missing"), nil); err == nil {
+		t.Fatal("want an error when git config cannot be read")
+	}
+}

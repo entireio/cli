@@ -187,6 +187,22 @@ sub-agent rollouts (no items in the first turn, the task prompt as a
 `response_item`).
 A rollout takes the item path when its first turn (to its `task_complete`
 or `turn_aborted`, or the next `task_started`) has a user message item.
+
+For local analysis, `ReadCodexRollout` returns tool calls, deliveries and usage
+deltas in file order. The events can contain sensitive input and output.
+Item events use the item's start or completion time when available. Response
+events use the source line's timestamp. In a `Bash` event, `input.command` is
+a string for a shell script and an array for literal arguments. Preserve those
+argument boundaries when classifying commands. External response tools retain
+their namespace as `namespace.name`, so a tool named `exec_command` on an MCP
+server keeps its own output format.
+
+Function and custom tool outputs can contain a list of blocks. The reader
+concatenates `input_text` chunks verbatim, keeps blank lines between legacy
+`text` paragraphs and ignores non-text blocks. For native commands and
+code-mode cells, the timeline separates process and script headers from
+the delivered bytes, including when a poll echoes a multiline command.
+
 `NewCodexRolloutAdapter` streams an item-path rollout with the same
 mapping, and `CodexItemRolloutDecider`, fed the rollout as it grows, tells a
 live reader when it can: a rollout still undecided once final takes the

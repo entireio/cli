@@ -685,11 +685,18 @@ func primaryIsGitRefs(ctx context.Context) bool {
 // primaryBackendIsGitRefs is primaryIsGitRefs for callers that must not treat
 // an unreadable checkpoints config as the git-branch backend.
 func primaryBackendIsGitRefs(ctx context.Context) (bool, error) {
-	cfg, err := settings.LoadCheckpointsConfig(ctx)
+	isRefs, _, err := checkpointPrimary(ctx)
+	return isRefs, err
+}
+
+// checkpointPrimary reports whether the primary checkpoint backend is git-refs
+// and where that choice came from.
+func checkpointPrimary(ctx context.Context) (isRefs bool, source settings.CheckpointsSource, err error) {
+	cfg, source, err := settings.LoadCheckpointsConfigWithSource(ctx)
 	if err != nil {
-		return false, fmt.Errorf("read checkpoint backend: %w", err)
+		return false, "", fmt.Errorf("read checkpoint backend: %w", err)
 	}
-	return checkpoint.PrimaryIsRefs(cfg), nil
+	return checkpoint.PrimaryIsRefs(cfg), source, nil
 }
 
 func EnsurePrimaryRef(ctx context.Context, repo *git.Repository) error {

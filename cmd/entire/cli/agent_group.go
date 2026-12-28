@@ -32,6 +32,9 @@ Examples:
   entire agent list
   entire agent add claude-code
   entire agent remove claude-code`,
+		// The bare group runs the setup/manage flow, so without NoArgs a
+		// mistyped verb (`entire agent remvoe x`) would run it instead of failing.
+		Args: cobra.NoArgs,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
 				return errors.New("not a git repository")

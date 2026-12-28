@@ -110,6 +110,9 @@ type TrailUpdateRequest struct {
 	Base *string `json:"base,omitempty"`
 	// AutoMerge switches auto-merge on or off for the change.
 	AutoMerge *TrailAutoMergeUpdate `json:"auto_merge,omitempty"`
+	// Status moves the change through its lifecycle (open, closed). Closing
+	// also closes a backing pull request; the branch is kept.
+	Status *string `json:"status,omitempty"`
 }
 
 type TrailUpdateResponse struct {

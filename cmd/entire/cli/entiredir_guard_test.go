@@ -54,6 +54,8 @@ var entireDirCheckExemptions = map[string]string{
 		"and agy fires it on every agent state change, so failing the guard would print the remedy and exit non-zero once per fire",
 
 	"entire service-account": "control-plane only",
+
+	"entire personal-repo": "the personal store lives under the per-user data dir, used outside any repository",
 }
 
 // collectExemptions walks the tree and returns every command path whose own
