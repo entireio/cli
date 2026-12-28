@@ -57,14 +57,15 @@ func NewReviewer() *reviewtypes.ReviewerTemplate {
 		BuildCmd:  buildReviewCmd,
 		Parser:    parseOutput,
 		Prepare:   prepareReview,
+		// Normal mode denies git.
+		ScopeDiffInPrompt: true,
 		Preflight: func(ctx context.Context) error {
 			return checkVersion(ctx, devinVersion)
 		},
 	}
 }
 
-// prepareReview adds the diff to the prompt and runs Devin from the top of the
-// checkout: Devin also loads hooks from every directory between its working
+// prepareReview runs Devin from the top of the checkout: Devin also loads hooks from every directory between its working
 // directory and there, and the trust gate inspects only the top.
 func prepareReview(ctx context.Context, cfg reviewtypes.RunConfig) (reviewtypes.RunConfig, func(), error) {
 	if err := review.ValidateAgentConfig(AgentName, cfg.AgentConfig); err != nil {
@@ -75,11 +76,6 @@ func prepareReview(ctx context.Context, cfg reviewtypes.RunConfig) (reviewtypes.
 		return cfg, nil, fmt.Errorf("resolve worktree root: %w", err)
 	}
 	cfg.WorkDir = root
-	if cfg.ScopeBaseRef != "" {
-		if cfg.ScopeDiff, err = review.ScopeDiff(ctx, root, cfg.ScopeBaseRef); err != nil {
-			return cfg, nil, err //nolint:wrapcheck // already names the step
-		}
-	}
 	return cfg, nil, nil
 }
 

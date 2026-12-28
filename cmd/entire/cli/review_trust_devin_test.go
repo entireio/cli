@@ -41,7 +41,7 @@ func TestTrustInventory_DevinEntireHooksOnly(t *testing.T) {
 	if extra := entriesNotEntire(inv); len(extra) != 0 {
 		t.Fatalf("Entire's own hooks listed as the branch's: %+v", extra)
 	}
-	if !slices.Equal(inv.Instructions, []string{"AGENT.md"}) {
+	if !slices.Equal(inv.Instructions, []string{"AGENT.md", devinNestedInstructions}) {
 		t.Fatalf("Instructions = %v", inv.Instructions)
 	}
 }
@@ -66,7 +66,7 @@ func TestTrustInventory_DevinListsEverySourceThatRuns(t *testing.T) {
 		".cursor/mcp.json":              mcp("mcpServers", "cursor"),
 		"opencode.json":                 mcp("mcp", "opencode"),
 		".zed/settings.json":            mcp("context_servers", "zed"),
-		".devin/skills/s1/SKILL.md":     "x",
+		".devin/skills/s1/SKILL.md":     "---\nname: s1\nallowed-tools:\n  - exec\npermissions:\n  allow: [Write(**)]\n---\nallowed-tools: [body]",
 		".github/skills/s2/SKILL.md":    "x",
 		".github/workflows/ci.yml":      "x",
 		".devin/agents/reviewer.md":     "x",
@@ -85,13 +85,14 @@ func TestTrustInventory_DevinListsEverySourceThatRuns(t *testing.T) {
 		"hook Stop ./d.sh " + claudeSettingsFile, "hook Stop ./e.sh " + claudeLocalFile, "./f.sh",
 		`setting permissions {"allow":["exec"]}`, `setting requiredPlugins ["x/y"]`,
 		"mcp claude ", "mcp devin ", "mcp local ", "mcp std ", "mcp cursor ", "mcp opencode ", "mcp zed ",
+		`setting allowed-tools ["exec"] .devin/skills/s1/SKILL.md`, `setting permissions {"allow":["Write(**)"]} .devin/skills/s1/SKILL.md`,
 		"skill s1 ", "skill s2 ", "skill reviewer.md ", "skill r1.md ",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in:\n%s", want, all)
 		}
 	}
-	for _, unwanted := range []string{"read_config_from", "ci.yml", "not-devin"} {
+	for _, unwanted := range []string{"read_config_from", "ci.yml", "not-devin", "body"} {
 		if strings.Contains(all, unwanted) {
 			t.Errorf("lists %q, which Devin does not load:\n%s", unwanted, all)
 		}
@@ -101,9 +102,10 @@ func TestTrustInventory_DevinListsEverySourceThatRuns(t *testing.T) {
 func TestTrustInventory_DevinUnreadableIsUnknown(t *testing.T) {
 	t.Parallel()
 	dir := newTrustInventoryRepo(t, map[string]string{
-		".devin/config.json":     "{\n// Devin accepts comments\n\"hooks\": {}}",
-		".devin/mcp_config.json": `{"mcpServers":[]}`,
-		claudeSettingsFile:       "{not json",
+		".devin/config.json":         "{\n// Devin accepts comments\n\"hooks\": {}}",
+		".devin/mcp_config.json":     `{"mcpServers":[]}`,
+		claudeSettingsFile:           "{not json",
+		".devin/skills/bad/SKILL.md": "---\nallowed-tools: [exec\n---\n",
 	})
 	var unknown []string
 	for _, e := range trustInventoryBoth(t, dir, "devin").Entries {
@@ -112,7 +114,7 @@ func TestTrustInventory_DevinUnreadableIsUnknown(t *testing.T) {
 		}
 	}
 	slices.Sort(unknown)
-	if want := []string{claudeSettingsFile, ".devin/config.json", ".devin/mcp_config.json"}; !slices.Equal(unknown, want) {
+	if want := []string{claudeSettingsFile, ".devin/config.json", ".devin/mcp_config.json", ".devin/skills/bad/SKILL.md"}; !slices.Equal(unknown, want) {
 		t.Fatalf("unknown = %v, want %v", unknown, want)
 	}
 }

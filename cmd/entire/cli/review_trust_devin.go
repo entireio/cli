@@ -2,6 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"path"
+	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	cliReview "github.com/entireio/cli/cmd/entire/cli/review"
@@ -69,83 +73,112 @@ func devinEntireHookCommands() map[string][]string {
 	return out
 }
 
+// devinNestedInstructions stands for the rule files Devin also loads from a
+// subdirectory once it reads a file there. Finding them takes a walk of the
+// whole checkout, so they are named as a group.
+const devinNestedInstructions = "any AGENTS.md or rules folder in subdirectories (not listed one by one)"
+
 func devinTrustEntries(files trustFiles) ([]cliReview.TrustEntry, error) {
-	const agentName = devin.AgentName
-	var out []cliReview.TrustEntry
-	// object reads rel as a JSON object, once. A file with comments, which
-	// Devin accepts, is listed as one that could not be parsed.
-	read := map[string]map[string]json.RawMessage{}
-	object := func(rel string) (doc map[string]json.RawMessage, err error) {
-		if doc, ok := read[rel]; ok {
-			return doc, nil
-		}
-		defer func() { read[rel] = doc }()
-		data, unknown, ok, err := readTrustFile(files, agentName, rel)
-		if err != nil {
+	c := &devinTrustCollector{files: files, read: map[string]map[string]json.RawMessage{}}
+	for _, collect := range []func() error{c.hooks, c.mcpServers, c.skillPermissions} {
+		if err := collect(); err != nil {
 			return nil, err
 		}
-		out = append(out, unknown...)
-		if !ok {
-			return doc, nil
-		}
-		doc, parsed := jsonObject(data)
-		if !parsed {
-			out = append(out, unknownTrustEntry(agentName, rel, "could not parse"))
-		}
+	}
+	return append(c.out, instructionDirEntries(files, devin.AgentName, devinInstructionDirs)...), nil
+}
+
+type devinTrustCollector struct {
+	files trustFiles
+	out   []cliReview.TrustEntry
+	read  map[string]map[string]json.RawMessage
+}
+
+func (c *devinTrustCollector) unknown(rel, reason string) {
+	c.out = append(c.out, unknownTrustEntry(devin.AgentName, rel, reason))
+}
+
+func (c *devinTrustCollector) setting(rel, key string, raw json.RawMessage) {
+	c.out = append(c.out, cliReview.TrustEntry{Agent: devin.AgentName, Kind: cliReview.TrustKindSetting, Name: key, Command: trustSettingValue(key, raw), Source: rel})
+}
+
+// object reads rel as a JSON object, once. A file with comments, which Devin
+// accepts, is listed as one that could not be parsed.
+func (c *devinTrustCollector) object(rel string) (map[string]json.RawMessage, error) {
+	if doc, ok := c.read[rel]; ok {
 		return doc, nil
 	}
-	hooks := func(rel string, raw json.RawMessage, canonical map[string][]string) {
-		entries, ok := hookTrustEntries(agentName, rel, raw, canonical)
-		if !ok {
-			out = append(out, unknownTrustEntry(agentName, rel, "could not parse hooks"))
-		}
-		out = append(out, entries...)
-	}
-	setting := func(rel, key string, raw json.RawMessage) {
-		out = append(out, cliReview.TrustEntry{Agent: agentName, Kind: cliReview.TrustKindSetting, Name: key, Command: trustSettingValue(key, raw), Source: rel})
-	}
-
-	// The hooks object is this whole file.
-	doc, err := object(devinHooksFile)
+	data, unknown, ok, err := readTrustFile(c.files, devin.AgentName, rel)
 	if err != nil {
 		return nil, err
 	}
+	c.out = append(c.out, unknown...)
+	var doc map[string]json.RawMessage // stays nil for a file that is not there
+	if ok {
+		var parsed bool
+		if doc, parsed = jsonObject(data); !parsed {
+			c.unknown(rel, "could not parse")
+		}
+	}
+	c.read[rel] = doc
+	return doc, nil
+}
+
+func (c *devinTrustCollector) addHooks(rel string, raw json.RawMessage, canonical map[string][]string) {
+	entries, ok := hookTrustEntries(devin.AgentName, rel, raw, canonical)
+	if !ok {
+		c.unknown(rel, "could not parse hooks")
+	}
+	c.out = append(c.out, entries...)
+}
+
+// hooks collects the files that hold hooks, with the settings next to them.
+func (c *devinTrustCollector) hooks() error {
+	// The hooks object is this whole file.
+	doc, err := c.object(devinHooksFile)
+	if err != nil {
+		return err
+	}
 	if doc != nil {
-		hooks(devinHooksFile, mustMarshal(doc), devinEntireHookCommands())
+		c.addHooks(devinHooksFile, mustMarshal(doc), devinEntireHookCommands())
 	}
 	for _, rel := range devinConfigFiles {
-		if doc, err = object(rel); err != nil {
-			return nil, err
+		if doc, err = c.object(rel); err != nil {
+			return err
 		}
 		for _, key := range trustSortedKeys(doc) {
 			switch key {
 			case trustHooksKey:
-				hooks(rel, doc[key], devinEntireHookCommands())
+				c.addHooks(rel, doc[key], devinEntireHookCommands())
 			case "read_config_from": // only turns sources off; those are listed anyway
 			default:
-				setting(rel, key, doc[key])
+				c.setting(rel, key, doc[key])
 			}
 		}
 	}
 	// Devin imports the hooks of Claude Code's settings, not their permissions.
 	for _, rel := range []string{claudeSettingsFile, claudeLocalFile} {
-		if doc, err = object(rel); err != nil {
-			return nil, err
+		if doc, err = c.object(rel); err != nil {
+			return err
 		}
 		if raw, ok := doc[trustHooksKey]; ok {
-			hooks(rel, raw, claudecode.EntireHookCommands())
+			c.addHooks(rel, raw, claudecode.EntireHookCommands())
 		}
 	}
-	if doc, err = object(windsurfHooksFile); err != nil {
-		return nil, err
+	if doc, err = c.object(windsurfHooksFile); err != nil {
+		return err
 	}
 	for _, key := range trustSortedKeys(doc) {
-		setting(windsurfHooksFile, key, doc[key])
+		c.setting(windsurfHooksFile, key, doc[key])
 	}
+	return nil
+}
 
+func (c *devinTrustCollector) mcpServers() error {
 	for _, file := range devinMCPFiles {
-		if doc, err = object(file.path); err != nil {
-			return nil, err
+		doc, err := c.object(file.path)
+		if err != nil {
+			return err
 		}
 		raw, ok := doc[file.key]
 		if !ok {
@@ -153,12 +186,71 @@ func devinTrustEntries(files trustFiles) ([]cliReview.TrustEntry, error) {
 		}
 		servers, ok := jsonObject(raw)
 		if !ok {
-			out = append(out, unknownTrustEntry(agentName, file.path, "could not parse "+file.key))
+			c.unknown(file.path, "could not parse "+file.key)
 			continue
 		}
 		for _, name := range trustSortedKeys(servers) {
-			out = append(out, cliReview.TrustEntry{Agent: agentName, Kind: cliReview.TrustKindMCP, Name: name, Command: mcpServerCommand(servers[name]), Source: file.path})
+			c.out = append(c.out, cliReview.TrustEntry{Agent: devin.AgentName, Kind: cliReview.TrustKindMCP, Name: name, Command: mcpServerCommand(servers[name]), Source: file.path})
 		}
 	}
-	return append(out, instructionDirEntries(files, agentName, devinInstructionDirs)...), nil
+	return nil
+}
+
+// skillPermissions lists what a skill lets Devin do without asking while it
+// runs. The skills themselves are listed with the other instruction folders.
+func (c *devinTrustCollector) skillPermissions() error {
+	for _, dir := range devinInstructionDirs {
+		if !strings.HasSuffix(dir, "/skills") {
+			continue
+		}
+		regular, _, err := c.files.files(dir)
+		if err != nil {
+			continue // instructionDirEntries reports it
+		}
+		listed := 0
+		for _, rel := range regular {
+			if !strings.EqualFold(path.Base(rel), "SKILL.md") {
+				continue
+			}
+			if listed++; listed > trustMaxItems {
+				break // instructionDirEntries says that not all are listed
+			}
+			data, unknown, ok, err := readTrustFile(c.files, devin.AgentName, rel)
+			if err != nil {
+				return err
+			}
+			c.out = append(c.out, unknown...)
+			if ok {
+				// A commit's paths come in lower case.
+				c.frontMatter(path.Dir(rel)+"/SKILL.md", data)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *devinTrustCollector) frontMatter(rel string, data []byte) {
+	text := strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n")
+	text, ok := strings.CutPrefix(text, "---\n")
+	if !ok {
+		return
+	}
+	text, _, _ = strings.Cut(text, "\n---")
+	var fields map[string]any
+	if yaml.Unmarshal([]byte(text), &fields) != nil {
+		c.unknown(rel, "could not parse the skill's settings")
+		return
+	}
+	for _, key := range []string{"allowed-tools", "permissions"} {
+		value, ok := fields[key]
+		if !ok {
+			continue
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			c.unknown(rel, "could not parse "+key)
+			continue
+		}
+		c.setting(rel, key, raw)
+	}
 }

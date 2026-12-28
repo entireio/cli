@@ -143,7 +143,15 @@ func TestStart_StandIn(t *testing.T) {
 	testutil.WriteFile(t, dir, "sub/a.txt", strings.Repeat("changed line\n", 15000))
 	t.Chdir(filepath.Join(dir, "sub"))
 
-	proc, err := NewReviewer().Start(t.Context(), reviewtypes.RunConfig{Task: "Review it.", ScopeBaseRef: "HEAD"})
+	reviewer := NewReviewer()
+	if !reviewer.NeedsScopeDiff() {
+		t.Error("the reviewer does not ask for the diff, though Devin cannot run git")
+	}
+	diff, omitted, err := review.ScopeDiff(t.Context(), dir, "HEAD")
+	if err != nil || omitted != "" {
+		t.Fatalf("ScopeDiff: omitted %q, %v", omitted, err)
+	}
+	proc, err := reviewer.Start(t.Context(), reviewtypes.RunConfig{Task: "Review it.", ScopeBaseRef: "HEAD", ScopeDiff: diff})
 	if err != nil {
 		t.Fatal(err)
 	}

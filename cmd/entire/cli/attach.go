@@ -243,6 +243,15 @@ func attachPrompts(meta transcriptMetadata) []string {
 	return []string{meta.FirstPrompt}
 }
 
+// unreportedSession warns about a session that only its external agent's store
+// says belongs here: no hook in this repository reported it.
+func unreportedSession(ag agent.Agent, state *strategy.SessionState) []string {
+	if state != nil || !external.IsExternal(ag) {
+		return nil
+	}
+	return []string{unreportedSessionWarning}
+}
+
 func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentName types.AgentName, opts attachOptions) error {
 	// Restores and looks up agent transcripts from the user's shell, where a
 	// home an agent reads from its own settings is invisible to the environment.
@@ -354,10 +363,7 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	}
 
 	warning := attachWarning(ctx, plan, sessionID, checkpointID, isExistingCheckpoint, window)
-	if existingState == nil && external.IsExternal(ag) {
-		warning = append(warning, unreportedSessionWarning)
-	}
-	if err := confirmAttach(w, errW, warning, opts.Force); err != nil {
+	if err := confirmAttach(w, errW, append(warning, unreportedSession(ag, existingState)...), opts.Force); err != nil {
 		if errors.Is(err, errAttachDeclined) {
 			return nil
 		}

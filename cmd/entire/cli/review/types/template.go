@@ -52,6 +52,10 @@ type ReviewerTemplate struct {
 	// command cannot work in (for example an agent CLI too old for the argv
 	// shape BuildCmd produces), so the review fails before any paid run.
 	Preflight func(ctx context.Context) error
+
+	// ScopeDiffInPrompt is set for an agent that cannot run git while reviewing,
+	// so that RunConfig.ScopeDiff is filled before Start.
+	ScopeDiffInPrompt bool
 }
 
 // Compile-time check.
@@ -59,6 +63,9 @@ var _ AgentReviewer = (*ReviewerTemplate)(nil)
 
 // Name returns the agent's stable identifier.
 func (t *ReviewerTemplate) Name() string { return t.AgentName }
+
+// NeedsScopeDiff reports whether the agent must be given the changes in scope.
+func (t *ReviewerTemplate) NeedsScopeDiff() bool { return t.ScopeDiffInPrompt }
 
 // Start spawns the agent process, wires stdout through the parser, and
 // returns a Process whose Events channel streams the parsed event sequence.

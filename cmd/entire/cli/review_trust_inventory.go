@@ -104,6 +104,7 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 	// reviewer runner don't count either way.
 	inv.Isolated = true
 	ran := false
+	nested := ""
 	instructions := []string{trustClaudeMD, "CLAUDE.local.md", ".claude/" + trustClaudeMD, trustAgentsMD, "AGENTS.override.md"}
 	for _, a := range agents {
 		var (
@@ -135,6 +136,7 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 		case a.Name == devin.AgentName:
 			entries, err = devinTrustEntries(files)
 			instructions = append(instructions, devinInstructions...)
+			nested = devinNestedInstructions
 		default:
 			// Other agents have no reviewer runner and run nothing.
 			continue
@@ -166,6 +168,9 @@ func buildTrustInventory(files trustFiles, agents []cliReview.TrustAgent) (cliRe
 		if k != trustPathAbsent {
 			inv.Instructions = append(inv.Instructions, rel)
 		}
+	}
+	if nested != "" {
+		inv.Instructions = append(inv.Instructions, nested)
 	}
 	return inv, nil
 }

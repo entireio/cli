@@ -1339,6 +1339,10 @@ func runSingleAgentPath(
 	}
 	// Set after the marker fallback, whose output is never posted to the trail.
 	runCfg.TrailFindingsJSON = outputMode == ReviewOutputTrail
+	if err := addScopeDiff(ctx, cmd.ErrOrStderr(), displayName, reviewer, worktreeRoot, &runCfg); err != nil {
+		cmd.SilenceUsage = true
+		return err
+	}
 	reviewer = &perAgentConfiguredReviewer{name: displayName, inner: reviewer, cfg: runCfg}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -1482,19 +1486,21 @@ func runMultiAgentPath(
 			cmd.SilenceUsage = true
 			return deps.NewSilentError(fmt.Errorf("agent %q has no review runner adapter but appeared in eligible list", agentName))
 		}
-		reviewers = append(reviewers, &perAgentConfiguredReviewer{
-			name:  reviewWorkerLabel(workerName, agentCfg),
-			inner: reviewer,
-			cfg: runConfigWithReviewConfig(reviewtypes.RunConfig{
-				ProfileName:       profileName,
-				Task:              profile.Task,
-				PerRunPrompt:      perRunPrompt,
-				ScopeBaseRef:      scopeBaseRef,
-				CheckpointContext: checkpointContext,
-				TrailFindingsJSON: outputMode == ReviewOutputTrail,
-				StartingSHA:       headSHA,
-			}, agentCfg),
-		})
+		runCfg := runConfigWithReviewConfig(reviewtypes.RunConfig{
+			ProfileName:       profileName,
+			Task:              profile.Task,
+			PerRunPrompt:      perRunPrompt,
+			ScopeBaseRef:      scopeBaseRef,
+			CheckpointContext: checkpointContext,
+			TrailFindingsJSON: outputMode == ReviewOutputTrail,
+			StartingSHA:       headSHA,
+		}, agentCfg)
+		label := reviewWorkerLabel(workerName, agentCfg)
+		if err := addScopeDiff(ctx, cmd.ErrOrStderr(), label, reviewer, worktreeRoot, &runCfg); err != nil {
+			cmd.SilenceUsage = true
+			return err
+		}
+		reviewers = append(reviewers, &perAgentConfiguredReviewer{name: label, inner: reviewer, cfg: runCfg})
 	}
 
 	if len(reviewers) == 0 {

@@ -141,9 +141,9 @@ type RunConfig struct {
 	// the run's output is posted to the trail.
 	TrailFindingsJSON bool
 
-	// ScopeDiff, when set by Prepare, is a prompt section with the changes in
-	// scope, for an agent that cannot run git itself. It follows the scope
-	// clause.
+	// ScopeDiff, when set, is a prompt section with the changes in scope, for an
+	// agent that cannot run git itself (ReviewerTemplate.ScopeDiffInPrompt). It
+	// follows the scope clause.
 	ScopeDiff string
 
 	// StartingSHA is HEAD at invocation time, propagated to the lifecycle
