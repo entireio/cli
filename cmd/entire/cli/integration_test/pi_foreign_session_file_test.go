@@ -49,6 +49,36 @@ func (s *piForeignSession) hook(t *testing.T, name string) {
 	require.NoError(t, out.Err, "%s: %s", name, out.Stderr)
 }
 
+// writePiSession replaces the session file with one in Pi's own format.
+func (s *piForeignSession) writePiSession(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(s.file, []byte(strings.Join([]string{
+		`{"type":"session","version":3,"id":"` + piForeignSessionID + `"}`,
+		`{"type":"message","id":"m1","message":{"role":"user","content":"` + piForeignPrompt + `"}}`,
+	}, "\n")+"\n"), 0o600))
+}
+
+// recordTranscriptPath makes the session state look as an older CLI left it:
+// with path recorded and nothing refused.
+func (s *piForeignSession) recordTranscriptPath(t *testing.T, path string) {
+	t.Helper()
+	state, err := s.env.GetSessionState(piForeignSessionID)
+	require.NoError(t, err)
+	state.TranscriptPath, state.TranscriptRefused = path, false
+	require.NoError(t, s.env.WriteSessionState(piForeignSessionID, state))
+}
+
+// storeDatabaseCopy stores the database as the session's transcript copy, as
+// an older CLI's turn end did, and returns the copy's repo-relative path.
+func (s *piForeignSession) storeDatabaseCopy(t *testing.T) string {
+	t.Helper()
+	database, err := os.ReadFile(s.file)
+	require.NoError(t, err)
+	name := filepath.Join(paths.SessionMetadataDirFromSessionID(piForeignSessionID), paths.TranscriptFileName)
+	s.env.WriteFile(name, string(database))
+	return name
+}
+
 // requireCheckpointWithoutTranscript checks HEAD's checkpoint: it lists
 // feature.go, keeps the prompt, and neither it nor any other git object holds
 // the database's bytes.
@@ -116,14 +146,8 @@ func TestPiForeignSessionFile_RecordedByOlderCLI(t *testing.T) {
 				s.hook(t, "agent_end")
 			}
 
-			state, err := s.env.GetSessionState(piForeignSessionID)
-			require.NoError(t, err)
-			state.TranscriptPath, state.TranscriptRefused = s.file, false
-			require.NoError(t, s.env.WriteSessionState(piForeignSessionID, state))
-			database, err := os.ReadFile(s.file)
-			require.NoError(t, err)
-			storedCopy := filepath.Join(paths.SessionMetadataDirFromSessionID(piForeignSessionID), paths.TranscriptFileName)
-			s.env.WriteFile(storedCopy, string(database))
+			s.recordTranscriptPath(t, s.file)
+			storedCopy := s.storeDatabaseCopy(t)
 
 			if commit == "after turn" {
 				s.env.GitCommitWithHooks("Add feature", "feature.go")
@@ -139,6 +163,64 @@ func TestPiForeignSessionFile_RecordedByOlderCLI(t *testing.T) {
 	}
 }
 
+// A turn end that names no session file refuses nothing, so finalize itself must
+// not use a database path an older CLI recorded.
+func TestPiForeignSessionFile_FinalizeRecordedPath(t *testing.T) {
+	t.Parallel()
+	s := newPiForeignSession(t)
+	s.hook(t, "before_agent_start")
+	s.env.WriteFile("feature.go", "package main\n")
+	s.env.GitCommitWithHooksAsAgent("Add feature", "feature.go")
+	s.recordTranscriptPath(t, s.file)
+
+	s.file = ""
+	s.hook(t, "agent_end")
+
+	s.requireCheckpointWithoutTranscript(t)
+	state, err := s.env.GetSessionState(piForeignSessionID)
+	require.NoError(t, err)
+	require.True(t, state.TranscriptRefused)
+	require.Empty(t, state.TurnCheckpointIDs)
+}
+
+// With only the stored copy left to refuse, the checkpoint keeps its prompt.
+func TestPiForeignSessionFile_OnlyStoredCopy(t *testing.T) {
+	t.Parallel()
+	s := newPiForeignSession(t)
+	s.hook(t, "before_agent_start")
+	s.env.WriteFile("feature.go", "package main\n")
+	s.hook(t, "agent_end")
+	s.recordTranscriptPath(t, "")
+	s.storeDatabaseCopy(t)
+
+	s.env.GitCommitWithHooks("Add feature", "feature.go")
+	s.requireCheckpointWithoutTranscript(t)
+}
+
+// A file refused at turn start, such as one with a half-written header, can be
+// a Pi session by turn end. The turn's checkpoints then get its transcript.
+func TestPiForeignSessionFile_UsableByTurnEnd(t *testing.T) {
+	t.Parallel()
+	s := newPiForeignSession(t)
+	s.file = filepath.Join(t.TempDir(), piForeignSessionID+".jsonl")
+	require.NoError(t, os.WriteFile(s.file, []byte(`{"type":"sess`), 0o600))
+
+	s.hook(t, "before_agent_start")
+	s.env.WriteFile("feature.go", "package main\n")
+	s.env.GitCommitWithHooksAsAgent("Add feature", "feature.go")
+	s.requireCheckpointWithoutTranscript(t)
+
+	s.writePiSession(t)
+	s.hook(t, "agent_end")
+
+	state, err := s.env.GetSessionState(piForeignSessionID)
+	require.NoError(t, err)
+	require.False(t, state.TranscriptRefused)
+	require.NotEmpty(t, state.TranscriptPath)
+	cpID := s.env.GetCheckpointIDFromCommitMessage(s.env.GetHeadHash())
+	s.env.validateTranscriptJSONL(cpID, []string{piForeignPrompt})
+}
+
 // Pi creates its own session file lazily; the refusal must not catch that.
 func TestPiSessionFile_CreatedDuringTurn(t *testing.T) {
 	t.Parallel()
@@ -152,10 +234,7 @@ func TestPiSessionFile_CreatedDuringTurn(t *testing.T) {
 	require.False(t, state.TranscriptRefused)
 
 	s.env.WriteFile("feature.go", "package main\n")
-	require.NoError(t, os.WriteFile(s.file, []byte(strings.Join([]string{
-		`{"type":"session","version":3,"id":"` + piForeignSessionID + `"}`,
-		`{"type":"message","id":"m1","message":{"role":"user","content":"` + piForeignPrompt + `"}}`,
-	}, "\n")+"\n"), 0o600))
+	s.writePiSession(t)
 	s.hook(t, "agent_end")
 	s.env.GitCommitWithHooks("Add feature", "feature.go")
 

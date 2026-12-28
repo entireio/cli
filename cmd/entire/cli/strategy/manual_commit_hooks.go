@@ -4335,6 +4335,11 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		markFinalizeIncomplete(state)
 		return 1
 	}
+	if refuseTranscript(logCtx, ag, state, fullTranscript, transcriptPath) {
+		// A path recorded before the hooks refused such files.
+		state.TurnCheckpointIDs = nil
+		return 0
+	}
 
 	// Open repository (needed for the checkpoint store)
 	repo, err := OpenRepository(ctx)

@@ -1622,7 +1622,7 @@ func committedFilesExcludingMetadata(committedFiles map[string]struct{}) []strin
 //
 // Bytes the agent refuses (agent.TranscriptFormatChecker) are never returned.
 // The hooks refuse such a file themselves; this covers a path or stored copy
-// recorded before they did, and drops that path from state.
+// recorded before they did, and marks the session refused (refuseTranscript).
 //
 // storedRoot is the .entire root holding the stored copy (storedSessionRoot),
 // resolved once per condensation; nil means there is none to read.
@@ -1636,7 +1636,6 @@ func condensationTranscript(ctx context.Context, ag agent.Agent, state *SessionS
 				if !refuseTranscript(ctx, ag, state, live, transcriptPath) {
 					return live, transcriptPath
 				}
-				state.TranscriptPath, state.TranscriptRefused = "", true
 			}
 		}
 	}
@@ -1650,8 +1649,10 @@ func condensationTranscript(ctx context.Context, ag agent.Agent, state *SessionS
 	return stored, ""
 }
 
-// refuseTranscript reports whether data is not in ag's transcript format, and
-// logs why. path is where it was read from, "" for the stored copy.
+// refuseTranscript reports whether data is not in ag's transcript format. If so
+// it logs why and marks the session refused in state, dropping the recorded
+// path; the agent's next hook naming a usable file ends that. path is where
+// data was read from, "" for the stored copy.
 func refuseTranscript(ctx context.Context, ag agent.Agent, state *SessionState, data []byte, path string) bool {
 	err := agent.CheckTranscriptFormat(ag, data)
 	if err == nil {
@@ -1661,6 +1662,7 @@ func refuseTranscript(ctx context.Context, ag agent.Agent, state *SessionState, 
 		slog.String("session_id", state.SessionID),
 		slog.String("transcript_path", path),
 		slog.String("reason", err.Error()))
+	state.TranscriptPath, state.TranscriptRefused = "", true
 	return true
 }
 

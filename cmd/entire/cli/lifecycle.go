@@ -1295,12 +1295,11 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	}
 
 	transcriptRef := event.SessionRef
-	if event.TranscriptRefused {
-		recordTranscriptRefusal(ctx, ag, event)
-	} else if transcriptRef == "" {
+	if transcriptRef == "" && !event.TranscriptRefused {
 		endTurnWithoutTranscript(ctx, ag, event, sessionID)
 		return nil
 	}
+	recordTranscriptRefusal(ctx, ag, event)
 
 	_, prepareSpan := perf.Start(ctx, "prepare_and_validate_transcript")
 	if err := prepareTurnTranscript(ctx, logCtx, ag, transcriptRef); err != nil {
@@ -1750,7 +1749,8 @@ func storeTurnTranscript(logCtx context.Context, ag agent.Agent, entireRoot *os.
 
 // applyTranscriptRefusal makes state match whether event's transcript was
 // refused, and reports whether that changed it. A refusal also drops a path
-// recorded before the agent refused the file; a usable path ends the refusal.
+// recorded before the agent refused the file; a usable path ends the refusal and
+// takes the dropped path's place.
 // Another agent's forwarded hook says nothing about the session's transcript.
 func applyTranscriptRefusal(ag agent.Agent, event *agent.Event, state *strategy.SessionState) bool {
 	if state.AgentType != "" && state.AgentType != ag.Type() {
@@ -1765,16 +1765,23 @@ func applyTranscriptRefusal(ag agent.Agent, event *agent.Event, state *strategy.
 		return true
 	case state.TranscriptRefused && event.SessionRef != "":
 		state.TranscriptRefused = false
+		if state.TranscriptPath == "" {
+			state.TranscriptPath = event.SessionRef
+		}
 		return true
 	default:
 		return false
 	}
 }
 
-// recordTranscriptRefusal applies a turn end's refusal before the turn-end
-// transition, which would otherwise finalize this turn's checkpoints from a
-// recorded path to the refused file.
+// recordTranscriptRefusal records whether a turn end's transcript was refused,
+// before the turn-end transition finalizes this turn's checkpoints: from no
+// recorded path to a refused file, and with a transcript that became usable
+// during the turn.
 func recordTranscriptRefusal(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if _, ok := agent.AsTranscriptFormatChecker(ag); !ok {
+		return
+	}
 	err := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
 		if !applyTranscriptRefusal(ag, event, state) {
 			return strategy.ErrMutationSkip
