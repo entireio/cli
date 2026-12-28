@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,9 +39,10 @@ const (
 // diff-index never writes the user's index.
 var scopeDiffArgs = []string{"diff-index", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty"}
 
-// lfsPointer starts the text Git LFS commits in place of a file. Any path can be
-// stored that way, with a line in .gitattributes.
-const lfsPointer = "\n+version https://git-lfs.github.com/spec/"
+// lfsPointer finds the text Git LFS commits in place of a file, in a file's diff.
+// Any path can be stored that way, with a line in .gitattributes. When the file
+// changes, only this line and the size do.
+var lfsPointer = regexp.MustCompile(`(?m)^[-+ ]oid sha256:`)
 
 // ScopeDiff renders the changes a review covers as a prompt section, for an
 // agent that cannot run git during a review: the diff of the working tree
@@ -78,7 +80,7 @@ func ScopeDiff(ctx context.Context, repoRoot, baseRef string) (section, omitted 
 	b.WriteString("You may not be able to run git here, so the changes in scope follow. Read the files themselves for context.")
 	var omissions, pointers []string
 	for _, file := range files {
-		if strings.Contains(file, lfsPointer) {
+		if lfsPointer.MatchString(file) {
 			pointers = append(pointers, fileDiffName(file))
 		}
 	}

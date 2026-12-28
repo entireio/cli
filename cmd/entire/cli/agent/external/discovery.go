@@ -114,12 +114,24 @@ func reviewAgent(ctx context.Context, value string) (types.AgentName, error) {
 	if err != nil {
 		return "", fmt.Errorf("find external agent %q: %w", name, err)
 	}
-	for dir := filepath.Dir(binary); ; dir = filepath.Dir(dir) {
+	target, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return "", fmt.Errorf("resolve external agent %q: %w", name, err)
+	}
+	if isUnder(binary, root) || isUnder(target, root) {
+		return "", fmt.Errorf("external agent %q is in the worktree under review", name)
+	}
+	return types.AgentName(name), nil
+}
+
+// isUnder reports whether a folder above path is root, whatever they are called.
+func isUnder(path, root string) bool {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		if sameFile(dir, root) {
-			return "", fmt.Errorf("external agent %q is in the worktree under review", name)
+			return true
 		}
 		if dir == filepath.Dir(dir) {
-			return types.AgentName(name), nil
+			return false
 		}
 	}
 }

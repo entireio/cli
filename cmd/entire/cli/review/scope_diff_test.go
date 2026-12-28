@@ -355,18 +355,40 @@ func TestScopeDiff_LeavesTheIndexAlone(t *testing.T) {
 func TestScopeDiff_NamesLFSFiles(t *testing.T) {
 	t.Parallel()
 	dir := scopeDiffRepo(t)
-	testutil.WriteFile(t, dir, "code.go", "version https://git-lfs.github.com/spec/v1\noid sha256:1\nsize 5\n")
-	testutil.WriteFile(t, dir, "docs.md", "see version https://git-lfs.github.com/spec/v1\n")
-	if _, err := runGit(t.Context(), dir, "add", "-A"); err != nil {
-		t.Fatal(err)
+	pointer := func(name, version, oid string) {
+		testutil.WriteFile(t, dir, name, "version "+version+"\noid sha256:"+oid+"\nsize 5\n")
 	}
+	run := func(args ...string) {
+		if _, err := runGit(t.Context(), dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const current, older = "https://git-lfs.github.com/spec/v1", "https://hawser.github.com/spec/v1"
+	pointer("changed.go", current, "1")
+	pointer("deleted.go", current, "2") // git takes new.go for a new name of it
+	pointer("totext.go", current, "3")
+	run("add", "-A")
+	run("commit", "-q", "-m", "x")
+	run("branch", "-f", "base")
+	pointer("changed.go", current, "4")
+	testutil.WriteFile(t, dir, "totext.go", "package a\n")
+	run("rm", "-q", "deleted.go")
+	pointer("new.go", current, "5")
+	pointer("newolder.go", older, "6")
+	testutil.WriteFile(t, dir, "docs.md", "an oid sha256: and version "+current+"\n")
+	run("add", "-A")
 	got, omitted, err := ScopeDiff(t.Context(), dir, "base")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, list, found := strings.Cut(got, "stored with Git LFS")
-	if !found || !strings.Contains(list, "code.go") || strings.Contains(list, "docs.md") || !strings.Contains(omitted, "1 file stored with Git LFS") {
+	if !found || strings.Contains(list, "docs.md") || !strings.Contains(omitted, "4 files stored with Git LFS") {
 		t.Errorf("omitted = %q, prompt:\n%s", omitted, got)
+	}
+	for _, name := range []string{"changed.go", "deleted.go", "totext.go", "new.go", "newolder.go"} {
+		if !strings.Contains(list, name) {
+			t.Errorf("%s is not named:\n%s", name, got)
+		}
 	}
 }
 
