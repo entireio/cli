@@ -353,6 +353,58 @@ type TranscriptFetcher interface {
 	FetchTranscript(ctx context.Context, sessionID string) (string, error)
 }
 
+// SessionImporter is implemented by external agents that can hand over past
+// sessions for `entire import`. Built-in agents have an agentimport.Importer.
+type SessionImporter interface {
+	Agent
+
+	// ImportSessions writes past sessions of the current repository to files.
+	ImportSessions(ctx context.Context, req ImportSessionsRequest) (*ImportSessionsResponse, error)
+}
+
+// ImportSessionsRequest asks for past sessions. SessionIDs names them; when it is
+// empty, all sessions used since Since are meant that belong to the repository.
+type ImportSessionsRequest struct {
+	Since      time.Time `json:"since"`
+	SessionIDs []string  `json:"session_ids,omitempty"`
+	// OutputDir is an existing directory for the transcripts.
+	OutputDir string `json:"output_dir"`
+}
+
+// ImportSessionsResponse lists the sessions written, and those left out.
+type ImportSessionsResponse struct {
+	Sessions []ImportedSession `json:"sessions"`
+	LeftOut  []LeftOutSession  `json:"left_out"`
+}
+
+// ImportedSession is one session written to SessionFile. TurnsLeftOut counts the
+// turns that are not in it because they may belong to another repository.
+type ImportedSession struct {
+	SessionID    string         `json:"session_id"`
+	SessionFile  string         `json:"session_file"`
+	Turns        []ImportedTurn `json:"turns"`
+	TurnsLeftOut int            `json:"turns_left_out"`
+}
+
+// ImportedTurn is one turn, in lines of the session file: LineStart is its first,
+// counted from 0, and LineEnd the one after its last.
+type ImportedTurn struct {
+	ID         string      `json:"id"`
+	LineStart  int         `json:"line_start"`
+	LineEnd    int         `json:"line_end"`
+	Prompt     string      `json:"prompt"`
+	Model      string      `json:"model"`
+	CreatedAt  time.Time   `json:"created_at"`
+	TokenUsage *TokenUsage `json:"token_usage"`
+}
+
+// LeftOutSession is a session that is not imported. Reason follows the words "the
+// session".
+type LeftOutSession struct {
+	SessionID string `json:"session_id"`
+	Reason    string `json:"reason"`
+}
+
 // SubagentTranscriptFetcher is implemented by agents whose subagents are
 // sessions the agent can still export after the fact, keyed by the task
 // record's AgentID (OpenCode: the child session ID). Condensation calls it for

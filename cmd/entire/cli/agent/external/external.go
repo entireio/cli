@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 )
 
@@ -399,6 +401,59 @@ func (e *Agent) FetchTranscript(ctx context.Context, sessionID string) (string, 
 	return resp.SessionFile, nil
 }
 
+// --- SessionImporter methods ---
+
+// importTimeout bounds how long a plugin may take to read a month of sessions.
+const importTimeout = 10 * time.Minute
+
+// ImportSessions asks the plugin for past sessions. The files it names must be
+// in the directory it was given, and the turns within them.
+func (e *Agent) ImportSessions(ctx context.Context, req agent.ImportSessionsRequest) (*agent.ImportSessionsResponse, error) {
+	stdin, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("import-sessions: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, importTimeout)
+	defer cancel()
+	stdout, err := e.run(ctx, stdin, "import-sessions")
+	if err != nil {
+		return nil, err
+	}
+	var resp agent.ImportSessionsResponse
+	if err := json.Unmarshal(stdout, &resp); err != nil {
+		return nil, fmt.Errorf("import-sessions: invalid JSON: %w", err)
+	}
+	for _, s := range resp.Sessions {
+		if err := checkImportedSession(s, req); err != nil {
+			return nil, fmt.Errorf("import-sessions: session %q: %w", s.SessionID, err)
+		}
+	}
+	return &resp, nil
+}
+
+func checkImportedSession(s agent.ImportedSession, req agent.ImportSessionsRequest) error {
+	if err := validation.ValidateSessionID(s.SessionID); err != nil {
+		return err //nolint:wrapcheck // the caller names the session
+	}
+	if len(req.SessionIDs) > 0 && !slices.Contains(req.SessionIDs, s.SessionID) {
+		return errors.New("it was not asked for")
+	}
+	if filepath.Dir(s.SessionFile) != filepath.Clean(req.OutputDir) {
+		return errors.New("its file is not in the given directory")
+	}
+	if info, err := os.Lstat(s.SessionFile); err != nil || !info.Mode().IsRegular() {
+		return errors.New("its file is missing or not a regular file")
+	}
+	end := 0
+	for _, turn := range s.Turns {
+		if turn.ID == "" || turn.LineStart < end || turn.LineEnd <= turn.LineStart {
+			return fmt.Errorf("turn %q has no ID, or its lines %d to %d are out of order", turn.ID, turn.LineStart, turn.LineEnd)
+		}
+		end = turn.LineEnd
+	}
+	return nil
+}
+
 // --- TokenCalculator methods ---
 
 func (e *Agent) CalculateTokenUsage(transcriptData []byte, fromOffset int) (*agent.TokenUsage, error) {
@@ -550,7 +605,7 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 
 	maxOutputBytes := defaultMaxOutputBytes
 	switch args[0] {
-	case "read-transcript", "read-session", "chunk-transcript", "reassemble-transcript", "compact-transcript":
+	case "read-transcript", "read-session", "chunk-transcript", "reassemble-transcript", "compact-transcript", "import-sessions":
 		// Room for a base64 transcript up to the chunk size, plus JSON.
 		maxOutputBytes = base64.StdEncoding.EncodedLen(agent.MaxChunkSize) + 1024*1024
 	}

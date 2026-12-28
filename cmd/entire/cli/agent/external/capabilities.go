@@ -114,6 +114,12 @@ func (w *wrappedAgent) FetchTranscript(ctx context.Context, sessionID string) (s
 	return w.ea.FetchTranscript(ctx, sessionID)
 }
 
+// --- SessionImporter ---
+
+func (w *wrappedAgent) ImportSessions(ctx context.Context, req agent.ImportSessionsRequest) (*agent.ImportSessionsResponse, error) {
+	return w.ea.ImportSessions(ctx, req)
+}
+
 // --- TokenCalculator ---
 
 func (w *wrappedAgent) CalculateTokenUsage(data []byte, offset int) (*agent.TokenUsage, error) {
@@ -167,6 +173,7 @@ var (
 	_ agent.TranscriptAnalyzer     = (*wrappedAgent)(nil)
 	_ agent.TranscriptPreparer     = (*wrappedAgent)(nil)
 	_ agent.TranscriptFetcher      = (*wrappedAgent)(nil)
+	_ agent.SessionImporter        = (*wrappedAgent)(nil)
 	_ agent.TokenCalculator        = (*wrappedAgent)(nil)
 	_ agent.TextGenerator          = (*wrappedAgent)(nil)
 	_ agent.TranscriptCompactor    = (*wrappedAgent)(nil)

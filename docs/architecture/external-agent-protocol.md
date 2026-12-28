@@ -68,6 +68,7 @@ Returns agent metadata and declared capabilities.
     "transcript_analyzer": true,
     "transcript_preparer": false,
     "transcript_fetcher": false,
+    "session_importer": false,
     "token_calculator": false,
     "text_generator": false,
     "hook_response_writer": false,
@@ -355,6 +356,49 @@ Writes the transcript of a session that hooks did not report, and returns its pa
 ```
 
 On failure, stderr is shown to the user, so keep it short.
+
+### Capability: `session_importer`
+
+Required when `capabilities.session_importer` is `true`. Versions that do not know it ignore it. `entire import devin` is the only command that uses it so far.
+
+#### `import-sessions`
+
+Writes past sessions of the current repository to files, for import as read-only checkpoints. It must not change the agent's own data or the repository.
+
+**Input (stdin):** JSON
+
+```json
+{"since": "2026-01-01T00:00:00Z", "session_ids": ["s1"], "output_dir": "/tmp/entire-import-123"}
+```
+
+- `since` — Without `session_ids`, sessions last used before this time are left out without being listed
+- `session_ids` — Optional. The user named these sessions, so `since` does not apply, and each must be in `sessions` or `left_out`
+- `output_dir` — An existing directory only the user can read. Entire deletes it afterwards
+
+**Output (stdout):** JSON
+
+```json
+{
+  "sessions": [{
+    "session_id": "s1",
+    "session_file": "/tmp/entire-import-123/s1.jsonl",
+    "turns": [{
+      "id": "message-1", "line_start": 0, "line_end": 4,
+      "prompt": "Fix the test", "model": "model-name", "created_at": "2026-01-02T10:00:00Z",
+      "token_usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_creation_tokens": 0, "api_call_count": 1}
+    }],
+    "turns_left_out": 1
+  }],
+  "left_out": [{"session_id": "s2", "reason": "belongs to another folder"}]
+}
+```
+
+- `session_file` — Directly in `output_dir`. Every checkpoint of the session stores the whole file, so content that must not be imported must not be in it
+- `turns` — In order and without overlap. Lines count from 0, and `line_end` is the line after the last. `id` must stay the same between runs, since it keeps a turn from being imported twice
+- `turns_left_out` — Turns that may belong to another repository
+- `reason` — Shown to the user after the words "the session"
+
+Entire refuses the whole answer if a file is elsewhere, a turn's lines are out of order, or a session was not asked for. It asks the user before it imports named sessions.
 
 ### Capability: `compact_transcript`
 

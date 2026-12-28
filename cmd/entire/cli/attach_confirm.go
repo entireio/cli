@@ -46,7 +46,7 @@ func confirmAttach(w, errW io.Writer, warning []string, force bool) error {
 	}
 	if !interactive.CanPromptInteractively() {
 		fmt.Fprintln(errW, "\nNothing was changed. This needs the user's go-ahead: show them the above, and if they agree, rerun with --force.")
-		return NewSilentError(errors.New("session attach needs the user's confirmation; rerun with --force once they agree"))
+		return NewSilentError(errors.New("this needs the user's confirmation; rerun with --force once they agree"))
 	}
 	proceed, err := askAttachConfirmation()
 	if err != nil {

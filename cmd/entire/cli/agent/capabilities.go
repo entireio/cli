@@ -75,6 +75,7 @@ type DeclaredCaps struct {
 	TranscriptAnalyzer     bool `json:"transcript_analyzer"`
 	TranscriptPreparer     bool `json:"transcript_preparer"`
 	TranscriptFetcher      bool `json:"transcript_fetcher"`
+	SessionImporter        bool `json:"session_importer"`
 	TokenCalculator        bool `json:"token_calculator"`
 	CompactTranscript      bool `json:"compact_transcript"`
 	TextGenerator          bool `json:"text_generator"`
@@ -242,6 +243,12 @@ func SanitizeTranscriptForStorage(ag Agent, data []byte) []byte {
 // hook-cached file.
 func AsTranscriptFetcher(ag Agent) (TranscriptFetcher, bool) {
 	return declaredCapability[TranscriptFetcher](ag, func(c DeclaredCaps) bool { return c.TranscriptFetcher })
+}
+
+// AsSessionImporter returns the agent as SessionImporter if it both implements
+// the interface and (for CapabilityDeclarer agents) has declared the capability.
+func AsSessionImporter(ag Agent) (SessionImporter, bool) {
+	return declaredCapability[SessionImporter](ag, func(c DeclaredCaps) bool { return c.SessionImporter })
 }
 
 // AsSubagentTranscriptFetcher returns the agent as SubagentTranscriptFetcher if

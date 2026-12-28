@@ -1482,3 +1482,73 @@ esac
 		t.Errorf("err = %v, want the plugin's reason", err)
 	}
 }
+
+func TestImportSessions(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	dir, elsewhere := t.TempDir(), filepath.Join(t.TempDir(), "s1.jsonl")
+	file := filepath.Join(dir, "s1.jsonl")
+	for _, path := range []string{file, elsewhere} {
+		if err := os.WriteFile(path, []byte("{}\n{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "link.jsonl")
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := func(info, answer string) agent.Agent {
+		ag, err := Wrap(newExternalAgent(t, testBinaryDir(t, `#!/bin/sh
+case "$1" in
+  info) echo '`+info+`' ;;
+  import-sessions) grep -q '"output_dir":"`+dir+`"' || exit 1; echo '`+answer+`' ;;
+esac
+`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ag
+	}
+	if _, ok := agent.AsSessionImporter(wrapped(validInfoJSON, "{}")); ok {
+		t.Error("an agent that does not declare session_importer is asked to import")
+	}
+	declared := strings.Replace(validInfoJSON, `"capabilities": {`, `"capabilities": {"session_importer": true,`, 1)
+	session := func(id, file, turns string) string {
+		return `{"sessions":[{"session_id":"` + id + `","session_file":"` + file + `","turns":[` + turns + `],"turns_left_out":2}]}`
+	}
+	const turn = `{"id":"u1","line_start":0,"line_end":1,"prompt":"P","created_at":"2026-01-02T10:00:00.5Z","token_usage":{"input_tokens":3}}`
+	for name, tc := range map[string]struct{ answer, wantErr string }{
+		"good":            {session("s1", file, turn+`,{"id":"u2","line_start":1,"line_end":2}`), ""},
+		"file elsewhere":  {session("s1", elsewhere, turn), "not in the given directory"},
+		"link":            {session("s1", link, turn), "not a regular file"},
+		"no file":         {session("s1", filepath.Join(dir, "gone"), turn), "missing"},
+		"not asked for":   {session("s2", file, turn), "not asked for"},
+		"path as ID":      {session("../s1", file, turn), "path separators"},
+		"overlapping":     {session("s1", file, turn+`,{"id":"u2","line_start":0,"line_end":2}`), "out of order"},
+		"empty turn":      {session("s1", file, `{"id":"u1","line_start":1,"line_end":1}`), "out of order"},
+		"turn without ID": {session("s1", file, `{"line_start":0,"line_end":1}`), "no ID"},
+		"negative":        {session("s1", file, `{"id":"u1","line_start":-1,"line_end":1}`), "out of order"},
+		"not JSON":        {"hello", "invalid JSON"},
+	} {
+		importer, ok := agent.AsSessionImporter(wrapped(declared, tc.answer))
+		if !ok {
+			t.Fatal("session_importer is not recognized")
+		}
+		resp, err := importer.ImportSessions(context.Background(), agent.ImportSessionsRequest{SessionIDs: []string{"s1"}, OutputDir: dir})
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: err = %v, want %q", name, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		s := resp.Sessions[0]
+		if s.TurnsLeftOut != 2 || len(s.Turns) != 2 || s.Turns[0].TokenUsage.InputTokens != 3 || s.Turns[0].CreatedAt.Year() != 2026 {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+}
