@@ -46,7 +46,7 @@ func DiscoverAndRegister(ctx context.Context) {
 
 // DiscoverAndRegisterNamed is like DiscoverAndRegister for one agent: when the
 // external_agents setting allows plugins it runs only the binary matching name,
-// so an unrelated plugin that stalls cannot use up the caller's time. It
+// so an unrelated plugin that stalls cannot delay it. It
 // returns nil when plugins are not allowed or the binary is not installed.
 func DiscoverAndRegisterNamed(ctx context.Context, name types.AgentName) error {
 	if !externalAgentsAllowed(ctx) {

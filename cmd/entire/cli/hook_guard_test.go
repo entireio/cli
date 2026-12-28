@@ -233,17 +233,14 @@ func TestExecuteAgentHook_DevinRunsClaudeCodeHooks(t *testing.T) {
 	require.Empty(t, sessionFiles("installed"), "Devin's own hooks record this session")
 }
 
-// An external agent's hook runs only that agent's plugin. Scanning them all
-// would let an unrelated plugin that hangs use up the hook's time, and Claude
-// Code's hook has already stepped aside for this one.
-func TestHooksCmd_ExternalAgentHookIgnoresStalledPlugin(t *testing.T) {
+// An unrelated plugin that hangs must not use up the hook's time before its own
+// plugin is loaded: Claude Code's hook has already stepped aside for this one.
+func TestHooksCmd_ExternalAgentHookSurvivesStalledPlugin(t *testing.T) {
 	// Cannot use t.Parallel: mutates $PATH, cwd, env, and the agent registry.
 	pluginDir, _, runLog := setupDevinPluginTest(t)
 	prependPath(t, pluginDir)
-	stalledRan := filepath.Join(pluginDir, "stalled-ran")
-	// Sorts before devin, so a scan would reach it first.
-	stalled := "#!/bin/sh\ntouch '" + stalledRan + "'\nexec sleep 8\n"
-	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-aaa"), []byte(stalled), 0o755))
+	// Sorts before devin, so a scan reaches it first and waits out the deadline.
+	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-aaa"), []byte("#!/bin/sh\nexec sleep 8\n"), 0o755))
 
 	cmd := newHooksCmd()
 	cmd.SetIn(strings.NewReader(`{"session_id":"s"}`))
@@ -251,8 +248,26 @@ func TestHooksCmd_ExternalAgentHookIgnoresStalledPlugin(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"devin", "stop"})
 	require.NoError(t, cmd.ExecuteContext(context.Background()))
-	require.NoFileExists(t, stalledRan, "an unrelated plugin was run")
 	ran, err := os.ReadFile(runLog)
 	require.NoError(t, err)
 	require.Contains(t, string(ran), "parse-hook", "Devin's hook must reach its plugin")
+}
+
+// The other plugins are still loaded, for their protected paths and sessions.
+func TestHooksCmd_ExternalAgentHookLoadsOtherPlugins(t *testing.T) {
+	// Cannot use t.Parallel: mutates $PATH, cwd, env, and the agent registry.
+	pluginDir, _, _ := setupDevinPluginTest(t)
+	prependPath(t, pluginDir)
+	other := `#!/bin/sh
+echo '{"protocol_version":1,"name":"aaa","type":"AAA","description":"d","protected_dirs":[".aaa"],"hook_names":[],"capabilities":{}}'
+`
+	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-aaa"), []byte(other), 0o755))
+
+	cmd := newHooksCmd()
+	cmd.SetIn(strings.NewReader(`{"session_id":"s"}`))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"devin", "stop"})
+	require.NoError(t, cmd.ExecuteContext(context.Background()))
+	require.Contains(t, agent.AllProtectedDirs(), ".aaa")
 }

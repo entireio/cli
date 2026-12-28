@@ -43,11 +43,13 @@ func newHooksCmd() *cobra.Command {
 			agentName := types.AgentName(args[0])
 			hookName := args[1]
 
-			// Lazily discover the external agent only when actually needed, and
-			// only this one: another plugin that stalls must not cost the hook.
+			// Lazily discover external agents only when actually needed. This
+			// hook's own goes first, so another plugin that stalls cannot cost
+			// the hook; the rest are for their protected paths and sessions.
 			discoveryCtx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 			defer cancel()
 			discoverErr := external.DiscoverAndRegisterNamed(discoveryCtx, agentName)
+			external.DiscoverAndRegister(discoveryCtx)
 
 			// Verify the agent was discovered
 			if _, err := agent.Get(agentName); err != nil {
