@@ -9,8 +9,10 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -117,6 +119,13 @@ func runImportExternal(c *cobra.Command, name types.AgentName, opts externalImpo
 	if opts.cloud && !agent.ImportsCloudSessions(ag) {
 		return fmt.Errorf("the installed entire-agent-%s cannot import cloud sessions; update it", name)
 	}
+
+	// If the reader of our output goes away, as in `| head`, the next write would
+	// end the process and leave the transcripts behind. Notify, not Ignore, which
+	// git and the agent would inherit.
+	brokenPipe := make(chan os.Signal, 1)
+	signal.Notify(brokenPipe, syscall.SIGPIPE)
+	defer signal.Stop(brokenPipe)
 
 	// Raw transcripts, readable by this user only, for as long as the import runs.
 	dir, err := os.MkdirTemp("", "entire-import-")

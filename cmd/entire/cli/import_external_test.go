@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,50 @@ func TestImportDevin(t *testing.T) {
 	t.Setenv("ANSWER", `{"sessions":[],"left_out":[{"session_id":"s9","reason":"is not on this machine"}]}`)
 	out, err = run("--session", "s9", "--force")
 	want("missing session", out, err, "no session was imported", "Session s9 is not imported: the session is not on this machine.")
+}
+
+// The transcripts are removed also when nobody reads the output any more.
+func TestImportDevin_OutputClosed(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs sh and SIGPIPE")
+	}
+	const child = "ENTIRE_TEST_IMPORT_CLOSED"
+	if bin := os.Getenv(child); bin != "" {
+		setupAttachTestRepo(t)
+		testutil.WriteFile(t, mustGetwd(t), ".entire/settings.local.json", `{"external_agents":true}`)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd := newImportCmd()
+		cmd.SetArgs([]string{"devin"})
+		cmd.SetOut(os.Stdout)
+		cmd.SetErr(os.Stdout)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, os.Getenv("SEEN"), "finished", "")
+		return
+	}
+	bin, seen, tmp := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "entire-agent-devin"), []byte(importDevinScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	defer writer.Close()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), child+"="+bin, "SEEN="+seen, "TMPDIR="+tmp)
+	cmd.Stdout = writer
+	_ = cmd.Run() //nolint:errcheck // the test binary cannot print its own result
+	for _, name := range []string{"dir", "finished"} {
+		if _, err := os.Stat(filepath.Join(seen, name)); err != nil {
+			t.Errorf("the import did not get as far as %q: %v", name, err)
+		}
+	}
+	if left, err := filepath.Glob(filepath.Join(tmp, "entire-import-*")); err != nil || len(left) != 0 {
+		t.Errorf("left behind: %v, %v", left, err)
+	}
 }
 
 func TestCheckpointDestination(t *testing.T) {
