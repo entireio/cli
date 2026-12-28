@@ -2,12 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agentimport"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
@@ -93,9 +98,27 @@ func TestImportDevin(t *testing.T) {
 		return
 	}
 
-	t.Setenv("LEFT", `{"session_id":"s2","reason":"belongs to another folder"},{"session_id":"s3","reason":"belongs to another folder"}`)
+	t.Setenv("LEFT", `{"session_id":"s2","reason":"belongs to\u001b[31m another folder"},{"session_id":"s3","reason":"belongs to\u001b[31m another folder"}`)
 	out, err := run("--dry-run")
 	want("dry run", out, err, "", "Would import 1 turn(s) from 1 session(s)", "Left out 1 turn that", "Left out 2 sessions: the session belongs to another folder.", "--session <id>")
+	data, err := os.ReadFile(filepath.Join(seen, "request"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Since time.Time `json:"since"`
+	}
+	if err := json.Unmarshal(data, &request); err != nil || time.Since(request.Since).Round(48*time.Hour) != agentimport.LookbackDays*24*time.Hour {
+		t.Errorf("since = %v, %v", request.Since, err)
+	}
+	if strings.Contains(out, "git push") {
+		t.Errorf("a dry run says where checkpoints go:\n%s", out)
+	}
+	out, err = run("--dry-run", "--session", "s1,s2")
+	want("named dry run", out, err, "not every named session", "Would import 1 turn(s)", "Session s2 is not imported: the session belongs to another folder.")
+	if strings.Contains(out, unreportedSessionWarning) {
+		t.Errorf("a dry run asks:\n%s", out)
+	}
 
 	out, err = run("--session", "s1,s2")
 	want("no consent", out, err, "needs the user's confirmation", "Session s2 is not imported", unreportedSessionWarning, "until the repository has a remote", "Nothing was changed")
@@ -128,6 +151,43 @@ func TestImportDevin(t *testing.T) {
 	want("missing session", out, err, "no session was imported", "Session s9 is not imported: the session is not on this machine.")
 }
 
+func TestCheckpointDestination(t *testing.T) {
+	const origin = "https://user:PASSWORD@github.com/acme/app.git"
+	for name, tc := range map[string]struct {
+		settings string
+		manual   bool
+		want     string
+	}{
+		"origin":          {`{"enabled":true}`, false, "sends the checkpoints to origin (https://github.com/acme/app.git)"},
+		"turned off":      {`{"enabled":true,"strategy_options":{"push_sessions":false}}`, false, "pushing sessions is turned off"},
+		"separate remote": {`{"enabled":true,"strategy_options":{"checkpoint_remote":{"provider":"github","repo":"acme/checkpoints"}}}`, false, "github.com/acme/checkpoints"},
+		"held":            {`{"enabled":true}`, true, "until you upload them with 'entire checkpoint push'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupAttachTestRepo(t)
+			writeAttachTestSettings(t, tc.settings)
+			testutil.RunGit(t, mustGetwd(t), "remote", "add", "origin", origin)
+			if tc.manual {
+				t.Setenv("ENTIRE_CHECKPOINTS_PRIMARY", "git-refs")
+				if err := settings.SaveCheckpointPushPolicy(t.Context(), settings.CheckpointPushPolicyManual); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := checkpointDestination(t.Context()); !strings.Contains(got, tc.want) || strings.Contains(got, "PASSWORD") {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCloudImportWarning_NobodyNamed(t *testing.T) {
+	setupAttachTestRepo(t)
+	resp := &agent.ImportSessionsResponse{Sessions: make([]agent.ImportedSession, 1)}
+	if got := strings.Join(cloudImportWarning(t.Context(), resp), "\n"); !strings.Contains(got, "at least 1 person.") || !strings.Contains(got, "sessions of this repository.") {
+		t.Error(got)
+	}
+}
+
 const importDevinCloudScript = `#!/bin/sh
 echo "$1 key=$DEVIN_API_KEY org=$DEVIN_ORG_ID" >>"$SEEN/env"
 case "$1" in
@@ -140,12 +200,12 @@ case "$1" in
     [ -z "$FAIL" ] || { echo partial >"$dir/x"; echo "refused" >&2; exit 1; }
     if ! grep -q session_ids "$SEEN/request"; then
       cat <<'EOF'
-{"sessions":[],"left_out":[{"session_id":"devin-z","reason":"is still running"}],"available":[{"session_id":"devin-a","title":"Fix\u001b[31m it\nnow","updated_at":"2026-12-27T01:11:56Z"}]}
+{"sessions":[],"left_out":[{"session_id":"devin-z","reason":"is still running"}],"available":[{"session_id":"devin-a","title":"Fix\u001b[31m it\nnow","updated_at":"2026-12-27T01:11:56Z"}],"repository":"acme/app"}
 EOF
       exit
     fi
     printf '{"type":"user","id":"u1","text":"ASK %s"}\n{"type":"assistant","text":"REPLY %s"}\n' "$TOKEN" "$TOKEN" >"$dir/devin-a.jsonl"
-    echo '{"sessions":[{"session_id":"devin-a","session_file":"'"$dir"'/devin-a.jsonl","turns":[{"id":"u1","line_start":0,"line_end":2,"prompt":"ASK '"$TOKEN"'"}]}],"left_out":[],"people":2}' ;;
+    echo '{"sessions":[{"session_id":"devin-a","session_file":"'"$dir"'/devin-a.jsonl","turns":[{"id":"u1","line_start":0,"line_end":2,"prompt":"ASK '"$TOKEN"'"}]}],"left_out":[],"people":2,"repository":"acme/app"}' ;;
 esac
 `
 
@@ -164,6 +224,7 @@ func TestImportDevin_Cloud(t *testing.T) {
 		}
 		return
 	}
+	importLoggedIn = func() bool { return false } // in the child process only
 	setupAttachTestRepo(t)
 	t.Setenv("ENTIRE_TEST_TTY", "0")
 	repo, bin, seen := mustGetwd(t), t.TempDir(), t.TempDir()
@@ -187,6 +248,11 @@ func TestImportDevin_Cloud(t *testing.T) {
 	// Git runs this hook when the import writes a checkpoint.
 	write(filepath.Join(repo, ".git", "hooks", "reference-transaction"), "#!/bin/sh\necho \"hook key=$DEVIN_API_KEY\" >>\"$SEEN/env\"\n", 0o755)
 	testutil.RunGit(t, repo, "remote", "add", "origin", "https://user:PASSWORD@github.com/acme/app.git")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(bin, "git"), "#!/bin/sh\necho \"git key=$DEVIN_API_KEY\" >>\"$SEEN/env\"\nexec '"+git+"' \"$@\"\n", 0o755)
 	t.Setenv("SEEN", seen)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	token := "ghp_" + strings.Repeat("aB3dE6gH9", 4)
@@ -194,8 +260,8 @@ func TestImportDevin_Cloud(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		t.Setenv("DEVIN_API_KEY", key)
 		t.Setenv("DEVIN_ORG_ID", "org-1")
-		cmd := newImportCmd()
-		cmd.SetArgs(append([]string{"devin", "--cloud"}, args...))
+		cmd := NewRootCmd() // with what runs before every command
+		cmd.SetArgs(append([]string{"import", "devin", "--cloud"}, args...))
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -240,14 +306,14 @@ func TestImportDevin_Cloud(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	want(out, "1 session in the cloud", "  devin-a  2026-12-27  Fix it now\n", "Left out 1 session: the session is still running.", "Nothing was imported")
+	want(out, "1 session of acme/app in the cloud", cloudSavedTwice, "  devin-a  2026-12-27  Fix it now\n", "Left out 1 session: the session is still running.", "Nothing was imported")
 	want(read("request"), `"cloud":true`)
 
 	out, err = run("--session", "devin-a")
 	if err == nil {
 		t.Errorf("imported without agreement:\n%s", out)
 	}
-	want(out, "1 session from the cloud", "at least 2 different people", "other repositories", "origin (https://github.com/acme/app.git)", "Nothing was changed")
+	want(out, "1 session from the cloud", "at least 2 different people", "sessions of acme/app. The answer does not say on which Git host", cloudSavedTwice, "other repositories", "origin (https://github.com/acme/app.git)", "Nothing was changed")
 
 	t.Setenv("FAIL", "1")
 	if out, err := run("--session", "devin-a", "--force"); err == nil || !strings.Contains(err.Error(), "refused") {
@@ -262,7 +328,7 @@ func TestImportDevin_Cloud(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	want(out, "Imported 1 turn(s)")
+	want(out, "Imported 1 turn(s)", "Git pushes are separate from the dashboard.\nYour next git push sends")
 	var content strings.Builder
 	for _, ref := range strings.Fields(testutil.RunGit(t, repo, "for-each-ref", "--format=%(refname)")) {
 		for _, file := range strings.Fields(testutil.RunGit(t, repo, "ls-tree", "-r", "--name-only", ref)) {
@@ -278,5 +344,5 @@ func TestImportDevin_Cloud(t *testing.T) {
 			t.Errorf("who has the key: %s", line)
 		}
 	}
-	want(read("env"), "hook key=\n", "info key= ")
+	want(read("env"), "hook key=\n", "git key=\n", "info key= ")
 }

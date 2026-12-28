@@ -367,10 +367,12 @@ func TestScopeDiff_NamesLFSFiles(t *testing.T) {
 	pointer("changed.go", current, "1")
 	pointer("deleted.go", current, "2") // git takes new.go for a new name of it
 	pointer("totext.go", current, "3")
+	pointer("size.go", current, "7")
 	run("add", "-A")
 	run("commit", "-q", "-m", "x")
 	run("branch", "-f", "base")
 	pointer("changed.go", current, "4")
+	testutil.WriteFile(t, dir, "size.go", "version "+current+"\noid sha256:7\nsize 6\n")
 	testutil.WriteFile(t, dir, "totext.go", "package a\n")
 	run("rm", "-q", "deleted.go")
 	pointer("new.go", current, "5")
@@ -382,12 +384,23 @@ func TestScopeDiff_NamesLFSFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, list, found := strings.Cut(got, "stored with Git LFS")
-	if !found || strings.Contains(list, "docs.md") || !strings.Contains(omitted, "4 files stored with Git LFS") {
+	if !found || strings.Contains(list, "docs.md") || !strings.Contains(omitted, "5 files stored with Git LFS") {
 		t.Errorf("omitted = %q, prompt:\n%s", omitted, got)
 	}
-	for _, name := range []string{"changed.go", "deleted.go", "totext.go", "new.go", "newolder.go"} {
+	for _, name := range []string{"changed.go", "deleted.go", "totext.go", "new.go", "newolder.go", "size.go"} {
 		if !strings.Contains(list, name) {
 			t.Errorf("%s is not named:\n%s", name, got)
+		}
+	}
+}
+
+func TestWriteFileList_Limit(t *testing.T) {
+	t.Parallel()
+	for files, want := range map[int]string{maxScopeListedFiles: "", maxScopeListedFiles + 2: "- and 2 more\n"} {
+		var b strings.Builder
+		writeFileList(&b, slices.Repeat([]string{"a"}, files))
+		if got := strings.Count(b.String(), "- \"a\"\n"); got != maxScopeListedFiles || !strings.HasSuffix(b.String(), "- \"a\"\n"+want) {
+			t.Errorf("%d files: %d are listed, and the end is %q", files, got, b.String()[b.Len()-20:])
 		}
 	}
 }

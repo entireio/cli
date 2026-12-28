@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1939,4 +1940,78 @@ func runAdoptGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 
 	testutil.RunGit(t, dir, args...)
+}
+
+// A session of an external agent can move, and to another repository only with
+// the user's agreement, because its whole transcript goes along.
+func TestSessionAdopt_ExternalAgent(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	// Agents found on PATH stay registered, so other tests would see this one.
+	const child, name = "ENTIRE_TEST_ADOPT_EXTERNAL", "adopttest-agent"
+	if os.Getenv(child) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "PASS") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	t.Setenv("ENTIRE_TEST_TTY", "0")
+	source, other := setupAdoptRepo(t), setupAdoptRepo(t)
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	testutil.RunGit(t, source, "worktree", "add", "-q", "-b", "side", worktree)
+	for _, dir := range []string{other, worktree} {
+		testutil.WriteFile(t, dir, ".entire/settings.local.json", `{"enabled":true,"external_agents":true}`)
+	}
+	bin, transcripts := t.TempDir(), t.TempDir()
+	script := `#!/bin/sh
+case "$1" in
+  info) echo '{"protocol_version":1,"name":"` + name + `","type":"Adopt Test Agent","description":"x","protected_dirs":[],"hook_names":[],"capabilities":{}}' ;;
+  get-session-dir) echo '{"session_dir":"` + transcripts + `"}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "entire-agent-"+name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	store := session.NewStateStoreWithDir(filepath.Join(source, ".git", session.SessionStateDirName))
+	now := time.Now()
+	for _, id := range []string{"s1", "s2"} {
+		if err := store.Save(t.Context(), &session.State{
+			SessionID: id, AgentType: "Adopt Test Agent", StartedAt: now, LastInteractionTime: &now, Phase: session.PhaseActive,
+			BaseCommit: testutil.GetHeadHash(t, source), WorktreePath: source, TranscriptPath: filepath.Join(transcripts, id+".jsonl"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adopt := func(dir string, args ...string) (string, error) {
+		t.Chdir(dir)
+		cmd := newAdoptCmd()
+		cmd.SetArgs(append([]string{"--from", source}, args...))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.ExecuteContext(t.Context())
+		return out.String(), err
+	}
+	if out, err := adopt(worktree, "s1", "--force"); err != nil || !strings.Contains(out, "Adopted session s1") || strings.Contains(out, crossRepositoryAdoptWarning) {
+		t.Errorf("another worktree: %v\n%s", err, out)
+	}
+	if out, err := adopt(other, "s2"); err == nil || !strings.Contains(out, crossRepositoryAdoptWarning) || !strings.Contains(out, "Nothing was changed") {
+		t.Errorf("another repository, without agreement: %v\n%s", err, out)
+	}
+	if state, err := store.Load(t.Context(), "s2"); err != nil || state == nil || state.Phase != session.PhaseActive {
+		t.Errorf("the source session changed: %+v, %v", state, err)
+	}
+	t.Setenv("ENTIRE_TEST_TTY", "1")
+	askAttachConfirmation = func() (bool, error) { return false, nil } // in the child process only
+	if out, err := adopt(other, "s2"); err != nil || !strings.Contains(out, "Nothing was changed.") || strings.Contains(out, "Adopted") {
+		t.Errorf("declined: %v\n%s", err, out)
+	}
+	t.Setenv("ENTIRE_TEST_TTY", "0")
+	if out, err := adopt(other, "s2", "--force"); err != nil || !strings.Contains(out, crossRepositoryAdoptWarning) || !strings.Contains(out, "Adopted session s2") {
+		t.Errorf("another repository, agreed: %v\n%s", err, out)
+	}
 }

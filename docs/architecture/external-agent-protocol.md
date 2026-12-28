@@ -403,6 +403,8 @@ Writes past sessions of the current repository to files, for import as read-only
 
 - Without `session_ids` it writes nothing. It lists the sessions the user can import by name, as `"available": [{"session_id": "s1", "title": "Fix the test", "updated_at": "2026-01-02T10:00:00Z"}]`, and the others in `left_out`
 - With `session_ids` it answers as above, and `people` is how many different people wrote in the sessions, at least. Entire tells the user before it saves them
+- `repository` — In both answers, the repository that the agent asked its cloud for, such as `acme/app`. Entire shows it to the user
+- A turn that has grown since an earlier import needs another `id`, or Entire takes it for the one it has
 - The environment has `DEVIN_API_KEY`, the key of a Devin service user with the permission `ViewOrgSessions`, for this call only. Entire does not store it, and removes it from every other call to an external agent
 
 Entire refuses the whole answer if a file is elsewhere, a turn's lines are out of order, or a session was not asked for or, with `cloud`, was not named. It asks the user before it imports named sessions.

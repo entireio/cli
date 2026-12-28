@@ -383,6 +383,8 @@ type ImportSessionsResponse struct {
 	LeftOut  []LeftOutSession  `json:"left_out"`
 	// Available lists cloud sessions that can be imported by name.
 	Available []AvailableSession `json:"available"`
+	// Repository is the one that the agent's cloud was asked for.
+	Repository string `json:"repository"`
 	// People is how many different people wrote in the cloud sessions, at least.
 	People int `json:"people"`
 }

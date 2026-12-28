@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,7 +56,14 @@ a stand-in server, never the real API.
 
 This needs the entire-agent-devin plugin, enabled with
 'entire enable --agent devin'.`, agentimport.LookbackDays),
-		Args: cobra.NoArgs,
+		// Arguments are checked before anything else runs, and so before the key
+		// could reach a git that the command starts.
+		Args: func(c *cobra.Command, args []string) (err error) {
+			if opts.cloudEnv, err = takeDevinCloudEnv(); err != nil {
+				return err
+			}
+			return cobra.NoArgs(c, args)
+		},
 		RunE: func(c *cobra.Command, _ []string) error {
 			// An empty name must not turn into an import of everything.
 			if c.Flags().Changed("session") && (len(opts.sessions) == 0 || slices.Contains(opts.sessions, "")) {
@@ -74,6 +82,7 @@ This needs the entire-agent-devin plugin, enabled with
 type externalImportOptions struct {
 	sessions             []string
 	dryRun, force, cloud bool
+	cloudEnv             []string // the key to the agent's cloud
 }
 
 // takeDevinCloudEnv returns what the agent needs to read Devin's cloud, and
@@ -92,10 +101,6 @@ func runImportExternal(c *cobra.Command, name types.AgentName, opts externalImpo
 	ctx := c.Context()
 	c.SilenceUsage = true
 	sessions := opts.sessions
-	cloudEnv, err := takeDevinCloudEnv()
-	if err != nil {
-		return err
-	}
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
 		fmt.Fprintln(c.ErrOrStderr(), "Not a git repository. Run 'entire enable' from within a git repository.")
 		return NewSilentError(err)
@@ -122,7 +127,7 @@ func runImportExternal(c *cobra.Command, name types.AgentName, opts externalImpo
 	now := time.Now()
 	req := agent.ImportSessionsRequest{Since: now.AddDate(0, 0, -agentimport.LookbackDays), SessionIDs: sessions, OutputDir: dir}
 	if opts.cloud {
-		req.Cloud, req.Env = true, cloudEnv
+		req.Cloud, req.Env = true, opts.cloudEnv
 	}
 	resp, err := source.ImportSessions(ctx, req)
 	if err != nil {
@@ -145,6 +150,9 @@ func runImportExternal(c *cobra.Command, name types.AgentName, opts externalImpo
 		return err
 	}
 	if !opts.dryRun {
+		if !importLoggedIn() { // the import has just said that it is not in the dashboard
+			fmt.Fprintln(c.OutOrStdout(), "Git pushes are separate from the dashboard.")
+		}
 		fmt.Fprintln(c.OutOrStdout(), checkpointDestination(ctx))
 	}
 	if len(sessions) == 0 {
@@ -155,11 +163,19 @@ func runImportExternal(c *cobra.Command, name types.AgentName, opts externalImpo
 	return nil
 }
 
+const cloudSavedTwice = "If Entire already recorded a session in the cloud, importing it saves it a second time."
+
+func cloudRepository(resp *agent.ImportSessionsResponse) string {
+	return tuiutil.SanitizeTerminalLabel(cmp.Or(resp.Repository, "this repository"))
+}
+
 // cloudImportWarning says what is about to be saved, and where it goes.
 func cloudImportWarning(ctx context.Context, resp *agent.ImportSessionsResponse) []string {
 	return []string{
 		fmt.Sprintf("This imports %s from the cloud, with messages from at least %s.", pluralSessions(len(resp.Sessions)), pluralCount(max(resp.People, 1), "person", "different people")),
 		"The whole conversation is saved, with any names in it. Entire can't see whether a session also worked in other repositories.",
+		fmt.Sprintf("Entire asked for sessions of %s. The answer does not say on which Git host that is.", cloudRepository(resp)),
+		cloudSavedTwice,
 		checkpointDestination(ctx),
 	}
 }
@@ -219,12 +235,13 @@ func checkpointDestination(ctx context.Context) string {
 // printCloudSessions lists what can be imported by name.
 func printCloudSessions(w io.Writer, name string, resp *agent.ImportSessionsResponse) {
 	line := func(s string) string { return tuiutil.SanitizeTerminalLabel(strings.Join(strings.Fields(s), " ")) }
-	fmt.Fprintf(w, "%s in the cloud can be imported by name.\n", pluralSessions(len(resp.Available)))
+	fmt.Fprintf(w, "%s of %s in the cloud can be imported by name.\n", pluralSessions(len(resp.Available)), cloudRepository(resp))
 	for _, s := range resp.Available {
 		day, _, _ := strings.Cut(s.UpdatedAt, "T")
 		fmt.Fprintf(w, "  %s  %s  %s\n", line(s.SessionID), line(day), line(s.Title))
 	}
 	printLeftOutReasons(w, resp)
+	fmt.Fprintln(w, cloudSavedTwice)
 	fmt.Fprintf(w, "Nothing was imported. To import one: entire import %s --cloud --session <id>\n", name)
 }
 

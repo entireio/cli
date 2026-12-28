@@ -1377,6 +1377,9 @@ case "$1" in
     cat >/dev/null
     printf '{"chunks":["%s"]}' "$(head -c 12000000 /dev/zero | base64 | tr -d '\n')"
     ;;
+  import-sessions)
+    printf '{"left_out":[{"session_id":"s","reason":"%s"}]}' "$(head -c 12000000 /dev/zero | tr '\0' x)"
+    ;;
   get-session-id)
     printf '{"session_id":"%s"}' "$(head -c 12000000 /dev/zero | tr '\0' x)"
     ;;
@@ -1396,6 +1399,13 @@ esac
 		"chunk-transcript": func() ([]byte, error) {
 			chunks, err := ea.ChunkTranscript(context.Background(), []byte("x"), agent.MaxChunkSize)
 			return bytes.Join(chunks, nil), err
+		},
+		"import-sessions": func() ([]byte, error) {
+			resp, err := ea.ImportSessions(context.Background(), agent.ImportSessionsRequest{SessionIDs: []string{"s"}})
+			if err != nil || len(resp.LeftOut) != 1 {
+				return nil, err
+			}
+			return []byte(resp.LeftOut[0].Reason), nil
 		},
 	} {
 		got, err := read()

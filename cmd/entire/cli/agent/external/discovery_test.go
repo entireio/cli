@@ -936,6 +936,14 @@ func TestDiscoverAndRegister_ReviewAgent(t *testing.T) {
 	if run(linked, links, linked+":"+mine) {
 		t.Error("a link into the worktree under review was followed")
 	}
+	const outward = "disc-review-outward"
+	plant(binaries, outward)
+	if err := os.Symlink(filepath.Join(binaries, binaryPrefix+outward), filepath.Join(target, binaryPrefix+outward)); err != nil {
+		t.Fatal(err)
+	}
+	if run(outward, target, outward+":"+mine) {
+		t.Error("a link in the worktree under review was followed")
+	}
 	plant(binaries, "disc-review")
 	if !run("disc-review", binaries, strings.TrimPrefix(ReviewAgentEnv("disc-review", mine), reviewAgentEnvVar+"=")) {
 		t.Error("the agent the user enabled was not registered")

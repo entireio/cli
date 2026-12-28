@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
@@ -30,7 +31,12 @@ import (
 type adoptOptions struct {
 	FromWorktree string
 	Force        bool
+	errOut       io.Writer // for the question before adopting, if there is one
 }
+
+// crossRepositoryAdoptWarning is shown before a session of an external agent
+// moves to another repository. Its transcript goes along whole.
+const crossRepositoryAdoptWarning = "This session was recorded in another repository. Its whole conversation so far, including what was done there, is saved in this one with the next commit."
 
 const adoptRecentWindow = 12 * time.Hour
 
@@ -48,7 +54,10 @@ current repo and seeds it with the current repo's uncommitted file changes so
 the next commit can be linked normally.
 
 When the source and target share a Git session store, adoption moves the same
-session state file to the current worktree and requires --force or --yes.`,
+session state file to the current worktree and requires --force or --yes.
+
+A session of an external agent, such as Devin, also needs --force or --yes, or
+your answer, to move to another repository: its whole conversation goes along.`,
 		Example: `  entire session adopt 019ed5fe-ec49-7a72-89fd-f38e323f5448 --from ../cli
   entire session adopt --from /path/to/source/worktree
   entire session adopt --from ../source-worktree --yes`,
@@ -58,7 +67,14 @@ session state file to the current worktree and requires --force or --yes.`,
 			if len(args) > 0 {
 				sessionID = args[0]
 			}
-			return runAdopt(cmd.Context(), cmd.OutOrStdout(), sessionID, opts)
+			opts.errOut = cmd.ErrOrStderr()
+			// Without it, no external agent owns the session's transcript.
+			external.DiscoverAndRegister(cmd.Context())
+			err := runAdopt(cmd.Context(), cmd.OutOrStdout(), sessionID, opts)
+			if errors.Is(err, errAttachDeclined) {
+				return nil
+			}
+			return err
 		},
 	}
 
@@ -94,6 +110,12 @@ func runAdopt(ctx context.Context, w io.Writer, sessionID string, opts adoptOpti
 	}
 	if _, err := validateAdoptSourceTranscript(sourceState, sourceWorktree); err != nil {
 		return err
+	}
+
+	if ag, err := agent.GetByAgentType(sourceState.AgentType); err == nil && external.IsExternal(ag) && !sameSessionStore {
+		if err := confirmAttach(w, opts.errOut, []string{crossRepositoryAdoptWarning, checkpointDestination(ctx)}, opts.Force); err != nil {
+			return err
+		}
 	}
 
 	var adopted *session.State
