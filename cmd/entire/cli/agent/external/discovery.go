@@ -55,6 +55,18 @@ func DiscoverAndRegisterNamed(ctx context.Context, name types.AgentName) error {
 	return discoverAndRegisterNamed(ctx, name, discoveryTimeout)
 }
 
+// DiscoverAndRegisterFirst is DiscoverAndRegister with the binary matching name
+// loaded before the scan, so another plugin that stalls cannot keep it from
+// being registered. The error is the named agent's.
+func DiscoverAndRegisterFirst(ctx context.Context, name types.AgentName) error {
+	if !externalAgentsAllowed(ctx) {
+		return nil
+	}
+	err := discoverAndRegisterNamed(ctx, name, discoveryTimeout)
+	discoverAndRegister(ctx)
+	return err
+}
+
 // externalAgentsAllowed reports whether settings allow running plugins, and
 // reports a refused grant.
 func externalAgentsAllowed(ctx context.Context) bool {

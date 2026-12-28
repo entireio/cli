@@ -48,8 +48,7 @@ func newHooksCmd() *cobra.Command {
 			// the hook; the rest are for their protected paths and sessions.
 			discoveryCtx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 			defer cancel()
-			discoverErr := external.DiscoverAndRegisterNamed(discoveryCtx, agentName)
-			external.DiscoverAndRegister(discoveryCtx)
+			discoverErr := external.DiscoverAndRegisterFirst(discoveryCtx, agentName)
 
 			// Verify the agent was discovered
 			if _, err := agent.Get(agentName); err != nil {
