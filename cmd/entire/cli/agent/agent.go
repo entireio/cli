@@ -369,12 +369,29 @@ type ImportSessionsRequest struct {
 	SessionIDs []string  `json:"session_ids,omitempty"`
 	// OutputDir is an existing directory for the transcripts.
 	OutputDir string `json:"output_dir"`
+	// Cloud asks for sessions in the agent's cloud instead of on this machine. Only
+	// for agents that ImportsCloudSessions.
+	Cloud bool `json:"cloud,omitempty"`
+	// Env is what the agent needs from the environment for this and is given for
+	// nothing else.
+	Env []string `json:"-"`
 }
 
 // ImportSessionsResponse lists the sessions written, and those left out.
 type ImportSessionsResponse struct {
 	Sessions []ImportedSession `json:"sessions"`
 	LeftOut  []LeftOutSession  `json:"left_out"`
+	// Available lists cloud sessions that can be imported by name.
+	Available []AvailableSession `json:"available"`
+	// People is how many different people wrote in the cloud sessions, at least.
+	People int `json:"people"`
+}
+
+// AvailableSession is a session in an agent's cloud.
+type AvailableSession struct {
+	SessionID string `json:"session_id"`
+	Title     string `json:"title"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // ImportedSession is one session written to SessionFile. TurnsLeftOut counts the

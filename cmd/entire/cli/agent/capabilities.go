@@ -76,6 +76,7 @@ type DeclaredCaps struct {
 	TranscriptPreparer     bool `json:"transcript_preparer"`
 	TranscriptFetcher      bool `json:"transcript_fetcher"`
 	SessionImporter        bool `json:"session_importer"`
+	CloudSessionImporter   bool `json:"cloud_session_importer"`
 	TokenCalculator        bool `json:"token_calculator"`
 	CompactTranscript      bool `json:"compact_transcript"`
 	TextGenerator          bool `json:"text_generator"`
@@ -249,6 +250,13 @@ func AsTranscriptFetcher(ag Agent) (TranscriptFetcher, bool) {
 // the interface and (for CapabilityDeclarer agents) has declared the capability.
 func AsSessionImporter(ag Agent) (SessionImporter, bool) {
 	return declaredCapability[SessionImporter](ag, func(c DeclaredCaps) bool { return c.SessionImporter })
+}
+
+// ImportsCloudSessions reports whether a SessionImporter knows
+// ImportSessionsRequest.Cloud. One that does not would import local sessions.
+func ImportsCloudSessions(ag Agent) bool {
+	_, ok := declaredCapability[SessionImporter](ag, func(c DeclaredCaps) bool { return c.SessionImporter && c.CloudSessionImporter })
+	return ok
 }
 
 // AsSubagentTranscriptFetcher returns the agent as SubagentTranscriptFetcher if

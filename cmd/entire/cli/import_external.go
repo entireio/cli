@@ -28,8 +28,7 @@ import (
 // newImportDevinCmd imports Devin sessions, which the external agent hands over.
 // The command is there without it, so that it can say what is missing.
 func newImportDevinCmd() *cobra.Command {
-	var dryRun, force bool
-	var sessions []string
+	var opts externalImportOptions
 	cmd := &cobra.Command{
 		Use:   devin.AgentName,
 		Short: "Import existing Devin sessions as read-only checkpoints",
@@ -46,26 +45,57 @@ refused if it edited files in another folder. Otherwise Entire asks first, becau
 the session may have done other things elsewhere. Without a terminal, --force says
 that the user agreed.
 
+With --cloud, sessions come from Devin's cloud instead. Without --session that
+only lists the ones Devin has for the repository that the remote "origin" names.
+It needs DEVIN_API_KEY, the key of a Devin service user that only has the
+permission ViewOrgSessions, and DEVIN_ORG_ID in the environment. Entire does not
+store the key. Devin's API gives the conversation but no tool calls or changed
+files. This follows https://docs.devin.ai/v3-openapi.json and has only run against
+a stand-in server, never the real API.
+
 This needs the entire-agent-devin plugin, enabled with
 'entire enable --agent devin'.`, agentimport.LookbackDays),
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			// An empty name must not turn into an import of everything.
-			if c.Flags().Changed("session") && (len(sessions) == 0 || slices.Contains(sessions, "")) {
+			if c.Flags().Changed("session") && (len(opts.sessions) == 0 || slices.Contains(opts.sessions, "")) {
 				return errors.New("--session needs the ID of a session")
 			}
-			return runImportExternal(c, devin.AgentName, sessions, dryRun, force)
+			return runImportExternal(c, devin.AgentName, opts)
 		},
 	}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report what would be imported without writing")
-	cmd.Flags().StringSliceVar(&sessions, "session", nil, "Import these sessions whole (repeatable)")
-	cmd.Flags().BoolVar(&force, "force", false, "Import named sessions without asking")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Report what would be imported without writing")
+	cmd.Flags().StringSliceVar(&opts.sessions, "session", nil, "Import these sessions whole (repeatable)")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "Import named sessions without asking")
+	cmd.Flags().BoolVar(&opts.cloud, "cloud", false, "List sessions in Devin's cloud, or import those named with --session")
 	return cmd
 }
 
-func runImportExternal(c *cobra.Command, name types.AgentName, sessions []string, dryRun, force bool) error {
+type externalImportOptions struct {
+	sessions             []string
+	dryRun, force, cloud bool
+}
+
+// takeDevinCloudEnv returns what the agent needs to read Devin's cloud, and
+// removes the key from this process, so that no other program it starts, such as
+// git and its hooks, gets it.
+func takeDevinCloudEnv() ([]string, error) {
+	const key = "DEVIN_API_KEY"
+	value := os.Getenv(key)
+	if err := os.Unsetenv(key); err != nil {
+		return nil, fmt.Errorf("remove %s from the environment: %w", key, err)
+	}
+	return []string{key + "=" + value}, nil
+}
+
+func runImportExternal(c *cobra.Command, name types.AgentName, opts externalImportOptions) error {
 	ctx := c.Context()
 	c.SilenceUsage = true
+	sessions := opts.sessions
+	cloudEnv, err := takeDevinCloudEnv()
+	if err != nil {
+		return err
+	}
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
 		fmt.Fprintln(c.ErrOrStderr(), "Not a git repository. Run 'entire enable' from within a git repository.")
 		return NewSilentError(err)
@@ -79,6 +109,9 @@ func runImportExternal(c *cobra.Command, name types.AgentName, sessions []string
 	if !ok {
 		return fmt.Errorf("the installed entire-agent-%s cannot import sessions; update it", name)
 	}
+	if opts.cloud && !agent.ImportsCloudSessions(ag) {
+		return fmt.Errorf("the installed entire-agent-%s cannot import cloud sessions; update it", name)
+	}
 
 	// Raw transcripts, readable by this user only, for as long as the import runs.
 	dir, err := os.MkdirTemp("", "entire-import-")
@@ -87,34 +120,31 @@ func runImportExternal(c *cobra.Command, name types.AgentName, sessions []string
 	}
 	defer os.RemoveAll(dir)
 	now := time.Now()
-	resp, err := source.ImportSessions(ctx, agent.ImportSessionsRequest{
-		Since: now.AddDate(0, 0, -agentimport.LookbackDays), SessionIDs: sessions, OutputDir: dir,
-	})
+	req := agent.ImportSessionsRequest{Since: now.AddDate(0, 0, -agentimport.LookbackDays), SessionIDs: sessions, OutputDir: dir}
+	if opts.cloud {
+		req.Cloud, req.Env = true, cloudEnv
+	}
+	resp, err := source.ImportSessions(ctx, req)
 	if err != nil {
 		return fmt.Errorf("import %s: %w", name, err)
 	}
+	if opts.cloud && len(sessions) == 0 {
+		printCloudSessions(c.OutOrStdout(), string(name), resp)
+		return nil
+	}
 
 	if len(sessions) > 0 {
-		for _, s := range resp.LeftOut {
-			fmt.Fprintf(c.ErrOrStderr(), "Session %s is not imported: the session %s.\n", tuiutil.SanitizeTerminalLabel(s.SessionID), tuiutil.SanitizeTerminalLabel(s.Reason))
-		}
-		if len(resp.Sessions) == 0 {
-			return errors.New("no session was imported")
-		}
-		if !dryRun {
-			warning := []string{fmt.Sprintf("This imports %s.", pluralSessions(len(resp.Sessions))), unreportedSessionWarning, checkpointDestination(ctx)}
-			if err := confirmAttach(c.OutOrStdout(), c.ErrOrStderr(), warning, force); err != nil {
-				if errors.Is(err, errAttachDeclined) {
-					return nil
-				}
-				return err
+		if err := confirmNamedImport(c, opts, resp); err != nil {
+			if errors.Is(err, errAttachDeclined) {
+				return nil
 			}
+			return err
 		}
 	}
-	if err := runImport(c, &externalImporter{ag: ag, sessions: resp.Sessions}, agentimport.Options{Now: now, DryRun: dryRun}); err != nil {
+	if err := runImport(c, &externalImporter{ag: ag, sessions: resp.Sessions}, agentimport.Options{Now: now, DryRun: opts.dryRun}); err != nil {
 		return err
 	}
-	if !dryRun {
+	if !opts.dryRun {
 		fmt.Fprintln(c.OutOrStdout(), checkpointDestination(ctx))
 	}
 	if len(sessions) == 0 {
@@ -123,6 +153,35 @@ func runImportExternal(c *cobra.Command, name types.AgentName, sessions []string
 		return NewSilentError(errors.New("not every named session was imported"))
 	}
 	return nil
+}
+
+// cloudImportWarning says what is about to be saved, and where it goes.
+func cloudImportWarning(ctx context.Context, resp *agent.ImportSessionsResponse) []string {
+	return []string{
+		fmt.Sprintf("This imports %s from the cloud, with messages from at least %s.", pluralSessions(len(resp.Sessions)), pluralCount(max(resp.People, 1), "person", "different people")),
+		"The whole conversation is saved, with any names in it. Entire can't see whether a session also worked in other repositories.",
+		checkpointDestination(ctx),
+	}
+}
+
+// confirmNamedImport says which of the named sessions are not imported, and asks
+// before the others are saved whole.
+func confirmNamedImport(c *cobra.Command, opts externalImportOptions, resp *agent.ImportSessionsResponse) error {
+	for _, s := range resp.LeftOut {
+		fmt.Fprintf(c.ErrOrStderr(), "Session %s is not imported: the session %s.\n", tuiutil.SanitizeTerminalLabel(s.SessionID), tuiutil.SanitizeTerminalLabel(s.Reason))
+	}
+	if len(resp.Sessions) == 0 {
+		return errors.New("no session was imported")
+	}
+	if opts.dryRun {
+		return nil
+	}
+	ctx := c.Context()
+	warning := []string{fmt.Sprintf("This imports %s.", pluralSessions(len(resp.Sessions))), unreportedSessionWarning, checkpointDestination(ctx)}
+	if opts.cloud {
+		warning = cloudImportWarning(ctx, resp)
+	}
+	return confirmAttach(c.OutOrStdout(), c.ErrOrStderr(), warning, opts.force)
 }
 
 // checkpointDestination says where new checkpoints go, as far as it is known
@@ -157,6 +216,18 @@ func checkpointDestination(ctx context.Context) string {
 	return "Your next git push sends the checkpoints to " + target + ", for everyone who can read it."
 }
 
+// printCloudSessions lists what can be imported by name.
+func printCloudSessions(w io.Writer, name string, resp *agent.ImportSessionsResponse) {
+	line := func(s string) string { return tuiutil.SanitizeTerminalLabel(strings.Join(strings.Fields(s), " ")) }
+	fmt.Fprintf(w, "%s in the cloud can be imported by name.\n", pluralSessions(len(resp.Available)))
+	for _, s := range resp.Available {
+		day, _, _ := strings.Cut(s.UpdatedAt, "T")
+		fmt.Fprintf(w, "  %s  %s  %s\n", line(s.SessionID), line(day), line(s.Title))
+	}
+	printLeftOutReasons(w, resp)
+	fmt.Fprintf(w, "Nothing was imported. To import one: entire import %s --cloud --session <id>\n", name)
+}
+
 // printLeftOut says what a bulk import left out and how to import it.
 func printLeftOut(w io.Writer, name string, resp *agent.ImportSessionsResponse) {
 	turns := 0
@@ -166,15 +237,19 @@ func printLeftOut(w io.Writer, name string, resp *agent.ImportSessionsResponse) 
 	if turns > 0 {
 		fmt.Fprintf(w, "Left out %s that did not edit files in this repository only.\n", pluralCount(turns, "turn", "turns"))
 	}
+	printLeftOutReasons(w, resp)
+	if turns > 0 || len(resp.LeftOut) > 0 {
+		fmt.Fprintf(w, "To import a session whole, name it: entire import %s --session <id>\n", name)
+	}
+}
+
+func printLeftOutReasons(w io.Writer, resp *agent.ImportSessionsResponse) {
 	counts := map[string]int{}
 	for _, s := range resp.LeftOut {
 		counts[s.Reason]++
 	}
 	for _, reason := range slices.Sorted(maps.Keys(counts)) {
 		fmt.Fprintf(w, "Left out %s: the session %s.\n", pluralSessions(counts[reason]), tuiutil.SanitizeTerminalLabel(reason))
-	}
-	if turns > 0 || len(counts) > 0 {
-		fmt.Fprintf(w, "To import a session whole, name it: entire import %s --session <id>\n", name)
 	}
 }
 

@@ -1546,9 +1546,39 @@ esac
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		if _, err := importer.ImportSessions(context.Background(), agent.ImportSessionsRequest{Cloud: true, OutputDir: dir}); err == nil || !strings.Contains(err.Error(), "nobody named") {
+			t.Errorf("%s: cloud sessions without a name: err = %v", name, err)
+		}
 		s := resp.Sessions[0]
 		if s.TurnsLeftOut != 2 || len(s.Turns) != 2 || s.Turns[0].TokenUsage.InputTokens != 3 || s.Turns[0].CreatedAt.Year() != 2026 {
 			t.Errorf("%s: %+v", name, s)
 		}
+	}
+}
+
+func TestCloudKeyGoesOnlyWhereItIsNeeded(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	seen := filepath.Join(t.TempDir(), "seen")
+	t.Setenv("DEVIN_API_KEY", "ambient")
+	ea := newExternalAgent(t, testBinaryDir(t, `#!/bin/sh
+echo "$1 $DEVIN_API_KEY" >>"`+seen+`"
+case "$1" in
+  info) echo '`+validInfoJSON+`' ;;
+  import-sessions) echo '{"sessions":[],"left_out":[]}' ;;
+esac
+`))
+	for _, env := range [][]string{nil, {"DEVIN_API_KEY=given"}} {
+		if _, err := ea.ImportSessions(t.Context(), agent.ImportSessionsRequest{Env: env}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "info \nimport-sessions \nimport-sessions given\n"; string(got) != want {
+		t.Errorf("seen:\n%swant:\n%s", got, want)
 	}
 }

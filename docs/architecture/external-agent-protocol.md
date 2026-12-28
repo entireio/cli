@@ -69,6 +69,7 @@ Returns agent metadata and declared capabilities.
     "transcript_preparer": false,
     "transcript_fetcher": false,
     "session_importer": false,
+    "cloud_session_importer": false,
     "token_calculator": false,
     "text_generator": false,
     "hook_response_writer": false,
@@ -398,7 +399,13 @@ Writes past sessions of the current repository to files, for import as read-only
 - `turns_left_out` — Turns that may belong to another repository
 - `reason` — Shown to the user after the words "the session"
 
-Entire refuses the whole answer if a file is elsewhere, a turn's lines are out of order, or a session was not asked for. It asks the user before it imports named sessions.
+**Sessions in the agent's cloud.** An agent that also declares `capabilities.cloud_session_importer` can get `"cloud": true` in the request, from `entire import devin --cloud`. It then reads sessions from its cloud instead of this machine. `entire-agent-devin` follows [Devin's API documentation](https://docs.devin.ai/v3-openapi.json) and has only run against a stand-in server, never the real API.
+
+- Without `session_ids` it writes nothing. It lists the sessions the user can import by name, as `"available": [{"session_id": "s1", "title": "Fix the test", "updated_at": "2026-01-02T10:00:00Z"}]`, and the others in `left_out`
+- With `session_ids` it answers as above, and `people` is how many different people wrote in the sessions, at least. Entire tells the user before it saves them
+- The environment has `DEVIN_API_KEY`, the key of a Devin service user with the permission `ViewOrgSessions`, for this call only. Entire does not store it, and removes it from every other call to an external agent
+
+Entire refuses the whole answer if a file is elsewhere, a turn's lines are out of order, or a session was not asked for or, with `cloud`, was not named. It asks the user before it imports named sessions.
 
 ### Capability: `compact_transcript`
 

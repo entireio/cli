@@ -127,3 +127,156 @@ func TestImportDevin(t *testing.T) {
 	out, err = run("--session", "s9", "--force")
 	want("missing session", out, err, "no session was imported", "Session s9 is not imported: the session is not on this machine.")
 }
+
+const importDevinCloudScript = `#!/bin/sh
+echo "$1 key=$DEVIN_API_KEY org=$DEVIN_ORG_ID" >>"$SEEN/env"
+case "$1" in
+  info) echo '{"protocol_version":1,"name":"devin","type":"Devin","description":"x","protected_dirs":[],"hook_names":[],"capabilities":{"session_importer":true,"cloud_session_importer":'"$CLOUD"'}}' ;;
+  chunk-transcript) printf '{"chunks":["%s"]}' "$(base64 | tr -d '\n')" ;;
+  import-sessions)
+    cat >"$SEEN/request"
+    dir=$(sed 's/.*"output_dir":"\([^"]*\)".*/\1/' "$SEEN/request")
+    echo "$dir" >"$SEEN/dir"
+    [ -z "$FAIL" ] || { echo partial >"$dir/x"; echo "refused" >&2; exit 1; }
+    if ! grep -q session_ids "$SEEN/request"; then
+      cat <<'EOF'
+{"sessions":[],"left_out":[{"session_id":"devin-z","reason":"is still running"}],"available":[{"session_id":"devin-a","title":"Fix\u001b[31m it\nnow","updated_at":"2026-12-27T01:11:56Z"}]}
+EOF
+      exit
+    fi
+    printf '{"type":"user","id":"u1","text":"ASK %s"}\n{"type":"assistant","text":"REPLY %s"}\n' "$TOKEN" "$TOKEN" >"$dir/devin-a.jsonl"
+    echo '{"sessions":[{"session_id":"devin-a","session_file":"'"$dir"'/devin-a.jsonl","turns":[{"id":"u1","line_start":0,"line_end":2,"prompt":"ASK '"$TOKEN"'"}]}],"left_out":[],"people":2}' ;;
+esac
+`
+
+func TestImportDevin_Cloud(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	const child, key = "ENTIRE_TEST_IMPORT_CLOUD", "cog_TESTKEY"
+	if os.Getenv(child) == "" {
+		for _, cloud := range []string{"true", "false"} {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+			cmd.Env = append(os.Environ(), child+"=1", "CLOUD="+cloud)
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "PASS") {
+				t.Errorf("cloud_session_importer %s: %v\n%s", cloud, err, out)
+			}
+		}
+		return
+	}
+	setupAttachTestRepo(t)
+	t.Setenv("ENTIRE_TEST_TTY", "0")
+	repo, bin, seen := mustGetwd(t), t.TempDir(), t.TempDir()
+	write := func(path, content string, mode os.FileMode) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(seen, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write(filepath.Join(repo, ".entire", "settings.local.json"), `{"external_agents":true}`, 0o600)
+	write(filepath.Join(bin, "entire-agent-devin"), importDevinCloudScript, 0o755)
+	// Git runs this hook when the import writes a checkpoint.
+	write(filepath.Join(repo, ".git", "hooks", "reference-transaction"), "#!/bin/sh\necho \"hook key=$DEVIN_API_KEY\" >>\"$SEEN/env\"\n", 0o755)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://user:PASSWORD@github.com/acme/app.git")
+	t.Setenv("SEEN", seen)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	token := "ghp_" + strings.Repeat("aB3dE6gH9", 4)
+	t.Setenv("TOKEN", token)
+	run := func(args ...string) (string, error) {
+		t.Setenv("DEVIN_API_KEY", key)
+		t.Setenv("DEVIN_ORG_ID", "org-1")
+		cmd := newImportCmd()
+		cmd.SetArgs(append([]string{"devin", "--cloud"}, args...))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := cmd.Execute()
+		if strings.Contains(out.String(), key) || strings.Contains(out.String(), "PASSWORD") {
+			t.Errorf("a secret is in the output:\n%s", out.String())
+		}
+		if os.Getenv("CLOUD") == "true" {
+			if _, statErr := os.Stat(strings.TrimSpace(read("dir"))); !os.IsNotExist(statErr) {
+				t.Errorf("%v: the transcripts are still there", args)
+			}
+			if strings.Contains(read("request"), key) {
+				t.Error("the key is in the request")
+			}
+		}
+		return out.String(), err
+	}
+	stored := func() string {
+		return testutil.RunGit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)")
+	}
+	want := func(out string, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			if !strings.Contains(out, text) {
+				t.Errorf("%q is missing:\n%s", text, out)
+			}
+		}
+	}
+
+	if os.Getenv("CLOUD") == "false" {
+		if _, err := run(); err == nil || !strings.Contains(err.Error(), "cannot import cloud sessions; update it") {
+			t.Errorf("err = %v", err)
+		}
+		if strings.Contains(read("env"), "import-sessions") {
+			t.Error("an agent that does not know cloud sessions was asked for them")
+		}
+		return
+	}
+
+	before := stored()
+	out, err := run()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want(out, "1 session in the cloud", "  devin-a  2026-12-27  Fix it now\n", "Left out 1 session: the session is still running.", "Nothing was imported")
+	want(read("request"), `"cloud":true`)
+
+	out, err = run("--session", "devin-a")
+	if err == nil {
+		t.Errorf("imported without agreement:\n%s", out)
+	}
+	want(out, "1 session from the cloud", "at least 2 different people", "other repositories", "origin (https://github.com/acme/app.git)", "Nothing was changed")
+
+	t.Setenv("FAIL", "1")
+	if out, err := run("--session", "devin-a", "--force"); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+	t.Setenv("FAIL", "")
+	if after := stored(); after != before {
+		t.Errorf("something was stored:\n%s", after)
+	}
+
+	out, err = run("--session", "devin-a", "--force")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want(out, "Imported 1 turn(s)")
+	var content strings.Builder
+	for _, ref := range strings.Fields(testutil.RunGit(t, repo, "for-each-ref", "--format=%(refname)")) {
+		for _, file := range strings.Fields(testutil.RunGit(t, repo, "ls-tree", "-r", "--name-only", ref)) {
+			content.WriteString(testutil.RunGit(t, repo, "show", ref+":"+file))
+		}
+	}
+	want(content.String(), "REPLY")
+	if strings.Contains(content.String(), token) || strings.Contains(content.String(), key) {
+		t.Error("a secret was stored")
+	}
+	for _, line := range strings.Split(strings.TrimSpace(read("env")), "\n") {
+		if got := strings.Contains(line, "key="+key); got != strings.HasPrefix(line, "import-sessions ") {
+			t.Errorf("who has the key: %s", line)
+		}
+	}
+	want(read("env"), "hook key=\n", "info key= ")
+}

@@ -415,13 +415,16 @@ func (e *Agent) ImportSessions(ctx context.Context, req agent.ImportSessionsRequ
 	}
 	ctx, cancel := context.WithTimeout(ctx, importTimeout)
 	defer cancel()
-	stdout, err := e.run(ctx, stdin, "import-sessions")
+	stdout, err := e.runWith(ctx, req.Env, "", stdin, "import-sessions")
 	if err != nil {
 		return nil, err
 	}
 	var resp agent.ImportSessionsResponse
 	if err := json.Unmarshal(stdout, &resp); err != nil {
 		return nil, fmt.Errorf("import-sessions: invalid JSON: %w", err)
+	}
+	if req.Cloud && len(req.SessionIDs) == 0 && len(resp.Sessions) > 0 {
+		return nil, errors.New("import-sessions: it wrote cloud sessions that nobody named")
 	}
 	for _, s := range resp.Sessions {
 		if err := checkImportedSession(s, req); err != nil {
@@ -546,6 +549,15 @@ func (e *Agent) run(ctx context.Context, stdin []byte, args ...string) ([]byte, 
 // (agent.TextGenerationEnv): the repository is neither the working directory
 // nor named to the plugin.
 func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, args ...string) ([]byte, error) {
+	return e.runWith(ctx, nil, isolatedDir, stdin, args...)
+}
+
+// cloudKeyEnvVars hold keys to agents' clouds. A plugin only gets one for a call
+// that needs it, in runWith's env.
+var cloudKeyEnvVars = []string{"DEVIN_API_KEY"}
+
+// runWith is runIn with more environment variables.
+func (e *Agent) runWith(ctx context.Context, env []string, isolatedDir string, stdin []byte, args ...string) ([]byte, error) {
 	// Every error below labels its message with the subcommand, args[0], so an
 	// empty slice panics on the way to reporting the real failure rather than
 	// returning it. run is variadic and New is exported, so the callers are not
@@ -598,6 +610,11 @@ func (e *Agent) runIn(ctx context.Context, isolatedDir string, stdin []byte, arg
 		cmd.Env = append(cmd.Env, repoRootEnvVar+"="+repoRoot)
 		cmd.Dir = repoRoot
 	}
+
+	cmd.Env = append(slices.DeleteFunc(cmd.Env, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(cloudKeyEnvVars, func(key string) bool { return strings.EqualFold(name, key) })
+	}), env...)
 
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
