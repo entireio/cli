@@ -21,7 +21,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/settings"
 )
 
 const (
@@ -72,20 +71,19 @@ func shouldSkipForwardedHook(ctx context.Context, ag agent.Agent, event *agent.E
 // Anything short of a working Devin integration returns false, so the session
 // is still recorded through Claude Code's hooks.
 func devinHandlesHook(ctx context.Context) bool {
-	if os.Getenv(devinProjectDirEnv) == "" || !settings.IsExternalAgentsEnabled(ctx) {
+	if os.Getenv(devinProjectDirEnv) == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, devinGuardTimeout)
 	defer cancel()
-	// Named, so no other plugin is executed. The setting that allows running
-	// plugins at all was checked above.
-	if err := external.DiscoverAndRegisterNamedAlways(ctx, devinAgentName); err != nil {
+	// Loaded the way Devin's own hook loads it, so both succeed or fail alike.
+	if err := external.DiscoverAndRegisterNamed(ctx, devinAgentName); err != nil {
 		logging.Debug(ctx, "could not load the Devin agent", slog.String("error", err.Error()))
 		return false
 	}
 	devin, err := agent.Get(devinAgentName)
 	if err != nil {
-		return false // not installed
+		return false // not installed, or plugins not allowed
 	}
 	hooks, ok := agent.AsHookSupport(devin)
 	if !ok {

@@ -135,6 +135,7 @@ echo "$1" >> '` + runLog + `'
 case "$1" in
   info) echo '{"protocol_version":1,"name":"devin","type":"Devin","description":"d","protected_dirs":[],"hook_names":["stop"],"capabilities":{"hooks":true}}' ;;
   are-hooks-installed) if [ -e '` + marker + `' ]; then echo '{"installed":true}'; else echo '{"installed":false}'; fi ;;
+  parse-hook) echo null ;;
 esac
 `
 	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-devin"), []byte(script), 0o755))
@@ -230,4 +231,28 @@ func TestExecuteAgentHook_DevinRunsClaudeCodeHooks(t *testing.T) {
 	cmd = newCmd(`{"session_id":"installed","prompt":"hi"}`)
 	require.NoError(t, executeAgentHook(cmd, agent.AgentNameClaudeCode, "user-prompt-submit", false))
 	require.Empty(t, sessionFiles("installed"), "Devin's own hooks record this session")
+}
+
+// An external agent's hook runs only that agent's plugin. Scanning them all
+// would let an unrelated plugin that hangs use up the hook's time, and Claude
+// Code's hook has already stepped aside for this one.
+func TestHooksCmd_ExternalAgentHookIgnoresStalledPlugin(t *testing.T) {
+	// Cannot use t.Parallel: mutates $PATH, cwd, env, and the agent registry.
+	pluginDir, _, runLog := setupDevinPluginTest(t)
+	prependPath(t, pluginDir)
+	stalledRan := filepath.Join(pluginDir, "stalled-ran")
+	// Sorts before devin, so a scan would reach it first.
+	stalled := "#!/bin/sh\ntouch '" + stalledRan + "'\nexec sleep 8\n"
+	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-aaa"), []byte(stalled), 0o755))
+
+	cmd := newHooksCmd()
+	cmd.SetIn(strings.NewReader(`{"session_id":"s"}`))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"devin", "stop"})
+	require.NoError(t, cmd.ExecuteContext(context.Background()))
+	require.NoFileExists(t, stalledRan, "an unrelated plugin was run")
+	ran, err := os.ReadFile(runLog)
+	require.NoError(t, err)
+	require.Contains(t, string(ran), "parse-hook", "Devin's hook must reach its plugin")
 }

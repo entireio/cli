@@ -43,10 +43,11 @@ func newHooksCmd() *cobra.Command {
 			agentName := types.AgentName(args[0])
 			hookName := args[1]
 
-			// Lazily discover external agents only when actually needed.
+			// Lazily discover the external agent only when actually needed, and
+			// only this one: another plugin that stalls must not cost the hook.
 			discoveryCtx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 			defer cancel()
-			external.DiscoverAndRegister(discoveryCtx)
+			discoverErr := external.DiscoverAndRegisterNamed(discoveryCtx, agentName)
 
 			// Verify the agent was discovered
 			if _, err := agent.Get(agentName); err != nil {
@@ -59,6 +60,9 @@ func newHooksCmd() *cobra.Command {
 					logging.Debug(cmd.Context(), "ignoring hook for retired agent",
 						"agent", string(agentName), "hook", hookName)
 					return nil
+				}
+				if discoverErr != nil {
+					return fmt.Errorf("loading agent %q: %w", agentName, discoverErr)
 				}
 				return fmt.Errorf("unknown agent %q (not found as built-in or external plugin)", agentName)
 			}

@@ -39,6 +39,25 @@ var (
 // Errors during discovery are logged but do not prevent other agents from loading.
 // Discovery is skipped when the external_agents setting is not enabled.
 func DiscoverAndRegister(ctx context.Context) {
+	if externalAgentsAllowed(ctx) {
+		discoverAndRegister(ctx)
+	}
+}
+
+// DiscoverAndRegisterNamed is like DiscoverAndRegister for one agent: when the
+// external_agents setting allows plugins it runs only the binary matching name,
+// so an unrelated plugin that stalls cannot use up the caller's time. It
+// returns nil when plugins are not allowed or the binary is not installed.
+func DiscoverAndRegisterNamed(ctx context.Context, name types.AgentName) error {
+	if !externalAgentsAllowed(ctx) {
+		return nil
+	}
+	return discoverAndRegisterNamed(ctx, name, discoveryTimeout)
+}
+
+// externalAgentsAllowed reports whether settings allow running plugins, and
+// reports a refused grant.
+func externalAgentsAllowed(ctx context.Context) bool {
 	// settings.Load directly rather than settings.IsExternalAgentsEnabled: the
 	// disabled path needs the same object again to report a refused grant, and
 	// Load is uncached and already runs several times per hook.
@@ -46,14 +65,14 @@ func DiscoverAndRegister(ctx context.Context) {
 	if err != nil {
 		logging.Debug(ctx, "external agent discovery skipped (settings unreadable)",
 			slog.String("error", err.Error()))
-		return
+		return false
 	}
 	if !s.ExternalAgents {
 		reportExternalAgentsRejection(ctx, s)
 		logging.Debug(ctx, "external agent discovery disabled (external_agents not enabled in settings)")
-		return
+		return false
 	}
-	discoverAndRegister(ctx)
+	return true
 }
 
 // reportExternalAgentsRejection tells the user when discovery is off because
