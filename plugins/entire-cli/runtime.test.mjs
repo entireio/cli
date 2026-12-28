@@ -161,6 +161,9 @@ test('capture lists user and project hooks once and distinguishes plugin health'
     assert.deepEqual(status(cli).agents, []);
   }
   data.plugin_capture = 'Codex plugin selected. Last hook seen 2026-12-27T22:56:57Z. Check /hooks for event coverage.';
+  assert.deepEqual(status(cli).agents, []);
+  data.plugin_capture = 'Localized report';
+  data.recent_plugin_agents = ['Codex'];
   assert.deepEqual(status(cli).agents, ['Codex']);
   data.enabled = false;
   assert.deepEqual(status(cli).agents, []);

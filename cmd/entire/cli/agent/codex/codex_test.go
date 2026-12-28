@@ -200,3 +200,12 @@ func requireJSONL(t *testing.T, expected string, actual string) {
 		require.JSONEq(t, expectedLines[i], actualLines[i])
 	}
 }
+
+func TestCodexPluginHealthRecent(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, seen := range []time.Time{{}, now.Add(time.Minute), now.Add(-14 * 24 * time.Hour), now.Add(-time.Hour)} {
+		_, recent := codexPluginHealth(PluginProfile{LastSeen: seen}, now)
+		require.Equal(t, seen.Equal(now.Add(-time.Hour)), recent, "last seen %v", seen)
+	}
+}

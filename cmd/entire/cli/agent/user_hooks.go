@@ -467,7 +467,7 @@ func PayloadSessionIDField(raw []byte) string {
 type PluginHookPolicy interface {
 	UserHookInstaller
 	SwitchCapture(ctx context.Context, mode string) error
-	PluginCaptureReport(ctx context.Context, project bool) string
+	PluginCaptureReport(ctx context.Context, project bool) (message string, recent bool)
 	AllowPluginHook(ctx context.Context, userRule bool, getenv func(string) string) bool
 }
 

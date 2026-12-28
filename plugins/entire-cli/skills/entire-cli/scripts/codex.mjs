@@ -235,7 +235,9 @@ export function status(cli) {
   const agents = new Set([...projectAgents, ...userHooks]);
   // Older CLIs expose plugin health only as a report. Selection alone
   // does not establish that an enabled plugin has delivered a hook.
-  if (s.enabled && /^Codex plugin selected\. Last hook seen /m.test(s.plugin_capture)) agents.add('Codex');
+  if (s.enabled && Array.isArray(s.recent_plugin_agents)) {
+    for (const agent of s.recent_plugin_agents) agents.add(agent);
+  }
   return {enabled: s.enabled, enabledBy: s.enabled_by, agents: [...agents], projectAgents, userHooks,
     backend: s.checkpoint_backend,
     uncovered: s.uncovered_agents, outdated: s.hooks_outdated,

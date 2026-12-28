@@ -161,35 +161,36 @@ func PluginDisabled() bool {
 }
 
 // PluginCaptureReport distinguishes selection from observed coverage.
-func (ag *CodexAgent) PluginCaptureReport(ctx context.Context, project bool) string {
+func (ag *CodexAgent) PluginCaptureReport(ctx context.Context, project bool) (message string, recent bool) {
 	profile, err := ReadPluginProfile()
 	if err != nil {
-		return "Codex capture preference unavailable. Check codex-plugin.json and run entire doctor."
+		return "Codex capture preference unavailable. Check codex-plugin.json and run entire doctor.", false
 	}
 	if profile.Mode != CapturePlugin {
-		return ""
+		return "", false
 	}
 
 	if project && ag.ProjectHooksSupersede(ctx) {
-		return "Codex project hooks take precedence over the plugin."
+		return "Codex project hooks take precedence over the plugin.", false
 	}
 	if ag.InspectUserHooks(ctx).State != agent.UserHooksAbsent {
-		return "Codex plugin selected. Check user hooks and retry entire enable --global --codex-capture=plugin."
+		return "Codex plugin selected. Check user hooks and retry entire enable --global --codex-capture=plugin.", false
 	}
 	if PluginDisabled() {
-		return "Codex plugin selected but disabled in user settings. Enable Entire CLI and review /hooks, or run entire enable --global --codex-capture=hooks."
+		return "Codex plugin selected but disabled in user settings. Enable Entire CLI and review /hooks, or run entire enable --global --codex-capture=hooks.", false
 	}
-	return "Codex plugin selected. " + codexPluginHealth(profile, time.Now())
+	health, recent := codexPluginHealth(profile, time.Now())
+	return "Codex plugin selected. " + health, recent
 }
 
-func codexPluginHealth(profile PluginProfile, now time.Time) string {
+func codexPluginHealth(profile PluginProfile, now time.Time) (message string, recent bool) {
 	const remedy = " Review the Entire CLI plugin in /hooks or restore hooks with entire enable --global --codex-capture=hooks."
 	switch {
 	case profile.LastSeen.IsZero():
-		return "No plugin hook seen yet." + remedy
+		return "No plugin hook seen yet." + remedy, false
 	case profile.LastSeen.After(now) || now.Sub(profile.LastSeen) >= 14*24*time.Hour:
-		return "No recent plugin hook confirmed in the past 14 days." + remedy
+		return "No recent plugin hook confirmed in the past 14 days." + remedy, false
 	default:
-		return "Last hook seen " + profile.LastSeen.UTC().Format(time.RFC3339) + ". Check /hooks for event coverage."
+		return "Last hook seen " + profile.LastSeen.UTC().Format(time.RFC3339) + ". Check /hooks for event coverage.", true
 	}
 }

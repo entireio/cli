@@ -1370,10 +1370,11 @@ func normalizeWorktreePath(path string) string {
 
 // statusJSON is the JSON output for `entire status --json`.
 type statusJSON struct {
-	PluginCapture  string             `json:"plugin_capture,omitempty"`
-	Enabled        bool               `json:"enabled"`
-	Agents         []string           `json:"agents"`
-	ActiveSessions []sessionBriefJSON `json:"active_sessions"`
+	PluginCapture      string             `json:"plugin_capture,omitempty"`
+	RecentPluginAgents []string           `json:"recent_plugin_agents,omitempty"`
+	Enabled            bool               `json:"enabled"`
+	Agents             []string           `json:"agents"`
+	ActiveSessions     []sessionBriefJSON `json:"active_sessions"`
 	// AgentHelp is the machine-readable pointer for no-channel agents that parse
 	// `entire status --json` instead of the human footer. Set only on the
 	// success path (mirrors writeAgentHelpHint, which only renders when set up).
@@ -1728,7 +1729,7 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	if len(agents.project) > 0 {
 		result.Agents = agents.project
 	}
-	result.PluginCapture = pluginCaptureReport(ctx, true)
+	result.PluginCapture, result.RecentPluginAgents = pluginCaptureStatus(ctx, true)
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
 	if len(agents.userLevel) > 0 || result.PluginCapture != "" {
@@ -1753,7 +1754,8 @@ func userSettingsErrorText(ctx context.Context) string {
 type globalStatusJSON struct {
 	settings.RecordingRule
 
-	PluginCapture string `json:"plugin_capture,omitempty"`
+	PluginCapture      string   `json:"plugin_capture,omitempty"`
+	RecentPluginAgents []string `json:"recent_plugin_agents,omitempty"`
 
 	UserHooks         []string `json:"user_hooks"`
 	UserSettingsError string   `json:"user_settings_error,omitempty"`
@@ -1769,7 +1771,7 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		UserSettingsError: userSettingsErrorText(ctx),
 	}
 	if result.GlobalEnable {
-		result.PluginCapture = pluginCaptureReport(ctx, false)
+		result.PluginCapture, result.RecentPluginAgents = pluginCaptureStatus(ctx, false)
 		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
 	}
 	if jsonOutput {

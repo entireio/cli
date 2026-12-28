@@ -105,8 +105,9 @@ The server observes marker removal even with capture off.
 
 The plugin reports project agents and user hooks separately. Its combined
 `agents` list includes Codex when the CLI reports a recent plugin hook.
-The CLI currently exposes this signal only in the English plugin health
-report. An unknown report does not imply coverage. Only project agents
+Status JSON lists agents with recent, eligible plugin hooks in
+`recent_plugin_agents`. Older CLIs without this field still show their
+health report but cannot establish plugin coverage from prose. Only project agents
 count toward the checkout-specific enablement check.
 
 Each built-in PluginHookPolicy supplies its capture switch and health

@@ -72,22 +72,32 @@ func installGlobalCapture(cmd *cobra.Command, binary string, choices map[string]
 
 func pluginReport(ctx context.Context, installer agent.UserHookInstaller, project bool) string {
 	if policy, ok := agent.AsPluginHookPolicy(installer); ok {
-		return policy.PluginCaptureReport(ctx, project)
+		message, _ := policy.PluginCaptureReport(ctx, project)
+		return message
 	}
 	return ""
 }
 
 func pluginCaptureReport(ctx context.Context, project bool) string {
+	message, _ := pluginCaptureStatus(ctx, project)
+	return message
+}
+
+func pluginCaptureStatus(ctx context.Context, project bool) (string, []string) {
 	if !settings.UserTierEnablesEverywhere(ctx) {
-		return ""
+		return "", nil
 	}
-	var reports []string
+	var reports, recentAgents []string
 	for _, p := range pluginPolicies() {
-		if report := p.PluginCaptureReport(ctx, project); report != "" {
+		report, recent := p.PluginCaptureReport(ctx, project)
+		if recent {
+			recentAgents = append(recentAgents, string(p.Type()))
+		}
+		if report != "" {
 			reports = append(reports, report)
 		}
 	}
-	return strings.Join(reports, "\n")
+	return strings.Join(reports, "\n"), recentAgents
 }
 
 func registerCaptureFlags(cmd *cobra.Command) {
