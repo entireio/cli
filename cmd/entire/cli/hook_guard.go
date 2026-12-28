@@ -47,7 +47,10 @@ func shouldSkipForwardedHook(ctx context.Context, ag agent.Agent, event *agent.E
 		return false
 	}
 	if event.SessionRef == "" {
-		return ag.Name() == agent.AgentNameClaudeCode && devinHandlesHook(ctx)
+		// Only for events the dispatcher's ownership check lets through: it drops
+		// the others once the session is Devin's, without running the plugin.
+		return ag.Name() == agent.AgentNameClaudeCode &&
+			eventBypassesAgentOwnershipCheck(event.Type) && devinHandlesHook(ctx)
 	}
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
