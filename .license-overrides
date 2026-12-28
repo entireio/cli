@@ -14,3 +14,11 @@
 # and reports Unknown; MIT-0 is in .allowed-licenses.
 # https://github.com/segmentio/asm/blob/main/LICENSE
 github.com/segmentio/asm MIT-0
+
+# modernc.org/mathutil (a dependency of modernc.org/sqlite, through
+# modernc.org/libc) ships BSD-3-Clause: the standard three clauses, with
+# "the names of the authors" where the template names a copyright holder.
+# The classifier the CI job installs reports it as Unknown; BSD-3-Clause is
+# in .allowed-licenses.
+# https://gitlab.com/cznic/mathutil/-/blob/master/LICENSE
+modernc.org/mathutil BSD-3-Clause
