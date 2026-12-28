@@ -440,7 +440,8 @@ type TranscriptSanitizer interface {
 
 	// SanitizeTranscriptForStorage returns the transcript with non-portable state
 	// removed. It must return the input unchanged rather than nil when it cannot
-	// parse the transcript, so a sanitizer failure never loses the session.
+	// parse the transcript, so a sanitizer failure never loses the session. An
+	// empty, non-nil result means that nothing of the transcript may be stored.
 	SanitizeTranscriptForStorage(data []byte) []byte
 }
 

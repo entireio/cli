@@ -18,6 +18,9 @@ const projectContextField = "project_context"
 // field cannot hold it.
 var projectContextMarker = []byte(`"` + projectContextField + `"`)
 
+// sqliteHeader opens every SQLite database file.
+const sqliteHeader = "SQLite format 3\x00"
+
 // SanitizeTranscriptForStorage implements agent.TranscriptSanitizer.
 func (a *PiAgent) SanitizeTranscriptForStorage(data []byte) []byte {
 	return SanitizeStoredTranscript(data)
@@ -30,7 +33,14 @@ func (a *PiAgent) SanitizeTranscriptForStorage(data []byte) []byte {
 // Each record stays, with its ids and its other sections, and no line is added
 // or removed: checkpoint offsets count lines in this file. Lines it does not
 // change keep their exact bytes.
+//
+// Some Pi hosts keep the session in a SQLite file. Nothing can read that as a
+// Pi transcript, and redaction leaves it a broken database, so none of it is
+// stored: the result is empty, and not nil, which would keep the original.
 func SanitizeStoredTranscript(data []byte) []byte {
+	if bytes.HasPrefix(data, []byte(sqliteHeader)) {
+		return []byte{}
+	}
 	if !bytes.Contains(data, projectContextMarker) {
 		return data
 	}

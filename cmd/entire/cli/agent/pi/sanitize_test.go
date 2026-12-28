@@ -106,6 +106,33 @@ func TestSanitizeStoredTranscript_ConversationReadersSeeNoDifference(t *testing.
 	assert.Equal(t, 5, gotUsage.OutputTokens, "the fixture's usage must be counted for this comparison to mean anything")
 }
 
+// Called through the framework, which stores the original when a sanitizer
+// returns nil.
+func TestPiAgent_StoresNothingOfASQLiteFile(t *testing.T) {
+	t.Parallel()
+
+	for name, data := range map[string]string{
+		"header only":                    sqliteHeader,
+		"with rows":                      sqliteHeader + "\x10\x00\n" + piUserLine + "\n",
+		"rows that name project context": sqliteHeader + piSystemLine,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, agent.SanitizeTranscriptForStorage(&PiAgent{}, []byte(data)))
+		})
+	}
+	for name, data := range map[string]string{
+		"shorter than the header": sqliteHeader[:len(sqliteHeader)-1],
+		"another version":         "SQLite format 4\x00",
+		"header not at the start": piSessionLine + "\n" + sqliteHeader,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, data, string(agent.SanitizeTranscriptForStorage(&PiAgent{}, []byte(data))))
+		})
+	}
+}
+
 func TestPiAgent_SanitizesTranscriptForStorage(t *testing.T) {
 	t.Parallel()
 

@@ -1264,6 +1264,20 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	return nil
 }
 
+// writeTranscriptCopy writes stored, the sanitized form of raw, as the turn's
+// working copy. When the sanitizer kept nothing it removes the copy rather than
+// writing an empty one: an empty copy reads as a transcript that has not grown,
+// and a later commit would get no checkpoint.
+func writeTranscriptCopy(ctx context.Context, entireRoot *os.Root, logFile, sessionID string, raw, stored []byte) error {
+	if len(stored) == 0 && len(raw) > 0 {
+		logging.Warn(ctx, "transcript has nothing that can be stored, continuing without it",
+			slog.String("session_id", sessionID),
+			slog.Int("raw_bytes", len(raw)))
+		return osroot.RemoveNoSymlinks(entireRoot, logFile) //nolint:wrapcheck // the caller adds the context
+	}
+	return entiredir.WriteFile(entireRoot, logFile, stored, 0o600) //nolint:wrapcheck // the caller adds the context
+}
+
 // handleLifecycleTurnEnd handles turn end: validates transcript, extracts metadata,
 // detects file changes, saves step + checkpoint, transitions phase.
 //
@@ -1380,7 +1394,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// for why order matters. The agent's own rollout is untouched.
 	storedTranscript := agent.SanitizeTranscriptForStorage(ag, transcriptData)
 	logFile := sessionName + "/" + paths.TranscriptFileName
-	if err := entiredir.WriteFile(entireRoot, logFile, storedTranscript, 0o600); err != nil {
+	if err := writeTranscriptCopy(logCtx, entireRoot, logFile, sessionID, transcriptData, storedTranscript); err != nil {
 		copySpan.RecordError(err)
 		copySpan.End()
 		return fmt.Errorf("failed to write transcript: %w", err)
