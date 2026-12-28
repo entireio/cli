@@ -53,16 +53,34 @@ func transcriptRoot(filePath string) (*os.Root, string, error) {
 	return root, name, nil
 }
 
-// ReadTranscriptHead reads at most limit bytes from the start of a transcript,
+// TranscriptHeadSize is how much of a transcript the head readers return. It
+// is enough for any TranscriptFormatChecker to judge the format.
+const TranscriptHeadSize = 64 << 10
+
+// ReadTranscriptHead reads the first TranscriptHeadSize bytes of a transcript,
 // opening it as ReadTranscriptFile does. A missing file satisfies
 // os.IsNotExist.
-func ReadTranscriptHead(filePath string, limit int64) ([]byte, error) {
+func ReadTranscriptHead(filePath string) ([]byte, error) {
 	f, err := openTranscriptFile(filePath)
 	if err != nil {
 		return nil, err
 	}
+	return readHead(f)
+}
+
+// ReadStoredTranscriptHead is ReadTranscriptHead for Entire's own copy, named
+// relative to the .entire root.
+func ReadStoredTranscriptHead(root *os.Root, name string) ([]byte, error) {
+	f, err := osroot.OpenNoFollow(root, name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
+	}
+	return readHead(f)
+}
+
+func readHead(f *os.File) ([]byte, error) {
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, limit)) //nolint:wrapcheck // os error carries op and path
+	return io.ReadAll(io.LimitReader(f, TranscriptHeadSize)) //nolint:wrapcheck // os error carries op and path
 }
 
 func openTranscriptFile(filePath string) (*os.File, error) {

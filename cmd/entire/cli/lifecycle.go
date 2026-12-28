@@ -1717,8 +1717,8 @@ func prepareTurnTranscript(ctx, logCtx context.Context, ag agent.Agent, transcri
 func storeTurnTranscript(logCtx context.Context, ag agent.Agent, entireRoot *os.Root, sessionName, transcriptRef string) ([]byte, error) {
 	logFile := sessionName + "/" + paths.TranscriptFileName
 	if transcriptRef == "" {
-		stored, err := entiredir.ReadFile(entireRoot, logFile)
-		if err != nil || agent.CheckTranscriptFormat(ag, stored) == nil {
+		head, err := agent.ReadStoredTranscriptHead(entireRoot, logFile)
+		if err != nil || agent.CheckTranscriptFormat(ag, head) == nil {
 			return nil, nil //nolint:nilerr // no readable copy, or a usable one: leave it
 		}
 		if err := osroot.RemoveNoSymlinks(entireRoot, logFile); err != nil {

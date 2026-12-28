@@ -11,11 +11,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
-// sessionHeadLimit is how much of a session file the format check reads. Pi's
-// header line holds an ID, a timestamp and a few paths, so it fits many times
-// over; a first line longer than this is not one.
-const sessionHeadLimit = 64 << 10
-
 // sessionHeaderType is the "type" of the line every Pi session file starts with.
 const sessionHeaderType = "session"
 
@@ -34,17 +29,20 @@ var _ agent.TranscriptFormatChecker = (*PiAgent)(nil)
 
 // CheckTranscriptFormat implements agent.TranscriptFormatChecker.
 func (a *PiAgent) CheckTranscriptFormat(data []byte) error {
-	return checkSessionHead(data[:min(len(data), sessionHeadLimit)])
+	return checkSessionHead(data)
 }
 
 // checkSessionHead decides from the start of a file whether it is a Pi JSONL
 // session. Nothing but blank lines is accepted: Pi creates the file lazily.
+// Pi's header line holds an ID, a timestamp and a few paths, so a first line
+// longer than agent.TranscriptHeadSize is not one.
 //
 // It is the only place that judges content: the hooks and Pi's readers get here
-// through checkSessionFile, condensation through CheckTranscriptFormat. Support
-// for another session format starts here, and in checkSessionFile for the
-// extensions refused before the file has content.
+// through checkSessionContent, condensation through CheckTranscriptFormat.
+// Support for another session format starts here, and in checkSessionContent for
+// the extensions refused before the file has content.
 func checkSessionHead(head []byte) error {
+	head = head[:min(len(head), agent.TranscriptHeadSize)]
 	if bytes.HasPrefix(head, sqliteMagic) {
 		return errSessionFileSQLite
 	}
@@ -71,14 +69,20 @@ func checkSessionHead(head []byte) error {
 // missing or empty one is refused only by a database extension. A file that
 // cannot be read is not refused: whoever reads it reports that error.
 func checkSessionFile(path string) error {
-	head, err := agent.ReadTranscriptHead(path, sessionHeadLimit)
+	head, err := agent.ReadTranscriptHead(path)
 	if err != nil && !os.IsNotExist(err) {
 		return nil
 	}
-	if len(head) == 0 && hasDatabaseExtension(path) {
+	return checkSessionContent(path, head)
+}
+
+// checkSessionContent is checkSessionFile for content already read from path,
+// empty for a missing file.
+func checkSessionContent(path string, content []byte) error {
+	if len(content) == 0 && hasDatabaseExtension(path) {
 		return errSessionFileExtension
 	}
-	return checkSessionHead(head)
+	return checkSessionHead(content)
 }
 
 func hasDatabaseExtension(path string) bool {
@@ -90,11 +94,16 @@ func hasDatabaseExtension(path string) bool {
 	}
 }
 
-// readSessionFile reads a Pi session file, refusing one in another format.
-// Read errors are returned as they are, so os.IsNotExist works on them.
+// readSessionFile reads a Pi session file, refusing one in another format. It
+// checks the bytes it returns, not an earlier read of the file. Read errors are
+// returned as they are, so os.IsNotExist works on them.
 func readSessionFile(path string) ([]byte, error) {
-	if err := checkSessionFile(path); err != nil {
-		return nil, err
+	data, err := agent.ReadTranscriptFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err //nolint:wrapcheck // callers add context
 	}
-	return agent.ReadTranscriptFile(path) //nolint:wrapcheck // callers add context and test os.IsNotExist
+	if refused := checkSessionContent(path, data); refused != nil {
+		return nil, refused
+	}
+	return data, err //nolint:wrapcheck // callers add context and test os.IsNotExist
 }

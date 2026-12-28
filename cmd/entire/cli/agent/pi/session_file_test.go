@@ -44,7 +44,7 @@ func sessionFileCases() []sessionFileCase {
 		{"garbage", "t_abc-123.jsonl", []byte("\x01\x02 not json\n" + piHeaderLine), errSessionFileNoHeader},
 		{"JSON without a session header", "t_abc-123.jsonl", []byte(`{"type":"message","id":"m1"}` + "\n" + piHeaderLine), errSessionFileNoHeader},
 		{"JSON that is not an object", "t_abc-123.jsonl", []byte(`["session"]` + "\n"), errSessionFileNoHeader},
-		{"first line over the read limit", "t_abc-123.jsonl", []byte(`{"type":"session","x":"` + strings.Repeat("a", sessionHeadLimit) + `"}`), errSessionFileNoHeader},
+		{"first line over the read limit", "t_abc-123.jsonl", []byte(`{"type":"session","x":"` + strings.Repeat("a", agent.TranscriptHeadSize) + `"}`), errSessionFileNoHeader},
 	}
 }
 

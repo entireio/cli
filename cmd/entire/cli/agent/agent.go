@@ -425,8 +425,8 @@ type TranscriptFormatChecker interface {
 	Agent
 
 	// CheckTranscriptFormat returns why data is not a transcript of this
-	// agent, or nil. Empty data is accepted. The error is logged, so it must
-	// not quote data.
+	// agent, or nil. data may be only the first TranscriptHeadSize bytes, and
+	// empty data is accepted. The error is logged, so it must not quote data.
 	CheckTranscriptFormat(data []byte) error
 }
 
