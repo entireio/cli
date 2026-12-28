@@ -283,8 +283,10 @@ when known. Check for ignored settings, outdated hooks, shadowed user hooks
 and uncovered agents. A project hook can take precedence over a user hook.
 Enabled alone does not prove a particular session was captured or synced.
 
-Read codexCloudState (raw CLI codex_cloud.state) separately from hook trust.
-An absent field means no Cloud report. An active turn has started, recorded
+The optional codexCloudState field is reserved for CLIs that provide
+codex_cloud.state. If absent, use the session check below and report Cloud
+hook delivery as unverified. Keep hook trust separate from capture evidence.
+When present, active means a turn has started, recorded
 means earlier turns exist, and unobserved means no matching session record.
 For a resume check compare the exact caller and completed turn count using
 `entire session current --json` before and after a completed prompt. Keep

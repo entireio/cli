@@ -223,7 +223,8 @@ export function live(cli) {
 }
 
 // Only pass known state codes through. Cloud messages or session details can
-// contain repository data, and older CLIs have no per-caller report.
+// contain repository data. This optional input comes from CLI change 2067
+// (status_codex_cloud.go). The plugin branch CLI omits the report.
 const cloudStates = new Set(['disabled', 'unavailable', 'unidentified', 'unobserved',
   'worktree_mismatch', 'profile_mismatch', 'ended', 'stale', 'degraded', 'no_turn',
   'active', 'recorded']);

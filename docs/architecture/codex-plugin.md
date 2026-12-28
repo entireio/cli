@@ -57,10 +57,12 @@ an explicit path. The server never runs an installer on startup.
 ## Setup and capture
 
 The marketplace requests authentication on use. The command hooks have no
-MCP dependency. The status helper exposes a recognized CLI `codex_cloud.state`
-as `codexCloudState` separately from trust and agent coverage. It omits the
-field for older CLIs and drops the free-text message. A hosted coordinator
-must deliver lifecycle events for capture, regardless of VM installation.
+MCP dependency. The CLI on this branch does not emit `codex_cloud`. The helper
+reserves `codexCloudState` for builds with the optional status report from
+[CLI change 2067](https://entire.com/gh/entireio/-/trails/3757/changes/cli/2067).
+Without that report the helper omits the field. It maps unrecognized codes
+to `unknown` and drops free text. Hook trust and agent coverage stay separate.
+A hosted coordinator must deliver lifecycle events for automatic capture.
 
 The entire shortcut routes to the entire-cli skill. The overview keeps a
 failed account lookup independent of capture. The command map exposes names

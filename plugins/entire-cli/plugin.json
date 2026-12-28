@@ -36,7 +36,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Defer authentication until use and report Codex Cloud capture evidence directly from the CLI."
+        "release_notes": "Defer marketplace authentication until use and check capture through the CLI without an MCP connection."
       }
     }
   }
