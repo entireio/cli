@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,8 +18,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/agentimport"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/review/devin"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 )
 
@@ -46,6 +50,10 @@ This needs the entire-agent-devin plugin, enabled with
 'entire enable --agent devin'.`, agentimport.LookbackDays),
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			// An empty name must not turn into an import of everything.
+			if c.Flags().Changed("session") && (len(sessions) == 0 || slices.Contains(sessions, "")) {
+				return errors.New("--session needs the ID of a session")
+			}
 			return runImportExternal(c, devin.AgentName, sessions, dryRun, force)
 		},
 	}
@@ -94,7 +102,7 @@ func runImportExternal(c *cobra.Command, name types.AgentName, sessions []string
 			return errors.New("no session was imported")
 		}
 		if !dryRun {
-			warning := []string{fmt.Sprintf("This imports %s.", pluralSessions(len(resp.Sessions))), unreportedSessionWarning}
+			warning := []string{fmt.Sprintf("This imports %s.", pluralSessions(len(resp.Sessions))), unreportedSessionWarning, checkpointDestination(ctx)}
 			if err := confirmAttach(c.OutOrStdout(), c.ErrOrStderr(), warning, force); err != nil {
 				if errors.Is(err, errAttachDeclined) {
 					return nil
@@ -106,12 +114,47 @@ func runImportExternal(c *cobra.Command, name types.AgentName, sessions []string
 	if err := runImport(c, &externalImporter{ag: ag, sessions: resp.Sessions}, agentimport.Options{Now: now, DryRun: dryRun}); err != nil {
 		return err
 	}
+	if !dryRun {
+		fmt.Fprintln(c.OutOrStdout(), checkpointDestination(ctx))
+	}
 	if len(sessions) == 0 {
 		printLeftOut(c.OutOrStdout(), string(name), resp)
 	} else if len(resp.LeftOut) > 0 {
 		return NewSilentError(errors.New("not every named session was imported"))
 	}
 	return nil
+}
+
+// checkpointDestination says where new checkpoints go, as far as it is known
+// before a push.
+func checkpointDestination(ctx context.Context) string {
+	if held, err := strategy.CheckpointsHeldForManualPush(ctx); held || err != nil {
+		return "The checkpoints stay on this machine until you upload them with 'entire checkpoint push'."
+	}
+	remote, err := strategy.ResolveCheckpointSyncRemote(ctx)
+	if err != nil {
+		return "Entire can't tell where the checkpoints go with your next git push: " + err.Error()
+	}
+	target, disabled, err := strategy.CheckpointPushTarget(ctx, remote.Name)
+	switch {
+	case disabled:
+		return "The checkpoints stay on this machine: pushing sessions is turned off."
+	case err != nil:
+		return "Entire can't tell where the checkpoints go with your next git push: " + err.Error()
+	case target == "":
+		return "The checkpoints stay on this machine until the repository has a remote. Then they go there with your next git push."
+	}
+	if target == remote.Name {
+		if urls, err := gitremote.GetPushURLs(ctx, target); err == nil {
+			for i, url := range urls {
+				urls[i] = gitremote.RedactURLOrPath(url)
+			}
+			target += " (" + strings.Join(urls, ", ") + ")"
+		}
+	} else {
+		target = gitremote.RedactURLOrPath(target)
+	}
+	return "Your next git push sends the checkpoints to " + target + ", for everyone who can read it."
 }
 
 // printLeftOut says what a bulk import left out and how to import it.

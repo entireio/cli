@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 // importDevinScript is an agent that hands over session s1, or answers with
@@ -96,7 +98,11 @@ func TestImportDevin(t *testing.T) {
 	want("dry run", out, err, "", "Would import 1 turn(s) from 1 session(s)", "Left out 1 turn that", "Left out 2 sessions: the session belongs to another folder.", "--session <id>")
 
 	out, err = run("--session", "s1,s2")
-	want("no consent", out, err, "needs the user's confirmation", "Session s2 is not imported", unreportedSessionWarning, "Nothing was changed")
+	want("no consent", out, err, "needs the user's confirmation", "Session s2 is not imported", unreportedSessionWarning, "until the repository has a remote", "Nothing was changed")
+	for _, empty := range [][]string{{"--session", ""}, {"--session="}, {"--session", "s1,"}} {
+		out, err = run(empty...)
+		want("empty name", out, err, "needs the ID of a session")
+	}
 	if request, readErr := os.ReadFile(filepath.Join(seen, "request")); readErr != nil || !strings.Contains(string(request), `"session_ids":["s1","s2"]`) {
 		t.Errorf("request = %s, %v", request, readErr)
 	}
@@ -113,6 +119,9 @@ func TestImportDevin(t *testing.T) {
 	t.Setenv("LEFT", "")
 	out, err = run()
 	want("again", out, err, "", "Imported 0 turn(s) from 1 session(s) (1 already imported)")
+	testutil.RunGit(t, mustGetwd(t), "remote", "add", "origin", "https://user:PASSWORD@github.com/acme/app.git")
+	out, err = run()
+	want("with a remote", out, err, "", "Your next git push sends the checkpoints to origin (https://github.com/acme/app.git)")
 
 	t.Setenv("ANSWER", `{"sessions":[],"left_out":[{"session_id":"s9","reason":"is not on this machine"}]}`)
 	out, err = run("--session", "s9", "--force")
