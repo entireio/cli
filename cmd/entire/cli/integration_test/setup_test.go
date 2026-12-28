@@ -68,6 +68,9 @@ func TestMain(m *testing.M) {
 		// Run inside a Claude Code cloud session, a git-refs settings block
 		// would resolve to the v1 branch. Tests opt in through ExtraEnv.
 		"CLAUDE_CODE_REMOTE": "",
+		// Cloud hints belong to the fixture, not the machine running the suite.
+		"CODEX_CAAS_SESSION_ID": "",
+		"CODEX_ENVIRONMENT_ID":  "",
 	}
 	for k, v := range isolation {
 		if err := os.Setenv(k, v); err != nil {

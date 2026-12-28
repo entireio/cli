@@ -17,6 +17,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	checkpointremote "github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -341,6 +342,10 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 			b.WriteString("branch ")
 			b.WriteString(sty.render(sty.cyan, branch))
 		}
+	}
+
+	if report := inspectCodexCloud(ctx, s.Enabled); report != nil {
+		b.WriteString("\n  Codex Cloud · " + report.Message)
 	}
 
 	// Show enabled agents
@@ -945,6 +950,9 @@ func writeCheckpointSyncLines(ctx context.Context, b *strings.Builder, s *Entire
 		b.WriteString(sty.render(sty.yellow, "  ! "+malformedCheckpointRemoteLine(info.Malformed)))
 	}
 	if info.Unpushed > 0 {
+		if cloudsession.CodexCloudHint() {
+			b.WriteString("\n" + sty.render(sty.yellow, "  ! Verify checkpoint delivery before discarding this workspace."))
+		}
 		line := formatUnpushedCheckpointsLine(info)
 		// --outgoing lists the git-refs push queue; git-branch has no
 		// per-checkpoint answer to point at.
@@ -1384,6 +1392,7 @@ func normalizeWorktreePath(path string) string {
 
 // statusJSON is the JSON output for `entire status --json`.
 type statusJSON struct {
+	CodexCloud     *codexCloudReport  `json:"codex_cloud,omitempty"`
 	Enabled        bool               `json:"enabled"`
 	Agents         []string           `json:"agents"`
 	ActiveSessions []sessionBriefJSON `json:"active_sessions"`
@@ -1656,56 +1665,64 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.CheckpointRemoteIgnoredVerdict = syncInfo.IgnoredVerdict()
 		result.CheckpointRemoteMalformed = syncInfo.Malformed
 
-		result.ActiveSessions = statusActiveSessionsJSON(ctx)
+		states, readErr := statusSessionSnapshot(ctx)
+		result.ActiveSessions = statusActiveSessionsJSON(ctx, states)
+		result.CodexCloud = codexCloudStatus(ctx, true, states, readErr)
+	} else {
+		result.CodexCloud = codexCloudStatus(ctx, false, nil, nil)
 	}
 
 	return writeJSON(result)
 }
 
-// statusActiveSessionsJSON lists the sessions that have not ended, one entry
-// per session, sorted by agent then session ID. A store that cannot be read
-// yields none.
-func statusActiveSessionsJSON(ctx context.Context) []sessionBriefJSON {
-	sessions := []sessionBriefJSON{}
-	if store, err := session.NewStateStore(ctx); err == nil {
-		// Read-only, and one entry per session. Collapsing by agent hid a
-		// second session for the same agent in another worktree, and the
-		// finalize-on-read this replaces made `status --json` mutate the
-		// state it reports.
-		if states, err := store.ListReadOnly(ctx); err == nil {
-			for _, st := range states {
-				if st.IsEnded() {
-					continue
-				}
-				agentName := string(st.AgentType)
-				if agentName == "" {
-					agentName = unknownPlaceholder
-				}
-				branch := st.Branch
-				if branch == "" && st.WorktreePath != "" {
-					branch = resolveWorktreeBranch(ctx, st.WorktreePath)
-				}
-				sessions = append(sessions, sessionBriefJSON{
-					Agent:           agentName,
-					SessionID:       st.SessionID,
-					WorktreePath:    st.WorktreePath,
-					Branch:          branch,
-					Model:           st.ModelName,
-					Status:          sessionStatusLabel(st),
-					CaptureDegraded: st.CaptureDegradedAt != nil,
-				})
-			}
-			// Agent first so the listing stays grouped and readable;
-			// session ID breaks ties so two sessions for one agent have a
-			// deterministic order.
-			sort.Slice(sessions, func(i, j int) bool {
-				if sessions[i].Agent != sessions[j].Agent {
-					return sessions[i].Agent < sessions[j].Agent
-				}
-				return sessions[i].SessionID < sessions[j].SessionID
-			})
-		}
+// statusSessionSnapshot must not finalize or delete sessions as a side effect
+// of reading status. Use the same snapshot for the list and caller evidence.
+func statusSessionSnapshot(ctx context.Context) ([]*session.State, error) {
+	store, err := session.NewStateStore(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open session store: %w", err)
 	}
+	states, err := store.ListReadOnly(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return states, nil
+}
+
+// Keep one entry per session, including concurrent worktrees of the same agent.
+func statusActiveSessionsJSON(ctx context.Context, states []*session.State) []sessionBriefJSON {
+	sessions := []sessionBriefJSON{}
+	for _, st := range states {
+		if st.IsEnded() {
+			continue
+		}
+		agentName := string(st.AgentType)
+		if agentName == "" {
+			agentName = unknownPlaceholder
+		}
+		branch := st.Branch
+		if branch == "" && st.WorktreePath != "" {
+			branch = resolveWorktreeBranch(ctx, st.WorktreePath)
+		}
+		sessions = append(sessions, sessionBriefJSON{
+			Agent:           agentName,
+			SessionID:       st.SessionID,
+			WorktreePath:    st.WorktreePath,
+			Branch:          branch,
+			Model:           st.ModelName,
+			Status:          sessionStatusLabel(st),
+			CaptureDegraded: st.CaptureDegradedAt != nil,
+		})
+	}
+	// Agent first so the listing stays grouped and readable;
+	// session ID breaks ties so two sessions for one agent have a
+	// deterministic order.
+	sort.Slice(sessions, func(i, j int) bool {
+		if sessions[i].Agent != sessions[j].Agent {
+			return sessions[i].Agent < sessions[j].Agent
+		}
+		return sessions[i].SessionID < sessions[j].SessionID
+	})
 	return sessions
 }
 

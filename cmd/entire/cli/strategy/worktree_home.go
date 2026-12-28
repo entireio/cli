@@ -315,6 +315,13 @@ const (
 	homeByMarker
 )
 
+// SessionMatchesWorktree checks a read-only state snapshot against the current
+// checkout, including linked worktree moves and re-used paths.
+func SessionMatchesWorktree(ctx context.Context, state *SessionState, root string) bool {
+	verdict := homeAt(ctx, state, root)
+	return verdict == homeMovedHere || (isSessionHomeWorktree(root, state) && homeAtPath(state, root, verdict))
+}
+
 // homeAtPath reports whether the worktree at root, state's recorded home path,
 // is its home, given its marker verdict (homeAt). The marker decides when it
 // can; when it can't (no marker, or a failed check), the path and the
