@@ -47,6 +47,7 @@ const sessionVersion = 3
 
 // Entry kinds pi-durable core writes (pi-durable/src/entries.ts).
 const (
+	kindSystem     = "pi.system"
 	kindUser       = "pi.user"
 	kindAssistant  = "pi.assistant"
 	kindToolResult = "pi.tool-result"
@@ -64,6 +65,14 @@ const (
 
 // openBusyTimeout bounds how long a read waits for a writer's lock.
 const openBusyTimeout = 5 * time.Second
+
+// copyAttempts is how many times a copy is retried when the database changes
+// while it is being copied.
+const copyAttempts = 3
+
+// errSourceChanged reports a database or -wal that changed while it was being
+// copied, so the copy may be no single state of the database.
+var errSourceChanged = errors.New("pi-durable session changed while it was copied")
 
 // ErrNotDurableSession reports a SQLite database that is not a pi-durable
 // session: it lacks the tables pi-durable's storage creates.
@@ -87,14 +96,20 @@ func IsSQLite(header []byte) bool {
 // and the copy is read. A read-only connection is not used there because
 // SQLite still creates a -wal and -shm beside a WAL database it opens and,
 // being read-only, never removes them; nothing is created beside the session
-// file. A live read that fails falls back to the copy too.
+// file. A live read that fails falls back to the copy too; a copy taken while
+// the database changes is retried, then refused (copySnapshot).
+//
+// skipped counts the entries and messages that may hold conversation but could
+// not be rendered: records that do not parse, and kinds or roles this
+// conversion does not know. Entries that are not conversation (system entries,
+// plain resets, entries without messages) are not counted. A non-zero count
+// usually means pi-durable's format moved on; the transcript is still returned.
 //
 // Returns ErrNotDurableSession for a SQLite database without pi-durable's
 // tables.
-func ConvertFile(ctx context.Context, path, sessionID string) ([]byte, error) {
+func ConvertFile(ctx context.Context, path, sessionID string) (data []byte, skipped int, err error) {
 	live := hasLiveWriter(path)
 	var entries []storedEntry
-	var err error
 	if live {
 		entries, err = readLive(ctx, path)
 	}
@@ -102,7 +117,7 @@ func ConvertFile(ctx context.Context, path, sessionID string) ([]byte, error) {
 		entries, err = readCopy(ctx, path)
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return render(entries, sessionID, fileTime(path))
 }
@@ -139,13 +154,58 @@ func readCopy(ctx context.Context, path string) ([]storedEntry, error) {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	dst := filepath.Join(dir, "session.sqlite")
-	if err := copyFile(path, dst); err != nil {
-		return nil, err
+	for range copyAttempts {
+		if err = copySnapshot(path, dst, nil); !errors.Is(err, errSourceChanged) {
+			break
+		}
 	}
-	if err := copyFile(path+"-wal", dst+"-wal"); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, err
 	}
 	return readEntries(ctx, dst, false)
+}
+
+// copySnapshot copies the database at src and its -wal, if any, to dst and
+// dst-wal. The two files are copied one after the other, so a writer that
+// commits or checkpoints in between would leave a pair that is no single state
+// of the database: a corrupt read, or rows that do not belong together. A
+// change to either file's existence, size or modification time during the copy
+// is therefore reported as errSourceChanged, and the partial copy removed.
+// between, if not nil, runs after the database is copied; tests use it.
+func copySnapshot(src, dst string, between func()) error {
+	before := statSource(src)
+	if err := copyFile(src, dst); err != nil {
+		return err
+	}
+	if between != nil {
+		between()
+	}
+	if err := copyFile(src+"-wal", dst+"-wal"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if statSource(src) != before {
+		_ = os.Remove(dst)
+		_ = os.Remove(dst + "-wal")
+		return errSourceChanged
+	}
+	return nil
+}
+
+// fileStat is what copySnapshot compares to see a file change.
+type fileStat struct {
+	exists      bool
+	size, mtime int64
+}
+
+// statSource stats a database and its -wal.
+func statSource(path string) [2]fileStat {
+	var out [2]fileStat
+	for i, name := range []string{path, path + "-wal"} {
+		if info, err := os.Stat(name); err == nil {
+			out[i] = fileStat{exists: true, size: info.Size(), mtime: info.ModTime().UnixNano()}
+		}
+	}
+	return out
 }
 
 // readEntries returns the root conversation's entries in ID order, the order
@@ -309,6 +369,7 @@ type renderer struct {
 	lines    [][]byte
 	parent   *string
 	lastTime string
+	skipped  int
 }
 
 func (r *renderer) emit(v any, id, timestamp string) error {
@@ -351,16 +412,16 @@ func formatTime(t time.Time) string {
 // of the conversation needs are skipped: system entries (prompt and tool
 // configuration, not conversation), plain resets, and kinds pi-durable core
 // does not write. A record that does not parse is skipped rather than failing
-// the whole transcript.
-func render(entries []storedEntry, sessionID string, fallback time.Time) ([]byte, error) {
+// the whole transcript, and counted in skipped (see ConvertFile).
+func render(entries []storedEntry, sessionID string, fallback time.Time) (data []byte, skipped int, err error) {
 	r := &renderer{}
 	for _, e := range entries {
 		var rec record
-		if err := json.Unmarshal(e.record, &rec); err != nil {
+		if json.Unmarshal(e.record, &rec) != nil {
+			r.skipped++
 			continue
 		}
 		id := strconv.FormatInt(e.id, 10)
-		var err error
 		switch rec.Kind {
 		case kindUser, kindAssistant, kindToolResult:
 			err = r.emitMessages(id, rec.Model)
@@ -377,9 +438,16 @@ func render(entries []storedEntry, sessionID string, fallback time.Time) ([]byte
 			if len(rec.Model) > 0 {
 				err = r.emitSummary(id, id, rec.Model, false)
 			}
+		case kindSystem:
+		default:
+			// A kind pi-durable core does not write; one with messages may
+			// be conversation this conversion does not know yet.
+			if len(rec.Model) > 0 {
+				r.skipped++
+			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 
@@ -391,7 +459,7 @@ func render(entries []storedEntry, sessionID string, fallback time.Time) ([]byte
 		Type: "session", Version: sessionVersion, ID: sessionID, Timestamp: headerTime,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("encode pi session header: %w", err)
+		return nil, 0, fmt.Errorf("encode pi session header: %w", err)
 	}
 	var buf bytes.Buffer
 	buf.Write(header)
@@ -400,7 +468,7 @@ func render(entries []storedEntry, sessionID string, fallback time.Time) ([]byte
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
-	return buf.Bytes(), nil
+	return buf.Bytes(), r.skipped, nil
 }
 
 // emitMessages writes one Pi message entry per conversation message of an
@@ -409,12 +477,14 @@ func render(entries []storedEntry, sessionID string, fallback time.Time) ([]byte
 func (r *renderer) emitMessages(id string, model []json.RawMessage) error {
 	for i, raw := range model {
 		var m message
-		if err := json.Unmarshal(raw, &m); err != nil {
+		if json.Unmarshal(raw, &m) != nil {
+			r.skipped++
 			continue
 		}
 		switch m.Role {
 		case "user", "assistant", "toolResult":
 		default:
+			r.skipped++
 			continue
 		}
 		entryID := id
@@ -439,8 +509,9 @@ func (r *renderer) emitSummary(id, firstKept string, model []json.RawMessage, wr
 		return nil
 	}
 	var m message
-	if err := json.Unmarshal(model[0], &m); err != nil {
-		return nil //nolint:nilerr // an unreadable summary is skipped like any unreadable record
+	if json.Unmarshal(model[0], &m) != nil {
+		r.skipped++
+		return nil //nolint:nilerr // an unreadable summary is counted and skipped like any unreadable record
 	}
 	summary := contentText(m.Content)
 	if wrapped {

@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/internal/transcript/pidurable"
 )
 
@@ -127,7 +129,8 @@ func isSessionFileRefusal(err error) bool {
 // line-based redaction can handle; the database itself is never returned. Any
 // other file is refused with checkSessionContent's reason, and so is a database
 // that does not convert, with the conversion error attached; test with
-// isSessionFileRefusal. Read errors are returned as they are.
+// isSessionFileRefusal. Entries the conversion could not use are logged as a
+// count, never quoted. Read errors are returned as they are.
 func loadSessionFile(ctx context.Context, sessionID, path string) ([]byte, error) {
 	// Only the head decides whether to convert, so a database is not read into
 	// memory whole. Whatever is returned unconverted is checked again by
@@ -136,9 +139,14 @@ func loadSessionFile(ctx context.Context, sessionID, path string) ([]byte, error
 	if err != nil || !pidurable.IsSQLite(head) {
 		return readSessionFile(path)
 	}
-	data, convErr := pidurable.ConvertFile(ctx, path, sessionID)
+	data, skipped, convErr := pidurable.ConvertFile(ctx, path, sessionID)
 	if convErr != nil {
 		return nil, fmt.Errorf("%w: %w", errSessionFileSQLite, convErr)
+	}
+	if skipped > 0 {
+		logging.Warn(ctx, "pi: pi-durable session entries left out of the transcript",
+			slog.String("session_id", sessionID),
+			slog.Int("skipped", skipped))
 	}
 	return data, nil
 }
