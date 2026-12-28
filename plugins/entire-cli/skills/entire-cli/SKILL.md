@@ -1,6 +1,6 @@
 ---
 name: entire-cli
-description: Use the installed Entire CLI in Codex for capture, login, checkpoints, why a line changed, search, sessions, trails, reviews, findings, projects, Entire-hosted repositories, entire:// remotes, git-remote-entire, publishing, mirroring, dispatch, diagnostics and live streaming.
+description: Use official Entire MCP for hosted history and review, and the installed CLI for capture, login, checkpoints, why a line changed, search, sessions, trails, reviews, findings, projects, Entire-hosted repositories, entire:// remotes, git-remote-entire, publishing, mirroring, dispatch, diagnostics and live streaming.
 ---
 
 # Entire CLI
@@ -19,6 +19,25 @@ as a side effect of asking for help or status. For stream off or stop, use
 stream_stop immediately even if setup or another diagnostic failed.
 
 ## Choose the source
+
+- For hosted Entire data, prefer the official `entire` MCP server when
+  connected. Use `trail_get`, `change_get`, `finding_list` and `handoff_get`
+  for review. Use `history_for`, `search` and `checkpoint_get` for published
+  history. Request only the needed evidence. Do not send local files, session
+  prompts or credentials to the server. A checkout is optional for these reads.
+- For working tree state, local checkpoints, capture, CLI login, setup and
+  streaming, use `entire-cli` or the installed CLI. Only hooks record sessions.
+  Hosted access does not establish capture, CLI login or checkout access.
+- Use `entire_context` to verify the hosted account before changes. Check
+  the target repository, project and change. CLI account_status describes a
+  separate login. If identities or targets conflict, ask which to use.
+  Connect hosted MCP via Codex OAuth, never by forwarding CLI credentials.
+- Apply the same authorization and verification rules to both transports.
+  Never approve or merge without explicit authorization for that change.
+  Do not bypass confirmations via api_write or another transport. After
+  ambiguous writes, read back state before any retry. If hosted tools are
+  absent, use the CLI workflow below only with suitable access. Never
+  switch accounts to work around a denial.
 
 - For questions about supplied output, interpret it directly. Label observations
   from an excerpt and identify any missing fields that affect the conclusion.
@@ -92,7 +111,10 @@ Never supply fabricated host metadata or bypass a declined approval.
   The agents list combines projectAgents, userHooks and recent plugin activity.
   Inspect pluginCapture, shadowed and uncovered before claiming coverage.
   A recent hook alone does not verify every event.
-- For explicit sign-in or sign-out, use login or logout. The host asks for
+- For hosted MCP sign-in use `codex mcp login entire` in a trusted terminal.
+  For hosted disconnect use Codex MCP controls. Never revoke CLI sessions
+  to disconnect MCP. If the intended account is ambiguous, clarify first.
+- For explicit CLI sign-in or sign-out, use login or logout. The host asks for
   confirmation. Login uses the Codex browser prompt where available.
   A pending login continues in the background. Reuse it and verify with
   account_status. Repeat login only for an explicit reopen request in
@@ -280,7 +302,7 @@ parent trail `42` and change `widget/7`. Never substitute a pull request
 number or the parent number for the change. Use the project flag when
 targeting another namespace, as described by installed help.
 
-Use `entire trail show 42 --json` for parent intent and change links.
+For the CLI fallback, use `entire trail show 42 --json` for parent intent and change links.
 For that change, check `entire trail finding list widget/7 --freshness any --status any --include-dismissed --json`
 when supported. Follow pagination for totals or label the result partial.
 Group open current findings by severity, then separate stale, resolved and

@@ -21,6 +21,14 @@ test('marketplace installs the declared skill, icons and local runtime', () => {
   assert.ok(source.includes("version: '" + manifest.version + "'"));
 });
 
+test('hosted Entire uses its own OAuth transport alongside the local CLI', () => {
+  const servers = json('mcp.json').mcpServers;
+  assert.deepEqual(Object.keys(servers).sort(), ['entire', 'entire-cli']);
+  assert.deepEqual(servers.entire, {
+    type: 'streamable-http', url: 'https://mcp.entire.com/mcp'
+  });
+});
+
 test('portable manifest explicitly routes all seven Codex lifecycle hooks', () => {
   const hooks = json('plugin.json').extensions['com.openai'].hooks;
   assert.equal(hooks, './hooks/hooks.json');

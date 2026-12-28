@@ -7,6 +7,17 @@ operations that benefit from filtered output, explicit host approval or
 ownership of a long-running process. The server has no network listener
 or separate login store. Bundled hooks forward events to the CLI.
 
+## Two MCP connections
+
+Codex connects directly to Entire's official `entire` server over Streamable
+HTTP with client-managed OAuth. Hosted repository reads, trail operations,
+reviews and published history use the [hosted inventory](https://docs.entire.com/guides/mcp/reference).
+The local `entire-cli` server stays on stdio. It never proxies hosted tools
+or shares the CLI token with the remote server. Hosted `entire_context` and
+local `account_status` can identify different users. Neither is evidence of
+recording. Lifecycle events go directly from the bundled hooks to the CLI
+even when the hosted server is disconnected.
+
 ## Startup and checkout selection
 
 Codex starts Node over stdio using the installed plugin root. The server

@@ -8,6 +8,23 @@ A local Node MCP server provides thirteen tools for diagnostics, account access
 and streaming. Entire owns credential storage, capture hooks and redaction.
 See the [runtime design](../../docs/architecture/codex-plugin.md).
 
+## Hosted access and automatic capture
+
+The plugin also registers [Entire MCP](https://docs.entire.com/guides/mcp/overview)
+as `entire` at `https://mcp.entire.com/mcp`. Use it for hosted trails, review,
+findings and published code history. Check `/mcp` in Codex and connect the
+hosted server using `codex mcp login entire` in your terminal. Ask for `entire_context` to verify your account.
+CLI login and MCP authorization are separate. Avoid registering the same
+endpoint twice. This package uses the global endpoint. If you require a
+jurisdiction-specific endpoint, review [Entire's connection guide](https://docs.entire.com/guides/mcp/connect)
+before enabling it.
+
+Local `entire-cli` tools and the seven bundled hooks run independently of
+hosted sign-in. To verify automatic tracking, review the hooks in `/hooks`,
+enable capture as described below and check a new session after a prompt.
+A connected remote server cannot observe lifecycle events on its own.
+Hosts that only load skills or remote tools cannot provide plugin capture.
+
 ## Install from this checkout
 
 Run from the **root of this CLI repository** in a trusted local terminal

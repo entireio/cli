@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "entire-cli",
-  "version": "0.10.3",
-  "description": "Use the installed Entire CLI in Codex to trace code decisions, manage repositories, trails and sessions, and control live streams.",
+  "version": "0.11.0",
+  "description": "Track Codex sessions with Entire hooks, manage local capture and streaming, and use Entire MCP for hosted code history, trails and review.",
   "author": { "name": "Entire" },
   "repository": "https://github.com/entireio/cli",
   "extensions": {
@@ -11,7 +11,7 @@
       "interface": {
         "displayName": "Entire CLI",
         "shortDescription": "Manage Entire from Codex",
-        "longDescription": "Use the installed Entire CLI in a Codex checkout to trace decisions, inspect capture, update trails, resolve findings and manage sessions. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in uses Codex URL prompts or a local macOS browser. Managed streams support macOS and Linux.",
+        "longDescription": "Track sessions with trusted Codex hooks and enabled Entire capture. Connect the official Entire MCP server separately to review hosted trails, findings and history. Codex can run requested changes with your existing access. Streaming requires the stream plugin, verified session and redaction settings, and your confirmation before sharing prior history and new activity with Entire. Local MCP tools require Node.js and a single Git workspace. Browser sign-in uses Codex URL prompts or a local macOS browser. Managed streams support macOS and Linux.",
         "developerName": "Entire",
         "category": "Developer Tools",
         "defaultPrompt": [
@@ -36,7 +36,7 @@
       },
       "publication": {
         "countries": [],
-        "release_notes": "Report global capture coverage, clear stale login errors, distinguish stopped uploads from open streams and provision the plugin in Codex Cloud."
+        "release_notes": "Add the official Entire MCP server alongside local CLI tools and seven lifecycle hooks. Hosted OAuth and CLI login are independent."
       }
     }
   }
