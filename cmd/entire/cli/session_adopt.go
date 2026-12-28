@@ -31,12 +31,7 @@ import (
 type adoptOptions struct {
 	FromWorktree string
 	Force        bool
-	errOut       io.Writer // for the question before adopting, if there is one
 }
-
-// crossRepositoryAdoptWarning is shown before a session of an external agent
-// moves to another repository. Its transcript goes along whole.
-const crossRepositoryAdoptWarning = "This session was recorded in another repository. Its whole conversation so far, including what was done there, is saved in this one with the next commit."
 
 const adoptRecentWindow = 12 * time.Hour
 
@@ -56,8 +51,8 @@ the next commit can be linked normally.
 When the source and target share a Git session store, adoption moves the same
 session state file to the current worktree and requires --force or --yes.
 
-A session of an external agent, such as Devin, also needs --force or --yes, or
-your answer, to move to another repository: its whole conversation goes along.`,
+A session of an external agent, such as Devin, can only move to another worktree
+of the same repository.`,
 		Example: `  entire session adopt 019ed5fe-ec49-7a72-89fd-f38e323f5448 --from ../cli
   entire session adopt --from /path/to/source/worktree
   entire session adopt --from ../source-worktree --yes`,
@@ -67,14 +62,9 @@ your answer, to move to another repository: its whole conversation goes along.`,
 			if len(args) > 0 {
 				sessionID = args[0]
 			}
-			opts.errOut = cmd.ErrOrStderr()
 			// Without it, no external agent owns the session's transcript.
 			external.DiscoverAndRegister(cmd.Context())
-			err := runAdopt(cmd.Context(), cmd.OutOrStdout(), sessionID, opts)
-			if errors.Is(err, errAttachDeclined) {
-				return nil
-			}
-			return err
+			return runAdopt(cmd.Context(), cmd.OutOrStdout(), sessionID, opts)
 		},
 	}
 
@@ -112,8 +102,8 @@ func runAdopt(ctx context.Context, w io.Writer, sessionID string, opts adoptOpti
 		return err
 	}
 
-	if ag, err := agent.GetByAgentType(sourceState.AgentType); err == nil && external.IsExternal(ag) && !sameSessionStore {
-		if err := confirmAttach(w, opts.errOut, []string{crossRepositoryAdoptWarning, checkpointDestination(ctx)}, opts.Force); err != nil {
+	if !sameSessionStore {
+		if err := refuseExternalAgentAdopt(sourceState, sourceWorktree); err != nil {
 			return err
 		}
 	}
@@ -140,6 +130,26 @@ func runAdopt(ctx context.Context, w io.Writer, sessionID string, opts adoptOpti
 
 	writeAdoptResult(w, adopted, sourceWorktree, changes)
 	return nil
+}
+
+// refuseExternalAgentAdopt fails for a session of an external agent, which must
+// stay in its repository. Such an agent can keep the transcript in that
+// repository's Git directory, where it is lost with the repository or when Entire
+// is removed from it. A copy would miss what the agent goes on to do there.
+func refuseExternalAgentAdopt(source *session.State, sourceWorktree string) error {
+	ag, err := agent.GetByAgentType(source.AgentType)
+	if source.AgentType == "" {
+		// Adoption would take the type from the transcript's owner.
+		if owner, ok := agent.AgentForTranscriptPath(source.TranscriptPath, sourceWorktree); ok {
+			ag, err = owner, nil
+		}
+	}
+	if err != nil || !external.IsExternal(ag) {
+		return nil //nolint:nilerr // an agent that isn't known here isn't an external one
+	}
+	return fmt.Errorf("a %s session can't move to another repository, because its conversation is recorded in %s; nothing was changed. "+
+		"Start a new %s session in this repository for the work here, and commit the earlier work in the other one to save its conversation there",
+		ag.Type(), tuiutil.SanitizeDisplayLine(sourceWorktree), ag.Type())
 }
 
 // writeAdoptResult reports an adoption. The session ID comes from the state

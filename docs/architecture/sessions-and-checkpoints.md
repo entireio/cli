@@ -156,8 +156,8 @@ the session's branch/worktree/base metadata to the target, clears target-local
 checkpoint windows and checkpoint IDs (not the session's checkpoint history, see
 [Checkpoint history](#checkpoint-history)), and snapshots the target's current file
 changes so the next commit can link to the adopted session. A session of an
-external agent takes its whole transcript along, so moving it to another
-repository needs the user's agreement or `--force`.
+external agent only moves within its repository (`refuseExternalAgentAdopt`): the
+agent can keep the transcript in that repository's Git directory.
 
 Condensation reads a declared task transcript path whole into the checkpoint, so
 adoption validates each one (`validateAdoptTaskTranscript`). The path must be

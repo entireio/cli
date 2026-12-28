@@ -1958,7 +1958,6 @@ func TestSessionAdopt_ExternalAgent(t *testing.T) {
 		}
 		return
 	}
-	t.Setenv("ENTIRE_TEST_TTY", "0")
 	source, other := setupAdoptRepo(t), setupAdoptRepo(t)
 	worktree := filepath.Join(t.TempDir(), "worktree")
 	testutil.RunGit(t, source, "worktree", "add", "-q", "-b", "side", worktree)
@@ -1978,9 +1977,9 @@ esac
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	store := session.NewStateStoreWithDir(filepath.Join(source, ".git", session.SessionStateDirName))
 	now := time.Now()
-	for _, id := range []string{"s1", "s2"} {
+	for id, agentType := range map[string]types.AgentType{"s1": "Adopt Test Agent", "s2": "Adopt Test Agent", "untyped": ""} {
 		if err := store.Save(t.Context(), &session.State{
-			SessionID: id, AgentType: "Adopt Test Agent", StartedAt: now, LastInteractionTime: &now, Phase: session.PhaseActive,
+			SessionID: id, AgentType: agentType, StartedAt: now, LastInteractionTime: &now, Phase: session.PhaseActive,
 			BaseCommit: testutil.GetHeadHash(t, source), WorktreePath: source, TranscriptPath: filepath.Join(transcripts, id+".jsonl"),
 		}); err != nil {
 			t.Fatal(err)
@@ -1996,22 +1995,19 @@ esac
 		err := cmd.ExecuteContext(t.Context())
 		return out.String(), err
 	}
-	if out, err := adopt(worktree, "s1", "--force"); err != nil || !strings.Contains(out, "Adopted session s1") || strings.Contains(out, crossRepositoryAdoptWarning) {
+	if out, err := adopt(worktree, "s1", "--force"); err != nil || !strings.Contains(out, "Adopted session s1") {
 		t.Errorf("another worktree: %v\n%s", err, out)
 	}
-	if out, err := adopt(other, "s2"); err == nil || !strings.Contains(out, crossRepositoryAdoptWarning) || !strings.Contains(out, "Nothing was changed") {
-		t.Errorf("another repository, without agreement: %v\n%s", err, out)
-	}
-	if state, err := store.Load(t.Context(), "s2"); err != nil || state == nil || state.Phase != session.PhaseActive {
-		t.Errorf("the source session changed: %+v, %v", state, err)
-	}
-	t.Setenv("ENTIRE_TEST_TTY", "1")
-	askAttachConfirmation = func() (bool, error) { return false, nil } // in the child process only
-	if out, err := adopt(other, "s2"); err != nil || !strings.Contains(out, "Nothing was changed.") || strings.Contains(out, "Adopted") {
-		t.Errorf("declined: %v\n%s", err, out)
-	}
-	t.Setenv("ENTIRE_TEST_TTY", "0")
-	if out, err := adopt(other, "s2", "--force"); err != nil || !strings.Contains(out, crossRepositoryAdoptWarning) || !strings.Contains(out, "Adopted session s2") {
-		t.Errorf("another repository, agreed: %v\n%s", err, out)
+	for _, id := range []string{"s2", "untyped"} {
+		out, err := adopt(other, id, "--force")
+		if err == nil || !strings.Contains(err.Error(), "can't move to another repository") || !strings.Contains(err.Error(), "Start a new Adopt Test Agent session") {
+			t.Errorf("%s, another repository: %v\n%s", id, err, out)
+		}
+		if state, err := store.Load(t.Context(), id); err != nil || state == nil || state.Phase != session.PhaseActive || state.WorktreePath != source {
+			t.Errorf("%s: the source session changed: %+v, %v", id, state, err)
+		}
+		if state, err := session.NewStateStoreWithDir(filepath.Join(other, ".git", session.SessionStateDirName)).Load(t.Context(), id); err != nil || state != nil {
+			t.Errorf("%s: adopted anyway: %+v, %v", id, state, err)
+		}
 	}
 }
