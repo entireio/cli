@@ -16,6 +16,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
+	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
 // setupDiscoveryDir creates a temp directory containing a mock entire-agent-<name> binary.
@@ -851,5 +852,86 @@ func TestDiscoverAndRegister_ProjectSettingsGrantDoesNotRunBinaries(t *testing.T
 	}
 	if _, err := agent.Get(types.AgentName(name)); err == nil {
 		t.Errorf("agent %q registered from a project-file grant, want it refused", name)
+	}
+}
+
+// A target review runs in a worktree where external_agents is not set. The
+// variable points to the checkout that sets it and lets in one agent.
+func TestDiscoverAndRegister_ReviewAgent(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	t.Cleanup(osroot.ResetShared)
+	const local, granted = ".entire/settings.local.json", `{"external_agents":true}`
+	repo := func(files map[string]string) string {
+		dir := t.TempDir()
+		testutil.InitRepo(t, dir)
+		testutil.WriteFile(t, dir, "f.txt", "x")
+		testutil.GitAdd(t, dir, "f.txt")
+		for name, content := range files {
+			testutil.WriteFile(t, dir, name, content)
+		}
+		return dir
+	}
+	mine := repo(map[string]string{local: granted})
+	testutil.GitCommit(t, mine, "init")
+	target := filepath.Join(t.TempDir(), "target")
+	testutil.RunGit(t, mine, "worktree", "add", "-q", "-b", "feature", target)
+	notMine := repo(map[string]string{local: granted})
+	testutil.GitCommit(t, notMine, "init")
+	noGrant := filepath.Join(t.TempDir(), "no-grant")
+	testutil.RunGit(t, mine, "worktree", "add", "-q", "-b", "none", noGrant)
+	tracked := filepath.Join(t.TempDir(), "tracked")
+	testutil.RunGit(t, mine, "worktree", "add", "-q", "-b", "tracked", tracked)
+	testutil.WriteFile(t, tracked, local, granted)
+	testutil.RunGit(t, tracked, "add", "-f", local)
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	systemPath := string(os.PathListSeparator) + filepath.Dir(gitPath) + string(os.PathListSeparator) + "/bin"
+	t.Chdir(target)
+	run := func(name, path, value string) bool {
+		t.Setenv("PATH", path+systemPath)
+		t.Setenv(reviewAgentEnvVar, value)
+		DiscoverAndRegister(t.Context())
+		_, err := agent.Get(types.AgentName(name))
+		return err == nil
+	}
+	binaries := t.TempDir()
+	plant := func(dir, name string) {
+		if err := os.WriteFile(filepath.Join(dir, binaryPrefix+name), []byte(mockInfoScript(makeInfoJSON(name))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const other = "disc-review-other"
+	plant(binaries, other)
+	for i, tc := range []struct{ what, path, value string }{
+		{"no variable", binaries, ""},
+		{"no checkout", binaries, "NAME"},
+		{"relative checkout", binaries, "NAME:."},
+		{"checkout without the setting", binaries, "NAME:" + noGrant},
+		{"setting from a tracked file", binaries, "NAME:" + tracked},
+		{"another repository", binaries, "NAME:" + notMine},
+		{"a path as name", binaries, "../NAME:" + mine},
+		{"planted, relative PATH", ".", "NAME:" + mine},
+		{"planted, absolute PATH", target, "NAME:" + mine},
+	} {
+		name := fmt.Sprintf("disc-review-%d", i)
+		plant(binaries, name)
+		if strings.HasPrefix(tc.what, "planted") {
+			plant(target, name)
+		}
+		if run(name, tc.path, strings.ReplaceAll(tc.value, "NAME", name)) {
+			t.Errorf("%s: the agent was registered", tc.what)
+		}
+	}
+	plant(binaries, "disc-review")
+	if !run("disc-review", binaries, strings.TrimPrefix(ReviewAgentEnv("disc-review", mine), reviewAgentEnvVar+"=")) {
+		t.Error("the agent the user enabled was not registered")
+	}
+	if _, err := agent.Get(other); err == nil {
+		t.Error("another agent was registered too")
 	}
 }

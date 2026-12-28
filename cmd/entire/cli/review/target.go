@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/gitexec"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 )
@@ -149,7 +151,7 @@ func runTargetReview(ctx context.Context, cmd *cobra.Command, req targetReviewRe
 		return wrapReviewSilentError(deps.NewSilentError, errors.New("review target moved"))
 	}
 
-	env := reviewTargetChildEnv(cmd, callerWorktree)
+	env := append(reviewTargetChildEnv(cmd, callerWorktree), reviewTargetExternalAgentEnv(agents, callerWorktree)...)
 	childArgs := reviewTargetChildArgs(cmd, req.Positional, resolved.HeadSHA, forwardProfile)
 	if err := runReviewInWorktree(ctx, deps.RunInWorktree, prepared.Path, childArgs, env, cmd.InOrStdin(), cmd.OutOrStdout(), errOut); err != nil {
 		return wrapReviewSilentError(deps.NewSilentError, err)
@@ -168,6 +170,19 @@ func reviewTargetChildEnv(cmd *cobra.Command, callerWorktree string) []string {
 		env = append(env, envReviewTargetPrompt+"="+flag.Value.String())
 	}
 	return env
+}
+
+// reviewTargetExternalAgentEnv passes on that the user's checkout enables Devin,
+// the only external agent a review can launch. It is registered here only then.
+func reviewTargetExternalAgentEnv(agents []TrustAgent, callerWorktree string) []string {
+	if !slices.ContainsFunc(agents, func(a TrustAgent) bool { return a.Name == devinAgentName }) {
+		return nil
+	}
+	ag, err := agent.Get(devinAgentName)
+	if err != nil || !external.IsExternal(ag) {
+		return nil
+	}
+	return []string{external.ReviewAgentEnv(devinAgentName, callerWorktree)}
 }
 
 // takeTargetChildPrompt returns the --prompt a --target parent passed through

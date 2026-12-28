@@ -37,6 +37,7 @@ var nonRelocationReads = map[string]string{
 	`"OPENCODE_CONFIG_CONTENT"`:   "inline config merged into the generation config handed to opencode, not a location",
 	`"CLAUDE_PROJECT_DIR"`:        "the Claude session's launch directory, exported to hooks; only decides which project settings file a user-level hook defers to",
 	"ReviewHooksOwnSessionEnvVar": "Entire's own marker for a review session whose injected settings carry Entire's hooks, not a location",
+	"reviewAgentEnvVar":           "ENTIRE_REVIEW_EXTERNAL_AGENT, Entire's own pointer to the checkout that enables a review's external agent, not where the agent keeps state",
 	"adcCredentialsEnvVar":        "GOOGLE_APPLICATION_CREDENTIALS, a credential file agy reads, not where it keeps state; checked only so a value the user set is inherited unchanged",
 }
 

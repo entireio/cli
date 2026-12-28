@@ -36,6 +36,9 @@ func TestReviewers_PromptNeverInArgv(t *testing.T) {
 	for _, name := range names {
 		reviewer := launchableReviewerFor(string(name))
 		if reviewer == nil {
+			if name == devin.AgentName {
+				t.Error("devin has no review runner")
+			}
 			continue
 		}
 		tmpl, ok := reviewer.(*reviewtypes.ReviewerTemplate)

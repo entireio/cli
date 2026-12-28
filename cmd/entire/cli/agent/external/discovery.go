@@ -15,8 +15,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/cmd/entire/cli/gitdir"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 )
 
@@ -24,6 +26,18 @@ const (
 	binaryPrefix = "entire-agent-"
 	osWindows    = "windows"
 )
+
+// reviewAgentEnvVar tells `entire review --target` in its worktree, which has no
+// .entire/settings.local.json, that the user's own checkout enables an external
+// agent. The hooks of the agent that the review starts run there too and need it
+// to capture the session. It is not a grant: reviewAgent looks the grant up.
+const reviewAgentEnvVar = "ENTIRE_REVIEW_EXTERNAL_AGENT"
+
+// ReviewAgentEnv returns the environment entry that lets the agent name take part
+// in a review in another worktree. checkout is the worktree that enables it.
+func ReviewAgentEnv(name types.AgentName, checkout string) string {
+	return reviewAgentEnvVar + "=" + string(name) + ":" + checkout
+}
 
 // discoveryTimeout caps the total time spent scanning $PATH for external agents.
 const discoveryTimeout = 10 * time.Second
@@ -49,11 +63,71 @@ func DiscoverAndRegister(ctx context.Context) {
 		return
 	}
 	if !s.ExternalAgents {
+		if value := os.Getenv(reviewAgentEnvVar); value != "" {
+			name, err := reviewAgent(ctx, value)
+			if err == nil {
+				err = DiscoverAndRegisterNamedAlways(ctx, name)
+			}
+			if err != nil {
+				logging.Warn(ctx, "the review's external agent is not available", slog.String("error", err.Error()))
+			}
+			return
+		}
 		reportExternalAgentsRejection(ctx, s)
 		logging.Debug(ctx, "external agent discovery disabled (external_agents not enabled in settings)")
 		return
 	}
 	discoverAndRegister(ctx)
+}
+
+// reviewAgent returns the agent named in a reviewAgentEnvVar value, if a worktree
+// of this repository really enables external agents, and if its binary does not
+// come from the worktree under review.
+func reviewAgent(ctx context.Context, value string) (types.AgentName, error) {
+	name, checkout, _ := strings.Cut(value, ":")
+	if name == "" || strings.ContainsAny(name, `/\`) || !filepath.IsAbs(checkout) {
+		return "", fmt.Errorf("invalid %s", reviewAgentEnvVar)
+	}
+	here, err := gitdir.CommonDir(ctx)
+	if err != nil {
+		return "", fmt.Errorf("resolve this repository: %w", err)
+	}
+	there, err := gitdir.CommonDirForPath(ctx, checkout)
+	if err != nil {
+		return "", fmt.Errorf("resolve the repository of %s: %w", checkout, err)
+	}
+	if !sameFile(here, there) {
+		return "", fmt.Errorf("%s belongs to another repository", checkout)
+	}
+	s, err := settings.Load(settings.WithWorktreeRoot(ctx, checkout))
+	if err != nil {
+		return "", fmt.Errorf("read the settings of %s: %w", checkout, err)
+	}
+	if !s.ExternalAgents {
+		return "", fmt.Errorf("%s does not enable external agents", checkout)
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return "", fmt.Errorf("resolve this worktree: %w", err)
+	}
+	binary, err := lookPathExternalAgent(binaryPrefix + name)
+	if err != nil {
+		return "", fmt.Errorf("find external agent %q: %w", name, err)
+	}
+	for dir := filepath.Dir(binary); ; dir = filepath.Dir(dir) {
+		if sameFile(dir, root) {
+			return "", fmt.Errorf("external agent %q is in the worktree under review", name)
+		}
+		if dir == filepath.Dir(dir) {
+			return types.AgentName(name), nil
+		}
+	}
+}
+
+func sameFile(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b) //nolint:gosec // only compared, never opened
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // reportExternalAgentsRejection tells the user when discovery is off because

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -168,5 +170,16 @@ func TestDedupeStrings(t *testing.T) {
 	}
 	if got := dedupeStrings(nil); got != nil {
 		t.Errorf("dedupeStrings(nil) = %v, want nil", got)
+	}
+}
+
+// Devin is an external agent, so no list of built-in agents brings it in.
+func TestDevinIsAReviewAgent(t *testing.T) {
+	t.Parallel()
+	if !slices.Contains(knownReviewAgents, devinAgentName) {
+		t.Error("the trust gate does not know devin")
+	}
+	if cfg := defaultReviewAgentConfig(DefaultProfileName, devinAgentName); !strings.Contains(cfg.Prompt, defaultAgentReviewPrompt) {
+		t.Errorf("default config = %+v", cfg)
 	}
 }

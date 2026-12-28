@@ -34,8 +34,13 @@ const (
 
 // scopeDiffArgs make git print its own diff whatever the repository or the user
 // configured. External diff and textconv programs are for reading at a terminal,
-// and .gitmodules can leave out a submodule's change.
-var scopeDiffArgs = []string{"--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty"}
+// and .gitmodules can leave out a submodule's change. Unlike `git diff`,
+// diff-index never writes the user's index.
+var scopeDiffArgs = []string{"diff-index", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=dirty"}
+
+// lfsPointer starts the text Git LFS commits in place of a file. Any path can be
+// stored that way, with a line in .gitattributes.
+const lfsPointer = "\n+version https://git-lfs.github.com/spec/"
 
 // ScopeDiff renders the changes a review covers as a prompt section, for an
 // agent that cannot run git during a review: the diff of the working tree
@@ -51,7 +56,7 @@ func ScopeDiff(ctx context.Context, repoRoot, baseRef string) (section, omitted 
 		return "", "", fmt.Errorf("find where the branch left %s: %w", baseRef, err)
 	}
 	base = strings.TrimSpace(base)
-	diff, err := runGit(ctx, repoRoot, append(slices.Clone(scopeDiffArgs), base, "--")...)
+	diff, err := runGit(ctx, repoRoot, append(slices.Clone(scopeDiffArgs), "--patch", base, "--")...)
 	if err != nil {
 		return "", "", fmt.Errorf("diff against %s: %w", baseRef, err)
 	}
@@ -65,13 +70,18 @@ func ScopeDiff(ctx context.Context, repoRoot, baseRef string) (section, omitted 
 	}
 	untracked := splitNUL(out)
 	files := append(splitFileDiffs(diff), hiddenText...)
-	if len(files) == 0 && len(untracked) == 0 {
+	if len(files) == 0 && len(binary) == 0 && len(untracked) == 0 {
 		return "", "", nil
 	}
 
 	var b strings.Builder
 	b.WriteString("You may not be able to run git here, so the changes in scope follow. Read the files themselves for context.")
-	var omissions []string
+	var omissions, pointers []string
+	for _, file := range files {
+		if strings.Contains(file, lfsPointer) {
+			pointers = append(pointers, fileDiffName(file))
+		}
+	}
 	if len(files) > 0 {
 		shown, cut := cutFileDiffs(files, maxScopeDiffBytes)
 		marker := rand.Text()
@@ -86,6 +96,11 @@ func ScopeDiff(ctx context.Context, repoRoot, baseRef string) (section, omitted 
 		b.WriteString("\n\nThese files changed too, but git takes them for binary, so their change is not shown. Read each one that could hold code or settings, and name in your report those whose change you could not check:\n")
 		writeFileList(&b, binary)
 		omissions = append(omissions, fmt.Sprintf("the changes to %s git takes for binary are not shown", pluralFiles(len(binary))))
+	}
+	if len(pointers) > 0 {
+		b.WriteString("\n\nThese files are stored with Git LFS, so the diff shows only a pointer and not what changed. Read each one that could hold code or settings, and say in your report that you did not see its change:\n")
+		writeFileList(&b, pointers)
+		omissions = append(omissions, fmt.Sprintf("the changes to %s stored with Git LFS are not shown", pluralFiles(len(pointers))))
 	}
 	if len(untracked) > 0 {
 		b.WriteString("\n\nNew files git does not track yet, also in scope. Read each one:\n")
@@ -145,16 +160,27 @@ func binaryChanges(ctx context.Context, repoRoot, base string) (text []string, b
 			continue
 		}
 		probed++
-		if probed <= maxTextProbe && smallEnoughToProbe(ctx, repoRoot, base, names) {
-			args := append(slices.Clone(scopeDiffArgs), "--text", base, "--")
+		if probed <= maxTextProbe {
 			// Names are not patterns.
-			diff, err := runGit(ctx, repoRoot, append(append([]string{"--literal-pathspecs"}, args...), names...)...)
-			if err != nil {
-				return nil, nil, fmt.Errorf("diff %q as text: %w", names, err)
+			diffNames := func(arg string) (string, error) {
+				args := append([]string{"--literal-pathspecs"}, scopeDiffArgs...)
+				return runGit(ctx, repoRoot, append(append(args, "--patch", arg, base, "--"), names...)...)
 			}
-			if !strings.Contains(diff, "\x00") {
-				text = append(text, splitFileDiffs(diff)...)
-				continue
+			diff, err := diffNames("--no-text")
+			if err != nil {
+				return nil, nil, fmt.Errorf("diff %q: %w", names, err)
+			}
+			if len(splitFileDiffs(diff)) == 0 {
+				continue // only its timestamp changed
+			}
+			if smallEnoughToProbe(ctx, repoRoot, base, names) {
+				if diff, err = diffNames("--text"); err != nil {
+					return nil, nil, fmt.Errorf("diff %q as text: %w", names, err)
+				}
+				if !strings.Contains(diff, "\x00") {
+					text = append(text, splitFileDiffs(diff)...)
+					continue
+				}
 			}
 		}
 		binary = append(binary, names[len(names)-1])
@@ -182,22 +208,28 @@ const fileDiffHeader = "diff --git "
 
 // splitFileDiffs splits a diff into one part per file. Every line of a file's
 // content starts with a space, a sign or a backslash, so it cannot look like the
-// header of the next one.
+// header of the next one. A part that is only a header is left out: diff-index
+// prints that for a file whose timestamp changed and nothing else.
 func splitFileDiffs(diff string) []string {
 	var files []string
 	for diff != "" {
-		next := strings.Index(diff[1:], "\n"+fileDiffHeader)
-		if next < 0 {
-			if !strings.HasSuffix(diff, "\n") {
-				diff += "\n"
-			}
-			return append(files, diff)
+		end := len(diff)
+		if next := strings.Index(diff[1:], "\n"+fileDiffHeader); next >= 0 {
+			end = next + 2
 		}
-		end := next + 2
-		files = append(files, diff[:end])
+		file := strings.TrimSuffix(diff[:end], "\n") + "\n"
+		if strings.Count(file, "\n") > 1 {
+			files = append(files, file)
+		}
 		diff = diff[end:]
 	}
 	return files
+}
+
+// fileDiffName returns the paths in a file diff's header line.
+func fileDiffName(file string) string {
+	header, _, _ := strings.Cut(strings.TrimPrefix(file, fileDiffHeader), "\n")
+	return header
 }
 
 // cutFileDiffs joins the diffs and keeps them within limit. Every file gets its
@@ -209,8 +241,7 @@ func cutFileDiffs(files []string, limit int) (shown string, cut []string) {
 	for _, file := range files {
 		part := cutAtLine(file, max(min(share, limit-b.Len()), 0))
 		if len(part) < len(file) {
-			header, _, _ := strings.Cut(strings.TrimPrefix(file, fileDiffHeader), "\n")
-			cut = append(cut, header)
+			cut = append(cut, fileDiffName(file))
 			if part != "" && !strings.HasSuffix(part, "\n") {
 				part = cutAtLine(part, len(part)-1) + "\n"
 			}

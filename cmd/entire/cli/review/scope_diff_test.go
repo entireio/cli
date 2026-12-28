@@ -1,12 +1,14 @@
 package review
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	reviewtypes "github.com/entireio/cli/cmd/entire/cli/review/types"
@@ -194,7 +196,7 @@ func TestScopeDiff_ChangesGitTakesForBinary(t *testing.T) {
 			t.Errorf("unexpected %q", unwanted)
 		}
 	}
-	if strings.Count(got, "+// ODD NAME") != 1 {
+	if strings.Count(got, "+// ODD NAME") != 1 || strings.Count(got, "+// ADDED") != 1 {
 		t.Error("the name was taken for a pattern")
 	}
 	if !strings.Contains(omitted, "2 files git takes for binary") {
@@ -252,6 +254,10 @@ func TestAddScopeDiff(t *testing.T) {
 
 func TestCutFileDiffs(t *testing.T) {
 	t.Parallel()
+	// Some versions of git print a header for a file whose timestamp changed.
+	if got := splitFileDiffs(fileDiffHeader + "a b\n" + fileDiffHeader + "c d\n+line\n" + fileDiffHeader + "e f"); !slices.Equal(got, []string{fileDiffHeader + "c d\n+line\n"}) {
+		t.Errorf("splitFileDiffs = %q", got)
+	}
 	file := func(name string, size int) string {
 		return fileDiffHeader + name + "\n" + strings.Repeat("+line\n", size/6)
 	}
@@ -311,5 +317,65 @@ func TestCutAtLine(t *testing.T) {
 		if got := cutAtLine(tc.in, tc.limit); got != tc.want || !utf8.ValidString(got) {
 			t.Errorf("cutAtLine(%q, %d) = %q, want %q", tc.in, tc.limit, got, tc.want)
 		}
+	}
+}
+
+// The user's index is theirs, and a new timestamp alone is no change.
+func TestScopeDiff_LeavesTheIndexAlone(t *testing.T) {
+	t.Parallel()
+	dir := scopeDiffRepo(t)
+	testutil.WriteFile(t, dir, "nul.bin", strings.Repeat("a\x00b\n", maxTextProbeBytes/4+1))
+	testutil.GitAdd(t, dir, "nul.bin")
+	testutil.GitCommit(t, dir, "binary")
+	if _, err := runGit(t.Context(), dir, "branch", "-f", "base"); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(dir, ".git", "index")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"kept.txt", "nul.bin"} {
+		if err := os.Chtimes(filepath.Join(dir, name), time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, omitted, err := ScopeDiff(t.Context(), dir, "base")
+	if err != nil || got != "" || omitted != "" {
+		t.Errorf("ScopeDiff = %q, %q, %v; want nothing", got, omitted, err)
+	}
+	after, err := os.ReadFile(index)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the index was written (%v)", err)
+	}
+}
+
+// With Git LFS installed, one line in .gitattributes makes the diff of any file a
+// pointer.
+func TestScopeDiff_NamesLFSFiles(t *testing.T) {
+	t.Parallel()
+	dir := scopeDiffRepo(t)
+	testutil.WriteFile(t, dir, "code.go", "version https://git-lfs.github.com/spec/v1\noid sha256:1\nsize 5\n")
+	testutil.WriteFile(t, dir, "docs.md", "see version https://git-lfs.github.com/spec/v1\n")
+	if _, err := runGit(t.Context(), dir, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	got, omitted, err := ScopeDiff(t.Context(), dir, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, found := strings.Cut(got, "stored with Git LFS")
+	if !found || !strings.Contains(list, "code.go") || strings.Contains(list, "docs.md") || !strings.Contains(omitted, "1 file stored with Git LFS") {
+		t.Errorf("omitted = %q, prompt:\n%s", omitted, got)
+	}
+}
+
+func TestScopeDiff_OnlyABinaryChange(t *testing.T) {
+	t.Parallel()
+	dir := scopeDiffRepo(t)
+	testutil.WriteFile(t, dir, "kept.txt", "\x00")
+	got, omitted, err := ScopeDiff(t.Context(), dir, "base")
+	if err != nil || !strings.Contains(got, `- "kept.txt"`) || omitted == "" {
+		t.Errorf("ScopeDiff = %q, %q, %v", got, omitted, err)
 	}
 }

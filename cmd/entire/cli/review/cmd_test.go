@@ -1485,3 +1485,45 @@ func TestRunReview_TrailQuotesOnlyFilesPresentBeforeTheReview(t *testing.T) {
 		t.Error("notes.txt is in the scope, though the reviewer wrote it during the run")
 	}
 }
+
+// scopeDiffReviewer cannot run git, so its prompt must carry the diff.
+type scopeDiffReviewer struct{ captureRunConfigReviewer }
+
+func (*scopeDiffReviewer) NeedsScopeDiff() bool { return true }
+
+func TestRunReview_ReviewerWithoutGitGetsTheDiff(t *testing.T) {
+	for _, names := range [][]string{{"claude-code"}, {"claude-code", "codex"}} {
+		t.Run(strings.Join(names, "+"), func(t *testing.T) {
+			setupCmdTestRepo(t)
+			testutil.WriteFile(t, ".", "f.txt", "CHANGED\n")
+			config := map[string]settings.ReviewConfig{}
+			reviewers := map[string]*scopeDiffReviewer{}
+			var installed []types.AgentName
+			for _, name := range names {
+				config[name] = settings.ReviewConfig{Prompt: "Look."}
+				reviewers[name] = &scopeDiffReviewer{captureRunConfigReviewer{name: name}}
+				installed = append(installed, types.AgentName(name))
+			}
+			if err := seedReviewConfig(t.Context(), config); err != nil {
+				t.Fatal(err)
+			}
+			cmd := review.NewCommand(review.Deps{
+				GetAgentsWithHooksInstalled: func(context.Context) []types.AgentName { return installed },
+				NewSilentError:              func(err error) error { return err },
+				HeadHasReviewCheckpoint:     func(context.Context) (bool, string) { return false, "" },
+				ReviewerFor:                 func(name string) reviewtypes.AgentReviewer { return reviewers[name] },
+			})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{"general", "--base", "HEAD"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			for name, r := range reviewers {
+				if !r.called || !strings.Contains(r.got.ScopeDiff, "+CHANGED") {
+					t.Errorf("%s: called %t, ScopeDiff = %q", name, r.called, r.got.ScopeDiff)
+				}
+			}
+		})
+	}
+}

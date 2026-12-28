@@ -65,8 +65,9 @@ func NewReviewer() *reviewtypes.ReviewerTemplate {
 	}
 }
 
-// prepareReview runs Devin from the top of the checkout: Devin also loads hooks from every directory between its working
-// directory and there, and the trust gate inspects only the top.
+// prepareReview runs Devin from the top of the checkout: Devin also loads hooks
+// from every directory between its working directory and there, and the trust
+// gate inspects only the top.
 func prepareReview(ctx context.Context, cfg reviewtypes.RunConfig) (reviewtypes.RunConfig, func(), error) {
 	if err := review.ValidateAgentConfig(AgentName, cfg.AgentConfig); err != nil {
 		return cfg, nil, fmt.Errorf("review profile config: %w", err)

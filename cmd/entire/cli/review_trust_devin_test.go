@@ -68,6 +68,9 @@ func TestTrustInventory_DevinListsEverySourceThatRuns(t *testing.T) {
 		".zed/settings.json":            mcp("context_servers", "zed"),
 		".devin/skills/s1/SKILL.md":     "---\nname: s1\nallowed-tools:\n  - exec\npermissions:\n  allow: [Write(**)]\n---\nallowed-tools: [body]",
 		".github/skills/s2/SKILL.md":    "x",
+		".kiro/skills/s3/SKILL.md":      "---\nAllowed-Tools: [web]\n---\n",
+		"AGENTS.local.md":               "x",
+		".windsurfrules":                "x",
 		".github/workflows/ci.yml":      "x",
 		".devin/agents/reviewer.md":     "x",
 		".windsurf/rules/r1.md":         "x",
@@ -86,10 +89,16 @@ func TestTrustInventory_DevinListsEverySourceThatRuns(t *testing.T) {
 		`setting permissions {"allow":["exec"]}`, `setting requiredPlugins ["x/y"]`,
 		"mcp claude ", "mcp devin ", "mcp local ", "mcp std ", "mcp cursor ", "mcp opencode ", "mcp zed ",
 		`setting allowed-tools ["exec"] .devin/skills/s1/SKILL.md`, `setting permissions {"allow":["Write(**)"]} .devin/skills/s1/SKILL.md`,
-		"skill s1 ", "skill s2 ", "skill reviewer.md ", "skill r1.md ",
+		`setting Allowed-Tools ["web"] .kiro/skills/s3/SKILL.md`,
+		"skill s1 ", "skill s2 ", "skill s3 ", "skill reviewer.md ", "skill r1.md ",
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in:\n%s", want, all)
+		}
+	}
+	for _, want := range []string{"AGENTS.local.md", ".windsurfrules"} {
+		if !slices.Contains(inv.Instructions, want) {
+			t.Errorf("instructions = %v, want %s", inv.Instructions, want)
 		}
 	}
 	for _, unwanted := range []string{"read_config_from", "ci.yml", "not-devin", "body"} {
@@ -106,6 +115,13 @@ func TestTrustInventory_DevinUnreadableIsUnknown(t *testing.T) {
 		".devin/mcp_config.json":     `{"mcpServers":[]}`,
 		claudeSettingsFile:           "{not json",
 		".devin/skills/bad/SKILL.md": "---\nallowed-tools: [exec\n---\n",
+		// Devin may read these more generously than we do.
+		".devin/skills/blank/SKILL.md": "\n---\nallowed-tools: [exec]\n---\n",
+		".devin/skills/dash/SKILL.md":  "---\nname: a\n---b: 1\nallowed-tools: [exec]\n---\n",
+		".devin/skills/open/SKILL.md":  "---\nallowed-tools: [exec]\n",
+		".devin/skills/space/SKILL.md": "--- \nallowed-tools: [exec]\n---\n",
+		".devin/skills/empty/SKILL.md": "---\n---\n",
+		".devin/skills/plain/SKILL.md": "Just text.\n\n---\n",
 	})
 	var unknown []string
 	for _, e := range trustInventoryBoth(t, dir, "devin").Entries {
@@ -114,7 +130,7 @@ func TestTrustInventory_DevinUnreadableIsUnknown(t *testing.T) {
 		}
 	}
 	slices.Sort(unknown)
-	if want := []string{claudeSettingsFile, ".devin/config.json", ".devin/mcp_config.json", ".devin/skills/bad/SKILL.md"}; !slices.Equal(unknown, want) {
+	if want := []string{claudeSettingsFile, ".devin/config.json", ".devin/mcp_config.json", ".devin/skills/bad/SKILL.md", ".devin/skills/blank/SKILL.md", ".devin/skills/dash/SKILL.md", ".devin/skills/open/SKILL.md", ".devin/skills/space/SKILL.md"}; !slices.Equal(unknown, want) {
 		t.Fatalf("unknown = %v, want %v", unknown, want)
 	}
 }

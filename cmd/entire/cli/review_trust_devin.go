@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -231,21 +233,23 @@ func (c *devinTrustCollector) skillPermissions() error {
 
 func (c *devinTrustCollector) frontMatter(rel string, data []byte) {
 	text := strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n")
-	text, ok := strings.CutPrefix(text, "---\n")
-	if !ok {
-		return
+	if !strings.HasPrefix(strings.TrimSpace(text), "---") {
+		return // no settings
 	}
-	text, _, _ = strings.Cut(text, "\n---")
+	// Which variants Devin accepts isn't documented, so only the plain form is
+	// read: a line of three dashes first, and again after the settings.
+	text, opened := strings.CutPrefix(text, "---\n")
+	text, rest, closed := strings.Cut("\n"+text, "\n---")
 	var fields map[string]any
-	if yaml.Unmarshal([]byte(text), &fields) != nil {
+	if !opened || !closed || rest != "" && rest[0] != '\n' || yaml.Unmarshal([]byte(text), &fields) != nil {
 		c.unknown(rel, "could not parse the skill's settings")
 		return
 	}
-	for _, key := range []string{"allowed-tools", "permissions"} {
-		value, ok := fields[key]
-		if !ok {
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if !strings.EqualFold(key, "allowed-tools") && !strings.EqualFold(key, "permissions") {
 			continue
 		}
+		value := fields[key]
 		raw, err := json.Marshal(value)
 		if err != nil {
 			c.unknown(rel, "could not parse "+key)

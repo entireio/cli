@@ -17,7 +17,8 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/claudecode" // register agent
 	codexagent "github.com/entireio/cli/cmd/entire/cli/agent/codex"
-	_ "github.com/entireio/cli/cmd/entire/cli/agent/cursor"         // register agent
+	_ "github.com/entireio/cli/cmd/entire/cli/agent/cursor" // register agent
+	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/factoryaidroid" // register agent
 	piagent "github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -2412,5 +2413,41 @@ esac
 	}
 	if out, err := attach("--force"); err != nil || !strings.Contains(out, "Attached session s1") {
 		t.Fatalf("--force: %v\n%s", err, out)
+	}
+}
+
+// Only a session of an external agent that no hook reported needs agreement.
+func TestUnreportedSession(t *testing.T) {
+	t.Parallel()
+	builtIn, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := unreportedSession(builtIn, nil); got != nil {
+		t.Errorf("built-in agent: %v", got)
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	bin := filepath.Join(t.TempDir(), "entire-agent-unreported")
+	script := `#!/bin/sh
+echo '{"protocol_version":1,"name":"unreported","type":"Unreported","description":"x","protected_dirs":[],"hook_names":[],"capabilities":{}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := external.New(t.Context(), bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext, err := external.Wrap(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := unreportedSession(ext, &strategy.SessionState{}); got != nil {
+		t.Errorf("a session that hooks reported: %v", got)
+	}
+	if got := unreportedSession(ext, nil); len(got) != 1 {
+		t.Errorf("a session that no hook reported: %v", got)
 	}
 }

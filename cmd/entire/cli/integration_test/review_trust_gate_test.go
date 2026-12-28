@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/review"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
@@ -201,5 +202,75 @@ func TestReviewTrustGate_ApprovedCheckoutRunsNoGitHooks(t *testing.T) {
 	}
 	if strings.Contains(out, "needs the user's approval") {
 		t.Fatalf("the re-run inside the worktree asked again:\n%s", out)
+	}
+}
+
+// Devin is an external agent, enabled per checkout in a file git ignores. A target
+// review runs in a worktree without that file, so the review has to pass on what
+// the user enabled. The branch cannot enable it.
+func TestReviewTarget_ExternalReviewer(t *testing.T) {
+	t.Parallel()
+	for name, enabled := range map[string]bool{"enabled by the user": true, "enabled by the branch only": false, "only the variable is set": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := NewRepoWithCommit(t)
+			testutil.RunGit(t, env.RepoDir, "branch", "-M", "main")
+			env.WriteFile(filepath.Join(".git", "entire", "preferences.json"),
+				`{"review_default_profile":"gate","review_profiles":{"gate":{"task":"Review.","agents":{"devin":{"prompt":"Look."}}}}}`)
+			testutil.RunGit(t, env.RepoDir, "checkout", "-b", "feature")
+			env.WriteFile("change.txt", "FROM THE BRANCH")
+			env.WriteFile(filepath.Join(".entire", "settings.json"), `{"enabled":true,"external_agents":true}`)
+			testutil.RunGit(t, env.RepoDir, "add", "-f", "change.txt", ".entire/settings.json")
+			testutil.RunGit(t, env.RepoDir, "commit", "-m", "mine")
+			head := strings.TrimSpace(testutil.RunGit(t, env.RepoDir, "rev-parse", "HEAD"))
+			testutil.RunGit(t, env.RepoDir, "checkout", "main")
+			if enabled {
+				env.WriteFile(filepath.Join(".entire", "settings.local.json"), `{"external_agents":true}`)
+			}
+
+			bin, seen := t.TempDir(), t.TempDir()
+			for file, script := range map[string]string{
+				"entire-agent-devin": `case "$1" in
+info) echo '{"protocol_version":1,"name":"devin","type":"Devin","description":"x","protected_dirs":[],"hook_names":["stop"],"capabilities":{"hooks":true}}' ;;
+are-hooks-installed) echo '{"installed":true}' ;;
+esac`,
+				"devin": `[ "$1" = --version ] && { echo "devin 3000.18.13"; exit; }
+cat >"` + seen + `/prompt"; echo "$ENTIRE_REVIEW_EXTERNAL_AGENT" >"` + seen + `/env"; echo "STAND-IN FINDING"`,
+			} {
+				if err := os.WriteFile(filepath.Join(bin, file), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gitPath, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(gitPath, filepath.Join(bin, "git")); err != nil {
+				t.Fatal(err)
+			}
+			env.ExtraEnv = append(env.ExtraEnv, "PATH="+bin+":/bin")
+			for _, name := range review.AgentCallerEnvVars() {
+				env.ExtraEnv = append(env.ExtraEnv, name+"=")
+			}
+			if name == "only the variable is set" {
+				env.ExtraEnv = append(env.ExtraEnv, external.ReviewAgentEnv("devin", env.RepoDir))
+			}
+
+			out, err := env.RunCLIWithError("review", "gate", "--target", "feature", "--base", "main", "--trust-target", head)
+			prompt, readErr := os.ReadFile(filepath.Join(seen, "prompt"))
+			if !enabled {
+				if err == nil || readErr == nil {
+					t.Fatalf("Devin ran (%v):\n%s", err, out)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out, "STAND-IN FINDING") || !strings.Contains(string(prompt), "+FROM THE BRANCH") {
+				t.Fatalf("%v\n%s\nprompt: %s", err, out, prompt)
+			}
+			// Hooks of the Devin that was started need it too.
+			if got, err := os.ReadFile(filepath.Join(seen, "env")); err != nil || !strings.HasPrefix(string(got), "devin:/") {
+				t.Errorf("Devin's environment has %q, %v", got, err)
+			}
+		})
 	}
 }
