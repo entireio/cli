@@ -2,20 +2,20 @@ package pi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/internal/transcript/pidurable"
 )
 
 // sessionHeaderType is the "type" of the line every Pi session file starts with.
 const sessionHeaderType = "session"
-
-// sqliteMagic starts every SQLite 3 database file.
-var sqliteMagic = []byte("SQLite format 3\x00")
 
 // Reasons a file is refused as a Pi session. They are logged, so they never
 // quote the file.
@@ -40,10 +40,12 @@ func (a *PiAgent) CheckTranscriptFormat(data []byte) error {
 // It is the only place that judges content: the hooks and Pi's readers get here
 // through checkSessionContent, condensation through CheckTranscriptFormat.
 // Support for another session format starts here, and in checkSessionContent for
-// the extensions refused before the file has content.
+// the extensions refused before the file has content. A SQLite database is still
+// refused here; the hooks then try it as a pi-durable session (loadSessionFile)
+// and store its conversion, never the database.
 func checkSessionHead(head []byte) error {
 	head = head[:min(len(head), agent.TranscriptHeadSize)]
-	if bytes.HasPrefix(head, sqliteMagic) {
+	if pidurable.IsSQLite(head) {
 		return errSessionFileSQLite
 	}
 	head = bytes.TrimSpace(head)
@@ -106,4 +108,37 @@ func readSessionFile(path string) ([]byte, error) {
 		return nil, refused
 	}
 	return data, err //nolint:wrapcheck // callers add context and test os.IsNotExist
+}
+
+// isSessionFileRefusal reports whether err is checkSessionFile's reason for
+// refusing a file, rather than a failure to read it.
+func isSessionFileRefusal(err error) bool {
+	return errors.Is(err, errSessionFileSQLite) ||
+		errors.Is(err, errSessionFileExtension) ||
+		errors.Is(err, errSessionFileNoHeader)
+}
+
+// loadSessionFile reads the session file at path for capture, as Pi JSONL.
+//
+// A Pi session file is returned as readSessionFile returns it. A pi-durable
+// session database (@earendil-works/pi-durable's SQLite storage, which a tool
+// hosting Pi names as its session file) is converted to Pi JSONL by
+// pidurable.ConvertFile, so what Entire stores is a transcript its readers and
+// line-based redaction can handle; the database itself is never returned. Any
+// other file is refused with checkSessionContent's reason, and so is a database
+// that does not convert, with the conversion error attached; test with
+// isSessionFileRefusal. Read errors are returned as they are.
+func loadSessionFile(ctx context.Context, sessionID, path string) ([]byte, error) {
+	// Only the head decides whether to convert, so a database is not read into
+	// memory whole. Whatever is returned unconverted is checked again by
+	// readSessionFile, on the bytes it returns.
+	head, err := agent.ReadTranscriptHead(path)
+	if err != nil || !pidurable.IsSQLite(head) {
+		return readSessionFile(path)
+	}
+	data, convErr := pidurable.ConvertFile(ctx, path, sessionID)
+	if convErr != nil {
+		return nil, fmt.Errorf("%w: %w", errSessionFileSQLite, convErr)
+	}
+	return data, nil
 }

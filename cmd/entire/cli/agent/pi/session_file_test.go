@@ -3,6 +3,7 @@ package pi
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/internal/transcript/pidurable/pidurabletest"
 )
 
 const (
@@ -148,5 +150,62 @@ func TestSessionFileReadersRefuse(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A pi-durable session database is captured as Pi JSONL at turn start and at
+// turn end: SessionRef is the cached conversion, which Pi's readers and the
+// format check accept, never the database.
+func TestParseHookEvent_PiDurableSessionConverted(t *testing.T) {
+	// Cannot use t.Parallel — t.Chdir.
+	for _, hook := range []string{HookNameBeforeAgentStart, HookNameAgentEnd} {
+		t.Run(hook, func(t *testing.T) {
+			chdirRepo(t)
+			db := filepath.Join(t.TempDir(), "abc-123.sqlite")
+			pidurabletest.WriteSession(t, db, "wal")
+
+			a := &PiAgent{}
+			ev, err := a.ParseHookEvent(context.Background(), hook, hookPayload(t, hook, db))
+			require.NoError(t, err)
+			require.False(t, ev.TranscriptRefused)
+			require.True(t, strings.HasSuffix(ev.SessionRef, filepath.Join(".entire", "tmp", "pi", "abc-123.json")), ev.SessionRef)
+
+			captured, err := os.ReadFile(ev.SessionRef)
+			require.NoError(t, err)
+			require.NoError(t, a.CheckTranscriptFormat(captured))
+			require.NotContains(t, string(captured), "SQLite format 3")
+			require.NotContains(t, string(captured), pidurabletest.SidePrompt)
+
+			prompts, err := a.ExtractPrompts(ev.SessionRef, 0)
+			require.NoError(t, err)
+			require.Equal(t, []string{pidurabletest.FirstPrompt, "Now add a test for it", pidurabletest.LastPrompt}, prompts)
+			if hook == HookNameAgentEnd {
+				require.Equal(t, pidurabletest.Model, ev.Model)
+			}
+		})
+	}
+}
+
+// A SQLite database that is not a pi-durable session is refused at both hooks,
+// and nothing is captured.
+func TestParseHookEvent_OtherSQLiteDatabaseRefused(t *testing.T) {
+	// Cannot use t.Parallel — t.Chdir.
+	for _, hook := range []string{HookNameBeforeAgentStart, HookNameAgentEnd} {
+		t.Run(hook, func(t *testing.T) {
+			dir := chdirRepo(t)
+			path := filepath.Join(t.TempDir(), "abc-123.sqlite")
+			db, err := sql.Open("sqlite", path)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)`)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+
+			ev, err := (&PiAgent{}).ParseHookEvent(context.Background(), hook, hookPayload(t, hook, path))
+			require.NoError(t, err)
+			require.True(t, ev.TranscriptRefused)
+			require.Empty(t, ev.SessionRef)
+			_, statErr := os.Stat(filepath.Join(dir, ".entire", "tmp", "pi", "abc-123.json"))
+			require.ErrorIs(t, statErr, os.ErrNotExist, "nothing may be captured")
+		})
 	}
 }
