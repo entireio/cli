@@ -344,9 +344,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 		}
 	}
 
-	if report := inspectCodexCloud(ctx, s.Enabled); report != nil {
-		b.WriteString("\n  Codex Cloud · " + report.Message)
-	}
+	b.WriteString(inspectCodexCloud(ctx, s.Enabled).statusLine())
 
 	// Show enabled agents
 	if s.Enabled {

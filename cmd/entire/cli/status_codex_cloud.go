@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"path/filepath"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
@@ -67,11 +66,8 @@ func codexCloudEvidence(ctx context.Context, state *session.State) *codexCloudRe
 	case state.CaptureDegradedAt != nil:
 		return &codexCloudReport{"degraded", "Capture is degraded. Check entire doctor before relying on this session."}
 	}
-	if state.AgentHome != "" {
-		home, homeErr := (&codex.CodexAgent{}).SessionHome()
-		if homeErr != nil || filepath.Clean(home) != filepath.Clean(state.AgentHome) {
-			return &codexCloudReport{"profile_mismatch", "The recorded Codex home does not match the current profile. Check CODEX_HOME and /hooks."}
-		}
+	if state.AgentHome != "" && !agent.MatchesActiveHome(&codex.CodexAgent{}, state.AgentHome) {
+		return &codexCloudReport{"profile_mismatch", "The recorded Codex home does not match the current profile. Check CODEX_HOME and /hooks."}
 	}
 	if state.Phase.IsActive() && state.LastTurnStartAt != nil {
 		return &codexCloudReport{"active", "Entire recorded a turn start for this Codex session. Verify the completed turn with entire session current."}
@@ -80,4 +76,11 @@ func codexCloudEvidence(ctx context.Context, state *session.State) *codexCloudRe
 		return &codexCloudReport{"recorded", "Entire has recorded turns for this session. Current turn capture is unconfirmed."}
 	}
 	return &codexCloudReport{"no_turn", "Session found without a recorded turn. Check /hooks where available and retry after a prompt."}
+}
+
+func (report *codexCloudReport) statusLine() string {
+	if report == nil {
+		return ""
+	}
+	return "\n  Codex Cloud · " + report.Message
 }

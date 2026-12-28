@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func TestCodexCloudStatusRequiresBothHints(t *testing.T) {
 	require.Nil(t, inspectCodexCloud(t.Context(), false))
 	t.Setenv("CODEX_CAAS_SESSION_ID", "container")
 	require.Equal(t, "disabled", inspectCodexCloud(t.Context(), false).State)
+	require.Equal(t, "unavailable", codexCloudStatus(t.Context(), true, nil, os.ErrPermission).State)
 	t.Setenv("CODEX_ENVIRONMENT_ID", "")
 	require.Nil(t, inspectCodexCloud(t.Context(), false))
 }
@@ -65,4 +67,21 @@ func TestCodexCloudCallerEvidence(t *testing.T) {
 	check("ended")
 	st.WorktreePath = t.TempDir()
 	check("worktree_mismatch")
+}
+
+func TestCodexCloudSymlinkedProfile(t *testing.T) {
+	testutil.SkipWithoutSymlinks(t)
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	t.Chdir(dir)
+	root, err := paths.WorktreeRoot(t.Context())
+	require.NoError(t, err)
+	profile := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "codex")
+	require.NoError(t, os.Symlink(profile, alias))
+	t.Setenv("CODEX_HOME", alias)
+	st := &session.State{WorktreePath: root, StartedAt: time.Now(), AgentHome: profile, SessionTurnCount: 1, Phase: session.PhaseIdle}
+	require.Equal(t, "recorded", codexCloudEvidence(t.Context(), st).State)
+	st.AgentHome = t.TempDir()
+	require.Equal(t, "profile_mismatch", codexCloudEvidence(t.Context(), st).State)
 }
