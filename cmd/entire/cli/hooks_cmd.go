@@ -27,6 +27,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// hookDiscoveryTimeout bounds loading external agents for one hook.
+var hookDiscoveryTimeout = 5 * time.Second //nolint:gochecknoglobals // test seam: a stalled plugin uses all of it
+
 func newHooksCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "hooks",
@@ -44,10 +47,12 @@ func newHooksCmd() *cobra.Command {
 			agentName := types.AgentName(args[0])
 			hookName := args[1]
 
-			// Lazily discover external agents only when actually needed.
-			discoveryCtx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
+			// Lazily discover external agents only when actually needed. This
+			// hook's own goes first, so another plugin that stalls cannot cost
+			// the hook; the rest are for their protected paths and sessions.
+			discoveryCtx, cancel := context.WithTimeout(cmd.Context(), hookDiscoveryTimeout)
 			defer cancel()
-			external.DiscoverAndRegister(discoveryCtx)
+			discoverErr := external.DiscoverAndRegisterFirst(discoveryCtx, agentName)
 
 			// Verify the agent was discovered
 			if _, err := agent.Get(agentName); err != nil {
@@ -69,6 +74,9 @@ func newHooksCmd() *cobra.Command {
 							"agent", string(agentName), "hook", hookName)
 					}
 					return fmt.Errorf("unknown agent %q: external agents are off in this clone, so nothing is recorded; run 'entire enable --agent %s'", agentName, agentName)
+				}
+				if discoverErr != nil {
+					return fmt.Errorf("loading agent %q: %w", agentName, discoverErr)
 				}
 				return fmt.Errorf("unknown agent %q (not found as built-in or external plugin)", agentName)
 			}

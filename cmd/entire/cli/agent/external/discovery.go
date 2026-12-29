@@ -53,6 +53,37 @@ var (
 // Errors during discovery are logged but do not prevent other agents from loading.
 // Discovery is skipped when the external_agents setting is not enabled.
 func DiscoverAndRegister(ctx context.Context) {
+	if externalAgentsAllowed(ctx) {
+		discoverAndRegister(ctx)
+	}
+}
+
+// DiscoverAndRegisterNamed is like DiscoverAndRegister for one agent: when the
+// external_agents setting allows plugins it runs only the binary matching name,
+// so an unrelated plugin that stalls cannot delay it. It
+// returns nil when plugins are not allowed or the binary is not installed.
+func DiscoverAndRegisterNamed(ctx context.Context, name types.AgentName) error {
+	if !externalAgentsAllowed(ctx) {
+		return nil
+	}
+	return discoverAndRegisterNamed(ctx, name, discoveryTimeout)
+}
+
+// DiscoverAndRegisterFirst is DiscoverAndRegister with the binary matching name
+// loaded before the scan, so another plugin that stalls cannot keep it from
+// being registered. The error is the named agent's.
+func DiscoverAndRegisterFirst(ctx context.Context, name types.AgentName) error {
+	if !externalAgentsAllowed(ctx) {
+		return nil
+	}
+	err := discoverAndRegisterNamed(ctx, name, discoveryTimeout)
+	discoverAndRegister(ctx)
+	return err
+}
+
+// externalAgentsAllowed reports whether settings allow running plugins, and
+// reports a refused grant.
+func externalAgentsAllowed(ctx context.Context) bool {
 	// settings.Load directly rather than settings.IsExternalAgentsEnabled: the
 	// disabled path needs the same object again to report a refused grant, and
 	// Load is uncached and already runs several times per hook.
@@ -60,7 +91,7 @@ func DiscoverAndRegister(ctx context.Context) {
 	if err != nil {
 		logging.Debug(ctx, "external agent discovery skipped (settings unreadable)",
 			slog.String("error", err.Error()))
-		return
+		return false
 	}
 	if !s.ExternalAgents {
 		if value := os.Getenv(reviewAgentEnvVar); value != "" {
@@ -71,13 +102,13 @@ func DiscoverAndRegister(ctx context.Context) {
 			if err != nil {
 				logging.Warn(ctx, "the review's external agent is not available", slog.String("error", err.Error()))
 			}
-			return
+			return false // that agent is all a review may load
 		}
 		reportExternalAgentsRejection(ctx, s)
 		logging.Debug(ctx, "external agent discovery disabled (external_agents not enabled in settings)")
-		return
+		return false
 	}
-	discoverAndRegister(ctx)
+	return true
 }
 
 // reviewAgent returns the agent named in a reviewAgentEnvVar value, if a worktree

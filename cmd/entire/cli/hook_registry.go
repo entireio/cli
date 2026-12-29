@@ -224,8 +224,9 @@ func executeAgentHook(cmd *cobra.Command, agentName types.AgentName, hookName st
 		// .claude/settings.json (because .cursor/hooks.json is missing), the
 		// hook payload's transcript_path proves the session belongs to Cursor.
 		// Skip dispatch so the session isn't claimed for the wrong agent (#1262).
+		// Likewise when Devin runs Claude Code's hooks next to its own.
 		if shouldSkipForwardedHook(ctx, ag, event) {
-			logging.Debug(ctx, "skipping forwarded hook: transcript belongs to another agent",
+			logging.Debug(ctx, "skipping forwarded hook: session belongs to another agent",
 				slog.String("hook", hookName),
 				slog.String("firing_agent", string(agentName)),
 				slog.String("session_ref", event.SessionRef),
