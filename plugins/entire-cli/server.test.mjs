@@ -5,7 +5,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {cpSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync} from 'node:fs';
+import {chmodSync, symlinkSync, cpSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 
@@ -480,4 +480,42 @@ test('Cloud status restricts the receipt to one checkout and thread', posix, asy
   write(id.replace('1','2'));
   assert.equal((await status()).state, 'unobserved');
   assert.ok((await s.call('cloud_recording_status', {thread:id})).result.isError);
+});
+
+test('Cloud reader installation and validation fail closed', posix, async t => {
+  const s = await setup(t);
+  const base = join(s.home, '.entire-codex-bin');
+  const bundle = join(base, 'cloud-v1');
+  mkdirSync(bundle, {recursive:true,mode:0o700});
+  for (const name of ['entire-cloud','entire-cloud-reader','entire-cloud-import','entire','capture.py']) {
+    writeFileSync(join(bundle,name), '', {mode:0o700});
+  }
+  const call = () => s.call('cloud_recording_status');
+  const empty = {installed:true,state:'unobserved'};
+  assert.deepEqual(result(await call()), empty);
+  const folder = join(base, 'cloud-recordings', id);
+  mkdirSync(folder, {recursive:true,mode:0o700});
+  const path = join(folder, 'last.json');
+  const save = overrides => writeFileSync(path, JSON.stringify({
+    thread:id,repo:s.repo,saved:123,turns:1,commands:0,patches:0,unavailable:0,...overrides
+  }), {mode:0o600});
+  save({repo:dirname(s.repo)});
+  assert.deepEqual(result(await call()), empty);
+  for (const bad of [{turns:0},{commands:-1},{patches:0.1},{saved:0},{extra:'x'.repeat(8200)}]) {
+    save(bad);
+    assert.ok((await call()).result.isError);
+  }
+  save({});
+  assert.equal(result(await call()).state, 'snapshot');
+  chmodSync(path, 0o644);
+  assert.ok((await call()).result.isError);
+  rmSync(path);
+  symlinkSync(join(bundle,'entire'), path);
+  assert.ok((await call()).result.isError);
+});
+
+test('a dotfiles checkout has no implicit Cloud recording', posix, async t => {
+  const s = await setup(t);
+  mkdirSync(join(s.home,'.git'));
+  assert.deepEqual(result(await s.call('cloud_recording_status')), {installed:false,state:'unobserved'});
 });

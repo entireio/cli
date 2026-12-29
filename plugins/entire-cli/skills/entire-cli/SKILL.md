@@ -282,16 +282,11 @@ A saved snapshot is evidence only for those earlier completed turns. It does
 not establish current recording, trusted hooks, checkpoint creation or delivery.
 An unobserved receipt on a different host cannot rule out a recording elsewhere.
 
-For the opt-in macOS preview, the installed launcher is
-`$HOME/.entire-codex-bin/cloud-v1/entire-cloud`. Use its status command for a
-user-selected Cloud thread on the machine where recording ran. A new task
-started via the launcher's run command and continued via resume saves completed
-history automatically. Existing threads can be imported via sync or followed
-via watch. Obtain explicit consent to save prior history and future turns,
-confirm the matching local checkout and absolute Cloud repository path, and
-warn that commands outside that root can be included. Use a dedicated thread.
-Do not start nested Cloud tasks automatically or print raw transcript data.
-The attach command requires interactive confirmation and can rewrite commits.
+The separate opt-in macOS Cloud reader is documented in
+[the companion CLI change](https://github.com/entireio/cli/blob/0d995a5f4aa6fcb6724d71a20f954b2531417ca6/tools/codex-cloud/README.md).
+If absent, report that local snapshot evidence is unavailable. This status
+tool never starts imports, launches another task, or attaches history.
+Never infer authorization for those actions from a request for status.
 
 For capture alone use the installed helper's status command, capture_status
 or filtered `entire status --json`. Report

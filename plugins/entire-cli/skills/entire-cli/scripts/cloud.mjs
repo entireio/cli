@@ -15,7 +15,9 @@ function owned(path, directory) {
 export function cloudRecording(home, cwd, thread) {
   if (process.platform === 'win32') return {state:'unsupported'};
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(thread)) throw Error('Invalid Cloud thread.');
-  const base = privateRoot(home, cwd);
+  // A HOME managed as a Git checkout cannot host the companion bundle.
+  // Match the existing runtime's isolated location in that case.
+  const base = privateRoot(home, cwd, true);
   const bundle = join(base, 'cloud-v1');
   const installed = owned(bundle, true) && ['entire-cloud','entire-cloud-reader','entire-cloud-import','entire','capture.py']
     .every(name => owned(join(bundle, name), false));

@@ -221,3 +221,12 @@ the owner, permissions, file types and exact identity before it returns counts
 and the save time. It never opens the rollout, starts a Cloud task, imports
 history or publishes a checkpoint as part of this check. An older receipt can
 survive a watcher disconnect. Verify that the count advanced after a completed turn.
+
+The v1 producer is the [companion CLI launcher](https://github.com/entireio/cli/blob/0d995a5f4aa6fcb6724d71a20f954b2531417ca6/tools/codex-cloud/launcher.py)
+in change cli/2067. The read-only contract is a private
+`cloud-recordings/<UUID>/last.json` under the managed root. The launcher writes
+`thread`, canonical `repo`, positive Unix seconds `saved`, positive `turns`,
+and nonnegative counts `commands`, `patches`, `unavailable`. No argument or
+path comes from the model. The reader ignores unknown fields and refuses
+unsafe files. Plugin checks do not import Cloud history or bypass the CLI's
+attachment confirmation. An absent companion is supported.

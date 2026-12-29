@@ -10,7 +10,7 @@ See the [runtime design](../../docs/architecture/codex-plugin.md).
 
 ## Cloud recording preview
 
-The separate local preview bundle installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
+The [companion CLI preview](https://github.com/entireio/cli/tree/0d995a5f4aa6fcb6724d71a20f954b2531417ca6/tools/codex-cloud) on Trail 3757 installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
 
 Use `cloud_recording_status` on the same machine and thread to check the latest saved counts. For a different thread, use the launcher's `status THREAD_UUID` command. A snapshot is separate from plugin hook delivery, checkpoint attachment and upload. Installing this plugin never starts or installs the reader.
 
