@@ -4,9 +4,15 @@ Use Codex in your checkout to trace code decisions, manage sessions, work
 with Entire-hosted repositories and projects, create trails and resolve
 findings. Codex runs the installed CLI with your existing access. The
 [skill](skills/entire-cli/SKILL.md) consults the command map for that version.
-A local Node MCP server provides thirteen tools for diagnostics, account access
+A local Node MCP server provides fourteen tools for diagnostics, account access
 and streaming. Entire owns credential storage, capture hooks and redaction.
 See the [runtime design](../../docs/architecture/codex-plugin.md).
+
+## Cloud recording preview
+
+The separate local preview bundle installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
+
+Use `cloud_recording_status` on the same machine and thread to check the latest saved counts. For a different thread, use the launcher's `status THREAD_UUID` command. A snapshot is separate from plugin hook delivery, checkpoint attachment and upload. Installing this plugin never starts or installs the reader.
 
 ## Hosted access and automatic capture
 
@@ -163,6 +169,7 @@ not install Git hooks or change the CLI's recording settings.
 | setup_cli | Install or update the managed CLI and Git helper after approval |
 | enable_capture | Enable capture for this checkout without importing history |
 | diagnostics | Check the checkout, selected CLI, optional stream extension and host approval support |
+| cloud_recording_status | Check a local Cloud snapshot receipt for the current checkout and exact thread |
 | capture_status | Check recording, hook coverage and configuration issues |
 | account_status | Inspect the current login without returning tokens |
 | login | Request browser sign-in through Codex |

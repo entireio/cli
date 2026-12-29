@@ -135,7 +135,7 @@ function result(response) {
 test('portable server uses the host workspace and refuses untrusted arguments', posix, async t => {
   const s = await setup(t);
   s.write({id: 'list', method: 'tools/list'});
-  assert.equal((await s.read()).result.tools.length, 13);
+  assert.equal((await s.read()).result.tools.length, 14);
   assert.equal(result(await s.call('diagnostics')).checkout, s.repo);
   assert.equal(result(await s.call('capture_status')).enabled, true);
   assert.ok((await s.call('capture_status', {}, {})).result.isError);
@@ -464,4 +464,20 @@ test('headless login can explicitly remember file storage through the CLI', {ski
   assert.equal(readFileSync(join(s.repo,'store'), 'utf8'), 'file');
   s.write({id:browser.id, result:{action:'decline'}});
   assert.equal((await s.read()).result.isError, true);
+});
+
+test('Cloud status restricts the receipt to one checkout and thread', posix, async t => {
+  const s = await setup(t);
+  const status = async () => result(await s.call('cloud_recording_status'));
+  assert.deepEqual(await status(), {installed:false,state:'unobserved'});
+  const profile = join(s.home, '.entire-codex-bin', 'cloud-recordings', id);
+  mkdirSync(profile, {recursive:true,mode:0o700});
+  const receipt = join(profile, 'last.json');
+  const counts = {saved:123,turns:2,commands:3,patches:1,unavailable:0};
+  const write = thread => writeFileSync(receipt, JSON.stringify({...counts,thread,repo:s.repo,extra:'never expose'}), {mode:0o600});
+  write(id);
+  assert.deepEqual(await status(), {installed:false,state:'snapshot',...counts});
+  write(id.replace('1','2'));
+  assert.equal((await status()).state, 'unobserved');
+  assert.ok((await s.call('cloud_recording_status', {thread:id})).result.isError);
 });

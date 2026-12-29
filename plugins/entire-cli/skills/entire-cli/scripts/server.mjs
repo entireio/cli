@@ -7,6 +7,7 @@ import {createInterface} from 'node:readline';
 import {PassThrough} from 'node:stream';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {cloudRecording} from './cloud.mjs';
 import {auth, installed, login, preview, remoteSession, status, stream} from './codex.mjs';
 import {watchSession} from './lifecycle.mjs';
 import {setup} from './setup.mjs';
@@ -17,6 +18,7 @@ const descriptions = {
   setup_cli: 'Request installation or update of a managed Entire CLI and git-remote-entire. Preserve existing system installs.',
   diagnostics: 'Check Entire CLI installation, selected binary, checkout and optional stream extension.',
   enable_capture: 'Request approval to install Entire Codex and Git hooks in this checkout without history import.',
+  cloud_recording_status: 'Check this exact Cloud thread and checkout for a locally saved snapshot. A receipt does not prove a live watcher or checkpoint upload.',
   capture_status: 'Inspect Entire capture and Codex hook health without exposing session prompts.',
   account_status: 'Check the current Entire login without returning credentials.',
   login: 'Request browser sign-in to Entire. Requires approval.',
@@ -359,6 +361,10 @@ async function invoke({name, arguments: args = {}, _meta}, signal) {
       installing = false;
     }
   }
+  if (name === 'cloud_recording_status') {
+    if (sessions.some(id => id !== undefined && id !== thread)) throw Error('Conflicting Cloud session metadata.');
+    return cloudRecording(env.HOME, cwd, thread);
+  }
   const cli = installed(env, cwd);
   switch (name) {
     case 'overview':
@@ -414,7 +420,7 @@ async function receive({id, method, params, result}) {
     const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
     return send({id, result: {
       protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.11.1'}
+      capabilities: {tools: {}}, serverInfo: {name: 'entire-cli', version: '0.12.0'}
     }});
   }
   if (method === 'ping') return send({id, result: {}});

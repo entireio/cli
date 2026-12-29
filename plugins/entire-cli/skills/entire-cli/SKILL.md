@@ -276,6 +276,23 @@ Without verified identity, scope and redaction coverage, do not start.
 
 ## Check capture
 
+For Codex Cloud, call cloud_recording_status if available on the local host.
+It returns counts and a Unix timestamp for the exact thread and checkout.
+A saved snapshot is evidence only for those earlier completed turns. It does
+not establish current recording, trusted hooks, checkpoint creation or delivery.
+An unobserved receipt on a different host cannot rule out a recording elsewhere.
+
+For the opt-in macOS preview, the installed launcher is
+`$HOME/.entire-codex-bin/cloud-v1/entire-cloud`. Use its status command for a
+user-selected Cloud thread on the machine where recording ran. A new task
+started via the launcher's run command and continued via resume saves completed
+history automatically. Existing threads can be imported via sync or followed
+via watch. Obtain explicit consent to save prior history and future turns,
+confirm the matching local checkout and absolute Cloud repository path, and
+warn that commands outside that root can be included. Use a dedicated thread.
+Do not start nested Cloud tasks automatically or print raw transcript data.
+The attach command requires interactive confirmation and can rewrite commits.
+
 For capture alone use the installed helper's status command, capture_status
 or filtered `entire status --json`. Report
 whether capture is enabled, where it was enabled and which agents are covered

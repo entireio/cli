@@ -212,3 +212,12 @@ responses and stdio protocol with isolated fake executables. Go tests check
 skill command examples against Cobra. A real Codex smoke test is separate
 because it requires a logged-in client. Follow the plugin README in an
 isolated profile and verify that diagnostics names the disposable checkout.
+
+## Local Cloud recording receipt
+
+The separate opt-in Cloud launcher stores a count-only receipt with checkout
+and thread identity in a private user directory. The local MCP server validates
+the owner, permissions, file types and exact identity before it returns counts
+and the save time. It never opens the rollout, starts a Cloud task, imports
+history or publishes a checkpoint as part of this check. An older receipt can
+survive a watcher disconnect. Verify that the count advanced after a completed turn.
