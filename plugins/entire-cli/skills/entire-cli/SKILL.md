@@ -283,7 +283,7 @@ not establish current recording, trusted hooks, checkpoint creation or delivery.
 An unobserved receipt on a different host cannot rule out a recording elsewhere.
 
 For browser sessions the final thread ID can differ from the launch ID.
-The companion accepts the final direct /local/ or /c/ conversation URL for
+The optional local `entire-cloud` companion accepts a direct /local/ or /c/ URL for
 watch, sync and status. Never request sign-in callbacks. After an automatic
 reconnect, verify that the count advances on the intended thread. A manually
 started watcher saves snapshots only.

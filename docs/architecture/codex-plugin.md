@@ -108,7 +108,7 @@ is advance authorization from the trusted launcher for unattended
 installation and updates. Do not derive it from project configuration.
 With a dotfiles checkout at HOME, temporary PATH links and session markers
 use a private, owner-checked directory under /tmp. Installation still refuses
-a HOME in a checkout. See the plugin README for cloud setup.
+a HOME in a checkout. Cloud provisioning uses [the setup script](../../scripts/setup-codex-cloud.mjs).
 
 Capture approval is scoped to a single checkout and the selected executable.
 The server rechecks their identities and the filtered capture status before
@@ -210,8 +210,8 @@ a stopped uploader and continues to reject open sessions.
 The core CI job checks the marketplace, package paths, discovery, filtered
 responses and stdio protocol with isolated fake executables. Go tests check
 skill command examples against Cobra. A real Codex smoke test is separate
-because it requires a logged-in client. Follow the plugin README in an
-isolated profile and verify that diagnostics names the disposable checkout.
+because it requires a logged-in client. In an isolated profile, install the plugin from
+this marketplace and verify that `diagnostics` identifies the disposable checkout.
 
 ## Local Cloud recording receipt
 
