@@ -78,6 +78,8 @@ def bind(args, profile):
             data = {"repo": str(Path.cwd()), "root": args.cloud_root}
             if hasattr(args, "stream_json"):
                 data["environment"] = args.env
+                if getattr(args, "checkpoints", False):
+                    data["checkpoints"] = True
             json.dump(data, out)
     if binding.is_symlink():
         raise SystemExit("Unsafe recording binding")
@@ -86,6 +88,8 @@ def bind(args, profile):
         raise SystemExit("Recording belongs to another checkout or Cloud root")
     if hasattr(args, "stream_json") and record.get("environment") != args.env:
         raise SystemExit("Recording belongs to another Cloud environment")
+    if getattr(args, "checkpoints", False) and record.get("checkpoints") is not True:
+        raise SystemExit("Checkpoint sharing was not enabled for this thread at creation")
     args.cloud_root = cloud_root(record["root"])
 
 
@@ -118,14 +122,18 @@ def receipt(profile, thread, target):
             Path(out.name).unlink(missing_ok=True)
 
 
-def launch(args):
+def trusted_codex(args):
     # The stock CLI starts the task. Its JSON identifies the exact thread,
     # while the separately built reader obtains the native completed history.
     codex = Path(args.codex).resolve(strict=True)
     if (not Path(args.codex).is_absolute() or Path.cwd() in codex.parents
             or Path.cwd() in Path(args.codex).parents or not codex.is_file()):
         raise SystemExit("Choose an absolute Codex installation outside this checkout")
-    command = [codex, "exec", "--cloud", "--json"]
+    return codex
+
+
+def launch(args):
+    command = [trusted_codex(args), "exec", "--cloud", "--json"]
     if args.action == "resume":
         command += ["resume", args.thread]
     elif args.env:
@@ -163,9 +171,80 @@ def launch(args):
                 proc.terminate()
 
 
+def create_interactive(args):
+    trusted_codex(args)
+    result = subprocess.run([BIN / "entire-cloud-reader", "--entire-cloud-create"],
+                            env={**os.environ, "ENTIRE_CLOUD_ENV": args.env},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
+    if result.returncode:
+        raise SystemExit("Cloud thread creation failed. No prompt submitted.")
+    args.thread = canonical(result.stdout.decode("ascii").strip())
+    print("Cloud thread", args.thread, file=sys.stderr, flush=True)
+
+
+def interactive(args):
+    command = [trusted_codex(args), "resume", "--cloud", args.thread]
+    if args.prompt is not None:
+        command.append(args.prompt)
+    result = subprocess.run(command, check=False)
+    if result.returncode:
+        print("TUI exited unsuccessfully. Use sync after the turn completes.", file=sys.stderr)
+        raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+
+
+def checkpoint_turn(profile, thread, target, previous_turns):
+    # Forward only a newly completed, redacted patch-bearing window. Git hooks
+    # still decide whether staged paths overlap and create the checkpoint.
+    turns = 0
+    patch = False
+    prompt = ""
+    selected = None
+    with target.open("rb") as stream:
+        first = json.loads(stream.readline())
+        meta = first.get("payload", {})
+        if (first.get("type") != "session_meta" or meta.get("id") != thread
+                or meta.get("originator") != "entire-codex-cloud-history-v1"):
+            raise SystemExit("Unexpected Cloud history identity")
+        for line in stream:
+            row = json.loads(line)
+            item = row["payload"]
+            if row["type"] == "event_msg" and item.get("type") == "task_complete":
+                if turns >= previous_turns and patch:
+                    selected = item["turn_id"], prompt
+                turns += 1
+                patch, prompt = False, ""
+            elif turns >= previous_turns:
+                if row["type"] == "response_item" and item.get("role") == "user":
+                    prompt = "".join(part.get("text", "") for part in item["content"])
+                change = item.get("item", {})
+                if (row["type"] == "event_msg" and item.get("type") == "item_completed"
+                        and change.get("type") == "FileChange" and change.get("status") == "completed"
+                        and change.get("changes")):
+                    patch = True
+    if selected is None:
+        return
+    turn, prompt = selected
+    env = {**os.environ, "CODEX_HOME": str(profile)}
+    payload = dict(session_id=thread, cwd=str(Path.cwd()), transcript_path=str(target), turn_id=turn)
+    for verb, event, extra in (
+        ("session-start", "SessionStart", {"source": "resume" if previous_turns else "startup"}),
+        ("user-prompt-submit", "UserPromptSubmit", {"prompt": prompt}),
+        ("stop", "Stop", {}),
+    ):
+        result = subprocess.run([BIN / "entire", "hooks", "codex", verb], env=env,
+                                input=json.dumps(dict(payload, hook_event_name=event, **extra)).encode(),
+                                stdout=subprocess.DEVNULL, check=False)
+        if result.returncode:
+            raise SystemExit(f"Cloud snapshot saved. Entire {verb} failed. Check capture before committing.")
+
+
 def record(args, folder):
+    tui = getattr(args, "tui", False)
     if args.action == "run":
-        launch(args)
+        if tui:
+            create_interactive(args)
+        else:
+            launch(args)
     profile = private(folder / args.thread)
     with locked(profile):
         bind(args, profile)
@@ -181,16 +260,27 @@ def record(args, folder):
                 env={**os.environ, "CODEX_HOME": str(profile)},
             ))
         args.minimum_turns = 0
-        if args.action == "resume":
+        previous_turns = counts(prior)["turns"] if prior else 0
+        if tui:
+            interactive(args)
+            if args.prompt is not None:
+                args.minimum_turns = previous_turns + 1
+        elif args.action == "resume":
             if not prior:
                 raise SystemExit("No saved history. Run sync before resuming.")
-            args.minimum_turns = counts(prior)["turns"] + 1
+            args.minimum_turns = previous_turns + 1
             launch(args)
-        args.on_publish = lambda target: receipt(profile, args.thread, target)
+        def publish_receipt(target):
+            if not tui or counts(target)["turns"] > previous_turns:
+                receipt(profile, args.thread, target)
+
+        args.on_publish = publish_receipt
         if args.action == "watch":
             capture.follow(args, profile, prior)
             return
         target = capture.refresh(args, profile, prior)
+        if getattr(args, "checkpoints", False):
+            checkpoint_turn(profile, args.thread, target, previous_turns)
         info = counts(target)
         print(json.dumps({"thread": args.thread, "recorded": True, **info}), file=sys.stderr)
 
@@ -203,10 +293,14 @@ def shell(args):
     if not args.env or args.env.startswith("-"):
         raise SystemExit("Expected a saved Cloud environment ID")
     # No exported variables or startup file edits. Quote every interpolated word.
-    command = shlex.join([str(BIN / "entire-cloud"), "dispatch", str(executable),
+    options = [flag for flag in ("--tui", "--checkpoints") if getattr(args, flag[2:], False)]
+    command = shlex.join([str(BIN / "entire-cloud"), "dispatch", *options, str(executable),
                           str(Path.cwd()), args.env, args.cloud_root])
     print('codex() {')
-    print('  if [ "${1-}" = exec ] && [ "${2-}" = --cloud ]; then')
+    condition = '[ "${1-}" = exec ] && [ "${2-}" = --cloud ]'
+    if "--tui" in options:
+        condition += ' || [ "${1-}" = --cloud ] || [ "${1-}" = resume ]'
+    print("  if " + condition + "; then")
     print('    ' + command + ' "$@"')
     print('  else')
     print('    command codex "$@"')
@@ -238,6 +332,19 @@ def selection(argv, environment):
 
 def dispatch(args):
     selected = selection(args.argv, args.env)
+    args.tui = getattr(args, "tui", False) and selected is None
+    if args.tui:
+        argv = args.argv
+        if argv[:3] == ["--cloud", "--env", args.env]:
+            argv = ["exec", *argv]
+        elif argv[:2] == ["resume", "--cloud"]:
+            argv = ["exec", "--cloud", "resume", *argv[2:]]
+        else:
+            argv = []
+        if len(argv) in (4, 5) and (len(argv) == 4 or not argv[4].startswith("-")):
+            selected = selection(argv + (["-"] if len(argv) == 4 else []), args.env)
+            if selected and len(argv) == 4:
+                selected = (*selected[:3], None)
     if selected and Path.cwd() == Path(args.repo):
         args.action, args.thread, args.stream_json, args.prompt = selected
         if args.thread:
@@ -269,6 +376,9 @@ def main():
     setup.add_argument("--cloud-root", type=cloud_root, required=True)
     setup.add_argument("--codex", default="/opt/homebrew/bin/codex")
     auto = actions.add_parser("dispatch", help="internal shell integration")
+    for parser_mode in (setup, auto):
+        parser_mode.add_argument("--tui", action="store_true", help="record matching interactive sessions on exit")
+        parser_mode.add_argument("--checkpoints", action="store_true", help="forward patch history to local Entire hooks")
     auto.add_argument("codex")
     auto.add_argument("repo")
     auto.add_argument("env")

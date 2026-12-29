@@ -26,7 +26,26 @@ unset -f codex
 
 Set `thread` from the first command’s `thread.started` event before resuming. Use the exact argument order shown. Each command accepts one prompt argument or `-` for stdin. With `--json` the function streams Codex events unchanged to stdout. Omitting `--json` prints just the final answer. The launcher writes diagnostics and recording counts to stderr. On an import failure after a completed task, check `status` and use `sync` with the printed thread ID. Repeating the original command would submit another task.
 
-Capture runs only at the configured checkout root. New tasks must specify the configured environment. Resumes must match a previously saved shell recording for this checkout, environment and Cloud root. Other command shapes pass through without recording. The function does not edit startup files, enumerate account history, observe browser or TUI sessions, attach commits or upload recordings. Commands and output from anywhere in a matching thread can be saved. Redaction can miss sensitive data.
+Capture runs only at the configured checkout root. New tasks must specify the configured environment. Resumes must match a previously saved shell recording for this checkout, environment and Cloud root. Other command shapes pass through without recording. The default function does not edit startup files, enumerate account history, observe browser or TUI sessions, attach commits or upload recordings. Commands and output from anywhere in a matching thread can be saved. Redaction can miss sensitive data.
+
+### Interactive Cloud and local checkpoints
+
+In a dedicated checkout, explicitly add `--tui` for interactive recording. Independently, add `--checkpoints` only if you want redacted thread history available to other people through Git checkpoints. Enable Entire and its Git hooks in the local repository first. Normal checkpoint upload settings apply on later pushes. Omit that flag for private local snapshots only. Enabling it cannot retroactively enroll a thread created without it.
+
+```sh
+setup=$("$cloud" shell --tui --checkpoints --env "$environment" --cloud-root "$cloud_root") && eval "$setup"
+unset setup
+codex --cloud --env "$environment"
+# After exiting, use the printed thread UUID for a later interactive resume.
+codex resume --cloud "$thread"
+unset -f codex
+```
+
+These exact forms accept one optional positional prompt. For a new TUI, the dedicated client creates a thread in the specified saved environment using Codex prewarm, then opens the installed Codex TUI with that UUID. The create operation is separate from history reads, subscriptions and status. It can leave an empty Cloud thread if opening the TUI fails. Only the original thread is captured. Switching conversations inside the TUI or starting a browser session does not enroll another thread.
+
+Exit normally after the last turn completes. The launcher reads the completed history on exit. Use `status` to verify counts. If the client exits unexpectedly, use `sync` with that UUID to recover a private snapshot. Sync does not forward checkpoint hooks. The launcher never submits a second prompt for recovery.
+
+With checkpoint forwarding enabled, a new completed patch triggers the bundled Entire CLI's Codex session-start, user-prompt-submit and stop handlers locally. The last patch-bearing prompt represents the imported window. The transcript keeps all completed turns. This is a local bridge, not evidence of hosted hook delivery. Check `entire status` in the local checkout before committing. Review and bring the changes into that checkout yourself. Its existing Git hooks link a later matching local commit by path, so use a dedicated checkout and avoid unrelated changes to the same paths. No files are copied from Cloud. Remote commits already made in the VM are unaffected. Shell-only file writes do not trigger forwarding. Removing the function does not delete saved recordings or pending Entire session state.
 
 ### Run explicitly
 

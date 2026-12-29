@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "install").chmod(0o700)
     (root / "manifest.json").write_text(json.dumps(dict(
         system=platform.system(), machine=platform.machine(),
-        codex="0.179.0 with Entire read-only history and subscription modifications",
+        codex="0.179.0 with Entire history, subscriptions and opt-in interactive Cloud creation",
         sha256=hashes), indent=2))
     with tarfile.open(args.output, "x:gz", compresslevel=3) as archive:
         archive.add(root, arcname=root.name)

@@ -1,4 +1,4 @@
-"""Prepare a disposable Codex source tree for read-only history and completion notifications."""
+"""Prepare a disposable Codex source tree for history, completion notifications and explicit TUI creation."""
 from pathlib import Path
 import sys
 
@@ -12,6 +12,13 @@ if source.count(anchor) != 1 or "entire_history" in source:
     sys.exit("Expected clean Codex Cloud client")
 bridge = Path(__file__).with_name("history.rs").read_text()
 guard = """
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--entire-cloud-create")) {
+        let env = std::env::var("ENTIRE_CLOUD_ENV")?;
+        if env.trim().is_empty() { bail!("Expected a saved environment"); }
+        let created = client.prewarm_thread(None, None, Some(cloud::EnvironmentSelection::Saved(env))).await?;
+        println!("{}",created.thread.id);
+        std::process::exit(0);
+    }
     if std::env::var_os("ENTIRE_CLOUD_THREAD").is_some() {
         use std::io::{IsTerminal, Write};
         if std::io::stdout().is_terminal() { bail!("Pipe directly into the Entire importer"); }
@@ -32,10 +39,10 @@ main = root / "exec/src/main.rs"
 entry = "let inner = parse_cli(std::env::args_os())?;"
 replacement = """
         let args: Vec<_> = std::env::args_os().collect();
-        if args.len() != 2 || (args[1] != "--entire-cloud-history" && args[1] != "--entire-cloud-watch") {
+        if args.len() != 2 || (args[1] != "--entire-cloud-history" && args[1] != "--entire-cloud-watch" && args[1] != "--entire-cloud-create") {
             anyhow::bail!("Dedicated history reader. Use --entire-cloud-history");
         }
-        let thread = std::env::var("ENTIRE_CLOUD_THREAD")?;
+        let thread = if args[1] == "--entire-cloud-create" { "00000000-0000-0000-0000-000000000000".to_owned() } else { std::env::var("ENTIRE_CLOUD_THREAD")? };
         let inner = parse_cli(["codex-exec","--cloud","--json","resume",&thread,"history"].map(OsString::from))?;
 """
 if main.read_text().count(entry) != 1:
