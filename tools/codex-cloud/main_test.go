@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -34,17 +35,17 @@ func TestHistoryResume(t *testing.T) {
 	require.Equal(t, 2, bytes.Count(full, []byte(`"call_id":"cmd"`)))
 	require.Contains(t, string(full), `"exit_code":null`)
 	require.Contains(t, string(full), `"diff":"new file"`)
-	require.Equal(t, []string{"src/x.go"}, codex.CloudHistoryFiles(full, 0, testThread))
-	require.Empty(t, codex.CloudHistoryFiles(full, 0, "another"))
-	require.Empty(t, codex.CloudHistoryFiles(bytes.ReplaceAll(full, []byte(codex.CloudHistoryOrigin), []byte("cli")), 0, testThread))
+	require.Equal(t, []string{"src/x.go"}, (&codex.CodexAgent{}).AttachmentFiles(full, 0, testThread))
+	require.Empty(t, (&codex.CodexAgent{}).AttachmentFiles(full, 0, "another"))
+	require.Empty(t, (&codex.CodexAgent{}).AttachmentFiles(bytes.ReplaceAll(full, []byte(codex.CloudHistoryOrigin), []byte("cli")), 0, testThread))
 	s.Items = s.Items[:3]
 	s.Turns = s.Turns[:1]
 	first, err := convert(s, testThread, testRoot)
 	require.NoError(t, err)
 	require.True(t, bytes.HasPrefix(full, first))
 	offset := bytes.Count(first, []byte("\n"))
-	require.Equal(t, []string{"src/x.go"}, codex.CloudHistoryFiles(full, offset, testThread))
-	require.Empty(t, codex.CloudHistoryFiles(full, bytes.Count(full, []byte("\n")), testThread))
+	require.Equal(t, []string{"src/x.go"}, (&codex.CodexAgent{}).AttachmentFiles(full, offset, testThread))
+	require.Empty(t, (&codex.CodexAgent{}).AttachmentFiles(full, bytes.Count(full, []byte("\n")), testThread))
 }
 
 func TestRejectBrokenHistory(t *testing.T) {
@@ -93,4 +94,25 @@ func TestUnsupportedToolIsNotInvented(t *testing.T) {
 	require.Contains(t, string(b), `"variant":"mcp"`)
 	require.NotContains(t, string(b), "opaque data")
 	require.Equal(t, 1, bytes.Count(b, []byte(`"type":"function_call"`)))
+}
+
+func TestRunRedactsBeforePublishing(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(home)
+	for _, key := range []string{"HOME", "ENTIRE_CONFIG_DIR", "ENTIRE_DATA_DIR", "XDG_CACHE_HOME"} {
+		t.Setenv(key, t.TempDir())
+	}
+	const secret = "sk-ant-api03-" + "xK9mZ2vL8nQ5rT1wY4bC7dF0gH3jE6pA"
+	s := fixture()
+	output := "key=" + secret
+	s.Items[1].Command = "echo " + output
+	s.Items[1].Output = &output
+	s.Items[4].Files[0].Diff = output
+	data, err := json.Marshal(s)
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, run(t.Context(), bytes.NewReader(data), &out, testThread, testRoot))
+	require.Contains(t, out.String(), "function_call_output")
+	require.Contains(t, out.String(), "src/x.go")
+	require.NotContains(t, out.String(), secret)
 }

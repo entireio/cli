@@ -10,6 +10,10 @@ import time
 import uuid
 
 
+class SnapshotUnavailable(Exception):
+    """The reader or converter failed before publishing any history."""
+
+
 def read_history(args):
     reader = args.bin_dir / "entire-cloud-reader"
     converter = args.bin_dir / "entire-cloud-import"
@@ -24,7 +28,7 @@ def read_history(args):
                 stdin=process.stdout, stdout=subprocess.PIPE, check=False,
             )
         if process.wait() or result.returncode:
-            raise SystemExit("Cloud capture failed. No rollout saved.")
+            raise SnapshotUnavailable("Cloud capture failed. No rollout saved.")
     return result.stdout
 
 
@@ -66,7 +70,12 @@ def refresh(args, profile, prior, turn=None):
     for delay in (0, 1, 2, 4, 8):
         if delay:
             time.sleep(delay)
-        data = read_history(args)
+        try:
+            data = read_history(args)
+        except SnapshotUnavailable:
+            if delay == 8 or not args.follow:
+                raise
+            continue
         if turn is None or any(
             p.get("type") == "task_complete" and p.get("turn_id") == turn
             for p in (json.loads(line)["payload"] for line in data.splitlines())
@@ -121,5 +130,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except SnapshotUnavailable as error:
+        raise SystemExit(str(error)) from None
     except KeyboardInterrupt:
         raise SystemExit(130) from None

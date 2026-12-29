@@ -16,9 +16,9 @@ class CaptureTest(unittest.TestCase):
             second = first + b'{"payload":{"type":"task_complete","turn_id":"b"}}\n'
             target = capture.publish(profile, "t", first, None)
             self.assertEqual(capture.publish(profile, "t", first, target), target)
-            with patch.object(capture, "read_history", side_effect=[first, second]), \
+            with patch.object(capture, "read_history", side_effect=[first, capture.SnapshotUnavailable(), second]), \
                     patch.object(capture.time, "sleep"):
-                capture.refresh(SimpleNamespace(thread="t"), profile, target, "b")
+                capture.refresh(SimpleNamespace(thread="t", follow=True), profile, target, "b")
             self.assertEqual(target.read_bytes(), second)
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             for bad in (first, first.replace(b'"t"', b'"wrong"')):
@@ -31,7 +31,7 @@ class CaptureTest(unittest.TestCase):
         with patch.object(capture, "read_history", return_value=data), \
                 patch.object(capture.time, "sleep"), patch.object(capture, "publish") as publish:
             with self.assertRaises(SystemExit):
-                capture.refresh(SimpleNamespace(thread="t"), None, None, "wanted")
+                capture.refresh(SimpleNamespace(thread="t", follow=True), None, None, "wanted")
             publish.assert_not_called()
 
 

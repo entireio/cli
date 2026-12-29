@@ -42,6 +42,10 @@ The last command previews attachment and exits nonzero without confirmation. Rev
 
 After resuming in Cloud, run capture again when all turns finish. Pass `--previous "$profile"` to verify that the previous rollout is an exact prefix before saving a separate temporary profile. Entire tracks checkpoint progress by line offset. Keep any profile referenced by local session state available for subsequent operations.
 
+## Verification
+
+The core CI job runs the launcher unit tests. The Go suite covers conversion, the redaction pipeline and checkpoint metadata. Building the pinned Rust reader and running the live subscription test are manual checks requiring a disposable Codex source tree and an authorized Cloud thread. To verify, capture one synthetic thread, resume it with a shell check and an explicit patch, then compare a fresh history read with the watched profile using `--previous`. If a new turn keeps the snapshot unavailable beyond the bounded retry period, wait for completion and restart the watcher.
+
 ## Capture semantics
 
 - The reader calls the native Cloud client's paginated turn and item methods before the CLI display filter. It issues no model request. Only pipe its unredacted stdout to the converter via the launcher. The launcher persists only the sanitized, image-filtered and redacted rollout.

@@ -3,6 +3,8 @@
 
 set -eu
 
+python3 -B -m unittest discover -s tools/codex-cloud
+
 parallel="${GO_TEST_PARALLEL:-16}"
 
 packages="$(go list ./... | grep -v '^github.com/entireio/cli/cmd/entire/cli/integration_test$' || true)"

@@ -78,24 +78,27 @@ func main() {
 func run(ctx context.Context, in io.Reader, out io.Writer, thread, root string) error {
 	const maxBytes = 64 << 20
 	data, err := io.ReadAll(io.LimitReader(in, maxBytes+1))
-	if err != nil || len(data) > maxBytes {
-		return errors.New("unreadable or oversized Cloud snapshot")
+	if err != nil {
+		return fmt.Errorf("reading Cloud history: %w", err)
+	}
+	if len(data) > maxBytes {
+		return errors.New("oversized Cloud snapshot")
 	}
 	var s snapshot
-	if json.Unmarshal(data, &s) != nil {
-		return errors.New("invalid Cloud snapshot")
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("invalid Cloud snapshot: %w", err)
 	}
 	raw, err := convert(s, thread, root)
 	if err != nil {
 		return err
 	}
-	if strategy.EnsureRedactionConfigured(ctx) != nil {
-		return errors.New("cannot configure redaction")
+	if err := strategy.EnsureRedactionConfigured(ctx); err != nil {
+		return fmt.Errorf("configuring Cloud redaction: %w", err)
 	}
 	clean := codex.SanitizePortableTranscript(raw)
 	safe, err := redact.JSONLBytes(checkpoint.DropImagesIfEnabled(ctx, clean))
 	if err != nil {
-		return errors.New("redacting Cloud history failed")
+		return fmt.Errorf("redacting Cloud history: %w", err)
 	}
 	if _, err = out.Write(safe.Bytes()); err != nil {
 		return fmt.Errorf("writing Cloud rollout: %w", err)

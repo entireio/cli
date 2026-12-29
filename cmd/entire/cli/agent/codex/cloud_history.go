@@ -11,10 +11,10 @@ import (
 // CloudHistoryOrigin identifies partial rollouts from the opt-in history bridge.
 const CloudHistoryOrigin = "entire-codex-cloud-history-v1"
 
-// CloudHistoryFiles reads only completed native patch events in this checkpoint
+// AttachmentFiles reads only completed native patch events in this checkpoint
 // window. Commands may mention files they never edited. Cloud paths must never
 // be resolved against the importing machine's filesystem.
-func CloudHistoryFiles(data []byte, start int, sessionID string) []string {
+func (*CodexAgent) AttachmentFiles(data []byte, start int, sessionID string) []string {
 	first, _, _ := bytes.Cut(data, []byte("\n"))
 	var meta struct {
 		Type    string `json:"type"`
