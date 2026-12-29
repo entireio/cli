@@ -36,7 +36,7 @@ endpoint twice. This package uses the global endpoint. If you require a
 jurisdiction-specific endpoint, review [Entire's connection guide](https://docs.entire.com/guides/mcp/connect)
 before enabling it.
 
-The marketplace defers authentication until use. All seven command hooks
+The marketplace defers authentication until use. In local Codex, all seven command hooks
 invoke the installed CLI directly, even when both MCP servers are unavailable.
 Check `entire status --json` for configuration and `entire session current --json`
 for the exact caller. Compare completed turns across a prompt and resume.
@@ -44,6 +44,20 @@ Avoid sharing raw output because it may include prompts. To verify automatic tra
 enable capture as described below and check a new session after a prompt.
 A connected remote server cannot observe lifecycle events on its own.
 Hosts that only load skills or remote tools cannot provide plugin capture.
+
+### What changes in Codex Cloud
+
+[OpenAI documents a separate hook model for Cloud orchestration](https://learn.chatgpt.com/docs/hooks#hooks-with-cloud-orchestration).
+It does not run command hooks supplied by this plugin or a repository's
+`.codex/hooks.json`. Only managed Global MCP hooks are supported where
+available. Connecting the hosted Entire MCP server does not enable those
+hooks. Local hook approvals cannot change this restriction.
+
+In our test VM, all seven project hooks were pending. An edit and commit
+produced no matching Entire session or checkpoint trailer, even with Git
+hooks installed. Use the [optional local companion](#cloud-recording-preview)
+for selected Cloud threads. Verify the saved turn count after a new turn.
+An authenticated account and a recorded session are separate checks.
 
 ## Install from this checkout
 
@@ -116,7 +130,7 @@ export PATH="$HOME/.entire-codex-bin/current:$PATH"
 codex
 ```
 
-For [Codex Cloud](https://developers.openai.com/codex/cloud/environments/),
+For [Codex Cloud](https://learn.chatgpt.com/docs/environments/cloud-environments),
 place a trusted snapshot of this marketplace at `/opt/entire` outside the
 task checkout. In a private Linux environment with an absolute HOME and
 CODEX_HOME, run this in setup and maintenance, using the trusted Codex path.
@@ -128,7 +142,7 @@ node /opt/entire/scripts/setup-codex-cloud.mjs /absolute/path/to/codex
 This registers the local marketplace, installs the plugin through Codex
 and opts into managed CLI updates and file storage via `--cloud-auto`.
 Keep the snapshot at the same path for updates. Setup leaves an existing
-marketplace registered at another location alone. Start Codex with the same profile,
+marketplace registered at another location alone. For local execution, start Codex with the same profile,
 review the seven hooks in `/hooks`, and verify the Entire tools in `/mcp`.
 Hosts that expose only skills may still require a separate host-side install.
 No hook trust is granted by the script. Never run setup from an untrusted PR.
@@ -143,8 +157,9 @@ Use `--cloud-auto` in place of `--cloud` to remember this isolated HOME
 as a cloud environment. This authorizes unattended setup and file token
 storage for future sessions. Use `--cloud-off` to remove that marker.
 ENTIRE_CODEX_CLOUD=0 suppresses automatic behavior for a process.
-Alternatively, set ENTIRE_CODEX_CLOUD=1 in a trusted, private environment
-with the plugin and its SessionStart hook approved. This opts into automatic
+On hosts that run local command hooks, you can instead set
+ENTIRE_CODEX_CLOUD=1 in a trusted, private environment with the plugin
+and its SessionStart hook approved. This opts into automatic
 installation and weekly stable release checks for the managed pair.
 Until the CLI advertises --codex-capture, checks run daily. Explicitly
 pinned versions stay pinned.
@@ -160,18 +175,35 @@ Allow release downloads from install.entire.com or GitHub during setup.
 Preserve the environment's HTTPS proxy settings when provisioning. In an
 environment that can reach GitHub releases but cannot query the latest
 version, pin an available release with `ENTIRE_PLUGIN_CLI_VERSION`.
-Verify both binaries in the agent phase. A successful download does not
-establish access to the authentication service or approval of project hooks.
-If the host lists project hooks as pending, verify recording with
-`entire session current --json` after the next prompt. Git hooks alone
-cannot create a session checkpoint when no turn was recorded.
-Remote CLI operations also need access to the selected Entire API during
-the task. Do not copy setup secrets into the cached image. For headless
-device login without a keyring, explicitly choose ENTIRE_TOKEN_STORE=file
-in a private, ephemeral environment before starting Codex. This stores
-tokens on disk. Never use shared cached credentials. The CLI can use a
-preconfigured ENTIRE_TOKEN, which takes precedence over saved logins.
-Managed streaming rejects token overrides.
+Verify both binaries during the task. A successful install does not test login.
+
+### Verify CLI login in a private Cloud task
+
+Under [Network access](https://learn.chatgpt.com/docs/environments/cloud-environments#connect-to-services),
+keep restricted internet access and add only the required hosts to
+**Additional allowed domains**. Our US environment used `auth.entire.io`
+and `us.auth.entire.io` for sign-in and `install.entire.com` for downloads.
+Other regions may use a different issuer. If the proxy still returns 403,
+check the workspace network policy. Save and republish, then start a fresh task.
+
+Use a private, disposable VM. On a headless host without a keyring, file
+storage writes tokens to disk. Keep credentials out of cached images and
+setup scripts. In the task shell, approve the device prompt in your browser
+and keep the login output private.
+
+```sh
+export ENTIRE_TOKEN_STORE=file
+entire login --device
+entire auth status --json
+```
+
+For the US test we added `--server https://us.auth.entire.io` to the login
+command. A fresh status process validated the account and returned
+`logged_in: true`. This verified CLI sign-in only. Remote operations may
+require additional API hosts. A preconfigured `ENTIRE_TOKEN` takes
+precedence over saved logins. Managed streaming rejects token overrides.
+
+### Capture in a local checkout
 
 Capture setup uses Entire's existing Codex and Git hooks. Approving it
 can create tracked configuration files. Review them before committing.
