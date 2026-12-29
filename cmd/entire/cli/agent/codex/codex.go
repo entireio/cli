@@ -660,8 +660,10 @@ func (c *CodexAgent) ReadSession(input *agent.HookInput) (*agent.AgentSession, e
 	// Extract modified files from the rollout transcript (best-effort, deduplicated).
 	var modifiedFiles []string
 	seen := make(map[string]struct{})
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	extract := rolloutFiles(first)
 	for _, lineData := range splitJSONL(data) {
-		for _, f := range extractFilesFromLine(lineData) {
+		for _, f := range extractFilesFromLine(lineData, extract) {
 			if _, exists := seen[f]; !exists {
 				seen[f] = struct{}{}
 				modifiedFiles = append(modifiedFiles, f)

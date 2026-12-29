@@ -3,7 +3,12 @@
 
 set -eu
 
-python3 -B -m unittest discover -s tools/codex-cloud
+(
+  cloud_bin="$(mktemp -d)"
+  trap 'rm -f "$cloud_bin/entire"; rmdir "$cloud_bin"' EXIT
+  go build -race -o "$cloud_bin/entire" ./cmd/entire
+  ENTIRE_CLOUD_TEST_BIN="$cloud_bin/entire" python3 -B -m unittest discover -s tools/codex-cloud
+)
 
 parallel="${GO_TEST_PARALLEL:-16}"
 

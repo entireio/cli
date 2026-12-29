@@ -256,6 +256,9 @@ type ProtectedFilesProvider interface {
 type AttachmentFileAnalyzer interface {
 	TranscriptAnalyzer
 	AttachmentFiles(data []byte, start int, sessionID string) []string
+	// RemoteHistory identifies imported transcripts for which local checkout
+	// changes are never evidence of agent edits.
+	RemoteHistory(data []byte) bool
 }
 
 // TranscriptAnalyzer provides format-specific transcript parsing.

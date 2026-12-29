@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -16,14 +17,7 @@ const CloudHistoryOrigin = "entire-codex-cloud-history-v1"
 // be resolved against the importing machine's filesystem.
 func (*CodexAgent) AttachmentFiles(data []byte, start int, sessionID string) []string {
 	first, _, _ := bytes.Cut(data, []byte("\n"))
-	var meta struct {
-		Type    string `json:"type"`
-		Payload struct {
-			ID         string `json:"id"`
-			Originator string `json:"originator"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.Originator != CloudHistoryOrigin || meta.Payload.ID != sessionID || sessionID == "" {
+	if id, cloud := cloudSession(first); !cloud || id != sessionID || sessionID == "" {
 		return nil
 	}
 	seen := map[string]bool{}
@@ -34,11 +28,11 @@ func (*CodexAgent) AttachmentFiles(data []byte, start int, sessionID string) []s
 			continue
 		}
 		var entry rolloutLine
-		if json.Unmarshal(line, &entry) != nil || entry.Type != rolloutLineTypeEventMsg {
+		if json.Unmarshal(line, &entry) != nil {
 			continue
 		}
-		for _, name := range extractFilesFromParsedLine(entry) {
-			if ValidCloudPath(name) && !seen[name] {
+		for _, name := range cloudFiles(entry) {
+			if !seen[name] {
 				files = append(files, name)
 				seen[name] = true
 			}
@@ -51,4 +45,42 @@ func (*CodexAgent) AttachmentFiles(data []byte, start int, sessionID string) []s
 // ValidCloudPath accepts portable repository-relative Cloud paths only.
 func ValidCloudPath(name string) bool {
 	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "\\:\x00\r\n")
+}
+
+func cloudSession(first []byte) (string, bool) {
+	var meta struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID         string `json:"id"`
+			Originator string `json:"originator"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(first, &meta) != nil || meta.Type != rolloutLineTypeSessionMeta {
+		return "", false
+	}
+	return meta.Payload.ID, meta.Payload.Originator == CloudHistoryOrigin
+}
+
+// Only native completed changes are evidence of a Cloud edit. Apply the same
+// validation at attachment and on every subsequent incremental Stop.
+func cloudFiles(entry rolloutLine) []string {
+	if entry.Type != rolloutLineTypeEventMsg {
+		return nil
+	}
+	return slices.DeleteFunc(extractFilesFromParsedLine(entry), func(path string) bool { return !ValidCloudPath(path) })
+}
+
+func rolloutFiles(first []byte) func(rolloutLine) []string {
+	if _, cloud := cloudSession(first); cloud {
+		return cloudFiles
+	}
+	return extractFilesFromParsedLine
+}
+
+// RemoteHistory identifies the explicit Cloud origin before local status
+// can contribute unrelated changes to an imported transcript.
+func (*CodexAgent) RemoteHistory(data []byte) bool {
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	_, cloud := cloudSession(first)
+	return cloud
 }

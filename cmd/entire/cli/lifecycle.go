@@ -1439,7 +1439,11 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// Extract metadata via agent interface (modified files)
 	var modifiedFiles []string
 
-	if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok {
+	attachment, canAttach := agent.AsAttachmentFileAnalyzer(ag)
+	remoteHistory := canAttach && attachment.RemoteHistory(transcriptData)
+	if remoteHistory {
+		modifiedFiles = attachment.AttachmentFiles(transcriptData, transcriptOffset, sessionID)
+	} else if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok {
 		// Extract modified files - prefer SubagentAwareExtractor if available to include subagent files
 		if subagentExtractor, subOk := agent.AsSubagentAwareExtractor(ag); subOk {
 			if files, fileErr := subagentExtractor.ExtractAllModifiedFiles(transcriptData, transcriptOffset, subagentsDir); fileErr != nil {
@@ -1495,31 +1499,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	_, detectSpan := perf.Start(ctx, "detect_file_changes")
 	repoRoot := hookRoot
 
-	var preUntrackedFiles []string
-	if preState != nil {
-		logging.Debug(logCtx, "pre-prompt state",
-			slog.Int("pre_existing_untracked_files", len(preState.UntrackedFiles)))
-		preUntrackedFiles = preState.PreUntrackedFiles()
-	}
-
-	// Detect file changes via git status. captureDegraded tracks whether any
-	// status scan feeding this turn failed or breached its budget, so the
-	// marker persisted at turn end reflects the whole turn, not just this walk.
-	// A failed walk here leaves only transcript-derived files, which miss
-	// shell-made changes and deletions.
-	captureDegraded := preState != nil && preState.UntrackedScanSkipped
-	changes, err := DetectFileChanges(ctx, preUntrackedFiles)
-	if err != nil {
-		captureDegraded = true
-		logStatusDegrade(logCtx, "failed to compute file changes", err)
-	}
-	if changes != nil && preState != nil && preState.UntrackedScanSkipped {
-		// The turn-start untracked scan was skipped (e.g. status-walk budget
-		// breach), so there is no baseline: every untracked file in the
-		// worktree would be misreported as created by this turn.
-		logging.Warn(logCtx, "skipping new-file detection: pre-prompt untracked scan was skipped")
-		changes.New = nil
-	}
+	changes, captureDegraded := detectTurnChanges(ctx, logCtx, preState, remoteHistory)
 	detectSpan.End()
 
 	// Filter and normalize all paths
@@ -3977,4 +3957,38 @@ func uncommittedEditsElsewhere(ctx context.Context, byWorktree map[string][]stri
 		return nil
 	}
 	return byWorktree
+}
+
+// detectTurnChanges supplements local transcripts with changes in the checkout.
+// A remote turn ran in a different worktree, so its patch events stand alone.
+func detectTurnChanges(ctx, logCtx context.Context, preState *PrePromptState, remoteHistory bool) (*FileChanges, bool) {
+	if remoteHistory {
+		return nil, false
+	}
+	var preUntrackedFiles []string
+	if preState != nil {
+		logging.Debug(logCtx, "pre-prompt state",
+			slog.Int("pre_existing_untracked_files", len(preState.UntrackedFiles)))
+		preUntrackedFiles = preState.PreUntrackedFiles()
+	}
+
+	// Detect file changes via git status. captureDegraded tracks whether any
+	// status scan feeding this turn failed or breached its budget, so the
+	// marker persisted at turn end reflects the whole turn, not just this walk.
+	// A failed walk here leaves only transcript-derived files, which miss
+	// shell-made changes and deletions.
+	captureDegraded := preState != nil && preState.UntrackedScanSkipped
+	changes, err := DetectFileChanges(ctx, preUntrackedFiles)
+	if err != nil {
+		captureDegraded = true
+		logStatusDegrade(logCtx, "failed to compute file changes", err)
+	}
+	if changes != nil && preState != nil && preState.UntrackedScanSkipped {
+		// The turn-start untracked scan was skipped (e.g. status-walk budget
+		// breach), so there is no baseline: every untracked file in the
+		// worktree would be misreported as created by this turn.
+		logging.Warn(logCtx, "skipping new-file detection: pre-prompt untracked scan was skipped")
+		changes.New = nil
+	}
+	return changes, captureDegraded
 }

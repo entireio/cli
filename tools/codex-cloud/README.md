@@ -110,7 +110,7 @@ After resuming in Cloud, run capture again when all turns finish. Pass `--previo
 
 ## Verification
 
-The core CI job runs the launcher unit tests. The Go suite covers conversion, the redaction pipeline and checkpoint metadata. Building the pinned Rust reader and running the live subscription test are manual checks requiring a disposable Codex source tree and an authorized Cloud thread. To verify, capture one synthetic thread, resume it with a shell check and an explicit patch, then compare a fresh history read with the watched profile using `--previous`. If a new turn keeps the snapshot unavailable beyond the bounded retry period, wait for completion and restart the watcher.
+The core CI job runs the launcher unit tests and a real CLI checkpoint test in an isolated repository. The latter starts with a dirty tracked file and checks that only the matching patch is linked. Cloud attribution uses the same completed-event and portable-path checks for attachment and Stop. Local Git status does not add files to a remote turn. The Go suite covers conversion, the redaction pipeline and checkpoint metadata. Building the pinned Rust reader and running the live subscription test are manual checks requiring a disposable Codex source tree and an authorized Cloud thread. To verify, capture one synthetic thread, resume it with a shell check and an explicit patch, then compare a fresh history read with the watched profile using `--previous`. If a new turn keeps the snapshot unavailable beyond the bounded retry period, wait for completion and restart the watcher.
 
 ## Capture semantics
 
