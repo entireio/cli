@@ -1,0 +1,17 @@
+---
+description: Entire CLI - status, help, login, logout, setup, enable, or any other Entire request
+argument-hint: "[status | help | login | logout | setup | enable | <request>]"
+disable-model-invocation: true
+---
+
+The user ran `/entire`. The text after the command says what they want. Follow the `entire-cli` skill's rules throughout, and do only what the matching line says.
+
+First check that the CLI is there with `command -v entire` (`where.exe entire` on Windows). If it is missing, tell the user, and do **setup** if they agree. `help` and `status` only say that it is missing and that `/entire setup` installs it.
+
+- **nothing, or `status`**: run `entire status` and `entire auth status --json`. Report recording and login separately, in a few lines, with the next step if either is off. Outside a git repository, report only the login.
+- **`help`**: list the words on this page with a short description of each, then what `entire agent-help` lists.
+- **`setup`**: follow "Installing and updating" in the skill, then report status.
+- **`enable`**: follow "Recording Grok sessions" in the skill. Typing this is the user's request to enable this repository.
+- **`login`**: follow "Logging in" in the skill. Typing this is the user's request to log in.
+- **`logout`**: run `entire logout`, then check `entire auth status --json`.
+- **anything else**: treat it as a request about Entire and work it out with `entire agent-help`.

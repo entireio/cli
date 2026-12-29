@@ -1,0 +1,44 @@
+# Entire CLI plugin for Grok Build
+
+Use the [Entire CLI](https://github.com/entireio/cli) from Grok Build. Entire records your coding agent sessions with the commits they produce, and hosts git repositories.
+
+## Install
+
+```sh
+grok plugin marketplace add entireio/cli
+grok plugin install entire-cli --trust
+```
+
+Then start a new Grok session and run `/entire`. If you do not have the CLI, `/entire setup` offers to install it.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/entire`, `/entire status` | Show whether this repository is recorded and whether you are logged in |
+| `/entire setup` | Install or update the CLI, after you agree |
+| `/entire enable` | Record Grok sessions in this repository |
+| `/entire login`, `/entire logout` | Log in with a code in your browser, or log out |
+| `/entire help` | List these and the CLI's own commands |
+| `/entire <anything else>` | Ask for anything Entire can do, in your own words |
+
+The `entire-cli` skill does the same when you ask in plain language. It teaches Grok to read the installed CLI's help instead of guessing, and to leave account, access and deletion commands to you.
+
+## What it runs, and where it connects
+
+The plugin is only instructions: no hooks, MCP servers, scripts or binaries. Installing it runs nothing and records nothing.
+
+- The CLI is installed by Homebrew after you agree, or by you with [Entire's installer](https://docs.entire.com/installation).
+- `/entire enable` adds hooks to `.grok/hooks/entire.json` in your repository. Grok runs them only once you trust the folder with `/hooks-trust`. Recorded sessions are uploaded when you push. See [Security and privacy](../../docs/security-and-privacy.md).
+- The CLI connects to `entire.io`, `entire.com` and their subdomains, and to your git remotes. The login stays in your system keyring, or in a file if you choose that.
+
+Recording needs a CLI version with Grok Build support. On an older one, `/entire enable` offers to update.
+
+## Development
+
+```sh
+grok plugin validate plugins/grok
+go test ./scripts -run GrokPlugin
+```
+
+MIT licensed, like the rest of this repository.
