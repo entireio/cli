@@ -1424,3 +1424,7 @@ func TestParseHookEvent_MalformedJSON(t *testing.T) {
 ```
 
 </details>
+
+## Codex Cloud history import
+
+The [experimental history importer](../../tools/codex-cloud/README.md) converts completed Cloud turns into explicitly partial Codex rollouts. During session attachment, only completed file-change events from the matching imported session and current checkpoint window contribute to file metadata. Ordinary local rollouts and review attachments keep their existing behavior.

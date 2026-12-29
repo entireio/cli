@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/agent/external"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	cpkg "github.com/entireio/cli/cmd/entire/cli/checkpoint"
@@ -519,6 +520,9 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		TokenUsage:                tokenUsage,
 		// attachTokens read the ledger into existingState.
 		SessionTokenUsage: strategy.SessionTokenUsage(existingState),
+	}
+	if ag.Type() == agent.AgentTypeCodex && !opts.Review {
+		writeOpts.FilesTouched = codex.CloudHistoryFiles(transcript.Bytes(), window.start, sessionID)
 	}
 	if plan.mode == attachRecordLink && !isExistingCheckpoint {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: plan.target.Hash.String(), Repo: attachLinkRepo(ctx, plan.holder)}}
