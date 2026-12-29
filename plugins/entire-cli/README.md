@@ -10,9 +10,16 @@ See the [runtime design](../../docs/architecture/codex-plugin.md).
 
 ## Cloud recording preview
 
-The [companion CLI preview](https://github.com/entireio/cli/tree/e1bcd7125e74799d3b1f7d257bb4bdcbf1e4bdc4/tools/codex-cloud) on Trail 3757 installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
+The [companion CLI preview](https://github.com/entireio/cli/tree/3d93db59df7d54f0fd4a0553a38e40a541638bfe/tools/codex-cloud) on Trail 3757 installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
 
-The companion guide covers [terminal-scoped automatic recording](https://github.com/entireio/cli/blob/e1bcd7125e74799d3b1f7d257bb4bdcbf1e4bdc4/tools/codex-cloud/README.md#opt-in-for-one-terminal) for supported CLI tasks. Its optional interactive mode opens one Cloud thread in the stock TUI and saves completed turns on normal exit. Browser starts still require explicit thread selection.
+The companion guide covers [terminal-scoped automatic recording](https://github.com/entireio/cli/blob/3d93db59df7d54f0fd4a0553a38e40a541638bfe/tools/codex-cloud/README.md#opt-in-for-one-terminal) for supported CLI tasks. Its optional interactive mode opens one Cloud thread in the stock TUI and saves completed turns on normal exit. For a browser session, verify the final conversation URL after navigation. The browser may select a different thread. From the matching local checkout, use the actual VM checkout path and a dedicated conversation you are authorized to record.
+
+```sh
+cloud="$HOME/.entire-codex-bin/cloud-v1/entire-cloud"
+"$cloud" watch "$conversation_url" --cloud-root "$cloud_root"
+```
+
+Keep the terminal open. The watcher retries a lost subscription and checks the saved history before adding missed turns. After retries are exhausted, restart the same command. Use Ctrl+C to stop. The companion accepts direct `https://chatgpt.com/local/<uuid>` and `https://chatgpt.com/c/<uuid>` links for `watch`, `sync` and `status`. Never supply an authentication callback or share link. A separately started watcher saves local snapshots only. It cannot add checkpoints to commits made inside the VM.
 
 With separate checkpoint opt-in, the companion forwards redacted patch history to local Entire hooks. Review the changes and bring them into the matching checkout before committing. The usual Git hooks can link that local commit and a later push can share the transcript. A receipt alone does not prove a checkpoint was created.
 
@@ -82,6 +89,12 @@ checkout. It does not verify every event. After 14 days without a hook,
 check the selected profile and trust settings. Global disable stops global
 recording and retains your preference for the next global enable.
 
+When project and global Codex hooks coexist, review the project hooks in
+`/hooks` and confirm `user_hooks_shadowed` includes Codex in
+`entire status --json`. The CLI checks the saved approvals before deferring
+to project hooks. Forcing Codex to run unapproved hooks can record the same
+turn twice. Keep normal hook trust checks enabled.
+
 ## Managed installation and cloud setup
 
 On macOS or Linux with Node 20+, /usr/bin/curl and /usr/bin/tar, ask for
@@ -144,6 +157,14 @@ a token nor a store is specified. Use an isolated HOME with no shared cache.
 
 Set PATH for the agent phase too. Setup exports alone do not persist.
 Allow release downloads from install.entire.com or GitHub during setup.
+Preserve the environment's HTTPS proxy settings when provisioning. In an
+environment that can reach GitHub releases but cannot query the latest
+version, pin an available release with `ENTIRE_PLUGIN_CLI_VERSION`.
+Verify both binaries in the agent phase. A successful download does not
+establish access to the authentication service or approval of project hooks.
+If the host lists project hooks as pending, verify recording with
+`entire session current --json` after the next prompt. Git hooks alone
+cannot create a session checkpoint when no turn was recorded.
 Remote CLI operations also need access to the selected Entire API during
 the task. Do not copy setup secrets into the cached image. For headless
 device login without a keyring, explicitly choose ENTIRE_TOKEN_STORE=file

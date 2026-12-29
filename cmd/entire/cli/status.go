@@ -1370,11 +1370,9 @@ func normalizeWorktreePath(path string) string {
 
 // statusJSON is the JSON output for `entire status --json`.
 type statusJSON struct {
-	PluginCapture      string             `json:"plugin_capture,omitempty"`
-	RecentPluginAgents []string           `json:"recent_plugin_agents,omitempty"`
-	Enabled            bool               `json:"enabled"`
-	Agents             []string           `json:"agents"`
-	ActiveSessions     []sessionBriefJSON `json:"active_sessions"`
+	Enabled        bool               `json:"enabled"`
+	Agents         []string           `json:"agents"`
+	ActiveSessions []sessionBriefJSON `json:"active_sessions"`
 	// AgentHelp is the machine-readable pointer for no-channel agents that parse
 	// `entire status --json` instead of the human footer. Set only on the
 	// success path (mirrors writeAgentHelpHint, which only renders when set up).
@@ -1403,6 +1401,10 @@ type statusJSON struct {
 	// NotRecordedReason is why the developer's own user settings leave this
 	// repository unrecorded (org rule, or a repos entry or folder rule).
 	NotRecordedReason string `json:"not_recorded_reason,omitempty"`
+	// Plugin selection and recent activity are distinct from installed user hooks.
+	PluginCapture      string   `json:"plugin_capture,omitempty"`
+	RecentPluginAgents []string `json:"recent_plugin_agents,omitempty"`
+
 	// UserHooks lists the agents whose Entire hooks are installed in their
 	// user-level config (global enable on).
 	UserHooks []string `json:"user_hooks,omitempty"`
