@@ -36,6 +36,8 @@ def previous(profile, thread):
     prior = list((profile / "sessions").glob(f"*/*/*/rollout-*-{thread}.jsonl"))
     if len(prior) != 1 or prior[0].is_symlink() or not prior[0].is_file():
         raise SystemExit("Expected one previous rollout for this thread")
+    if prior[0].resolve(strict=True) != prior[0].absolute():
+        raise SystemExit("Unsafe previous profile path")
     return prior[0]
 
 
@@ -80,7 +82,11 @@ def refresh(args, profile, prior, turn=None):
             p.get("type") == "task_complete" and p.get("turn_id") == turn
             for p in (json.loads(line)["payload"] for line in data.splitlines())
         ):
-            return publish(profile, args.thread, data, prior)
+            result = publish(profile, args.thread, data, prior)
+            callback = getattr(args, "on_publish", None)
+            if callback:
+                callback(result)
+            return result
     raise SystemExit("Turn missing from saved history. Restart with --previous.")
 
 

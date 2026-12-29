@@ -2,6 +2,32 @@
 
 This developer tool reads one selected Cloud thread after its turns complete. It requires a dedicated build of OpenAI Codex 0.179.0. The internal Rust client is unpublished and may change. Installing the Entire plugin alone does not install this reader, grant access, or run Cloud hooks. The reader uses the caller's existing Codex sign-in and network policy. No separate MCP connection is involved.
 
+## Use the macOS Apple Silicon preview
+
+The private preview archive includes the prebuilt reader, converter, matching Entire CLI and a launcher. It needs macOS system Python 3.9+ and your signed-in Codex CLI. Verify the archive checksum against a trusted copy before extracting. The local build uses ad hoc signatures and has no Developer ID notarization. Install only a trusted build. The installer refuses to replace an existing bundle.
+
+```sh
+./EntireCloud/install
+cloud="$HOME/.entire-codex-bin/cloud-v1/entire-cloud"
+```
+
+From the corresponding local checkout, start a task with the absolute repository path **inside the Cloud machine**. Set `environment` to the saved Cloud environment identifier. Omit `--env` to let Codex select a project. The default Codex path is `/opt/homebrew/bin/codex`. Pass `--codex` with the trusted absolute binary path for other installations.
+
+```sh
+printf '%s\n' 'Inspect the tests in this repository.' | "$cloud" run --cloud-root /workspace/myrepo --env "$environment"
+```
+
+The launcher prints the thread UUID and automatically saves completed history. Use that UUID as `thread` below.
+
+```sh
+printf '%s\n' 'Summarize the test coverage.' | "$cloud" resume "$thread"
+"$cloud" status "$thread"
+```
+
+For an existing thread, use `"$cloud" sync "$thread" --cloud-root /workspace/myrepo` to import, or `"$cloud" watch "$thread" --cloud-root /workspace/myrepo` to keep following completed turns in the foreground. Stop with Ctrl+C. Run and resume capture their own completed task. Other Cloud clients require a running watcher or a later sync. A lock prevents concurrent writers. History is private to the user under `~/.entire-codex-bin/cloud-recordings`. Use a dedicated thread since commands and outputs can include data from other repositories. Inspect the redacted history before sharing it. Redaction may miss secrets.
+
+The plugin's `cloud_recording_status` tool checks a local receipt bound to this exact checkout and thread. It cannot check a separate machine. Use `"$cloud" attach "$thread"` interactively only after checking the target commit. The launcher never forces an attachment or pushes.
+
 ## Build on macOS or Linux
 
 Use a disposable, trusted copy of [Codex rust-v0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) with the Rust toolchain it specifies. Run these commands from the Entire CLI checkout. Set `CODEX_SOURCE` to the absolute path of the extracted Codex tree. The preparation script edits three Rust files in that copy. Keep the reader separate from your regular Codex installation.
@@ -17,6 +43,8 @@ mise exec -- go build -o "$bin/entire-cloud-import" ./tools/codex-cloud
 mise exec -- go build -o "$bin/entire" ./cmd/entire
 capture="$PWD/tools/codex-cloud/capture.py"
 ```
+
+To assemble a local preview after building trusted binaries, run `python3 tools/codex-cloud/package.py "$bin" "$CODEX_SOURCE" EntireCloud.tar.gz`. The archive includes notices for the modified Codex client and the Entire license. Treat this as a local test build, pending release signing, dependency review and a stable upstream interface.
 
 ## Live capture
 
