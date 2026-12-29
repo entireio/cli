@@ -1136,12 +1136,6 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 		return fmt.Errorf("invalid %s event: %w", event.Type, err)
 	}
 
-	if strategy.IsForwardedTurnStart(ctx, sessionID, ag.Type(), event.SessionRef, event.Prompt) {
-		logging.Info(logCtx, "skipping forwarded turn-start: the owning agent already started this turn",
-			slog.String("session_id", sessionID))
-		return nil
-	}
-
 	// Bound every session-state lock acquisition on the TurnStart path so a
 	// background lock holder can't stall the user's prompt (see the const doc).
 	ctx = strategy.WithSessionLockWait(ctx, turnStartSessionLockWait)
@@ -1184,10 +1178,29 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	// through this pointer (global enable only).
 	strategy.RecordCrossRepoOwner(ctx, sessionID)
 
-	// After InitializeSessionForPrompt, so a repeated turn-start does not append
-	// the prompt twice, and neither does a second agent's hook reporting it.
-	if event.Prompt != "" && !startedTurn.PromptRecorded {
-		appendTurnPrompt(ctx, logCtx, sessionID, event.Prompt)
+	// Append prompt to prompt.txt on filesystem so it's available for
+	// mid-turn commits and condensation. After InitializeSessionForPrompt, so
+	// a repeated turn-start does not append the prompt twice. It goes to the session's home
+	// worktree, where its other prompts are (see OpenSessionEntireDir).
+	// Prompts are separated by "\n\n---\n\n" to support multiple turns.
+	if event.Prompt != "" {
+		sessionName := sessionMetadataName(sessionID)
+		if root, rootErr := strategy.OpenSessionEntireDir(ctx, sessionID); rootErr == nil {
+			if mkErr := osroot.MkdirAllNoSymlink(root, sessionName, 0o750); mkErr == nil {
+				promptName := sessionName + "/" + paths.PromptFileName
+				existing, readErr := entiredir.ReadFile(root, promptName)
+				var content string
+				if readErr == nil && len(existing) > 0 {
+					content = string(existing) + "\n\n---\n\n" + event.Prompt
+				} else {
+					content = event.Prompt
+				}
+				if writeErr := entiredir.WriteFile(root, promptName, []byte(content), 0o600); writeErr != nil {
+					logging.Warn(logCtx, "failed to write prompt.txt",
+						slog.String("error", writeErr.Error()))
+				}
+			}
+		}
 	}
 
 	// Best-effort: adopt ENTIRE_REVIEW_* / ENTIRE_INVESTIGATE_* env vars set
@@ -1251,30 +1264,6 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 	emitContextInjection(ctx, ag, event, startedTurn)
 
 	return nil
-}
-
-// appendTurnPrompt adds a prompt to the session's prompt.txt, so it's available
-// for mid-turn commits and condensation. It goes to the session's home worktree,
-// where its other prompts are (see OpenSessionEntireDir). Prompts are separated
-// by "\n\n---\n\n" to support multiple turns.
-func appendTurnPrompt(ctx, logCtx context.Context, sessionID, prompt string) {
-	root, err := strategy.OpenSessionEntireDir(ctx, sessionID)
-	if err != nil {
-		return
-	}
-	sessionName := sessionMetadataName(sessionID)
-	if err := osroot.MkdirAllNoSymlink(root, sessionName, 0o750); err != nil {
-		return
-	}
-	promptName := sessionName + "/" + paths.PromptFileName
-	content := prompt
-	if existing, err := entiredir.ReadFile(root, promptName); err == nil && len(existing) > 0 {
-		content = string(existing) + "\n\n---\n\n" + prompt
-	}
-	if err := entiredir.WriteFile(root, promptName, []byte(content), 0o600); err != nil {
-		logging.Warn(logCtx, "failed to write prompt.txt",
-			slog.String("error", err.Error()))
-	}
 }
 
 // handleLifecycleTurnEnd handles turn end: validates transcript, extracts metadata,

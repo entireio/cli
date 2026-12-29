@@ -3568,9 +3568,6 @@ type StartedTurn struct {
 	// AgentType is the session's owner after this turn start's corrections;
 	// empty when no owner is known.
 	AgentType types.AgentType
-	// PromptRecorded reports that another agent's hook already reported this
-	// prompt, so it must not be added to the session's prompts again.
-	PromptRecorded bool
 }
 
 // ErrDuplicateTurnStart is InitializeSessionForPrompt finding that this
@@ -3605,18 +3602,14 @@ const turnStartDedupeWindow = time.Minute
 // must not carry the previous turn's ID when this one failed to save.
 func (s *ManualCommitStrategy) InitializeSessionForPrompt(ctx context.Context, sessionID string, agentType types.AgentType, transcriptPath, userPrompt, model, agentTurnID string, mayRepeat bool) (StartedTurn, error) {
 	return s.initializeTurn(ctx, sessionID, agentType, transcriptPath, userPrompt, model,
-		turnDedupe{key: turnStartKey(sessionID, userPrompt, agentTurnID), mayRepeat: mayRepeat,
-			promptKey: turnStartKey(sessionID, userPrompt, ""), agentType: agentType})
+		turnDedupe{key: turnStartKey(sessionID, userPrompt, agentTurnID), mayRepeat: mayRepeat})
 }
 
 // turnDedupe is a turn start's repeat key (empty: none) and whether it may
-// be skipped as a repeat, plus the prompt's own key and the agent whose hook
-// reported it (see claimPrompt).
+// be skipped as a repeat.
 type turnDedupe struct {
 	key       string
 	mayRepeat bool
-	promptKey string
-	agentType types.AgentType
 }
 
 // turnStartKey is the dedupe key of a prompt, or "" when there is nothing to
@@ -3706,7 +3699,6 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	// start won the race and saved its own; either way the saved one is the
 	// turn's ID.
 	mutErr := MutateSessionState(ctx, sessionID, func(state *SessionState) error {
-		promptRecorded := claimPrompt(state, dedupe)
 		if err := claimTurnStart(state, dedupe); err != nil {
 			return err
 		}
@@ -3717,7 +3709,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 		}
 		captureSessionBranch(repo, state)
 		captureSessionOwner(state)
-		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType, PromptRecorded: promptRecorded}
+		started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 		return nil
 	})
 	if errors.Is(mutErr, ErrDuplicateTurnStart) {
@@ -3765,7 +3757,6 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 			slog.String("adopted_into_worktree", state.AdoptedIntoWorktreePath))
 		return out, ErrMutationSkip
 	}
-	promptRecorded := claimPrompt(state, in.dedupe)
 	if err := claimTurnStart(state, in.dedupe); err != nil {
 		return out, err
 	}
@@ -3830,7 +3821,7 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 
 	state.LastCheckpointID = ""
 	state.TurnCheckpointIDs = nil
-	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType, PromptRecorded: promptRecorded}
+	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 	return out, nil
 }
 
