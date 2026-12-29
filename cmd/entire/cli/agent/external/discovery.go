@@ -189,6 +189,13 @@ func BinaryOnPath(name types.AgentName) bool {
 	return !errors.Is(err, exec.ErrNotFound)
 }
 
+// OffHere reports whether the external agent name is installed, but not looked
+// for because this clone does not enable external agents. The setting is in an
+// untracked file, so a new clone never has it, even if it has the agent's hooks.
+func OffHere(ctx context.Context, name types.AgentName) bool {
+	return !settings.IsExternalAgentsEnabled(ctx) && BinaryOnPath(name)
+}
+
 // discoveryCanceled reports whether either the caller's context or the derived
 // discovery-timeout context has been cancelled.
 //

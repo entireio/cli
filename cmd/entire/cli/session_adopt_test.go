@@ -1995,6 +1995,11 @@ esac
 		err := cmd.ExecuteContext(t.Context())
 		return out.String(), err
 	}
+	testutil.WriteFile(t, worktree, ".entire/settings.local.json", `{"enabled":true}`)
+	if out, err := adopt(worktree, "s1", "--force"); err == nil || !strings.Contains(err.Error(), "off in this worktree; run 'entire enable' here") {
+		t.Errorf("a worktree without external agents: %v\n%s", err, out)
+	}
+	testutil.WriteFile(t, worktree, ".entire/settings.local.json", `{"enabled":true,"external_agents":true}`)
 	if out, err := adopt(worktree, "s1", "--force"); err != nil || !strings.Contains(out, "Adopted session s1") {
 		t.Errorf("another worktree: %v\n%s", err, out)
 	}

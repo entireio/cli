@@ -222,6 +222,47 @@ func TestRunStatus_Enabled(t *testing.T) {
 	}
 }
 
+// A new clone has the hooks but not the untracked setting, and Devin hides what
+// the hooks print.
+func TestRunStatus_DevinHooksWithoutExternalAgents(t *testing.T) {
+	const warning = "Devin sessions are not recorded"
+	hook := devinEntireHookCommands()["Stop"][0]
+	hooks, err := json.Marshal(map[string]any{"Stop": []any{map[string]any{"hooks": []any{map[string]string{"type": "command", "command": hook}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct {
+		settings, local, hooks string
+		want                   bool
+	}{
+		"new clone":          {settings: testSettingsEnabled, hooks: string(hooks), want: true},
+		"turned on":          {settings: testSettingsEnabled, local: `{"external_agents": true}`, hooks: string(hooks)},
+		"other hooks":        {settings: testSettingsEnabled, hooks: `{"Stop": []}`},
+		"no hooks":           {settings: testSettingsEnabled},
+		"Entire is disabled": {settings: `{"enabled": false}`, hooks: string(hooks)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, tt.settings)
+			if tt.local != "" {
+				writeLocalSettings(t, tt.local)
+			}
+			if tt.hooks != "" {
+				testutil.WriteFile(t, ".", devinHooksFile, tt.hooks)
+			}
+			for _, detailed := range []bool{false, true} {
+				var stdout bytes.Buffer
+				if err := runStatus(t.Context(), &stdout, detailed, false); err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(stdout.String(), warning); got != tt.want {
+					t.Errorf("detailed %t: warned = %t, want %t:\n%s", detailed, got, tt.want, stdout.String())
+				}
+			}
+		})
+	}
+}
+
 // A relative agent relocation variable is refused, and several callers fail
 // open on the refusal, so status is where it has to be visible — in the short
 // output, the detailed output and --json alike.

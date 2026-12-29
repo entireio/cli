@@ -8,6 +8,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 
 	// Import agents to ensure they are registered before we iterate
 	_ "github.com/entireio/cli/cmd/entire/cli/agent/antigravity"
@@ -59,6 +60,15 @@ func newHooksCmd() *cobra.Command {
 					logging.Debug(cmd.Context(), "ignoring hook for retired agent",
 						"agent", string(agentName), "hook", hookName)
 					return nil
+				}
+				if external.OffHere(cmd.Context(), agentName) {
+					// Agents hide what a hook prints, so the log has it too, but
+					// not where Entire isn't used: the log would create .entire.
+					if enabled, err := IsEnabled(cmd.Context()); err == nil && enabled && settings.IsSetUpAny(cmd.Context()) {
+						logging.Warn(cmd.Context(), "nothing is recorded: external agents are off in this clone",
+							"agent", string(agentName), "hook", hookName)
+					}
+					return fmt.Errorf("unknown agent %q: external agents are off in this clone, so nothing is recorded; run 'entire enable --agent %s'", agentName, agentName)
 				}
 				return fmt.Errorf("unknown agent %q (not found as built-in or external plugin)", agentName)
 			}

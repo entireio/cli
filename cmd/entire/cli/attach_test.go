@@ -193,6 +193,62 @@ func TestResolveAndValidateTranscript_FallbackWinsAfterFetchFailure(t *testing.T
 	}
 }
 
+// emptyTranscriptAgent has a transcript on disk and can fetch the session.
+type emptyTranscriptAgent struct {
+	agent.Agent
+
+	path, fetched string
+	err           error
+}
+
+func (a *emptyTranscriptAgent) ResolveSessionFile(string, string) string { return a.path }
+
+func (a *emptyTranscriptAgent) GetSessionDir(string) (string, error) {
+	return filepath.Dir(a.path), nil
+}
+
+func (a *emptyTranscriptAgent) GetSessionBaseDir() (string, error) {
+	return "", errors.New("no other folder")
+}
+
+func (a *emptyTranscriptAgent) FetchTranscript(context.Context, string) (string, error) {
+	return a.fetched, a.err
+}
+
+// A transcript that lost its content is not the session: attaching it would say
+// that the session was saved.
+func TestResolveAndValidateTranscript_FetchesInPlaceOfAnEmptyFile(t *testing.T) {
+	setupAttachTestRepo(t)
+	baseAgent, err := agent.Get(agent.AgentNameClaudeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "test-empty-transcript"
+	path := filepath.Join(t.TempDir(), id+".jsonl")
+	for name, tt := range map[string]struct {
+		content string
+		lookup  transcriptLookup
+		err     error
+		want    string
+	}{
+		"empty":                {lookup: lookupAllowFetch, want: "fetched"},
+		"empty, fetch fails":   {lookup: lookupAllowFetch, err: errors.New("the agent does not have it")},
+		"empty, while probing": {lookup: lookupLocalOnly, want: path},
+		"with content":         {content: "{}\n", lookup: lookupAllowFetch, want: path},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ag := &emptyTranscriptAgent{Agent: baseAgent, path: path, fetched: "fetched", err: tt.err}
+			got, err := resolveAndValidateTranscript(t.Context(), id, ag, tt.lookup)
+			if got != tt.want || !errors.Is(err, tt.err) || (err == nil) != (tt.err == nil) {
+				t.Errorf("got %q, %v, want %q, %v", got, err, tt.want, tt.err)
+			}
+		})
+	}
+}
+
 func TestResolveAgentAndTranscript_HidesFailedAutoDetectionAfterFetchFailure(t *testing.T) {
 	setupAttachTestRepo(t)
 	t.Setenv("ENTIRE_TEST_OPENCODE_MOCK_EXPORT", "1")

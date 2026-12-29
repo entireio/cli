@@ -1966,15 +1966,20 @@ func resolveAndValidateTranscript(ctx context.Context, sessionID string, ag agen
 	// in-progress writes, but can't conjure a file that was never started.
 	// This avoids agents like Cursor polling for 3s on non-existent files
 	// during auto-detection.
+	fetcher, canFetch := agent.AsTranscriptFetcher(ag)
+	canFetch = canFetch && lookup == lookupAllowFetch
 	if transcriptPath != "" {
 		prepareTranscript(ctx, ag, transcriptPath)
-		return transcriptPath, nil
+		// An empty file has lost its content, which the agent may still have.
+		if info, statErr := os.Stat(transcriptPath); !canFetch || statErr != nil || info.Size() > 0 {
+			return transcriptPath, nil //nolint:nilerr // reading it reports what is wrong
+		}
 	}
 	// Agents that can materialize a transcript on demand (e.g. OpenCode via
 	// `opencode export`) can conjure one even when no hook-cached file exists,
 	// e.g. sessions spawned by an external host rather than a hooked terminal.
 	var fetchErr error
-	if fetcher, ok := agent.AsTranscriptFetcher(ag); ok && lookup == lookupAllowFetch {
+	if canFetch {
 		var fetched string
 		fetched, fetchErr = fetcher.FetchTranscript(ctx, sessionID)
 		if fetchErr == nil {

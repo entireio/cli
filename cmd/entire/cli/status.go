@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,6 +129,7 @@ func runStatus(ctx context.Context, w io.Writer, detailed, jsonOutput bool) erro
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, s)
 	writeUncoveredAgents(ctx, w, s)
+	writeDevinHooksOff(ctx, w, s)
 	if s.Enabled {
 		writeActiveSessions(ctx, w, sty)
 	}
@@ -155,6 +157,21 @@ func writeUncoveredAgents(ctx context.Context, w io.Writer, s *EntireSettings) {
 	if uncovered := statusUncoveredAgents(ctx, s); len(uncovered) > 0 {
 		fmt.Fprintln(w, "  ! "+uncoveredAgentsAdvice(uncovered))
 	}
+}
+
+// writeDevinHooksOff warns when the repository has Entire's Devin hooks but this
+// clone does not enable external agents. The hooks then record nothing, and Devin
+// hides what they print.
+func writeDevinHooksOff(ctx context.Context, w io.Writer, s *EntireSettings) {
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil || !s.Enabled || s.ExternalAgents {
+		return
+	}
+	hooks, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(devinHooksFile))) //nolint:gosec // only searched for a fixed text
+	if err != nil || !bytes.Contains(hooks, []byte("entire hooks devin ")) {
+		return
+	}
+	fmt.Fprintln(w, "  ! Devin sessions are not recorded: external agents are off in this clone. Run 'entire enable --agent devin'.")
 }
 
 // statusUncoveredAgents is uncoveredDetectedAgents for a repository on only
@@ -232,6 +249,7 @@ func runStatusDetailed(ctx context.Context, w io.Writer, sty statusStyles, setti
 	writeRepoEnabledConflict(ctx, w)
 	writeCommittedKeysIgnoredForGlobalEnable(w, effectiveSettings)
 	writeUncoveredAgents(ctx, w, effectiveSettings)
+	writeDevinHooksOff(ctx, w, effectiveSettings)
 	fmt.Fprintln(w) // blank line
 
 	// Show project settings if it exists

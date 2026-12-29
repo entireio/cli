@@ -22,6 +22,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/session"
+	"github.com/entireio/cli/cmd/entire/cli/settings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
@@ -97,6 +98,11 @@ func runAdopt(ctx context.Context, w io.Writer, sessionID string, opts adoptOpti
 	sourceState, err := selectAdoptSourceSession(ctx, sourceStore, sourceWorktree, sessionID)
 	if err != nil {
 		return err
+	}
+	if sameSessionStore { // otherwise it is refused anyway
+		if err := adoptAgentOff(ctx, sourceState); err != nil {
+			return err
+		}
 	}
 	if _, err := validateAdoptSourceTranscript(sourceState, sourceWorktree); err != nil {
 		return err
@@ -382,6 +388,19 @@ func resolveAdoptAgentHome(state *session.State, sourceWorktree string) (adoptAg
 // The session's home is then neither trusted nor refused: there is no place
 // beneath it to check the transcript against.
 var errAdoptHomeUnscoped = errors.New("keeps this worktree's sessions outside its active home")
+
+// adoptAgentOff explains why no agent can vouch for source's transcript when that
+// is only because this worktree does not enable external agents. A new worktree
+// never does: the setting is in an untracked file.
+func adoptAgentOff(ctx context.Context, source *session.State) error {
+	if source.TranscriptPath == "" || source.AgentType == "" || settings.IsExternalAgentsEnabled(ctx) {
+		return nil
+	}
+	if _, err := agent.GetByAgentType(source.AgentType); err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s is an external agent, and those are off in this worktree; run 'entire enable' here, choose it, and try again", source.AgentType)
+}
 
 // validateAdoptSourceTranscript returns an error if source's transcript may
 // not be carried into an adopted session. The transcript must be absolute and

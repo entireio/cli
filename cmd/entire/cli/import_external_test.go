@@ -233,6 +233,14 @@ func TestCloudImportWarning_NobodyNamed(t *testing.T) {
 	}
 }
 
+// The name comes from the repository's origin, which can have any characters.
+func TestCloudRepository_CannotControlTheTerminal(t *testing.T) {
+	t.Parallel()
+	if got := cloudRepository(&agent.ImportSessionsResponse{Repository: "acme/\x1b[31mapp"}); strings.Contains(got, "\x1b") || !strings.Contains(got, "acme/") {
+		t.Errorf("cloudRepository = %q", got)
+	}
+}
+
 const importDevinCloudScript = `#!/bin/sh
 echo "$1 key=$DEVIN_API_KEY org=$DEVIN_ORG_ID" >>"$SEEN/env"
 case "$1" in
