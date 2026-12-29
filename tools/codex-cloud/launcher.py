@@ -167,17 +167,18 @@ def record(args, folder):
                 [BIN / "entire", "session", "attach", args.thread, "--agent", "codex"],
                 env={**os.environ, "CODEX_HOME": str(profile)},
             ))
+        args.minimum_turns = 0
         if args.action == "resume":
+            if not prior:
+                raise SystemExit("No saved history. Run sync before resuming.")
+            args.minimum_turns = counts(prior)["turns"] + 1
             launch(args)
         args.on_publish = lambda target: receipt(profile, args.thread, target)
         if args.action == "watch":
             capture.follow(args, profile, prior)
             return
-        before = counts(prior)["turns"] if prior else 0
         target = capture.refresh(args, profile, prior)
         info = counts(target)
-        if args.action == "resume" and info["turns"] <= before:
-            raise SystemExit("New turn not visible yet. Run sync again.")
         print(json.dumps({"thread": args.thread, "recorded": True, **info}), file=sys.stderr)
 
 
@@ -219,6 +220,11 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         raise SystemExit(130) from None
-    except (capture.SnapshotUnavailable, ValueError, OSError, KeyError) as error:
-        raise SystemExit("Capture unsuccessful. Check the selected checkout, Codex login and history. "
-                         + type(error).__name__) from None
+    except capture.SnapshotUnavailable as error:
+        raise SystemExit(str(error)) from None
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"Invalid capture JSON at line {error.lineno}, column {error.colno}: {error.msg}") from None
+    except KeyError as error:
+        raise SystemExit(f"Missing required capture field {error}") from None
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cloud recording failed: {error}") from None

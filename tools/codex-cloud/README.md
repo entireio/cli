@@ -4,7 +4,7 @@ This developer tool reads one selected Cloud thread after its turns complete. It
 
 ## Use the macOS Apple Silicon preview
 
-The private preview archive includes the prebuilt reader, converter, matching Entire CLI and a launcher. It needs macOS system Python 3.9+ and your signed-in Codex CLI. Verify the archive checksum against a trusted copy before extracting. The local build uses ad hoc signatures and has no Developer ID notarization. Install only a trusted build. The installer refuses to replace an existing bundle.
+This is a local developer build and run harness under `tools/`. It adds no command to the shipped Entire binary. There is no automatic download, update or public release. The private preview archive includes the prebuilt reader, converter, matching Entire CLI and a launcher. It needs macOS system Python 3.9+ and your signed-in Codex CLI. Verify the archive checksum against a trusted copy before extracting. The local build uses ad hoc signatures and has no Developer ID notarization. Install only a trusted build. The installer refuses to replace an existing bundle.
 
 ```sh
 ./EntireCloud/install
@@ -26,7 +26,7 @@ printf '%s\n' 'Summarize the test coverage.' | "$cloud" resume "$thread"
 
 For an existing thread, use `"$cloud" sync "$thread" --cloud-root /workspace/myrepo` to import, or `"$cloud" watch "$thread" --cloud-root /workspace/myrepo` to keep following completed turns in the foreground. Stop with Ctrl+C. Run and resume capture their own completed task. Other Cloud clients require a running watcher or a later sync. A lock prevents concurrent writers. History is private to the user under `~/.entire-codex-bin/cloud-recordings`. Use a dedicated thread since commands and outputs can include data from other repositories. Inspect the redacted history before sharing it. Redaction may miss secrets.
 
-The plugin's `cloud_recording_status` tool checks a local receipt bound to this exact checkout and thread. It cannot check a separate machine. Use `"$cloud" attach "$thread"` interactively only after checking the target commit. The launcher never forces an attachment or pushes.
+The optional [Codex plugin preview on cli/2058](https://github.com/entireio/cli/tree/302e7a31672c15d9b8ae598101ec187669783c14/plugins/entire-cli) can read the local receipt. Without that separate change use the launcher's status command. Use `"$cloud" attach "$thread"` interactively only after checking the target commit. The launcher never forces an attachment or pushes.
 
 ## Build on macOS or Linux
 

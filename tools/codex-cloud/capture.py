@@ -36,7 +36,7 @@ def previous(profile, thread):
     prior = list((profile / "sessions").glob(f"*/*/*/rollout-*-{thread}.jsonl"))
     if len(prior) != 1 or prior[0].is_symlink() or not prior[0].is_file():
         raise SystemExit("Expected one previous rollout for this thread")
-    if prior[0].resolve(strict=True) != prior[0].absolute():
+    if profile.is_symlink() or prior[0].resolve(strict=True) != profile.resolve(strict=True) / prior[0].relative_to(profile):
         raise SystemExit("Unsafe previous profile path")
     return prior[0]
 
@@ -78,6 +78,10 @@ def refresh(args, profile, prior, turn=None):
             if delay == 8 or not args.follow:
                 raise
             continue
+        minimum = getattr(args, "minimum_turns", 0)
+        if minimum and sum(json.loads(line)["payload"].get("type") == "task_complete"
+                           for line in data.splitlines()) < minimum:
+            continue
         if turn is None or any(
             p.get("type") == "task_complete" and p.get("turn_id") == turn
             for p in (json.loads(line)["payload"] for line in data.splitlines())
@@ -87,7 +91,7 @@ def refresh(args, profile, prior, turn=None):
             if callback:
                 callback(result)
             return result
-    raise SystemExit("Turn missing from saved history. Restart with --previous.")
+    raise SystemExit("Turn missing from saved history. Wait for completion and retry capture.")
 
 
 def follow(args, profile, prior):

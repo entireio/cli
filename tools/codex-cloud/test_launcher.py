@@ -50,3 +50,51 @@ class LauncherTests(unittest.TestCase):
             link.symlink_to(tmp)
             with self.assertRaises(SystemExit):
                 launcher.private(link)
+
+class RecordingTests(unittest.TestCase):
+    def test_run_resume_status_and_interactive_guard(self):
+        import os
+        thread = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        events = [json.dumps(dict(type="thread.started", thread_id=thread)).encode(),
+                  b'{"type":"turn.completed"}']
+        first = (json.dumps({"payload": {"id": thread}, "timestamp": "2026-12-01T00:00:00Z"}) +
+                 '\n{"payload":{"type":"task_complete","turn_id":"a"}}\n').encode()
+        second = first + b'{"payload":{"type":"task_complete","turn_id":"b"}}\n'
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher.subprocess, "Popen") as popen, \
+                patch.object(launcher.capture, "read_history") as history, \
+                patch.object(launcher.capture.time, "sleep"):
+            session = popen.return_value.__enter__.return_value
+            session.stdout = events
+            session.wait.return_value = 0
+            args = SimpleNamespace(action="run", thread=None, cloud_root="/workspace/app", env=None,
+                                   codex=launcher.sys.executable, follow=True)
+            folder = Path(tmp)
+            receipt = folder / thread / "last.json"
+            history.return_value = first
+            launcher.record(args, folder)
+            self.assertEqual(args.thread, thread)
+            self.assertEqual(json.loads(receipt.read_bytes())["turns"], 1)
+            args.action = "resume"
+            stamp = receipt.stat().st_mtime_ns
+            with self.assertRaisesRegex(SystemExit, "Turn missing"):
+                launcher.record(args, folder)
+            self.assertEqual(receipt.stat().st_mtime_ns, stamp)
+            history.return_value = second
+            launcher.record(args, folder)
+            self.assertEqual(json.loads(receipt.read_bytes())["turns"], 2)
+            result = io.StringIO()
+            with patch.object(launcher.sys, "argv", ["entire-cloud", "status", thread]), \
+                    patch.object(launcher, "storage", return_value=folder), \
+                    patch.object(launcher, "repo_root", return_value=Path.cwd()), redirect_stdout(result):
+                launcher.main()
+            self.assertEqual(json.loads(result.getvalue())["turns"], 2)
+            args.action = "attach"
+            with patch.object(launcher.sys.stdin, "isatty", return_value=False), \
+                    self.assertRaisesRegex(SystemExit, "interactive"):
+                launcher.record(args, folder)
+
+
+if __name__ == "__main__":
+    unittest.main()
