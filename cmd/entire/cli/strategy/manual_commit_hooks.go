@@ -3260,6 +3260,9 @@ func sessionLacksCondensableContent(state *SessionState) bool {
 	if state.HasPendingWork() {
 		return false
 	}
+	if state.TranscriptRefused {
+		return false // condenses to a files/prompt-only checkpoint
+	}
 	if state.TranscriptPath == "" {
 		return true
 	}
@@ -4260,6 +4263,16 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 
+	if state.TranscriptRefused {
+		// The checkpoints were written without a transcript and none is coming.
+		logging.Info(logCtx, "finalize: transcript refused, nothing to add",
+			slog.String("session_id", state.SessionID),
+			slog.Int("checkpoint_count", len(state.TurnCheckpointIDs)),
+		)
+		state.TurnCheckpointIDs = nil
+		return 0
+	}
+
 	logging.Info(logCtx, "finalizing turn checkpoints with full transcript",
 		slog.String("session_id", state.SessionID),
 		slog.Int("checkpoint_count", len(state.TurnCheckpointIDs)),
@@ -4330,6 +4343,11 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		)
 		markFinalizeIncomplete(state)
 		return 1
+	}
+	if refuseTranscript(logCtx, ag, state, fullTranscript, transcriptPath) {
+		// A path recorded before the hooks refused such files.
+		state.TurnCheckpointIDs = nil
+		return 0
 	}
 
 	// Open repository (needed for the checkpoint store)

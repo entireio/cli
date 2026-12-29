@@ -486,6 +486,21 @@ type SidecarImageProvider interface {
 	SidecarImages(ctx context.Context, sessionRef string) ([]CompactedTranscriptAsset, error)
 }
 
+// TranscriptFormatChecker is implemented by agents whose hooks can name a
+// session file that is not in the agent's own format: a tool hosting Pi can
+// report its SQLite database. Such bytes must not reach a checkpoint: no reader
+// can use them, and redaction, which works line by line, can miss a secret in
+// them. ParseHookEvent refuses the file (Event.TranscriptRefused); condensation
+// checks again for sessions whose state or stored copy predates that.
+type TranscriptFormatChecker interface {
+	Agent
+
+	// CheckTranscriptFormat returns why data is not a transcript of this
+	// agent, or nil. data may be only the first TranscriptHeadSize bytes, and
+	// empty data is accepted. The error is logged, so it must not quote data.
+	CheckTranscriptFormat(data []byte) error
+}
+
 // TranscriptSanitizer is implemented by agents whose native transcript format
 // carries state that Entire must not keep in its own copy — e.g. Codex rollouts
 // embed encrypted reasoning payloads and compaction blobs that are bound to the

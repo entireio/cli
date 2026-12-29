@@ -535,6 +535,12 @@ type State struct {
 	// TranscriptPath is the path to the live transcript file (for mid-session commit detection)
 	TranscriptPath string `json:"transcript_path,omitempty"`
 
+	// TranscriptRefused is set while the session file the agent names is not in
+	// its transcript format (agent.Event.TranscriptRefused). TranscriptPath is
+	// then empty, and the session's checkpoints are written without a
+	// transcript rather than skipped as those of a session that did nothing.
+	TranscriptRefused bool `json:"transcript_refused,omitempty"`
+
 	// AgentHome is the agent's home directory (for example CLAUDE_CONFIG_DIR or
 	// CODEX_HOME) whose session stores held TranscriptPath when it was last set
 	// at session initialization or turn start, in whichever spelling (as the
