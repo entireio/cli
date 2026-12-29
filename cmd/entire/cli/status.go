@@ -27,6 +27,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/stringutil"
 	"github.com/entireio/cli/cmd/entire/cli/trailers"
 	"github.com/entireio/cli/cmd/entire/cli/tuiutil"
+	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 
 	"github.com/spf13/cobra"
 )
@@ -167,11 +168,10 @@ func writeDevinHooksOff(ctx context.Context, w io.Writer, s *EntireSettings) {
 	if err != nil || !s.Enabled || s.ExternalAgents {
 		return
 	}
-	dir, err := os.OpenRoot(root)
+	dir, err := worktreedir.OpenAt(root)
 	if err != nil {
 		return
 	}
-	defer dir.Close()
 	// The file comes with the repository: no links, and no more than a hooks file.
 	hooks, _, ok, err := readTrustFile(diskTrustFiles{root: dir}, "", devinHooksFile)
 	if err != nil || !ok || !bytes.Contains(hooks, []byte("entire hooks devin ")) {
