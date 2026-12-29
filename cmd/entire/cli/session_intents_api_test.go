@@ -43,12 +43,14 @@ func TestSessionIntentOwnerName(t *testing.T) {
 	}
 }
 
-// --json never carries the owner's handles: an SSO handle is an email address.
-func TestSessionIntentOwnerJSONLeavesOutHandles(t *testing.T) {
+// --json never carries the owner's handles, since an SSO handle is an email
+// address, nor the account ID the overlap check matches against.
+func TestSessionIntentOwnerJSONLeavesOutHandlesAndAccountID(t *testing.T) {
 	t.Parallel()
 	var owner sessionIntentOwner
-	require.NoError(t, json.Unmarshal([]byte(`{"username":"pat","display_name":"Pat Lee","handles":[{"provider":"workos","handle":"pat@corp.example","is_primary":true}]}`), &owner))
+	require.NoError(t, json.Unmarshal([]byte(`{"account_id":"01ACCOUNT","username":"pat","display_name":"Pat Lee","handles":[{"provider":"workos","handle":"pat@corp.example","is_primary":true}]}`), &owner))
 	require.Len(t, owner.Handles, 1, "handles are read for the text list")
+	require.Equal(t, "01ACCOUNT", owner.AccountID, "the account ID is read for the overlap check")
 	data, err := json.Marshal(&owner)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"username":"pat","display_name":"Pat Lee"}`, string(data))

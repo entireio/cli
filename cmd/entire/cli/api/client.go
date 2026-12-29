@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
+	"github.com/entireio/auth-go/tokens"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/entireclient/netcause"
@@ -25,6 +27,8 @@ const (
 type Client struct {
 	httpClient *http.Client
 	baseURL    string
+	// bearer is httpClient's transport, kept for BearerSubject.
+	bearer *bearerTransport
 
 	trailRoutes map[string]string
 
@@ -108,7 +112,42 @@ func newClient(bearer *bearerTransport, baseURL string, transport http.RoundTrip
 			CheckRedirect: rejectCrossHostRedirect,
 		}),
 		baseURL: baseURL,
+		bearer:  bearer,
 	}
+}
+
+// errNoBearerSubject is BearerSubject's error for a client that sends no
+// bearer, has not sent one yet, or sends one whose claims carry no subject.
+var errNoBearerSubject = errors.New("bearer has no subject")
+
+// BearerSubject returns the sub claim of the bearer this client sends: the
+// principal the API takes the caller to be. It decodes the token without
+// verifying it and never resolves a bearer itself, so it makes no request:
+// with a token source it reads the bearer of the last request the server did
+// not reject, and before any such request it has none. An empty bearer, one
+// that is not a JWT, or one without a sub claim is an error.
+func (c *Client) BearerSubject() (string, error) {
+	if c.bearer == nil {
+		return "", errNoBearerSubject
+	}
+	token := c.bearer.token
+	if c.bearer.source != nil {
+		token = ""
+		if sent := c.bearer.lastAccepted.Load(); sent != nil {
+			token = *sent
+		}
+	}
+	if token == "" {
+		return "", errNoBearerSubject
+	}
+	claims, err := tokens.ParseClaims(token)
+	if err != nil {
+		return "", fmt.Errorf("parse bearer claims: %w", err)
+	}
+	if claims.Subject == "" {
+		return "", errNoBearerSubject
+	}
+	return claims.Subject, nil
 }
 
 // rejectCrossHostRedirect stops a redirect chain from leaving the origin the
@@ -157,11 +196,14 @@ func requireSameOrigin(baseURL, endpoint string) error {
 // rely on the transport.
 //
 // With a source, the token comes from source.Token for every request instead
-// of the fixed token field, and a 401 is reported back to the source.
+// of the fixed token field, and a 401 is reported back to the source. Any
+// other reply records the token in lastAccepted for BearerSubject, so it
+// never asks the source again (which can mean another exchange).
 type bearerTransport struct {
-	token  string
-	source TokenSource
-	base   http.RoundTripper
+	token        string
+	source       TokenSource
+	base         http.RoundTripper
+	lastAccepted atomic.Pointer[string]
 }
 
 func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -200,8 +242,12 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	if t.source != nil && token != "" && resp.StatusCode == http.StatusUnauthorized {
-		t.source.Unauthorized(token)
+	if t.source != nil && token != "" {
+		if resp.StatusCode == http.StatusUnauthorized {
+			t.source.Unauthorized(token)
+		} else {
+			t.lastAccepted.Store(&token)
+		}
 	}
 	return resp, nil
 }
