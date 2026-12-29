@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -137,6 +138,8 @@ case "$1" in
   info) echo '{"protocol_version":1,"name":"devin","type":"Devin","description":"d","protected_dirs":[],"hook_names":["stop"],"capabilities":{"hooks":true}}' ;;
   are-hooks-installed) if [ -e '` + marker + `' ]; then echo '{"installed":true}'; else echo '{"installed":false}'; fi ;;
   parse-hook) echo null ;;
+  get-session-dir) echo '{"session_dir":"` + pluginDir + `"}' ;;
+  resolve-session-file) echo '{"session_file":"` + pluginDir + `/'"$5"'.jsonl"}' ;;
 esac
 `
 	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-devin"), []byte(script), 0o755))
@@ -179,6 +182,19 @@ func TestShouldSkipForwardedHook_DevinRunsClaudeCodeHooks(t *testing.T) {
 
 	writeDevinTestSettings(t, true)
 	require.False(t, skips(claude, event), "Devin's hooks not installed here")
+
+	// A Devin plugin can declare Entire's hooks instead of the repository.
+	transcript := filepath.Join(pluginDir, event.SessionID+".jsonl")
+	require.NoError(t, os.WriteFile(transcript, nil, 0o600))
+	require.True(t, skips(claude, event), "Devin's hooks have recorded this session's start")
+	other := *event
+	other.SessionID = "another-session"
+	require.False(t, skips(claude, &other), "Devin's hooks have not fired for this session")
+	require.NoError(t, os.Remove(transcript))
+	require.NoError(t, strategy.SaveSessionState(context.Background(), &strategy.SessionState{SessionID: event.SessionID, AgentType: "Devin", StartedAt: time.Now()}))
+	require.True(t, skips(claude, event), "the session is Devin's")
+	require.NoError(t, strategy.ClearSessionState(context.Background(), event.SessionID))
+	require.False(t, skips(claude, event))
 
 	require.NoError(t, os.WriteFile(marker, nil, 0o600))
 	require.True(t, skips(claude, event), "Devin's own hook handles this event")

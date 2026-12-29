@@ -21,6 +21,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
+	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
 
 const (
@@ -49,7 +50,7 @@ func shouldSkipForwardedHook(ctx context.Context, ag agent.Agent, event *agent.E
 		// Only for events the dispatcher's ownership check lets through: it drops
 		// the others once the session is Devin's, without running the plugin.
 		return ag.Name() == agent.AgentNameClaudeCode &&
-			eventBypassesAgentOwnershipCheck(event.Type) && devinHandlesHook(ctx)
+			eventBypassesAgentOwnershipCheck(event.Type) && devinHandlesHook(ctx, event.SessionID)
 	}
 	repoRoot, err := paths.WorktreeRoot(ctx)
 	if err != nil {
@@ -70,7 +71,7 @@ func shouldSkipForwardedHook(ctx context.Context, ag agent.Agent, event *agent.E
 //
 // Anything short of a working Devin integration returns false, so the session
 // is still recorded through Claude Code's hooks.
-func devinHandlesHook(ctx context.Context) bool {
+func devinHandlesHook(ctx context.Context, sessionID string) bool {
 	if os.Getenv(devinProjectDirEnv) == "" {
 		return false
 	}
@@ -94,5 +95,29 @@ func devinHandlesHook(ctx context.Context) bool {
 		logging.Debug(ctx, "could not check Devin's hooks", slog.String("error", err.Error()))
 		return false
 	}
-	return installed
+	return installed || devinRecordsSession(ctx, devin, sessionID)
+}
+
+// devinRecordsSession reports whether Entire's Devin hooks have already fired for
+// the session. A Devin plugin can declare them too, and then the repository's
+// hooks file does not have them.
+func devinRecordsSession(ctx context.Context, devin agent.Agent, sessionID string) bool {
+	if state, err := strategy.LoadSessionState(ctx, sessionID); err == nil && state != nil && state.AgentType == devin.Type() {
+		return true
+	}
+	repoRoot, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return false
+	}
+	store, err := agent.OpenSessionStore(devin, repoRoot)
+	if err != nil {
+		return false
+	}
+	_, transcript, err := store.SessionFile(sessionID)
+	if err != nil {
+		return false
+	}
+	// The agent keeps its own transcript, from the session's first hook on.
+	_, err = os.Stat(transcript)
+	return err == nil
 }
