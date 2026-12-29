@@ -400,6 +400,32 @@ func TestAgentCallerNamesCoverDetection(t *testing.T) {
 	}
 }
 
+// Claude Code is decided from the built-in variable that matched, so a label
+// that only reads like Claude Code's (AI_AGENT, or an external agent's
+// declared name) does not count.
+func TestDetectClaudeCodeSession(t *testing.T) {
+	for _, tt := range []struct {
+		env  map[string]string
+		want bool
+	}{
+		{nil, false},
+		{map[string]string{"CLAUDECODE": "1"}, true},
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": "abc"}, true},
+		{map[string]string{"CODEX_SESSION_ID": "abc"}, false},
+		{map[string]string{"AI_AGENT": "Claude Code"}, false},
+	} {
+		for _, name := range AgentCallerEnvVars() {
+			t.Setenv(name, "")
+		}
+		for k, v := range tt.env {
+			t.Setenv(k, v)
+		}
+		if got := DetectClaudeCodeSession(); got != tt.want {
+			t.Errorf("env %v: DetectClaudeCodeSession() = %v, want %v", tt.env, got, tt.want)
+		}
+	}
+}
+
 func TestDetectAgentCaller(t *testing.T) {
 	clearEnv := func() {
 		for _, name := range AgentCallerEnvVars() {
