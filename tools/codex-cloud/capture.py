@@ -94,7 +94,7 @@ def refresh(args, profile, prior, turn=None):
     raise SystemExit("Turn missing from saved history. Wait for completion and retry capture.")
 
 
-def follow(args, profile, prior):
+def follow(args, profile, prior, *, on_ready=None):
     with subprocess.Popen(
         [args.bin_dir / "entire-cloud-reader", "--entire-cloud-watch"],
         env={**os.environ, "ENTIRE_CLOUD_THREAD": args.thread},
@@ -103,8 +103,13 @@ def follow(args, profile, prior):
         try:
             if watcher.stdout.readline() != b"ready\n":
                 raise SystemExit("Cloud subscription unavailable")
-            prior = refresh(args, profile, prior)
-            print(profile, flush=True)
+            if on_ready is None:
+                prior = refresh(args, profile, prior)
+                print(profile, flush=True)
+            else:
+                # A newly created thread has no turns to import. Expose its
+                # link only once completion notifications are subscribed.
+                on_ready()
             for line in watcher.stdout:
                 turn = json.loads(line)
                 if not isinstance(turn, str) or not turn:

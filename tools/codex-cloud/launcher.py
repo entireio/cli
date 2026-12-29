@@ -39,6 +39,21 @@ def canonical(value):
     return str(uuid.UUID(value))
 
 
+BROWSER_PREFIX = "https://chatgpt.com/c/"
+
+
+def watch_thread(value):
+    # Treat the link as an identifier only. Never request or log arbitrary URLs.
+    raw = value.removeprefix(BROWSER_PREFIX)
+    try:
+        thread = canonical(raw)
+    except ValueError:
+        thread = None
+    if not thread or thread != raw:
+        raise argparse.ArgumentTypeError("Expected a canonical thread UUID or direct HTTPS conversation link")
+    return thread
+
+
 def cloud_root(value):
     path = PurePosixPath(value)
     if path.anchor != "/" or str(path) != value or value == "/" or ".." in path.parts:
@@ -72,11 +87,11 @@ def locked(profile):
 def bind(args, profile):
     binding = profile / "binding.json"
     if not binding.exists():
-        if args.action not in ("run", "sync", "watch") or not args.cloud_root:
+        if args.action not in ("run", "sync", "watch", "browser") or not args.cloud_root:
             raise SystemExit("No recording here. Use sync with --cloud-root to import it first.")
         with binding.open("x") as out:
             data = {"repo": str(Path.cwd()), "root": args.cloud_root}
-            if hasattr(args, "stream_json"):
+            if hasattr(args, "stream_json") or args.action == "browser":
                 data["environment"] = args.env
                 if getattr(args, "checkpoints", False):
                     data["checkpoints"] = True
@@ -86,7 +101,7 @@ def bind(args, profile):
     record = json.loads(binding.read_bytes())
     if record["repo"] != str(Path.cwd()) or args.cloud_root and record["root"] != args.cloud_root:
         raise SystemExit("Recording belongs to another checkout or Cloud root")
-    if hasattr(args, "stream_json") and record.get("environment") != args.env:
+    if (hasattr(args, "stream_json") or args.action == "browser") and record.get("environment") != args.env:
         raise SystemExit("Recording belongs to another Cloud environment")
     if getattr(args, "checkpoints", False) and record.get("checkpoints") is not True:
         raise SystemExit("Checkpoint sharing was not enabled for this thread at creation")
@@ -172,7 +187,10 @@ def launch(args):
 
 
 def create_interactive(args):
-    trusted_codex(args)
+    if args.action != "browser":
+        trusted_codex(args)
+    if not args.env.strip() or args.env.startswith("-"):
+        raise SystemExit("Expected a saved Cloud environment ID")
     result = subprocess.run([BIN / "entire-cloud-reader", "--entire-cloud-create"],
                             env={**os.environ, "ENTIRE_CLOUD_ENV": args.env},
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
@@ -240,11 +258,17 @@ def checkpoint_turn(profile, thread, target, previous_turns):
 
 def record(args, folder):
     tui = getattr(args, "tui", False)
-    if args.action == "run":
-        if tui:
-            create_interactive(args)
-        else:
-            launch(args)
+    browser = args.action == "browser"
+    if browser or (args.action == "run" and tui):
+        create_interactive(args)
+    elif args.action == "run":
+        launch(args)
+    if browser:
+        # Do not reuse even an empty binding from an earlier session.
+        try:
+            (folder / args.thread).mkdir(mode=0o700)
+        except FileExistsError:
+            raise SystemExit("Expected a fresh browser thread") from None
     profile = private(folder / args.thread)
     with locked(profile):
         bind(args, profile)
@@ -270,11 +294,27 @@ def record(args, folder):
                 raise SystemExit("No saved history. Run sync before resuming.")
             args.minimum_turns = previous_turns + 1
             launch(args)
+
         def publish_receipt(target):
-            if not tui or counts(target)["turns"] > previous_turns:
-                receipt(profile, args.thread, target)
+            nonlocal previous_turns
+            if tui or browser:
+                turns = counts(target)["turns"]
+                if turns <= previous_turns:
+                    return
+            receipt(profile, args.thread, target)
+            if browser:
+                if args.checkpoints:
+                    checkpoint_turn(profile, args.thread, target, previous_turns)
+                previous_turns = turns
+                print(f"Saved {turns} completed turn(s).", file=sys.stderr, flush=True)
 
         args.on_publish = publish_receipt
+        if browser:
+            if prior:
+                raise SystemExit("Expected a fresh browser thread")
+            link = BROWSER_PREFIX + args.thread
+            capture.follow(args, profile, None, on_ready=lambda: print(link, flush=True))
+            return
         if args.action == "watch":
             capture.follow(args, profile, prior)
             return
@@ -371,6 +411,10 @@ def dispatch(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
+    browser = actions.add_parser("browser", help="create and follow one new thread for a browser handoff")
+    browser.add_argument("--env", required=True)
+    browser.add_argument("--cloud-root", type=cloud_root, required=True)
+    browser.add_argument("--checkpoints", action="store_true", help="forward patch history to local Entire hooks")
     setup = actions.add_parser("shell", help="print an opt-in bash or zsh function")
     setup.add_argument("--env", required=True)
     setup.add_argument("--cloud-root", type=cloud_root, required=True)
@@ -387,7 +431,7 @@ def main():
     for action in ("run", "resume", "sync", "watch", "status", "attach"):
         sub = actions.add_parser(action)
         if action != "run":
-            sub.add_argument("thread", type=canonical)
+            sub.add_argument("thread", type=watch_thread if action == "watch" else canonical)
         if action in ("run", "resume"):
             sub.add_argument("--codex", default="/opt/homebrew/bin/codex")
         if action == "run":
@@ -401,7 +445,7 @@ def main():
     if args.action == "shell":
         os.chdir(repo_root())
         return shell(args)
-    args.follow = args.action in ("watch", "resume", "run")
+    args.follow = args.action in ("watch", "resume", "run", "browser")
     os.umask(0o077)
     os.chdir(repo_root())
     folder = storage(create=args.action != "status")

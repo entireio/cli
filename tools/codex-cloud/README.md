@@ -11,6 +11,26 @@ This is a local developer build and run harness under `tools/`. It adds no comma
 cloud="$HOME/.entire-codex-bin/cloud-v1/entire-cloud"
 ```
 
+### Browser handoff experiment
+
+From a dedicated local checkout, set `environment` to the saved Codex Cloud environment ID and `cloud_root` to the absolute repository path in its VM. This command creates one new Cloud thread. It subscribes before printing a candidate conversation link. It never submits a prompt, opens a browser, scans other threads or reads browser cookies.
+
+```sh
+"$cloud" browser --env "$environment" --cloud-root "$cloud_root"
+```
+
+Open the printed link in the same signed-in account. Verify that the web client opens the intended Cloud thread before sending any work. The web route is experimental. It may not expose an empty Cloud thread in your client. If the link fails, stop with Ctrl+C. A failed handoff can leave an empty thread. Do not repeat the command to reconnect because each invocation creates another thread.
+
+Keep the terminal running. The first completed turn creates the local snapshot. Each later completion refreshes it. Closing the browser does not stop the watcher. Ctrl+C stops it. A disconnected or expired subscription requires a restart. After at least one completed turn, resume local capture with the original link or UUID:
+
+```sh
+"$cloud" watch "$conversation_url" --cloud-root "$cloud_root"
+```
+
+Watch accepts only a canonical lowercase UUID or a direct `https://chatgpt.com/c/<uuid>` address. It parses the identifier locally and reads the thread through the signed-in Codex client. Never paste an authentication callback, share link or credentials. A valid URL shape alone cannot establish Cloud access or repository identity. Verify the target yourself. Work started independently in a browser is never automatically enrolled.
+
+By default only a private snapshot is saved. The entire selected history can include commands and output outside the target repository, and redaction may miss sensitive data. The optional `--checkpoints` flag on a **new** browser command forwards newly completed patch history to local Entire hooks as described below. A later push may share this history. Reconnecting with watch only refreshes snapshots, without forwarding checkpoint events.
+
 ### Opt in for one terminal
 
 Use a dedicated checkout and saved Cloud environment. In Bash or Zsh at the checkout root, set `environment` to its saved configuration ID and `cloud_root` to the absolute repository path in the VM. Load the function only from a trusted installed preview. This replaces the current shell’s `codex` function until removed. Start a fresh shell if you already have one.
