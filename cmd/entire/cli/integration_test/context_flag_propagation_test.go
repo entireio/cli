@@ -19,24 +19,29 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
-// cloneRefUnderTest is passed verbatim to `git clone`, which is what keeps this
-// test off the network: a full entire:// URL needs no control-plane lookup to
-// resolve, so the parent reaches the exec without authenticating anything.
+// cloneRefUnderTest is handed verbatim to git as the clone's remote, which is
+// what keeps this test off the network: a full entire:// URL needs no
+// control-plane lookup to resolve, so the parent reaches git without
+// authenticating anything.
 const cloneRefUnderTest = "entire://cluster.example/et/proj/repo"
+
+// remoteAddUnderTest is how the clone hands cloneRefUnderTest to git.
+const remoteAddUnderTest = "-C repo remote add origin " + cloneRefUnderTest
 
 // TestRepoClone_ContextFlagReachesGit pins the COR-1630 fix across the process
 // boundary the bug lived on: `entire --context X repo clone entire://…` must
-// hand X to the `git clone` it spawns as ENTIRE_CONTEXT, because git runs the
+// hand X to the git it spawns as ENTIRE_CONTEXT, because git runs the
 // `entire` remote helper as a separate process that selects a login from the
 // saved contexts by itself. The in-process unit tests assert os.Getenv in the
 // same process; this one reads what an actual child received.
 //
-// The child it reads is specifically the `clone` invocation — see
-// writeEnvDumpingGit for why that scoping is the whole test. A saved context
+// The child it reads is specifically the `fetch` invocation, the first to
+// reach the remote. See writeEnvDumpingGit for why that scoping is the whole
+// test. A saved context
 // named "staging" is required because the parent refuses an unknown --context
 // before spawning anything, which the third case pins as well.
 //
-// This also fails if a future change sets cmd.Env at the clone exec site
+// This also fails if a future change sets cmd.Env at the fetch exec site
 // without carrying ENTIRE_CONTEXT — the one way "every child inherits it" can
 // quietly stop being true.
 func TestRepoClone_ContextFlagReachesGit(t *testing.T) {
@@ -100,15 +105,16 @@ func TestRepoClone_ContextFlagReachesGit(t *testing.T) {
 			invocations := readLines(t, argvLog)
 
 			if !tt.wantCloneRun {
-				assert.NotContains(t, invocations, "clone "+cloneRefUnderTest,
+				assert.NotContains(t, invocations, remoteAddUnderTest,
 					"the parent must refuse the flag before spawning the clone")
 				require.NoFileExists(t, envDump)
 				require.Error(t, runErr, "the parent must exit non-zero")
 				assert.Contains(t, stderr.String(), tt.wantStderr)
 				return
 			}
-			require.Contains(t, invocations, "clone "+cloneRefUnderTest,
-				"stub git never ran the clone; invocations=%q stderr:\n%s", invocations, stderr.String())
+			require.Contains(t, invocations, remoteAddUnderTest,
+				"stub git never set up the clone's remote; invocations=%q stderr:\n%s", invocations, stderr.String())
+			require.FileExists(t, envDump, "stub git never ran the fetch; invocations=%q stderr:\n%s", invocations, stderr.String())
 			require.NoError(t, runErr, "stub git exits 0, so the clone must succeed; stderr:\n%s", stderr.String())
 
 			// Assert on the ENTIRE_CONTEXT lines alone: the dump is the child's
@@ -127,19 +133,28 @@ func TestRepoClone_ContextFlagReachesGit(t *testing.T) {
 
 // writeEnvDumpingGit writes a stub `git` into dir that appends every
 // invocation's arguments to argvLog, records the environment to envDump for the
-// `clone` invocation only, and exits 0 — so a test can see exactly what the CLI
-// handed the child without running real git or touching the network.
+// `fetch` invocation only, and exits 0 — so a test can see exactly what the CLI
+// handed the child without running real git or touching the network. It names
+// origin/main as the fetched branch and the remote's default, so the clone
+// takes its usual path.
 //
-// Scoping the dump to `clone` is load-bearing, not tidiness. `entire repo
-// clone` runs `git rev-parse --show-toplevel` before the clone and twice more
-// after it, so a stub that wrote one file on every invocation would leave the
-// test reading a TRAILING rev-parse's environment. Those inherit through a
+// Scoping the dump to `fetch` is load-bearing, not tidiness. `entire repo
+// clone` runs `git rev-parse --show-toplevel` before the clone and more git
+// after the fetch, so a stub that wrote one file on every invocation would
+// leave the test reading a TRAILING invocation's environment. Those inherit through a
 // different path, so the assertion passed even with ENTIRE_CONTEXT deliberately
-// stripped at the clone exec — the regression this test exists to catch.
+// stripped at the exec that reaches the remote — the regression this test
+// exists to catch.
 func writeEnvDumpingGit(t *testing.T, dir, argvLog, envDump string) {
 	t.Helper()
-	body := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\nif [ \"$1\" = clone ]; then env > %q; fi\nexit 0\n",
-		argvLog, envDump)
+	body := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case " $* " in
+*" fetch "*) env > %q ;;
+*" for-each-ref "*|*" symbolic-ref "*) echo origin/main ;;
+esac
+exit 0
+`, argvLog, envDump)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(body), 0o755))
 }
 

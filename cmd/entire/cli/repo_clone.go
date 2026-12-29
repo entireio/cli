@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/movedrepo"
 )
@@ -465,9 +465,13 @@ func newRepoCloneCmd() *cobra.Command {
 			"The timing is local and the control plane is never told where you " +
 			"are. Each candidate cluster does see a connection from you, where " +
 			"without the flag only the one you clone from would.\n\n" +
-			"A full `entire://` URL already names the cluster, so it's passed straight " +
-			"through to `git clone` with no lookup (and --cluster is ignored). The " +
-			"optional [target-dir] is passed through to `git clone` either way.",
+			"A full `entire://` URL already names the cluster, so it's cloned " +
+			"as given with no lookup (and --cluster is ignored). [target-dir] " +
+			"defaults to the repo name, as with `git clone`.\n\n" +
+			"The clone leaves out the `" + paths.MetadataBranchName + "` branch, " +
+			"and a negative refspec on origin keeps later fetches from pulling it. " +
+			"Entire fetches checkpoint history itself when a command needs it. " +
+			"Requires git 2.39 or newer.",
 		Example: "  entire repo clone et/project/example\n" +
 			"  entire repo clone https://entire.com/et/project/example\n" +
 			"  entire repo clone gh/entirehq/entire-api\n" +
@@ -1074,24 +1078,4 @@ func mirrorCellLabel(p coreapi.ResolvedPlacement, rtt string) string {
 		label += " [" + rtt + "]"
 	}
 	return label
-}
-
-// runGitClone shells out to `git clone <cloneURL> [target-dir]`, wiring the
-// child's stdio through so git-remote-entire's auth prompts and clone progress
-// reach the user. A clone failure is wrapped as a SilentError: git already
-// printed its own diagnostics, so main.go shouldn't reprint the wrapper.
-func runGitClone(ctx context.Context, cmd *cobra.Command, cloneURL, targetDir string) error {
-	args := []string{"clone", cloneURL}
-	if targetDir != "" {
-		args = append(args, targetDir)
-	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Cloning %s\n", cloneURL)
-	gitCmd := exec.CommandContext(ctx, "git", args...)
-	gitCmd.Stdin = cmd.InOrStdin()
-	gitCmd.Stdout = cmd.OutOrStdout()
-	gitCmd.Stderr = cmd.ErrOrStderr()
-	if err := gitCmd.Run(); err != nil {
-		return NewSilentError(fmt.Errorf("git clone failed: %w", err))
-	}
-	return nil
 }
