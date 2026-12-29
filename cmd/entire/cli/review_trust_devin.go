@@ -68,6 +68,8 @@ func devinEntireHookCommands() map[string][]string {
 		"SessionEnd":       "session-end",
 	} {
 		out[event] = []string{
+			"sh -c 'if command -v entire >/dev/null 2>&1; then { entire hooks devin " + verb + " || true; } >/dev/null 2>&1; fi'",
+			// Installed by earlier versions of the agent.
 			"sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin " + verb + " >/dev/null 2>&1 || true; fi'",
 			`cmd.exe /d /s /c "set NoDefaultCurrentDirectoryInExePath=1& pushd %SystemRoot%& where.exe entire >nul 2>nul & if errorlevel 1 (popd& ver>nul) else (popd& entire hooks devin ` + verb + ` >nul 2>nul & ver>nul)"`,
 		}
