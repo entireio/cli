@@ -1,10 +1,12 @@
 """Capture completed turns from one Codex Cloud thread into a private profile."""
 import argparse
+from contextlib import contextmanager
 import datetime
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -94,31 +96,75 @@ def refresh(args, profile, prior, turn=None):
     raise SystemExit("Turn missing from saved history. Wait for completion and retry capture.")
 
 
-def follow(args, profile, prior, *, on_ready=None):
+@contextmanager
+def subscription(args):
     with subprocess.Popen(
         [args.bin_dir / "entire-cloud-reader", "--entire-cloud-watch"],
         env={**os.environ, "ENTIRE_CLOUD_THREAD": args.thread},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
     ) as watcher:
         try:
-            if watcher.stdout.readline() != b"ready\n":
-                raise SystemExit("Cloud subscription unavailable")
-            if on_ready is None:
-                prior = refresh(args, profile, prior)
-                print(profile, flush=True)
-            else:
-                # A newly created thread has no turns to import. Expose its
-                # link only once completion notifications are subscribed.
-                on_ready()
-            for line in watcher.stdout:
-                turn = json.loads(line)
-                if not isinstance(turn, str) or not turn:
-                    raise SystemExit("Invalid Cloud notification")
-                prior = refresh(args, profile, prior, turn)
-            raise SystemExit("Cloud subscription ended. Restart with --previous.")
+            yield watcher.stdout
         finally:
             if watcher.poll() is None:
                 watcher.terminate()
+
+
+RECONNECT_DELAYS = (1, 2, 4, 8, 16)
+
+
+def catch_up(args, profile, prior):
+    try:
+        return refresh(args, profile, prior)
+    except SnapshotUnavailable:
+        if prior is not None:
+            raise
+        # A fresh browser thread can still be empty after an idle expiry.
+        print("No browser snapshot available yet. Waiting for completion.", file=sys.stderr)
+        return None
+
+
+def follow(args, profile, prior, *, on_ready=None):
+    announced = False
+    failures = 0
+    while True:
+        with subscription(args) as stream:
+            hello = stream.readline()
+            if hello == b"ready\n":
+                usable = True
+                if announced:
+                    # Subscribe first so events during catch-up are queued.
+                    try:
+                        prior = catch_up(args, profile, prior)
+                    except SnapshotUnavailable:
+                        # A long-running turn may still be in progress. Treat
+                        # this as a failed reconnect, retaining the last prefix.
+                        usable = False
+                        print("Cloud history unavailable during reconnect.", file=sys.stderr)
+                    else:
+                        print("Cloud subscription restored.", file=sys.stderr, flush=True)
+                elif on_ready is not None:
+                    on_ready()
+                else:
+                    prior = refresh(args, profile, prior)
+                    print(profile, flush=True)
+                announced = True
+                started = time.monotonic()
+                for line in stream if usable else ():
+                    turn = json.loads(line)
+                    if not isinstance(turn, str) or not turn:
+                        raise SystemExit("Invalid Cloud notification")
+                    prior = refresh(args, profile, prior, turn)
+                if usable and time.monotonic() - started >= 60:
+                    failures = 0
+            elif hello or not announced:
+                raise SystemExit("Cloud subscription unavailable")
+        if failures >= len(RECONNECT_DELAYS):
+            raise SystemExit("Cloud subscription ended. Reconnect attempts exhausted.")
+        delay = RECONNECT_DELAYS[failures]
+        failures += 1
+        print(f"Cloud subscription lost. Reconnecting in {delay}s.", file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def main():

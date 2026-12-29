@@ -39,12 +39,16 @@ def canonical(value):
     return str(uuid.UUID(value))
 
 
-BROWSER_PREFIX = "https://chatgpt.com/c/"
+BROWSER_PREFIX = "https://chatgpt.com/local/"
 
 
 def watch_thread(value):
     # Treat the link as an identifier only. Never request or log arbitrary URLs.
-    raw = value.removeprefix(BROWSER_PREFIX)
+    raw = value
+    for prefix in (BROWSER_PREFIX, "https://chatgpt.com/c/"):
+        if value.startswith(prefix):
+            raw = value[len(prefix):]
+            break
     try:
         thread = canonical(raw)
     except ValueError:
@@ -431,7 +435,7 @@ def main():
     for action in ("run", "resume", "sync", "watch", "status", "attach"):
         sub = actions.add_parser(action)
         if action != "run":
-            sub.add_argument("thread", type=watch_thread if action == "watch" else canonical)
+            sub.add_argument("thread", type=watch_thread if action in ("watch", "sync", "status") else canonical)
         if action in ("run", "resume"):
             sub.add_argument("--codex", default="/opt/homebrew/bin/codex")
         if action == "run":
