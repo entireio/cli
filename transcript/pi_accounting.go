@@ -125,7 +125,8 @@ func ReadPiAccounting(r io.Reader, opts PiAccountingOptions) (*PiAccounting, err
 			a.result.Messages = append(a.result.Messages, *m)
 		}
 	}
-	return &a.result, nil
+	result := a.result // a pointer into a would keep its maps reachable
+	return &result, nil
 }
 
 // Fixed private charges bound event/tool cardinality, including replacements

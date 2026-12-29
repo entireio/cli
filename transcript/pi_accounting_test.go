@@ -352,10 +352,7 @@ type accountingBodyReader struct {
 func (r *accountingBodyReader) Read(p []byte) (int, error) {
 	if r.pending == "" {
 		if r.index == 241 {
-			runtime.GC()
-			var mem runtime.MemStats
-			runtime.ReadMemStats(&mem)
-			r.live = mem.HeapAlloc
+			r.live = liveHeap()
 			return 0, io.EOF
 		}
 		if r.index == 0 {
@@ -420,4 +417,38 @@ func TestReadPiAccounting_Retention(t *testing.T) {
 	}
 	t.Logf("live parser heap: small=%d large=%d; charged=%d entries=%d", live[0], live[1], results[1].ChargedBytes, results[1].Entries)
 	runtime.KeepAlive(results)
+
+	// Invisible entries fill the topology maps but leave the result empty, so
+	// heap still live after return is private state the result keeps reachable.
+	const entries = 50_000
+	var session strings.Builder
+	session.WriteString(accountingHeader)
+	for i := range entries {
+		fmt.Fprintf(&session, "{\"type\":\"message\",\"id\":\"%d\",\"parentId\":\"%d\",\"message\":{\"role\":\"toolResult\"}}\n", i+1, i)
+	}
+	input := strings.NewReader(session.String())
+	opts := accountingOptions()
+	opts.MaxEntries = entries
+	opts.MaxChargedBytes = 1 << 30
+	before := liveHeap()
+	result, err := ReadPiAccounting(input, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := liveHeap()
+	if result.Entries != entries || len(result.Messages) != 0 {
+		t.Fatalf("entries=%d messages=%d, want %d and 0", result.Entries, len(result.Messages), entries)
+	}
+	if after > before+1024*1024 {
+		t.Fatalf("result retains working state: before=%d after=%d", before, after)
+	}
+	runtime.KeepAlive(input)
+	runtime.KeepAlive(result)
+}
+
+func liveHeap() uint64 {
+	runtime.GC()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	return mem.HeapAlloc
 }
