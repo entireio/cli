@@ -276,20 +276,6 @@ Without verified identity, scope and redaction coverage, do not start.
 
 ## Check capture
 
-For automatic Cloud CLI recording, the [updated Trail 3757 preview](https://github.com/entireio/cli/blob/codex-cloud-capture/tools/codex-cloud/README.md#opt-in-for-one-terminal) supports an optional Bash or Zsh function. Check that the trusted installed launcher lists `shell` in `--help`. After explicit opt-in, run this in the user's terminal at the dedicated checkout root with the saved environment ID and absolute Cloud repository path. The function lasts only in that shell. It replaces an existing function named `codex`.
-
-```sh
-cloud="$HOME/.entire-codex-bin/cloud-v1/entire-cloud"
-setup=$("$cloud" shell --env "$environment" --cloud-root "$cloud_root") && eval "$setup"
-unset setup
-codex exec --cloud --json --env "$environment" 'Run the tests.'
-# Set thread to the thread.started UUID before resuming.
-codex exec --cloud --json resume "$thread" 'Summarize results.'
-unset -f codex
-```
-
-Only the supported command shapes in this checkout and environment are recorded. Browser and interactive TUI sessions require separate capture. Never edit shell startup files or launch tasks for a status check. If import fails after completion, check the saved thread and retry sync without resubmitting the task.
-
 For Codex Cloud, call cloud_recording_status if available on the local host.
 It returns counts and a Unix timestamp for the exact thread and checkout.
 A saved snapshot is evidence only for those earlier completed turns. It does
@@ -297,7 +283,7 @@ not establish current recording, trusted hooks, checkpoint creation or delivery.
 An unobserved receipt on a different host cannot rule out a recording elsewhere.
 
 The separate opt-in macOS Cloud reader is documented in
-[the companion CLI change](https://github.com/entireio/cli/blob/0d995a5f4aa6fcb6724d71a20f954b2531417ca6/tools/codex-cloud/README.md).
+[the companion CLI change](https://github.com/entireio/cli/blob/8e0adf6848fc6b0342006018e02e7f05f62c8d90/tools/codex-cloud/README.md).
 If absent, report that local snapshot evidence is unavailable. This status
 tool never starts imports, launches another task, or attaches history.
 Never infer authorization for those actions from a request for status.
