@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -16,13 +17,26 @@ import (
 // Pi). Agent-owned transcript stores remain explicit external paths and retain
 // their existing behavior.
 func ReadTranscriptFile(filePath string) ([]byte, error) {
-	if _, _, underEntire := entiredir.Split(filePath); !underEntire {
+	root, name, err := transcriptRoot(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
 		//nolint:gosec,wrapcheck // external agent transcript path is the caller's selected input; os error carries op and path
 		return os.ReadFile(filePath)
 	}
+	return entiredir.ReadFile(root, name) //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
+}
+
+// transcriptRoot returns the .entire root holding filePath and its name in
+// that root, or a nil root for a path outside .entire.
+func transcriptRoot(filePath string) (*os.Root, string, error) {
+	if _, _, underEntire := entiredir.Split(filePath); !underEntire {
+		return nil, "", nil
+	}
 	abs, err := filepath.Abs(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve transcript path %s: %w", filePath, err)
+		return nil, "", fmt.Errorf("resolve transcript path %s: %w", filePath, err)
 	}
 	root, name, err := entiredir.OpenPathForRead(abs)
 	if err != nil {
@@ -32,11 +46,52 @@ func ReadTranscriptFile(filePath string) ([]byte, error) {
 		// every caller that tests it (opencode PrepareTranscript,
 		// pi GetTranscriptPosition) that a missing .entire is a hard failure.
 		if os.IsNotExist(err) {
-			return nil, err //nolint:wrapcheck // see comment: os.IsNotExist does not unwrap
+			return nil, "", err //nolint:wrapcheck // see comment: os.IsNotExist does not unwrap
 		}
-		return nil, fmt.Errorf("open %s for transcript %s: %w", paths.EntireDir, filePath, err)
+		return nil, "", fmt.Errorf("open %s for transcript %s: %w", paths.EntireDir, filePath, err)
 	}
-	return entiredir.ReadFile(root, name) //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
+	return root, name, nil
+}
+
+// TranscriptHeadSize is how much of a transcript the head readers return. It
+// is enough for any TranscriptFormatChecker to judge the format.
+const TranscriptHeadSize = 64 << 10
+
+// ReadTranscriptHead reads the first TranscriptHeadSize bytes of a transcript,
+// opening it as ReadTranscriptFile does. A missing file satisfies
+// os.IsNotExist.
+func ReadTranscriptHead(filePath string) ([]byte, error) {
+	f, err := openTranscriptFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	return readHead(f)
+}
+
+// ReadStoredTranscriptHead is ReadTranscriptHead for Entire's own copy, named
+// relative to the .entire root.
+func ReadStoredTranscriptHead(root *os.Root, name string) ([]byte, error) {
+	f, err := osroot.OpenNoFollow(root, name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
+	}
+	return readHead(f)
+}
+
+func readHead(f *os.File) ([]byte, error) {
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, TranscriptHeadSize)) //nolint:wrapcheck // os error carries op and path
+}
+
+func openTranscriptFile(filePath string) (*os.File, error) {
+	root, name, err := transcriptRoot(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return os.Open(filePath) //nolint:gosec,wrapcheck // external agent transcript path is the caller's selected input; os error carries op and path
+	}
+	return osroot.OpenNoFollow(root, name) //nolint:wrapcheck // preserve os.IsNotExist classification at call sites
 }
 
 // StatTranscriptFile is the metadata-only counterpart to ReadTranscriptFile.
