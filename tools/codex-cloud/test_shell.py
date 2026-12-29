@@ -44,6 +44,24 @@ class ShellTests(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), ["dispatch", sys.executable, str(Path.cwd()),
                                                          args.env, args.cloud_root, "exec", "--cloud", "a b"])
 
+    def test_dispatch_records_environment_and_rechecks_under_lock(self):
+        args = SimpleNamespace(argv=["exec", "--cloud", "--env", "saved", "-"],
+                               env="saved", repo=str(Path.cwd()), cloud_root="/workspace/a")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(launcher, "repo_root", return_value=Path.cwd()), \
+                patch.object(launcher, "launch", side_effect=lambda opts: setattr(opts, "thread", THREAD)), \
+                patch.object(launcher.capture, "refresh") as refresh, \
+                patch.object(launcher, "counts", return_value={"turns": 1}):
+            folder = Path(tmp)
+            launcher.dispatch(args)
+            launcher.record(args, folder)
+            binding = json.loads((folder / THREAD / "binding.json").read_bytes())
+            self.assertEqual(binding, dict(repo=args.repo, root=args.cloud_root, environment="saved"))
+            args.action = "resume"
+            args.env = "different"
+            with self.assertRaisesRegex(SystemExit, "another Cloud environment"):
+                launcher.record(args, folder)
+            refresh.assert_called_once()
+
     def test_resume_requires_saved_binding(self):
         original = ["exec", "--cloud", "resume", THREAD, "-"]
         args = SimpleNamespace(argv=original, env="saved", repo=str(Path.cwd()),
