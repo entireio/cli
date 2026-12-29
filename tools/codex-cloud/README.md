@@ -11,6 +11,25 @@ This is a local developer build and run harness under `tools/`. It adds no comma
 cloud="$HOME/.entire-codex-bin/cloud-v1/entire-cloud"
 ```
 
+### Opt in for one terminal
+
+Use a dedicated checkout and saved Cloud environment. In Bash or Zsh at the checkout root, set `environment` to its saved configuration ID and `cloud_root` to the absolute repository path in the VM. Load the function only from a trusted installed preview. This replaces the current shell’s `codex` function until removed. Start a fresh shell if you already have one.
+
+```sh
+setup=$("$cloud" shell --env "$environment" --cloud-root "$cloud_root") && eval "$setup"
+unset setup
+type codex
+codex exec --cloud --json --env "$environment" 'Run the unit tests.'
+codex exec --cloud --json resume "$thread" 'Summarize the results.'
+unset -f codex
+```
+
+Set `thread` from the first command’s `thread.started` event before resuming. Use the exact argument order shown. Each command accepts one prompt argument or `-` for stdin. With `--json` the function streams Codex events unchanged to stdout. Omitting `--json` prints just the final answer. The launcher writes diagnostics and recording counts to stderr. On an import failure after a completed task, check `status` and use `sync` with the printed thread ID. Repeating the original command would submit another task.
+
+Capture runs only at the configured checkout root. New tasks must specify the configured environment. Resumes must match a previously saved shell recording for this checkout, environment and Cloud root. Other command shapes pass through without recording. The function does not edit startup files, enumerate account history, observe browser or TUI sessions, attach commits or upload recordings. Commands and output from anywhere in a matching thread can be saved. Redaction can miss sensitive data.
+
+### Run explicitly
+
 From the corresponding local checkout, start a task with the absolute repository path **inside the Cloud machine**. Set `environment` to the saved Cloud environment identifier. Omit `--env` to let Codex select a project. The default Codex path is `/opt/homebrew/bin/codex`. Pass `--codex` with the trusted absolute binary path for other installations.
 
 ```sh

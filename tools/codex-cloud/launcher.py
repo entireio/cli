@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shlex
 import stat
 import subprocess
 import sys
@@ -74,12 +75,17 @@ def bind(args, profile):
         if args.action not in ("run", "sync", "watch") or not args.cloud_root:
             raise SystemExit("No recording here. Use sync with --cloud-root to import it first.")
         with binding.open("x") as out:
-            json.dump({"repo": str(Path.cwd()), "root": args.cloud_root}, out)
+            data = {"repo": str(Path.cwd()), "root": args.cloud_root}
+            if hasattr(args, "stream_json"):
+                data["environment"] = args.env
+            json.dump(data, out)
     if binding.is_symlink():
         raise SystemExit("Unsafe recording binding")
     record = json.loads(binding.read_bytes())
     if record["repo"] != str(Path.cwd()) or args.cloud_root and record["root"] != args.cloud_root:
         raise SystemExit("Recording belongs to another checkout or Cloud root")
+    if hasattr(args, "stream_json") and record.get("environment") != args.env:
+        raise SystemExit("Recording belongs to another Cloud environment")
     args.cloud_root = cloud_root(record["root"])
 
 
@@ -124,12 +130,16 @@ def launch(args):
         command += ["resume", args.thread]
     elif args.env:
         command += ["--env", args.env]
-    command.append("-")
+    command.append(getattr(args, "prompt", "-"))
     seen = False
     completed = False
     with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
         try:
             for line in proc.stdout:
+                streaming = getattr(args, "stream_json", False)
+                if streaming:
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
                 event = json.loads(line)
                 kind = event.get("type")
                 if kind == "thread.started":
@@ -141,9 +151,12 @@ def launch(args):
                     print("Cloud thread", found, file=sys.stderr, flush=True)
                 elif kind == "turn.completed":
                     completed = seen
-                elif kind == "item.completed" and event["item"].get("phase") == "final_answer":
+                elif not streaming and kind == "item.completed" and event["item"].get("phase") == "final_answer":
                     print(event["item"]["text"], flush=True)
-            if proc.wait() or not completed:
+            code = proc.wait()
+            if code and hasattr(args, "stream_json"):
+                raise SystemExit(code if code > 0 else 128 - code)
+            if code or not completed:
                 raise SystemExit("Cloud turn incomplete. No history imported.")
         finally:
             if proc.poll() is None:
@@ -182,9 +195,85 @@ def record(args, folder):
         print(json.dumps({"thread": args.thread, "recorded": True, **info}), file=sys.stderr)
 
 
+def shell(args):
+    """Emit one shell-local binding. None of these values come from the checkout."""
+    executable = Path(args.codex)
+    if not executable.is_absolute() or not executable.is_file() or Path.cwd() in executable.resolve().parents:
+        raise SystemExit("Select a trusted absolute Codex binary outside this repository")
+    if not args.env or args.env.startswith("-"):
+        raise SystemExit("Expected a saved Cloud environment ID")
+    # No exported variables or startup file edits. Quote every interpolated word.
+    command = shlex.join([str(BIN / "entire-cloud"), "dispatch", str(executable),
+                          str(Path.cwd()), args.env, args.cloud_root])
+    print('codex() {')
+    print('  if [ "${1-}" = exec ] && [ "${2-}" = --cloud ]; then')
+    print('    ' + command + ' "$@"')
+    print('  else')
+    print('    command codex "$@"')
+    print('  fi')
+    print('}')
+
+
+def selection(argv, environment):
+    # Recognize only the documented subset. Never guess through unknown flags.
+    if argv[:2] != ["exec", "--cloud"]:
+        return None
+    rest = argv[2:]
+    stream = rest[:1] == ["--json"]
+    if stream:
+        rest = rest[1:]
+    if len(rest) != 3 or (rest[2].startswith("-") and rest[2] != "-"):
+        return None
+    if rest[:2] == ["--env", environment]:
+        return "run", None, stream, rest[2]
+    if rest[0] == "resume":
+        try:
+            thread = canonical(rest[1])
+        except ValueError:
+            return None
+        if thread == rest[1]:
+            return "resume", thread, stream, rest[2]
+    return None
+
+
+def dispatch(args):
+    selected = selection(args.argv, args.env)
+    if selected and Path.cwd() == Path(args.repo):
+        args.action, args.thread, args.stream_json, args.prompt = selected
+        if args.thread:
+            # Only resume threads previously saved by this integration here.
+            folder = storage(create=False)
+            profile = folder / args.thread if folder else None
+            if not profile or not profile.exists() or not (private(profile) / "sessions").exists():
+                selected = None
+            else:
+                binding = profile / "binding.json"
+                if binding.is_symlink():
+                    raise SystemExit("Unsafe recording binding")
+                data = json.loads(binding.read_bytes())
+                if (data.get("repo"), data.get("root"), data.get("environment")) != (
+                        args.repo, args.cloud_root, args.env):
+                    selected = None
+        if selected:
+            if repo_root() != Path(args.repo):
+                raise SystemExit("Checkout changed since Cloud capture was enabled")
+            return
+    os.execv(args.codex, [args.codex, *args.argv])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
+    setup = actions.add_parser("shell", help="print an opt-in bash or zsh function")
+    setup.add_argument("--env", required=True)
+    setup.add_argument("--cloud-root", type=cloud_root, required=True)
+    setup.add_argument("--codex", default="/opt/homebrew/bin/codex")
+    auto = actions.add_parser("dispatch", help="internal shell integration")
+    auto.add_argument("codex")
+    auto.add_argument("repo")
+    auto.add_argument("env")
+    auto.add_argument("cloud_root", type=cloud_root)
+    auto.add_argument("argv", nargs=argparse.REMAINDER)
     for action in ("run", "resume", "sync", "watch", "status", "attach"):
         sub = actions.add_parser(action)
         if action != "run":
@@ -197,6 +286,11 @@ def main():
             sub.add_argument("--cloud-root", type=cloud_root, required=action == "run")
     parser.set_defaults(thread=None, cloud_root=None, bin_dir=BIN)
     args = parser.parse_args()
+    if args.action == "dispatch":
+        dispatch(args)
+    if args.action == "shell":
+        os.chdir(repo_root())
+        return shell(args)
     args.follow = args.action in ("watch", "resume", "run")
     os.umask(0o077)
     os.chdir(repo_root())
