@@ -9,6 +9,25 @@ import capture
 
 
 class CaptureTest(unittest.TestCase):
+    def test_previous_rejects_redirected_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "profile"
+            sessions = profile / "sessions"
+            rollout = sessions / "2026/01/01/rollout-2026-01-01-t.jsonl"
+            rollout.parent.mkdir(parents=True)
+            rollout.touch()
+            self.assertEqual(capture.previous(profile, "t"), rollout)
+
+            alias = Path(tmp) / "alias"
+            alias.symlink_to(profile, target_is_directory=True)
+            with self.assertRaisesRegex(SystemExit, "Unsafe previous profile path"):
+                capture.previous(alias, "t")
+
+            outside = sessions.rename(Path(tmp) / "outside")
+            sessions.symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(SystemExit, "Unsafe previous profile path"):
+                capture.previous(profile, "t")
+
     def test_replay_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)
