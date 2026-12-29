@@ -211,6 +211,8 @@ var vouchableDirs = []string{
 	".factory",
 	".github",
 	".github/hooks",
+	".grok",
+	".grok/hooks",
 	".opencode",
 	".opencode/plugin",
 	".pi",

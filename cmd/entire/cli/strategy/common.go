@@ -1297,6 +1297,10 @@ func ReadAgentTypeFromTree(tree *object.Tree, checkpointPath string) types.Agent
 		detected = agent.AgentTypeFactoryAIDroid
 		detectedCount++
 	}
+	if _, err := tree.Tree(".grok"); err == nil {
+		detected = agent.AgentTypeGrok
+		detectedCount++
+	}
 
 	if detectedCount == 1 {
 		return detected

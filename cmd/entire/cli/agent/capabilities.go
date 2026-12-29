@@ -379,6 +379,13 @@ func AsSubagentSessionResolver(ag Agent) (SubagentSessionResolver, bool) {
 	return builtinCapability[SubagentSessionResolver](ag)
 }
 
+// SubagentUsageInParent reports whether ag's parent sessions count their
+// subagents' usage themselves. Built-in only, like AsSubagentSessionResolver.
+func SubagentUsageInParent(ag Agent) bool {
+	counter, ok := builtinCapability[ParentCountsSubagentUsage](ag)
+	return ok && counter.ParentCountsSubagentUsage()
+}
+
 // AsSessionBaseDirProvider returns the agent as SessionBaseDirProvider if it implements
 // the interface. No capability declaration is needed since this is a built-in-only feature
 // (external agents use the agent binary's own session resolution).

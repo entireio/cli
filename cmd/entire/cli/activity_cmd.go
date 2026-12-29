@@ -43,6 +43,7 @@ const (
 	activityAgentKiro        = "kiro"
 	activityAgentAntigravity = "antigravity"
 	activityAgentGoose       = "goose"
+	activityAgentGrok        = "grok"
 	activityAgentUnknown     = "unknown"
 )
 
@@ -65,6 +66,8 @@ var knownAgents = map[string]string{
 	"kiro":        activityAgentKiro,
 	"antigravity": activityAgentAntigravity,
 	"goose":       activityAgentGoose,
+	"grok":        activityAgentGrok,
+	"grokbuild":   activityAgentGrok,
 }
 
 func newActivityCmd() *cobra.Command {

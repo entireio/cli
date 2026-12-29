@@ -218,6 +218,8 @@ func searchSkillTemplatePath(agentName types.AgentName) string {
 		root = ".cursor"
 	case agent.AgentNameFactoryAIDroid:
 		root = ".factory"
+	case agent.AgentNameGrok:
+		root = ".grok"
 	case agent.AgentNameOpenCode:
 		root = ".opencode"
 	case agent.AgentNamePi:

@@ -8,7 +8,7 @@
 - **Trails** — instead of reviewing a diff, get a heads-up display for every change, with customizable evals that agents score on every push. → [Trails](#trails)
 - **Continuous memory** — capture every agent session as a checkpoint linked to your commits; [entire-brain](https://docs.entire.com/guides/brain/overview) combines them with [entire-graph](https://docs.entire.com/guides/graph/overview)'s code map into project memory. → [Agent Sessions](#agent-sessions)
 
-Works with Claude Code, Codex, Cursor, Copilot CLI, OpenCode, Antigravity, Factory AI Droid, Pi, and [more](https://docs.entire.com/agents/agent-integration-protocol/overview), and extends through [plugins](#plugins). Pushes through a GitHub mirror still trigger your GitHub Actions, and Trails can also show CI results from Buildkite and Depot.
+Works with Claude Code, Codex, Cursor, Copilot CLI, OpenCode, Antigravity, Factory AI Droid, Pi, Grok Build, and [more](https://docs.entire.com/agents/agent-integration-protocol/overview), and extends through [plugins](#plugins). Pushes through a GitHub mirror still trigger your GitHub Actions, and Trails can also show CI results from Buildkite and Depot.
 
 Open source under the MIT license. Docs: **[docs.entire.com](https://docs.entire.com)**.
 

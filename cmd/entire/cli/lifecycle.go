@@ -1839,8 +1839,12 @@ func saveTurnSteps(ctx context.Context, strat *strategy.ManualCommitStrategy, st
 // start offset, or else its own out-of-band total since the turn started
 // (Factory AI Droid, whose Worker keeps a token total of its own that the
 // parent's excludes). Its own subagents are not counted, since a task record
-// holds only the subagent's own usage.
+// holds only the subagent's own usage. Nil when the parent's own usage already
+// includes the subagent's (Grok).
 func workerTurnTokenUsage(ctx context.Context, ag agent.Agent, event *agent.Event, preState *PrePromptState, transcriptData []byte) *agent.TokenUsage {
+	if agent.SubagentUsageInParent(ag) {
+		return nil
+	}
 	if event.TokenUsage != nil {
 		return event.TokenUsage
 	}

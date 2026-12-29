@@ -23,6 +23,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/agent/grok"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
@@ -3798,6 +3799,9 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 		state.LastPrompt = truncatePromptForStorage(userPrompt)
 	}
 	if transcriptPath != "" && state.TranscriptPath != transcriptPath {
+		if grok.LeavesHistory(state.TranscriptPath, transcriptPath) {
+			restartTranscriptOffsets(ctx, state, transcriptPath)
+		}
 		state.TranscriptPath = transcriptPath
 	}
 	// Read before the turn's calls: a transcript rewritten since the last
@@ -3823,6 +3827,24 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 	state.TurnCheckpointIDs = nil
 	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 	return out, nil
+}
+
+// restartTranscriptOffsets moves the session's offsets to the end of path, a
+// different file than the one they count lines of. Its usage and files before
+// that point were recorded from the old file or are left out.
+func restartTranscriptOffsets(ctx context.Context, state *SessionState, path string) {
+	position := 0
+	if ag, err := agent.GetByAgentType(state.AgentType); err == nil {
+		if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok {
+			if position, err = analyzer.GetTranscriptPosition(path); err != nil {
+				logging.Warn(logging.WithComponent(ctx, "hooks"), "failed to read the session's new transcript position",
+					slog.String("session_id", state.SessionID), slog.String("error", err.Error()))
+			}
+		}
+	}
+	state.CheckpointTranscriptStart = position
+	state.SetTokenStart(position)
+	state.CheckpointTranscriptSize = 0
 }
 
 // captureSessionBranch records the branch HEAD currently points at into the

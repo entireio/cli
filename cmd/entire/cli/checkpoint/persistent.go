@@ -23,6 +23,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
 	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
+	"github.com/entireio/cli/cmd/entire/cli/agent/grok"
 	"github.com/entireio/cli/cmd/entire/cli/agent/pi"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
@@ -1073,6 +1074,8 @@ func SanitizeTranscriptForAgentType(agentType types.AgentType, data []byte) []by
 		return claudecode.SanitizeStoredTranscript(data)
 	case agent.AgentTypePi:
 		return pi.SanitizeStoredTranscript(data)
+	case agent.AgentTypeGrok:
+		return grok.SanitizeStoredTranscript(data)
 	}
 	return data
 }

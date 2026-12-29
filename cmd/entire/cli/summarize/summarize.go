@@ -165,7 +165,9 @@ func BuildCondensedTranscriptFromBytes(content redact.RedactedBytes, agentType t
 	case agent.AgentTypeCodex:
 		return buildCondensedTranscriptFromCodex(content)
 	case agent.AgentTypePi:
-		return buildCondensedTranscriptFromPi(content)
+		return buildCondensedTranscriptByCompacting(content, "pi")
+	case agent.AgentTypeGrok:
+		return buildCondensedTranscriptByCompacting(content, "grok")
 	case agent.AgentTypeAntigravity:
 		return buildCondensedTranscriptFromAntigravity(content), nil
 	case agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeUnknown:
@@ -189,20 +191,21 @@ func BuildCondensedTranscriptFromBytes(content redact.RedactedBytes, agentType t
 	return entries, nil
 }
 
-// buildCondensedTranscriptFromPi accepts both native Pi v3 session JSONL and
-// already-compacted Pi JSONL. Check compact form first because feeding compact
-// lines back through Compact would treat them as generic Claude-style JSONL.
-func buildCondensedTranscriptFromPi(content redact.RedactedBytes) ([]Entry, error) {
+// buildCondensedTranscriptByCompacting accepts both the native transcript of
+// agentName (Pi, Grok) and an already-compacted one. Check compact form first
+// because feeding compact lines back through Compact would treat them as
+// generic Claude-style JSONL.
+func buildCondensedTranscriptByCompacting(content redact.RedactedBytes, agentName string) ([]Entry, error) {
 	if entries, err := buildCondensedTranscriptFromCompact(content); err == nil && len(entries) > 0 {
 		return entries, nil
 	}
 
 	compacted, err := compact.Compact(content, compact.MetadataFields{
-		Agent:      "pi",
+		Agent:      agentName,
 		CLIVersion: "summarize",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to compact Pi transcript: %w", err)
+		return nil, fmt.Errorf("failed to compact %s transcript: %w", agentName, err)
 	}
 	return buildCondensedTranscriptFromCompact(redact.AlreadyRedacted(compacted))
 }

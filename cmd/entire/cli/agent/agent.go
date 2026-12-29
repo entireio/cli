@@ -808,6 +808,13 @@ type SubagentSessionResolver interface {
 	ResolveSubagentSession(sessionRef string) (SubagentSessionLink, bool)
 }
 
+// ParentCountsSubagentUsage is implemented by a SubagentSessionResolver whose
+// parent session's own usage can already include its subagents'. Crediting a
+// subagent's usage to the parent would then count it twice.
+type ParentCountsSubagentUsage interface {
+	ParentCountsSubagentUsage() bool
+}
+
 // SubagentAwareExtractor provides methods for extracting files and tokens including subagents.
 // Agents that support spawning subagents (like Claude Code's Task tool) should implement this
 // to ensure subagent contributions are included in checkpoints.

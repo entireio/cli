@@ -1,0 +1,5 @@
+{
+  "about": "each turn's usage adds up; inputTokens includes the cached tokens, so those come off the fresh input",
+  "transcript": "updates.jsonl",
+  "total": {"input_tokens": 60, "cache_creation_tokens": 10, "cache_read_tokens": 80, "output_tokens": 15, "api_call_count": 3}
+}

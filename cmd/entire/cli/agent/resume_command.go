@@ -43,6 +43,14 @@ func ResumeCommandSpecFor(name types.AgentName, sessionID string) (ForegroundCom
 			return ForegroundCommandSpec{}, false
 		}
 		return ForegroundCommandSpec{Binary: "droid", Args: []string{"--session-id", sessionID}}, true
+	case AgentNameGrok:
+		if sessionID == "" {
+			return ForegroundCommandSpec{Binary: "grok", Args: []string{"--continue"}}, true
+		}
+		if !isLaunchableResumeSessionID(sessionID) {
+			return ForegroundCommandSpec{}, false
+		}
+		return ForegroundCommandSpec{Binary: "grok", Args: []string{"--resume", sessionID}}, true
 	case AgentNameOpenCode:
 		if sessionID == "" {
 			return ForegroundCommandSpec{Binary: openCodeBinary}, true

@@ -21,7 +21,7 @@ import (
 // userTierEnv points the spawned binary at a private user settings file and a
 // private Claude config dir, and returns the env to set plus the Claude dir.
 // The suite-wide ENTIRE_CONFIG_DIR is shared, so each test gets its own. Codex,
-// Pi and OpenCode homes point at directories that do not exist, so global
+// Grok, Pi and OpenCode homes point at directories that do not exist, so global
 // enable never reaches the developer's real agent config.
 func userTierEnv(t *testing.T, userSettings string) (extraEnv []string, claudeDir string) {
 	t.Helper()
@@ -34,6 +34,7 @@ func userTierEnv(t *testing.T, userSettings string) (extraEnv []string, claudeDi
 	return []string{
 		"ENTIRE_CONFIG_DIR=" + entireDir, "CLAUDE_CONFIG_DIR=" + claudeDir,
 		"CODEX_HOME=" + filepath.Join(absent, "codex"),
+		"GROK_HOME=" + filepath.Join(absent, "grok"),
 		"PI_CODING_AGENT_DIR=" + filepath.Join(absent, "pi"),
 		"XDG_CONFIG_HOME=" + filepath.Join(absent, "xdg"),
 	}, claudeDir
