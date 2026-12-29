@@ -209,3 +209,35 @@ func TestParseHookEvent_OtherSQLiteDatabaseRefused(t *testing.T) {
 		})
 	}
 }
+
+// A pi-durable conversion that fails for a reason that can pass (here a
+// cancelled context; in use a lock, a copy the harness kept changing or an I/O
+// error) is a read failure, not a refusal: refusing would drop the transcript
+// captured earlier in the session.
+func TestCaptureTranscript_DurableConversionFailureIsNotRefusal(t *testing.T) {
+	t.Parallel()
+	db := filepath.Join(t.TempDir(), "abc-123.sqlite")
+	pidurabletest.WriteSession(t, db, "wal")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := loadSessionFile(ctx, "abc-123", db)
+	require.ErrorIs(t, err, context.Canceled)
+	require.False(t, isSessionFileRefusal(err), "a failure that can pass must not refuse the session: %v", err)
+
+	ref, refused := captureTranscript(ctx, "abc-123", db)
+	require.Empty(t, ref)
+	require.False(t, refused)
+}
+
+// A session file that exists but cannot be read is not recorded at turn start,
+// since nothing has checked what it holds, and is not refused either.
+func TestTurnStartSessionRef_UnreadableFileNotRecorded(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "abc-123.jsonl") // a directory: it exists, and reading it fails
+	require.NoError(t, os.Mkdir(dir, 0o700))
+
+	ref, refused := turnStartSessionRef(context.Background(), "abc-123", dir)
+	require.Empty(t, ref)
+	require.False(t, refused)
+}

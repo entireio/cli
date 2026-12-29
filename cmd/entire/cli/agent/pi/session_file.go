@@ -71,11 +71,12 @@ func checkSessionHead(head []byte) error {
 //
 // At before_agent_start Pi may not have created or written the file yet, so a
 // missing or empty one is refused only by a database extension. A file that
-// cannot be read is not refused: whoever reads it reports that error.
+// exists but cannot be read is not refused: its read error is returned, which
+// isSessionFileRefusal tells apart.
 func checkSessionFile(path string) error {
 	head, err := agent.ReadTranscriptHead(path)
 	if err != nil && !os.IsNotExist(err) {
-		return nil
+		return err //nolint:wrapcheck // os error carries op and path
 	}
 	return checkSessionContent(path, head)
 }
@@ -127,10 +128,14 @@ func isSessionFileRefusal(err error) bool {
 // hosting Pi names as its session file) is converted to Pi JSONL by
 // pidurable.ConvertFile, so what Entire stores is a transcript its readers and
 // line-based redaction can handle; the database itself is never returned. Any
-// other file is refused with checkSessionContent's reason, and so is a database
-// that does not convert, with the conversion error attached; test with
-// isSessionFileRefusal. Entries the conversion could not use are logged as a
-// count, never quoted. Read errors are returned as they are.
+// other file is refused with checkSessionContent's reason, and so is a SQLite
+// file that is not a pi-durable session (pidurable.ErrNotDurableSession), with
+// that error attached; test with isSessionFileRefusal. A conversion that fails
+// for a reason that can pass (a lock, a copy the harness kept changing, an I/O
+// error) is a read error, not a refusal: the session keeps the transcript it was
+// last captured with, and the next capture tries again. Entries the conversion
+// could not use are logged as a count, never quoted. Read errors are returned as
+// they are.
 func loadSessionFile(ctx context.Context, sessionID, path string) ([]byte, error) {
 	// Only the head decides whether to convert, so a database is not read into
 	// memory whole. Whatever is returned unconverted is checked again by
@@ -140,8 +145,11 @@ func loadSessionFile(ctx context.Context, sessionID, path string) ([]byte, error
 		return readSessionFile(path)
 	}
 	data, skipped, convErr := pidurable.ConvertFile(ctx, path, sessionID)
-	if convErr != nil {
+	switch {
+	case errors.Is(convErr, pidurable.ErrNotDurableSession):
 		return nil, fmt.Errorf("%w: %w", errSessionFileSQLite, convErr)
+	case convErr != nil:
+		return nil, fmt.Errorf("convert pi-durable session: %w", convErr)
 	}
 	if skipped > 0 {
 		logging.Warn(ctx, "pi: pi-durable session entries left out of the transcript",

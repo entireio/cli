@@ -31,7 +31,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the pure-Go "sqlite" database/sql driver
+	"modernc.org/sqlite" // also registers the pure-Go "sqlite" database/sql driver
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // sqliteMagic is the 16-byte header every SQLite 3 database file starts with.
@@ -74,9 +75,18 @@ const copyAttempts = 3
 // copied, so the copy may be no single state of the database.
 var errSourceChanged = errors.New("pi-durable session changed while it was copied")
 
-// ErrNotDurableSession reports a SQLite database that is not a pi-durable
-// session: it lacks the tables pi-durable's storage creates.
+// ErrNotDurableSession reports a file that is not a pi-durable session
+// database: SQLite cannot read it as a database, or it lacks the tables
+// pi-durable's storage creates. Reading it again gives the same answer, unlike
+// ConvertFile's other errors (a lock held too long, a copy that kept changing,
+// an I/O error, a cancelled context).
 var ErrNotDurableSession = errors.New("not a pi-durable session database")
+
+// durableTables are tables pi-durable's storage creates besides entries, whose
+// columns checkSchema checks one by one. Requiring them keeps another
+// application's database with an entries table of its own from being read as a
+// session.
+var durableTables = []string{"durable_schema", "conversations"}
 
 // IsSQLite reports whether header, the first bytes of a file, is a SQLite 3
 // database header.
@@ -105,8 +115,9 @@ func IsSQLite(header []byte) bool {
 // plain resets, entries without messages) are not counted. A non-zero count
 // usually means pi-durable's format moved on; the transcript is still returned.
 //
-// Returns ErrNotDurableSession for a SQLite database without pi-durable's
-// tables.
+// Returns ErrNotDurableSession for a file SQLite cannot read as a database
+// and for a database without pi-durable's tables; any other error may not
+// recur.
 func ConvertFile(ctx context.Context, path, sessionID string) (data []byte, skipped int, err error) {
 	live := hasLiveWriter(path)
 	var entries []storedEntry
@@ -117,9 +128,25 @@ func ConvertFile(ctx context.Context, path, sessionID string) (data []byte, skip
 		entries, err = readCopy(ctx, path)
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, classify(err)
 	}
 	return render(entries, sessionID, fileTime(path))
+}
+
+// classify wraps in ErrNotDurableSession an error that says the file is not a
+// readable database (SQLITE_NOTADB) or is a damaged one (SQLITE_CORRUPT);
+// neither changes on a retry. Any other error is returned as it is.
+func classify(err error) error {
+	var sqlErr *sqlite.Error
+	if !errors.As(err, &sqlErr) {
+		return err
+	}
+	switch sqlErr.Code() & 0xff { // the primary code, without its extended bits
+	case sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT:
+		return fmt.Errorf("%w: %w", ErrNotDurableSession, err)
+	default:
+		return err
+	}
 }
 
 // storedEntry is one row of the entries table.
@@ -244,8 +271,19 @@ func readEntries(ctx context.Context, path string, readOnly bool) ([]storedEntry
 }
 
 // checkSchema reports ErrNotDurableSession unless the database has
-// pi-durable's entries table with the columns read here.
+// pi-durable's durableTables and its entries table with the columns read here.
 func checkSchema(ctx context.Context, db *sql.DB) error {
+	for _, table := range durableTables {
+		var found int
+		err := db.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&found)
+		if err != nil {
+			return fmt.Errorf("read pi-durable schema: %w", err)
+		}
+		if found == 0 {
+			return ErrNotDurableSession
+		}
+	}
 	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info('entries')`)
 	if err != nil {
 		return fmt.Errorf("read pi-durable schema: %w", err)

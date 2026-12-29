@@ -319,7 +319,9 @@ func extractModelFromPiSessionFile(path string) string {
 // session database is captured as Pi JSONL instead (captureTranscript), since
 // nothing downstream may read the database itself; a mid-turn commit then
 // gets the transcript as of this turn's start, and turn end's finalize
-// rewrites its checkpoint with the full turn. refused as captureTranscript.
+// rewrites its checkpoint with the full turn. A file that exists but cannot be
+// read is not recorded, since nothing has checked what it holds; it is not
+// refused either. refused as captureTranscript.
 func turnStartSessionRef(ctx context.Context, sessionID, sessionFile string) (ref string, refused bool) {
 	if sessionFile == "" {
 		return "", false
@@ -330,9 +332,13 @@ func turnStartSessionRef(ctx context.Context, sessionID, sessionFile string) (re
 		return sessionFile, false
 	case errors.Is(err, errSessionFileSQLite):
 		return captureTranscript(ctx, sessionID, sessionFile)
-	default:
+	case isSessionFileRefusal(err):
 		logSessionFileRefusal(ctx, sessionID, sessionFile, err)
 		return "", true
+	default:
+		logging.Warn(ctx, "pi: session file unreadable at turn start",
+			slog.String("session_id", sessionID), slog.String("err", err.Error()))
+		return "", false
 	}
 }
 

@@ -1,6 +1,7 @@
 package pidurable
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"os"
@@ -312,6 +313,50 @@ func TestConvertFile_NotDurableSession(t *testing.T) {
 
 	_, _, err = ConvertFile(t.Context(), path, fixtureSession)
 	require.ErrorIs(t, err, ErrNotDurableSession)
+}
+
+// Another application's database with an entries table of the same shape,
+// holding a record pi-durable could have written, is still not a session.
+func TestConvertFile_EntriesTableAloneIsNotDurableSession(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "other.sqlite")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(),
+		`CREATE TABLE entries (id INTEGER PRIMARY KEY, conversation_id INTEGER, record TEXT)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO entries VALUES (1, 1, ?)`,
+		`{"kind":"pi.user","model":[{"role":"user","content":"OTHER APP ROW"}]}`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	data, _, err := ConvertFile(t.Context(), path, fixtureSession)
+	require.ErrorIs(t, err, ErrNotDurableSession)
+	assert.Empty(t, data)
+}
+
+// A file with a SQLite header that SQLite cannot read is not a session: a
+// retry would read it the same way.
+func TestConvertFile_UnreadableDatabaseIsNotDurableSession(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "s.sqlite")
+	require.NoError(t, os.WriteFile(path, []byte(sqliteMagic+"\x10\x00\x01\x01\x00\n\x00binary\n"), 0o600))
+
+	_, _, err := ConvertFile(t.Context(), path, fixtureSession)
+	require.ErrorIs(t, err, ErrNotDurableSession)
+}
+
+// A read that fails for a reason that can pass is not reported as
+// ErrNotDurableSession, so callers do not refuse the session for it.
+func TestConvertFile_CancelledIsNotNotDurableSession(t *testing.T) {
+	t.Parallel()
+	path := loadFixture(t, t.TempDir(), "s.sqlite", "delete")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, _, err := ConvertFile(ctx, path, fixtureSession)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrNotDurableSession)
 }
 
 func TestConvertFile_NotSQLite(t *testing.T) {
