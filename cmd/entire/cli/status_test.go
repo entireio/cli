@@ -263,6 +263,42 @@ func TestRunStatus_DevinHooksWithoutExternalAgents(t *testing.T) {
 	}
 }
 
+// The hooks file comes with the repository. A link to a device would never end.
+func TestRunStatus_DevinHooksFileIsNotAPlainFile(t *testing.T) {
+	hook := devinEntireHookCommands()["Stop"][0]
+	for name, prepare := range map[string]func(t *testing.T, path string){
+		"link": func(t *testing.T, path string) {
+			t.Helper()
+			testutil.WriteFile(t, ".", "elsewhere.json", hook)
+			if err := os.Symlink(filepath.Join("..", "elsewhere.json"), path); err != nil {
+				t.Skip(err)
+			}
+		},
+		"too large": func(t *testing.T, path string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(hook+strings.Repeat(" ", trustMaxFileBytes)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupTestRepo(t)
+			writeSettings(t, testSettingsEnabled)
+			if err := os.MkdirAll(filepath.Dir(devinHooksFile), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			prepare(t, devinHooksFile)
+			var stdout bytes.Buffer
+			if err := runStatus(t.Context(), &stdout, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(stdout.String(), "Devin sessions") {
+				t.Errorf("the file was read:\n%s", stdout.String())
+			}
+		})
+	}
+}
+
 // A relative agent relocation variable is refused, and several callers fail
 // open on the refusal, so status is where it has to be visible — in the short
 // output, the detailed output and --json alike.

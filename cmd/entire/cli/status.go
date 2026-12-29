@@ -167,8 +167,14 @@ func writeDevinHooksOff(ctx context.Context, w io.Writer, s *EntireSettings) {
 	if err != nil || !s.Enabled || s.ExternalAgents {
 		return
 	}
-	hooks, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(devinHooksFile))) //nolint:gosec // only searched for a fixed text
-	if err != nil || !bytes.Contains(hooks, []byte("entire hooks devin ")) {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	// The file comes with the repository: no links, and no more than a hooks file.
+	hooks, _, ok, err := readTrustFile(diskTrustFiles{root: dir}, "", devinHooksFile)
+	if err != nil || !ok || !bytes.Contains(hooks, []byte("entire hooks devin ")) {
 		return
 	}
 	fmt.Fprintln(w, "  ! Devin sessions are not recorded: external agents are off in this clone. Run 'entire enable --agent devin'.")
