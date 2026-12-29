@@ -732,8 +732,10 @@ and pointing at `entire disable`; it does not hold or prompt.
   repository back on while global enable is on, after `entire disable` or in a
   repository whose committed settings say `"enabled": false`: the team's
   committed file is never edited for it. An agent session cannot claim or
-  re-enable a repository: in one on only through global enable `entire enable`
-  still succeeds but leaves it so, and in one that is off it changes nothing.
+  re-enable a repository: in one on only through global enable, or one that
+  is off while your user settings decide it, every `entire enable` (with
+  `--local`, `--project` or `--agent` too) and `entire agent add` print a
+  refusal and write nothing: no settings, hooks or checkpoint remote.
 
 **Owner decisions, by design.**
 

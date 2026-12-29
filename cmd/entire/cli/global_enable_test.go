@@ -1412,3 +1412,258 @@ func TestEnableLocal_KeepsTheExactOffEntry(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, s.Enabled, "this worktree is on through its local file")
 }
+
+// agentRefusalPhrase is in the refusal printAgentCannotEnable prints.
+const agentRefusalPhrase = "the user to run `entire enable` here themselves"
+
+// scopedEnableSetup is a repository the user settings file decides, in a
+// state an agent's enable must leave alone: on only through global enable,
+// or off by the user's own choice.
+type scopedEnableSetup struct {
+	name string
+	// userSettings is the user settings file; %s is the folder holding the
+	// repository.
+	userSettings string
+	committed    string
+}
+
+var scopedEnableSetups = []scopedEnableSetup{
+	{name: "A global only", userSettings: `{"global_enable": true}`, committed: `{"enabled": true}`},
+	{name: "B exact off", userSettings: `{"global_enable": true, "repos": {"gh/acme/widgets": {"enabled": false}}}`, committed: `{"enabled": true}`},
+	{name: "C org excluded", userSettings: `{"global_enable": true, "record_orgs": ["gh/other"]}`, committed: `{"enabled": true}`},
+	{name: "D folder off", userSettings: `{"global_enable": true, "repos": {%q: {"enabled": false}}}`, committed: `{"enabled": true}`},
+	{name: "F1 committed off", userSettings: `{"global_enable": true}`, committed: `{"enabled": false}`},
+}
+
+// scopedEnableCommands are the enables that name a settings file or an
+// agent; each step runs in order, and only the last one is checked.
+var scopedEnableCommands = []struct {
+	name  string
+	steps [][]string
+}{
+	{name: "enable --agent --local", steps: [][]string{{"enable", "--agent", "claude-code", "--local"}}},
+	{name: "enable --agent", steps: [][]string{{"enable", "--agent", "claude-code"}}},
+	{name: "enable --agent --project", steps: [][]string{{"enable", "--agent", "claude-code", "--project"}}},
+	{name: "agent add", steps: [][]string{{"agent-add", "claude-code"}}},
+	{name: "enable --local", steps: [][]string{{"enable", "--local"}}},
+	{name: "enable --project --checkpoint-push-remote", steps: [][]string{{"enable", "--project", "--checkpoint-push-remote", "origin"}}},
+	{name: "configure --local then enable --project", steps: [][]string{
+		{"configure", "--local", "--skip-push-sessions"},
+		{"enable", "--project"},
+	}},
+}
+
+// scopedEnableFiles are the worktree's settings files before the command:
+// none, the committed file, or the committed file and a local file with no
+// `enabled` key.
+var scopedEnableFiles = []string{"none", "committed", "committed+local"}
+
+// prepareScopedEnableRepo builds setup's repository with files and returns it.
+func prepareScopedEnableRepo(t *testing.T, setup scopedEnableSetup, files string) string {
+	t.Helper()
+	repo := newGlobalOnlyRepo(t, true)
+	testutil.RunGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	userSettings := setup.userSettings
+	if strings.Contains(userSettings, "%q") {
+		userSettings = fmt.Sprintf(userSettings, filepath.ToSlash(filepath.Dir(repo))+"/")
+	}
+	path := filepath.Join(os.Getenv(userdirs.EnvConfigDir), usersettings.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(userSettings), 0o600))
+	if files != "none" {
+		writeSettings(t, setup.committed)
+	}
+	if files == "committed+local" {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, EntireSettingsLocalFile), []byte(`{}`), 0o644))
+	}
+	settings.ClearOriginKeyCache()
+	return repo
+}
+
+// runScopedEnableStep runs one step: `entire enable`/`configure`/`disable`
+// through runRepoCmd, or `entire agent add` ("agent-add").
+func runScopedEnableStep(t *testing.T, args []string) (string, error) {
+	t.Helper()
+	defer settings.ClearOriginKeyCache()
+	if args[0] != "agent-add" {
+		return runRepoCmd(t, args...)
+	}
+	cmd := newAgentAddCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs(args[1:])
+	err := cmd.Execute()
+	return buf.String(), err
+}
+
+// snapshotEnableState reads everything an enable could change: every file in
+// the worktree outside .git, the git hooks and config, and the user settings
+// file.
+func snapshotEnableState(t *testing.T, repo string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(repo, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(repo, path)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+				if rel != ".git" && rel != ".git/hooks" {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if strings.HasPrefix(rel, ".git/") && !strings.HasPrefix(rel, ".git/hooks/") {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		files[rel] = string(data)
+		return nil
+	})
+	require.NoError(t, err)
+	config, err := os.ReadFile(filepath.Join(repo, ".git", "config"))
+	require.NoError(t, err)
+	files[".git/config"] = string(config)
+	files["<user settings>"] = readUserSettingsFile(t, os.Getenv(userdirs.EnvConfigDir))
+	return files
+}
+
+// An agent session cannot turn on or claim a repository the user settings
+// file decides by naming a settings file or an agent: in every state where a
+// bare `entire enable` is refused (on only through global enable, turned off
+// by the user's entry, the org rule or a folder rule, or committed off under
+// global enable), every scoped enable is refused the same way, once, before
+// it writes anything: no settings, no hooks, no push remote.
+//
+// Not parallel: sets the agent-caller environment and changes directory.
+func TestEnable_AgentScopedEnableRefusedWhereTheUserTierDecides(t *testing.T) {
+	for _, setup := range scopedEnableSetups {
+		for _, files := range scopedEnableFiles {
+			if files == "none" && setup.committed == `{"enabled": false}` {
+				continue // committed off needs the committed file
+			}
+			for _, command := range scopedEnableCommands {
+				if files == "none" && len(command.steps) > 1 {
+					continue // configure needs a settings file to configure
+				}
+				t.Run(setup.name+"/"+files+"/"+command.name, func(t *testing.T) {
+					repo := prepareScopedEnableRepo(t, setup, files)
+					t.Setenv("CLAUDECODE", "1")
+					last := len(command.steps) - 1
+					for _, step := range command.steps[:last] {
+						out, err := runScopedEnableStep(t, step)
+						require.NoError(t, err, out)
+					}
+					s, err := settings.Load(t.Context())
+					require.NoError(t, err)
+					before := snapshotEnableState(t, repo)
+
+					out, err := runScopedEnableStep(t, command.steps[last])
+					require.NoError(t, err, out)
+
+					assert.Equal(t, 1, strings.Count(out, agentRefusalPhrase), out)
+					assert.NotContains(t, out, "Checkpoint", "a refused enable reports no checkpoint destination")
+					assert.Equal(t, before, snapshotEnableState(t, repo), "the refused enable changed files\n%s", out)
+					if local, readErr := os.ReadFile(filepath.Join(repo, EntireSettingsLocalFile)); readErr == nil {
+						assert.NotContains(t, string(local), `"enabled"`, out)
+					}
+					after, err := settings.Load(t.Context())
+					require.NoError(t, err)
+					assert.Equal(t, s.Enabled, after.Enabled, out)
+					assert.Equal(t, s.UnclaimedByDeveloper(), after.UnclaimedByDeveloper(), out)
+				})
+			}
+		}
+	}
+}
+
+// The same commands run by the user are not refused: the guard is only for
+// agent sessions.
+//
+// Not parallel: sets the environment and changes directory.
+func TestEnable_UserScopedEnableNotRefusedWhereTheUserTierDecides(t *testing.T) {
+	for _, setup := range scopedEnableSetups {
+		for _, command := range scopedEnableCommands {
+			t.Run(setup.name+"/"+command.name, func(t *testing.T) {
+				prepareScopedEnableRepo(t, setup, "committed+local")
+				var out string
+				for _, step := range command.steps {
+					var err error
+					out, err = runScopedEnableStep(t, step)
+					require.NoError(t, err, out)
+				}
+				assert.NotContains(t, out, agentRefusalPhrase)
+			})
+		}
+	}
+}
+
+// Without global enable or a matching `repos` entry, the user settings file
+// decides nothing, and an agent's `entire enable --agent X --local` turns the
+// worktree on through its local file, as before.
+//
+// Not parallel: sets the agent-caller environment and changes directory.
+func TestEnable_AgentScopedEnableWithoutUserTierUnchanged(t *testing.T) {
+	repo := newGlobalOnlyRepo(t, false)
+	writeSettings(t, `{"enabled": false}`)
+	t.Setenv("CLAUDECODE", "1")
+
+	out, err := runRepoCmd(t, "enable", "--agent", "claude-code", "--local")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, agentRefusalPhrase)
+	assert.Equal(t, true, readJSONFile(t, filepath.Join(repo, EntireSettingsLocalFile))["enabled"], out)
+}
+
+// The writers of `enabled: true` are the backstop for the early refusal: a
+// path that reaches them in an agent session where the user settings file
+// decides fails, writing neither file, while `enabled: false` still goes
+// through.
+//
+// Not parallel: sets the agent-caller environment and changes directory.
+func TestEnabledWriters_RefuseAnAgentWhereTheUserTierDecides(t *testing.T) {
+	repo := prepareScopedEnableRepo(t, scopedEnableSetups[1], "committed+local")
+	t.Setenv("CLAUDECODE", "1")
+	before := snapshotEnableState(t, repo)
+
+	require.Error(t, setEnabledFlag(t.Context(), true, true))
+	require.Error(t, setEnabledFlag(t.Context(), true, false))
+	require.Error(t, saveEnabledState(t.Context(), &EntireSettings{Enabled: true}, true))
+	require.Error(t, saveEnabledState(t.Context(), &EntireSettings{Enabled: true}, false))
+	assert.Equal(t, before, snapshotEnableState(t, repo))
+
+	require.NoError(t, setEnabledFlag(t.Context(), false, false))
+	assert.Equal(t, false, readJSONFile(t, filepath.Join(repo, EntireSettingsLocalFile))["enabled"])
+}
+
+// enableInUserSettings and the early refusal decide an agent session through
+// one predicate: wherever agentEnableHeld holds, the user-settings enable
+// prints the same refusal once and writes nothing.
+//
+// Not parallel: sets the agent-caller environment and changes directory.
+func TestEnableInUserSettings_AgentFollowsTheSharedPredicate(t *testing.T) {
+	for _, setup := range scopedEnableSetups {
+		t.Run(setup.name, func(t *testing.T) {
+			repo := prepareScopedEnableRepo(t, setup, "committed+local")
+			t.Setenv("CLAUDECODE", "1")
+			_, _, _, held := agentEnableHeld(t.Context())
+			require.True(t, held)
+			before := snapshotEnableState(t, repo)
+
+			var out bytes.Buffer
+			handled, err := enableInUserSettings(t.Context(), &out, true, false)
+			require.NoError(t, err)
+			assert.True(t, handled)
+			assert.Equal(t, 1, strings.Count(out.String(), agentRefusalPhrase), out.String())
+			assert.Equal(t, before, snapshotEnableState(t, repo))
+		})
+	}
+}
