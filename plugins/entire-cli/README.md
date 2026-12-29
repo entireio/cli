@@ -10,9 +10,11 @@ See the [runtime design](../../docs/architecture/codex-plugin.md).
 
 ## Cloud recording preview
 
-The [companion CLI preview](https://github.com/entireio/cli/tree/8e0adf6848fc6b0342006018e02e7f05f62c8d90/tools/codex-cloud) on Trail 3757 installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
+The [companion CLI preview](https://github.com/entireio/cli/tree/e1bcd7125e74799d3b1f7d257bb4bdcbf1e4bdc4/tools/codex-cloud) on Trail 3757 installs the launcher at `~/.entire-codex-bin/cloud-v1/entire-cloud`. It uses the existing Codex sign-in. From the matching checkout, pipe a prompt to the launcher's `run --cloud-root /workspace/myrepo --env ENVIRONMENT` command. Replace both example values. Continue with `resume THREAD_UUID`, or use `watch THREAD_UUID --cloud-root /workspace/myrepo` for a thread running in another client. A dedicated thread is safest because history can include work outside the selected root.
 
-The companion guide covers [terminal-scoped automatic recording](https://github.com/entireio/cli/blob/8e0adf6848fc6b0342006018e02e7f05f62c8d90/tools/codex-cloud/README.md#opt-in-for-one-terminal) for supported CLI tasks. Browser and TUI starts require separate capture.
+The companion guide covers [terminal-scoped automatic recording](https://github.com/entireio/cli/blob/e1bcd7125e74799d3b1f7d257bb4bdcbf1e4bdc4/tools/codex-cloud/README.md#opt-in-for-one-terminal) for supported CLI tasks. Its optional interactive mode opens one Cloud thread in the stock TUI and saves completed turns on normal exit. Browser starts still require explicit thread selection.
+
+With separate checkpoint opt-in, the companion forwards redacted patch history to local Entire hooks. Review the changes and bring them into the matching checkout before committing. The usual Git hooks can link that local commit and a later push can share the transcript. A receipt alone does not prove a checkpoint was created.
 
 Use `cloud_recording_status` on the same machine and thread to check the latest saved counts. For a different thread, use the launcher's `status THREAD_UUID` command. A snapshot is separate from plugin hook delivery, checkpoint attachment and upload. Installing this plugin never starts or installs the reader.
 

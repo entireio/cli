@@ -222,7 +222,7 @@ and the save time. It never opens the rollout, starts a Cloud task, imports
 history or publishes a checkpoint as part of this check. An older receipt can
 survive a watcher disconnect. Verify that the count advanced after a completed turn.
 
-The v1 producer is the [companion CLI launcher](https://github.com/entireio/cli/blob/0d995a5f4aa6fcb6724d71a20f954b2531417ca6/tools/codex-cloud/launcher.py)
+The v1 producer is the [companion CLI launcher](https://github.com/entireio/cli/blob/e1bcd7125e74799d3b1f7d257bb4bdcbf1e4bdc4/tools/codex-cloud/launcher.py)
 in change cli/2067. The read-only contract is a private
 `cloud-recordings/<UUID>/last.json` under the managed root. The launcher writes
 `thread`, canonical `repo`, positive Unix seconds `saved`, positive `turns`,
