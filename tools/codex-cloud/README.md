@@ -2,6 +2,54 @@
 
 This developer tool reads one selected Cloud thread after its turns complete. It requires a dedicated build of OpenAI Codex 0.179.0. The internal Rust client is unpublished and may change. Installing the Entire plugin alone does not install this reader, grant access, or run Cloud hooks. The reader uses the caller's existing Codex sign-in and network policy. No separate MCP connection is involved.
 
+## When to use the companion
+
+[Codex Cloud orchestration](https://learn.chatgpt.com/docs/hooks#hooks-with-cloud-orchestration)
+does not run command hooks from plugins or project files. Its managed Global
+MCP hooks are a separate workspace feature. Connecting Entire MCP or approving
+hooks on your computer cannot enable those command hooks in a Cloud task.
+
+In a test VM, Entire was enabled and five Git hooks were installed. Codex
+listed seven project hooks as pending. After a file edit and commit,
+`entire session current --json` found no matching session and the commit had
+no `Entire-Checkpoint` trailer. A successful CLI login only verifies account
+access. It cannot supply missing session events.
+
+For a Cloud task, use the local companion below. Select the final thread and
+matching checkout, then verify that the saved turn count increases after a
+completed turn. A snapshot alone does not attach history to a commit. With
+checkpoint forwarding enabled, review and bring the patch into the local
+checkout before committing. The companion leaves existing VM commits alone.
+
+## Optional Entire login inside a Cloud task
+
+Reading a thread uses your local Codex sign-in. Only follow these steps if
+you also need authenticated Entire CLI commands inside a private Cloud VM.
+
+1. In the environment's [Network access settings](https://learn.chatgpt.com/docs/environments/cloud-environments#connect-to-services),
+   keep restricted access and add the login and regional hosts under
+   **Additional allowed domains**. Our US test used `auth.entire.io` and
+   `us.auth.entire.io`. Use your own region's issuer if different.
+   `install.entire.com` is for release downloads. Preserve the VM's HTTPS
+   proxy settings. If the proxy returns 403, check workspace policy too.
+2. Save and republish the environment. Start a fresh task. Keep credentials
+   out of setup scripts and cached images.
+3. In a private, disposable task without a keyring, run the following in
+   the same shell. File storage writes credentials to disk. Approve the
+   device code yourself in the browser and keep login output private.
+
+```sh
+export ENTIRE_TOKEN_STORE=file
+entire login --device
+entire auth status --json
+```
+
+In the US test we passed `--server https://us.auth.entire.io` to
+`entire login --device`. A separate status process verified the account
+and returned `logged_in: true`. The test discarded its isolated credential
+directory afterward. Avoid `entire logout` for test cleanup because it can
+revoke CLI logins on other machines.
+
 ## Use the macOS Apple Silicon preview
 
 This is a local developer build and run harness under `tools/`. It adds no command to the shipped Entire binary. There is no automatic download, update or public release. The private preview archive includes the prebuilt reader, converter, matching Entire CLI and a launcher. It needs macOS system Python 3.9+ and your signed-in Codex CLI. Verify the archive checksum against a trusted copy before extracting. The local build uses ad hoc signatures and has no Developer ID notarization. Install only a trusted build. The installer refuses to replace an existing bundle.
