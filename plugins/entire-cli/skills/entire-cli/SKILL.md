@@ -282,8 +282,6 @@ A saved snapshot is evidence only for those earlier completed turns. It does
 not establish current recording, trusted hooks, checkpoint creation or delivery.
 An unobserved receipt on a different host cannot rule out a recording elsewhere.
 
-The separate opt-in macOS Cloud reader is documented in
-[the companion CLI change](https://github.com/entireio/cli/blob/3d93db59df7d54f0fd4a0553a38e40a541638bfe/tools/codex-cloud/README.md).
 For browser sessions the final thread ID can differ from the launch ID.
 The companion accepts the final direct /local/ or /c/ conversation URL for
 watch, sync and status. Never request sign-in callbacks. After an automatic

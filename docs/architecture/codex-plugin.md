@@ -1,7 +1,7 @@
 # Entire CLI plugin for Codex
 
 The [marketplace](../../.agents/plugins/marketplace.json) points to the
-[portable package](../../plugins/entire-cli/README.md). Its skill discovers
+[plugin manifest](../../plugins/entire-cli/plugin.json). Its skill discovers
 CLI commands from the installed version. The local MCP server handles
 operations that benefit from filtered output, explicit host approval or
 ownership of a long-running process. The server has no network listener
