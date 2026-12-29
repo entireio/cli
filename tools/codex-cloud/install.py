@@ -28,7 +28,7 @@ def main():
     if os.path.lexists(target):
         raise SystemExit("Existing installation preserved")
     files = {"entire-cloud", "entire", "entire-cloud-reader", "entire-cloud-import",
-             "capture.py", "LICENSE", "CODEX-LICENSE", "CODEX-NOTICE", "README.md"}
+             "capture.py", "LICENSE", "CODEX-LICENSE", "CODEX-NOTICE"}
     if set(index["sha256"]) != files:
         raise SystemExit("Unexpected package contents")
     with tempfile.TemporaryDirectory(dir=base) as tmp:

@@ -17,7 +17,6 @@ source = Path(__file__).resolve().parent
 files = {
     "entire-cloud": source / "launcher.py",
     "capture.py": source / "capture.py",
-    "README.md": source / "README.md",
     "LICENSE": source.parents[1] / "LICENSE",
     "CODEX-LICENSE": args.codex_source / "LICENSE",
     "CODEX-NOTICE": args.codex_source / "NOTICE",

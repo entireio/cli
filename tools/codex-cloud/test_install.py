@@ -23,7 +23,7 @@ class InstallTests(unittest.TestCase):
         self.src.mkdir()
         self.target = self.home / ".entire-codex-bin/cloud-v1"
         files = ["entire-cloud", "entire", "entire-cloud-reader", "entire-cloud-import",
-                 "capture.py", "LICENSE", "CODEX-LICENSE", "CODEX-NOTICE", "README.md"]
+                 "capture.py", "LICENSE", "CODEX-LICENSE", "CODEX-NOTICE"]
         for name in files:
             (self.src / name).write_bytes(b"fixture")
         self.manifest = dict(system=platform.system(), machine=platform.machine(),
