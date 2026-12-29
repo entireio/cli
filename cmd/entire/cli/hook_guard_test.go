@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/spf13/cobra"
@@ -239,6 +240,9 @@ func TestHooksCmd_ExternalAgentHookSurvivesStalledPlugin(t *testing.T) {
 	// Cannot use t.Parallel: mutates $PATH, cwd, env, and the agent registry.
 	pluginDir, _, runLog := setupDevinPluginTest(t)
 	prependPath(t, pluginDir)
+	saved := hookDiscoveryTimeout
+	hookDiscoveryTimeout = 2 * time.Second
+	t.Cleanup(func() { hookDiscoveryTimeout = saved })
 	// Sorts before devin, so a scan reaches it first and waits out the deadline.
 	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "entire-agent-aaa"), []byte("#!/bin/sh\nexec sleep 8\n"), 0o755))
 
