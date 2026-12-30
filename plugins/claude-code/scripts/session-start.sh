@@ -35,7 +35,9 @@
 # Environment (beyond what Claude Code sets):
 #   ENTIRE_PLUGIN_AUTO_INSTALL=1     install even outside the cloud
 #   ENTIRE_PLUGIN_CLI_VERSION=X.Y.Z  pin a release instead of the latest
-#   ENTIRE_PLUGIN_INSTALL_DIR=DIR    install here instead of the default
+#   ENTIRE_PLUGIN_INSTALL_DIR=DIR    install here instead of the default (an
+#                                    absolute path; a relative one installs
+#                                    into the plugin data folder)
 #   ENTIRE_PLUGIN_RELEASE_BASES      space-separated release origins; each
 #                                    serves <base>/latest/<asset> and
 #                                    <base>/v<version>/<asset>, except a
@@ -277,10 +279,13 @@ entire_candidates() {
 # into when that is not the plugin data folder: ENTIRE_PLUGIN_INSTALL_DIR,
 # else /usr/local/bin. Hooks often run without it on PATH (the desktop app's
 # PATH has no /usr/local/bin), and a copy there must still be found, and kept
-# current, in every later session.
+# current, in every later session. A relative ENTIRE_PLUGIN_INSTALL_DIR names
+# no directory (see pick_install_dir), so nothing is printed for it.
 install_dir_entire() {
+	local dir
 	if [ -n "${ENTIRE_PLUGIN_INSTALL_DIR:-}" ]; then
-		printf '%s\n' "$ENTIRE_PLUGIN_INSTALL_DIR/entire"
+		dir=$(posix_path "$ENTIRE_PLUGIN_INSTALL_DIR") || return 0
+		printf '%s\n' "$dir/entire"
 	else
 		printf '%s\n' /usr/local/bin/entire
 	fi
@@ -567,9 +572,21 @@ helper_is_ours() {
 	[ -n "$recorded" ] && [ "$recorded" = "$actual" ]
 }
 
+# pick_install_dir prints the directory to install a copy into. A relative
+# ENTIRE_PLUGIN_INSTALL_DIR would depend on the session's directory (the copy,
+# and the PATH entry for it, would be lost on the first cd), and
+# hooks/binary.ts ignores it: the copy goes to the plugin data folder instead,
+# never to the system directory the override was set to avoid.
 pick_install_dir() {
+	local dir
 	if [ -n "${ENTIRE_PLUGIN_INSTALL_DIR:-}" ]; then
-		printf '%s\n' "$ENTIRE_PLUGIN_INSTALL_DIR"
+		if dir=$(posix_path "$ENTIRE_PLUGIN_INSTALL_DIR"); then
+			printf '%s\n' "$dir"
+		elif [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
+			printf '%s\n' "$CLAUDE_PLUGIN_DATA/bin"
+		else
+			return 1
+		fi
 	elif [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
 		# On every PATH, including later hook processes, so the repository's
 		# own `entire enable` capture hooks find it too.

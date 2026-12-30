@@ -724,6 +724,32 @@ func TestClaudePluginSessionStart_JSONEscaping(t *testing.T) {
 	}
 }
 
+// A relative ENTIRE_PLUGIN_INSTALL_DIR would depend on the session's
+// directory, and the module ignores it: the copy goes to the plugin data
+// folder, never to the relative directory, which is not looked in either.
+func TestClaudePluginSessionStart_RelativeInstallDirUsesDataFolder(t *testing.T) {
+	t.Parallel()
+
+	h := newPluginHook(t).cloud()
+	h.dir = t.TempDir()
+	h.env["ENTIRE_PLUGIN_INSTALL_DIR"] = "bin"
+	h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", "")
+	h.installDir = filepath.Join(h.pluginData, "bin")
+
+	ctx := h.run()
+
+	h.requireInstalled()
+	if !strings.Contains(ctx, h.installDir+"/entire") {
+		t.Fatalf("context does not name the data folder copy:\n%s", ctx)
+	}
+	if _, err := os.Lstat(filepath.Join(h.dir, "bin")); !os.IsNotExist(err) {
+		t.Errorf("installed into the relative directory (err=%v)", err)
+	}
+	if strings.Contains(h.envFileContent(), ":bin\"") || strings.Contains(h.envFileContent(), ":bin\n") {
+		t.Errorf("exported the relative directory onto PATH:\n%s", h.envFileContent())
+	}
+}
+
 // linkPluginHookTools symlinks the external commands session-start.sh uses
 // into dir, so PATH can be exactly dir.
 func linkPluginHookTools(t *testing.T, dir string) {
