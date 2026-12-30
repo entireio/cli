@@ -32,7 +32,7 @@ Date.now = () => realNow() + skew + wallSkew
 performance.now = () => realPerfNow() + skew
 
 const { default: plugin } = await import(pathToFileURL(process.argv[2]).href)
-const { parents, steps, reduced } = JSON.parse(readFileSync(process.argv[3], "utf8"))
+const { parents, steps, reduced, checkDeletion } = JSON.parse(readFileSync(process.argv[3], "utf8"))
 const hooks = {}
 const pending = []
 let waiting = null
@@ -95,6 +95,10 @@ for (const step of steps) {
   }
 }
 if (cleanup) await cleanup()
+if (checkDeletion) {
+  const log = readFileSync(process.env.HOOK_LOG, "utf8")
+  if (!log.includes("session-end\t")) throw new Error("cleanup returned before session-end: " + log)
+}
 `
 
 type v2Hook struct {
@@ -160,7 +164,8 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	// races between detached hooks visible.
 	script := "#!/bin/sh\nbody=$(cat)\n" +
 		"[ \"$3\" = subagent-start ] && [ -n \"$SLOW_SUBAGENT_START\" ] && sleep 1\n" +
-		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+		"[ \"$3\" = turn-end ] && [ -n \"$SLOW_TURN_END\" ] && sleep 0.6\n" +
+		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> \"$HOOK_LOG\"\n"
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +175,12 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	cmd.Dir = dir
 	// OpenCode 2 does not set OPENCODE; a test run from inside OpenCode 1
 	// would inherit it and load the OpenCode 1 plugin instead.
-	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=")
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=", "HOOK_LOG="+logPath)
 	if slow, _ := scenario["slowSubagentStart"].(bool); slow { //nolint:errcheck // absent means false
 		cmd.Env = append(cmd.Env, "SLOW_SUBAGENT_START=1")
+	}
+	if slow, _ := scenario["slowTurnEnd"].(bool); slow { //nolint:errcheck // absent means false
+		cmd.Env = append(cmd.Env, "SLOW_TURN_END=1")
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("node driver failed: %v\n%s", err, out)
@@ -286,6 +294,25 @@ func TestPluginV2_TurnLifecycle(t *testing.T) {
 	}
 	if hooks[2].Payload["model"] != "m1" {
 		t.Errorf("turn-end model = %v, want the context hook's model", hooks[2].Payload["model"])
+	}
+}
+
+// Include Windows in the name so the Windows CI job exercises the real
+// Git Bash and PowerShell combination. Cleanup launches both hooks before
+// the first can finish, and the second must still receive its own stdin.
+func TestPluginV2_DetachedHookOrderOnUnixAndWindows(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh on PATH")
+	}
+	hooks := runPluginV2(t, map[string]any{
+		"parents":     parentsJSON(map[string]string{"ses_a": ""}),
+		"slowTurnEnd": true,
+		"steps":       []map[string]any{v2Prompt("ses_a", "work")},
+	})
+	want := []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
 	}
 }
 
@@ -524,5 +551,41 @@ func TestPluginV2_SessionEndReleasesUntrackedChildsCall(t *testing.T) {
 	stop, end := slices.Index(got, "subagent-stop:ses_a:call_bg"), slices.Index(got, "session-end:ses_a")
 	if stop < 0 || end < 0 || stop > end {
 		t.Fatalf("hooks = %v; want the held call stopped before session-end", got)
+	}
+}
+
+// Session deletion runs on the event queue. Cleanup must include the hook it
+// started even after the session leaves the set of sessions still to end.
+func TestPluginV2_DeletedSessionCompletesBeforeCleanup(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2(t, map[string]any{
+		"parents":       parentsJSON(map[string]string{"ses_a": ""}),
+		"checkDeletion": true,
+		"steps": []map[string]any{
+			v2Prompt("ses_a", "first"),
+			{"progressNoWait": true, "event": v2Event("session.deleted", map[string]any{"sessionID": "ses_a"})["event"]},
+		},
+	})
+	want := []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+}
+
+// A child can be classified before its parent's prompt hook runs. Resolve
+// the top-level owner using all the parent links learned by the tool call.
+func TestPluginV2_NestedChildArrivesBeforeParent(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2Scenario(t, map[string]string{"root": "", "parent": "root", "ses_a": "parent"}, []map[string]any{
+		v2Prompt("root", "delegate"),
+		v2Prompt("ses_a", "nested"),
+		v2Prompt("parent", "child"),
+		v2SubagentBefore("task", false),
+		v2SubagentProgress("task"),
+		v2SubagentAfter("task", "completed"),
+	})
+	want := []string{"session-start:root", "turn-start:root", "subagent-start:root:task", "subagent-stop:root:task", "turn-end:root", "session-end:root"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
 	}
 }

@@ -309,3 +309,23 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 
 	require.Contains(t, ag.HookNames(), HookNameSessionIntent)
 }
+
+// New OpenCode 2 versions call the tool shell. Only a successful shell
+// call in a top-level session may forward its command.
+func TestPluginV2_ShellSessionIntent(t *testing.T) {
+	t.Parallel()
+	command := func(sessionID, tool, status string) map[string]any {
+		return map[string]any{"after": map[string]any{"tool": tool, "sessionID": sessionID, "id": "call", "status": status,
+			"input": map[string]any{"command": intentEcho}}}
+	}
+	hooks := sessionIntentHooks(runPluginV2Scenario(t, map[string]string{"ses_a": "", "child": "ses_a"}, []map[string]any{
+		v2Prompt("ses_a", "work"),
+		v2Prompt("child", "task"),
+		command("ses_a", "shell", "completed"),
+		command("ses_a", "shell", "error"),
+		command("child", "shell", "completed"),
+		command("ses_a", "read", "completed"),
+	}))
+	require.Len(t, hooks, 1)
+	require.Equal(t, map[string]any{"session_id": "ses_a", "command": intentEcho}, hooks[0].Payload)
+}

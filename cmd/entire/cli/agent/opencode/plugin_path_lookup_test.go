@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -54,4 +55,46 @@ func TestPlugin_WindowsStartsShFromPath(t *testing.T) {
 					[]string{api.env}, filepath.Join(dir, "entire.ts"))
 			})
 	}
+}
+
+// Node and Bun give us native Windows process IDs. Git Bash's kill builtin
+// accepts MSYS IDs instead. Check the actual detached session-end invocation,
+// including the shell's stdin (the hook payload) and the path to PowerShell.
+func TestPluginV2_WindowsWaitsForNativePID(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	plugin := filepath.Join(dir, "entire.ts")
+	if err := os.WriteFile(plugin, []byte(renderPlugin()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	testutil.WriteEmptyFiles(t, bin, "sh.exe")
+	const record = `
+import assert from "node:assert/strict"
+import childProcess from "node:child_process"
+import { syncBuiltinESMExports as update } from "node:module"
+import path from "node:path"
+process.env.SystemRoot = path.join(process.cwd(), "test Windows")
+const detached = []
+const spawn = childProcess.spawn
+childProcess.spawn = (file, args, options) => {
+  const child = spawn(file, args, options)
+  if (options.detached) {
+    child.pid = 1234 + detached.length
+    detached.push(args)
+  }
+  return child
+}
+update()
+`
+	const check = `
+assert.equal(detached.length, 2)
+const [, script, , exe, command] = detached[1]
+assert.doesNotMatch(script, /kill -0/)
+assert.match(script, /"\$1".*-NoProfile.*-Command "\$2" <\/dev\/null.*session-end/)
+assert.equal(path.normalize(exe), path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
+assert.match(command, /^Wait-Process -Id 1234 -Timeout 120\b/)
+`
+	testutil.RunNodeRecordingSpawns(t, dir, record+pathLookupDriver+check,
+		testutil.SpawnLookupConfig{Platform: "win32", Path: []string{bin}}, []string{"OPENCODE="}, plugin)
 }

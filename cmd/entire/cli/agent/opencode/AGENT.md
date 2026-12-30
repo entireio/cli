@@ -34,9 +34,25 @@ probe script that is not kept in the repo.
   match `agent_id` to the part's `state.metadata.sessionId`, then
   `started_at` to the call start when one child served several calls.
 - `task_id` resumes an existing child, so one child can back several calls.
-- Child sessions are suppressed plugin-side (`childSessions`, learned from
+- Child sessions are suppressed plugin-side (`parentOf`, learned from
   `parentID` and task metadata): no `session-start`, `turn-start` or
   `turn-end` is ever sent for a child, including one the user drives directly.
+
+## OpenCode 1 turns
+
+Each top-level session keeps its own message IDs, model and one-time context
+injection. `chat.message` provides the resolved parts before OpenCode saves
+the user message. At `message.updated` the plugin starts that turn synchronously
+with the user text, excluding synthetic parts such as attachment contents.
+When only events are available, the first nonempty user text part starts the
+pending turn. A synthetic-only turn starts with an empty prompt before model
+or tool work, idle or session end. Pending turns start in message order.
+Each message starts at most one turn, including when OpenCode later updates
+its summary.
+
+Deletion ends only the named session. Instance disposal ends every remaining
+started session. A hook without a session ID can use the sole known session
+when there is exactly one.
 
 ## Event Mapping
 
@@ -65,7 +81,9 @@ was never announced and fires nothing.
   result, or a `MessageAbortedError` for the child or its launcher), every
   held stop for that child fires; for a busy child, at its next idle.
 - **Nested** (`subagent_depth > 1`): a child's own task call is announced and
-  stopped on the **top-level** session (`rootOf`), as its own record.
+  stopped on the **top-level** session as its own record. The plugin follows
+  direct parent links when it sends a hook. A parent discovered after its
+  child can therefore still route nested calls to the right session.
 - **Command subtasks** (`subtask: true`): the hooks carry the part `id`
   (`prt_…`), not the `callID`; the plugin maps one to the other when it
   announces, so start and stop share a `ToolUseID`.
@@ -115,8 +133,13 @@ and the export format. One plugin file serves both versions through its only
 export. OpenCode 1 before v1.3 calls every export as a function (an object
 export crashes it), while OpenCode 2 requires the default export to be an
 `{id, setup}` object, so the default export is chosen when the module loads:
-OpenCode 1 sets `OPENCODE=1` in its own environment and gets the plugin
-function; anything else gets `{id, server, setup}`. Verified live on 1.0.224,
+OpenCode 1 sets `OPENCODE=1` and gets the plugin function. OpenCode 2
+can inherit that variable. The compiled CLI's `--user-agent=opencode/<channel>/2.x/cli`
+flag, the Node loader's `__opencode_reload` URL parameter or the Bun loader's
+virtual `@opencode/plugin` module identifies a v2 host. A package installed
+on disk does not count. Without the variable, the export is
+`{id, server, setup}`. The loader was verified on 1.18.30, 2.0.0 and 2.7.0
+with `OPENCODE=1`. Earlier live checks covered 1.0.224,
 1.1.65, 1.2.27, 1.3.0, 1.3.3, 1.4.17, 1.14.51, 1.17.20, 1.18.33, 1.19.3 and
 2.0.0, 2.0.16, 2.0.32, 2.1.1, 2.1.2. OpenCode 1 also calls `setup` with a
 reduced context, which the plugin ignores.
@@ -144,12 +167,15 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   read from the transcript. An execution with no prompt (a background result
   delivered to the parent) starts a turn with no prompt. `turn-end` fires on
   `session.execution.{succeeded,failed,interrupted}`, compaction on
-  `session.compaction.ended`, `session-end` on `location.shutdown`.
+  `session.compaction.ended`, `session-end` on deletion or shutdown. Cleanup
+  also waits for session ends already started by deletion. Both `shell` and
+  its `bash` alias can publish an intent for the top-level session.
 - **Exit and order.** `opencode run --standalone` kills plugin cleanup about
   3s after the turn. `turn-end`, `session-end`, compaction and held subagent
   stops therefore run detached, each after the session's detached hooks still
-  running (polling their PIDs, for at most 120s), and the next `turn-start`
-  waits for them, so a session's hooks land in OpenCode 1 order. Every
+  running. Unix shells poll each PID for up to 120s. On Windows the system
+  PowerShell runs `Wait-Process` on native PIDs with a 120s timeout. The next
+  `turn-start` waits for outstanding hooks in its own session. Every
   subagent stop also waits for that call's `subagent-start`. Cleanup waits up
   to 2.5s for the final hooks; a slower `turn-end` can still be running when
   the next `opencode run` starts. Events are queued per top-level session, so

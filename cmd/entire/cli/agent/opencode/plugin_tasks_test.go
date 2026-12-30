@@ -32,6 +32,14 @@ const handlers = await EntirePlugin({ directory: process.cwd() })
 for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
+  if (step.chat) await handlers["chat.message"]?.(step.chat.input, step.chat.output)
+  if (step.transform) {
+    const out = {system: []}
+    await handlers["experimental.chat.system.transform"](step.transform, out)
+    if (JSON.stringify(out.system) !== JSON.stringify(step.wantSystem)) {
+      throw new Error("unexpected system context for " + step.transform.sessionID + ": " + JSON.stringify(out.system))
+    }
+  }
   if (step.before) await handlers["tool.execute.before"](step.before, { args: {} })
   if (step.after) await handlers["tool.execute.after"](step.after.input, step.after.output ?? undefined)
   if (step.event) await handlers.event({ event: step.event })
@@ -72,6 +80,11 @@ func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
 	return runPluginV1ScenarioWith(t, "", steps)
 }
 
+const recordV1Hook = `#!/bin/sh
+body=$(cat)
+printf '%s\t%s\n' "$3" "$body" >> "$HOOK_LOG"
+`
+
 // runPluginV1ScenarioWith is runPluginV1Scenario with script as the fake
 // `entire`, or the recording one when script is empty.
 func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any) []v2Hook {
@@ -101,7 +114,7 @@ func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any
 	}
 	if script == "" {
 		// One append per hook, so hooks the plugin does not await cannot interleave.
-		script = "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+		script = recordV1Hook
 	}
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -110,7 +123,7 @@ func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any
 	cmd := exec.CommandContext(t.Context(), "node", "--experimental-strip-types",
 		filepath.Join(dir, "driver.mjs"), pluginPath, filepath.Join(dir, "steps.json"))
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=1")
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=1", "HOOK_LOG="+logPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("node driver failed: %v\n%s", err, out)
 	}

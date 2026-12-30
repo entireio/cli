@@ -34,7 +34,7 @@ func TestWindowsPlugin_IgnoresWorkingDirectorySh(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			testutil.PlantDecoys(t, dir, decoy, "sh.com", "sh.exe", "entire.exe")
+			testutil.PlantDecoys(t, dir, decoy, "sh.com", "sh.exe", "entire.exe", "powershell.exe")
 			log := testutil.RunNodeWithHookLog(t, dir, filepath.Join(dir, "driver.mjs"), pathDirs,
 				[]string{api.env}, filepath.Join(dir, "entire.ts"))
 			return dir, log
