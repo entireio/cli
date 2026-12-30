@@ -1,5 +1,4 @@
-// Which `entire` the module runs, found in the order session-start.sh uses
-// (the script also looks in its install directory before the plugin's copy):
+// Which `entire` the module runs, found in the order session-start.sh uses:
 //   1. the entireBinary option: an absolute path, or a command name looked up
 //      on PATH; a relative path is ignored, since it would depend on the
 //      session's directory;
@@ -8,7 +7,11 @@
 //      CLI itself reads), when it is there: the desktop app often has no
 //      `entire` on PATH;
 //   3. `entire` on PATH;
-//   4. the copy the SessionStart script installed in the plugin's data folder.
+//   4. `entire` in the directory the SessionStart script installs into when
+//      that is not the plugin's data folder (ENTIRE_PLUGIN_INSTALL_DIR, else
+//      /usr/local/bin): Claude Code's PATH often lacks it (the desktop app's
+//      has no /usr/local/bin), as the script's hooks do;
+//   5. the copy the SessionStart script installed in the plugin's data folder.
 // The module only looks for files; it never runs a candidate to check it.
 
 import type { EngineInterface } from "claude-code";
@@ -35,9 +38,28 @@ export async function findBinary($: EngineInterface, path: string, dataDir: stri
   const pinned = await pinnedBinary($);
   if (pinned) return { bin: pinned };
   if (await onPath($, path)) return { bin: "entire" };
+  // No PATH entry for it: the directory is shared, and its other tools must
+  // not move ahead of the user's own.
+  const installed = await installDirBinary($);
+  if (installed) return { bin: installed };
   const dir = dataDir ? `${dataDir}/bin` : "";
   if (dir && (await $.fs.exists(`${dir}/entire`))) return { bin: `${dir}/entire`, pathDir: dir };
   return { bin: "entire" };
+}
+
+/** `entire` in the SessionStart script's install directory, when it is there. */
+async function installDirBinary($: EngineInterface): Promise<string | undefined> {
+  let set: string | undefined;
+  try {
+    set = await $.env.get("ENTIRE_PLUGIN_INSTALL_DIR");
+  } catch {
+    // Unreadable: the script may be using another directory, so none here.
+    return undefined;
+  }
+  const dir = (set ?? "").trim() || "/usr/local/bin";
+  if (!isAbsolutePath(dir)) return undefined;
+  const bin = `${dir.replace(/[\\/]+$/, "")}/entire`;
+  return (await $.fs.exists(bin).catch(() => false)) ? bin : undefined;
 }
 
 /** The binary global enable pinned, when its record is readable and the binary is there. */

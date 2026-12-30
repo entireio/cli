@@ -15,11 +15,11 @@
 #
 # Must run on bash 3.2 (macOS) and bash 5, with no jq or python.
 #
-# Binary resolution (hooks/binary.ts follows the same order, without step 4):
+# Binary resolution (hooks/binary.ts follows the same order):
 #   1. the plugin's entireBinary option (CLAUDE_PLUGIN_OPTION_ENTIREBINARY):
-#      an absolute path or a bare command name looked up on PATH; a relative
-#      path containing "/" is ignored, since it would depend on the session's
-#      directory;
+#      an absolute path (a Windows drive path in Git Bash's /c/x form) or a
+#      bare command name looked up on PATH; a relative path containing "/" or
+#      "\" is ignored, since it would depend on the session's directory;
 #   2. the binary `entire enable --global` pinned for its user-level hooks,
 #      read from the compact user-hooks-binary.json in Entire's config
 #      directory (ENTIRE_CONFIG_DIR, else <home>/.config/entire). The pin
@@ -240,8 +240,10 @@ append_path_dir() {
 }
 
 # configured_entire prints the plugin's entireBinary option when it names a
-# usable binary: an absolute path, or a command name found on PATH. A
-# relative path is ignored, since it would depend on the session directory.
+# usable binary: an absolute path (a Windows drive path, C:\x or C:/x, in
+# Git Bash's /c/x form, as hooks/binary.ts takes it), or a command name found
+# on PATH. A relative path, with / or \, is ignored, since it would depend on
+# the session directory.
 configured_entire() {
 	local v=${CLAUDE_PLUGIN_OPTION_ENTIREBINARY:-} found
 	v=${v#"${v%%[![:space:]]*}"}
@@ -249,7 +251,8 @@ configured_entire() {
 	case "$v" in
 	"") return 1 ;;
 	/*) found=$v ;;
-	*/*) return 1 ;;
+	[A-Za-z]:[\\/]*) found=$(posix_path "$v") || return 1 ;;
+	*/* | *\\*) return 1 ;;
 	*) found=$(command -v "$v" 2>/dev/null) || return 1 ;;
 	esac
 	usable_file "$found" || return 1

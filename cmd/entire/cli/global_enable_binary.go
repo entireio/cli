@@ -62,21 +62,30 @@ func selectHookBinary(ctx context.Context, self string, onPath []string, places 
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve the running entire binary %s: %w", self, err)
 	}
-	binary := filepath.Clean(self)
-	if target, ok := claudePluginLinkTarget(binary); ok {
-		binary = target
-	}
+	binary := unwrapClaudePluginLinks(filepath.Clean(self))
+	// The plugin's link stands for what it links to, but only when no other
+	// PATH entry does: that entry is the user's own stable entry point, while
+	// the plugin may have linked a versioned path (an option or an older pin).
+	// On Linux self is already the resolved file, never the link, so without
+	// the link's target a link-only PATH would pin the versioned path behind
+	// the entry point the plugin found.
+	linked := ""
 	for _, candidate := range onPath {
-		// A refused entry is passed over for a later one: a Nix store's bin
-		// directory can come before the profile's on PATH.
 		if _, pluginLink := claudePluginLinkTarget(candidate); pluginLink {
+			if target := unwrapClaudePluginLinks(candidate); linked == "" && pinnableEntry(ctx, target, resolved, places) {
+				linked = target
+			}
 			continue
 		}
-		if target, err := filepath.EvalSymlinks(candidate); err == nil && target == resolved &&
-			places.refuse(candidate) == nil && !gitTracksPath(ctx, candidate) {
-			binary = candidate
+		// A refused entry is passed over for a later one: a Nix store's bin
+		// directory can come before the profile's on PATH.
+		if pinnableEntry(ctx, candidate, resolved, places) {
+			binary, linked = candidate, ""
 			break
 		}
+	}
+	if linked != "" {
+		binary = linked
 	}
 	if err := places.refuse(binary); err != nil {
 		return "", err
@@ -108,11 +117,42 @@ const (
 	claudePluginLinkMarkerToken = "entire-claude-plugin-pinned-bin v1"
 )
 
+// pinnableEntry reports whether candidate, a PATH entry, resolves to the
+// running binary (resolved) and may be pinned: not refused by places, not
+// tracked by a repository.
+func pinnableEntry(ctx context.Context, candidate, resolved string, places hookBinaryPlaces) bool {
+	target, err := filepath.EvalSymlinks(candidate)
+	return err == nil && target == resolved && places.refuse(candidate) == nil && !gitTracksPath(ctx, candidate)
+}
+
+// maxClaudePluginLinkHops bounds unwrapClaudePluginLinks: a plugin link can
+// name another profile's plugin link (an option copied from `which entire`
+// there), and a loop of them must still end.
+const maxClaudePluginLinkHops = 8
+
+// unwrapClaudePluginLinks follows path through plugin links (each profile's
+// pinned-bin link) to the first path that is not one, which is what they
+// stand for. A path that is no plugin link is returned as is; a chain longer
+// than maxClaudePluginLinkHops ends where it stops.
+func unwrapClaudePluginLinks(path string) string {
+	for range maxClaudePluginLinkHops {
+		target, ok := claudePluginLinkTarget(path)
+		if !ok {
+			return path
+		}
+		path = target
+	}
+	return path
+}
+
 // claudePluginLinkTarget reports whether path is that plugin link, and what
 // it links to: the binary the plugin found when it made it. The link is never
 // pinned itself, since `entire enable --global` run from Claude's Bash tool
 // finds it first on PATH: it lives in the plugin's data folder, gone with
-// the plugin, and the next session would link it to itself.
+// the plugin, and the next session would link it to itself. selectHookBinary
+// takes its target, through any further plugin links, when no other PATH
+// entry is the running binary, whether the process started through the link
+// (macOS reports that path) or as the resolved file (Linux does).
 //
 // A link counts as the plugin's only in a claudePluginLinkDir that holds the
 // plugin's marker, so a directory of the user's own that happens to share

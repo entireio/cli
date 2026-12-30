@@ -28,10 +28,11 @@ export const register: Register = (on, options) => {
     const started = await next(e);
 
     // Which `entire` to run when the option names none (binary.ts): the
-    // binary global enable pinned, `entire` on PATH, or the copy the
-    // SessionStart script installs into the plugin's data folder when it
-    // cannot write /usr/local/bin. That copy also goes on PATH for Claude's
-    // own shell commands; it never shadows an `entire` the person installed.
+    // binary global enable pinned, `entire` on PATH, `entire` in the
+    // SessionStart script's install directory, or the copy that script
+    // installs into the plugin's data folder when it cannot write
+    // /usr/local/bin. Only that last copy also goes on PATH for Claude's own
+    // shell commands; it never shadows an `entire` the person installed.
     if (configured && "ignored" in configured) {
       $.ui.log(
         `Entire: ignoring the Entire binary option ${JSON.stringify(configured.ignored)}: ` +

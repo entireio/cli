@@ -346,11 +346,86 @@ func TestSelectHookBinary_PassesOverClaudePluginLink(t *testing.T) {
 
 	got, err := selectHookBinary(ctx, pluginLink, []string{pluginLink, brew}, hookBinaryPlaces{})
 	require.NoError(t, err)
-	assert.Equal(t, brew, got, "the plugin link first on PATH is passed over")
+	assert.Equal(t, brew, got, "the plugin link first on PATH stands for what it links to")
 
 	got, err = selectHookBinary(ctx, pluginLink, []string{pluginLink}, hookBinaryPlaces{})
 	require.NoError(t, err)
 	assert.Equal(t, brew, got, "started through the plugin link with nothing else on PATH: the binary it links to")
+
+	// Linux reports the running binary as the resolved file, never the link
+	// it was started through: the link's target still stands for it.
+	cask := filepath.Join(root, "opt/homebrew/Caskroom/entire/0.14.0/entire")
+	got, err = selectHookBinary(ctx, cask, []string{pluginLink}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, brew, got, "the resolved binary, with only the plugin link on PATH: the entry point it links to")
+}
+
+// The plugin may link a versioned path (an option or a pin naming the Cellar
+// or Caskroom file): the user's own stable entry point later on PATH still
+// wins over the link's target.
+func TestSelectHookBinary_StableEntryWinsOverPluginLinkToVersionedPath(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+	cask := filepath.Join(root, "opt/homebrew/Caskroom/entire/0.14.0/entire")
+	brew := filepath.Join(root, "opt/homebrew/bin/entire")
+	pluginLink := claudePluginLinkForTest(t, root, cask)
+	writeClaudePluginLinkMarker(t, filepath.Dir(pluginLink), claudePluginLinkMarkerToken+"\n")
+
+	for _, self := range []string{cask, pluginLink} {
+		got, err := selectHookBinary(ctx, self, []string{pluginLink, brew}, hookBinaryPlaces{})
+		require.NoError(t, err)
+		assert.Equal(t, brew, got, "running as %s", self)
+	}
+}
+
+// A plugin link can name another profile's plugin link (an option copied
+// from `which entire` there): it stands for what the chain ends in, never
+// for a link in another plugin's data folder.
+func TestSelectHookBinary_FollowsChainedPluginLinks(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+	brew := filepath.Join(root, "opt/homebrew/bin/entire")
+	linkA := claudePluginLinkForTest(t, root, brew)
+	writeClaudePluginLinkMarker(t, filepath.Dir(linkA), claudePluginLinkMarkerToken+"\n")
+	linkB := filepath.Join(root, "claude-b/plugins/data/entire-entire", claudePluginLinkDir, entireBinaryName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(linkB), 0o755))
+	require.NoError(t, os.Symlink(linkA, linkB))
+	writeClaudePluginLinkMarker(t, filepath.Dir(linkB), claudePluginLinkMarkerToken+"\n")
+
+	cask := filepath.Join(root, "opt/homebrew/Caskroom/entire/0.14.0/entire")
+	for _, self := range []string{cask, linkB} {
+		got, err := selectHookBinary(ctx, self, []string{linkB}, hookBinaryPlaces{})
+		require.NoError(t, err)
+		assert.Equal(t, brew, got, "running as %s", self)
+	}
+}
+
+// On Linux, with a Nix profile behind the plugin's link, the link's target is
+// the profile entry point, which global enable accepts; the store path the
+// process reports is refused.
+func TestSelectHookBinary_PluginLinkToNixProfileOnLinuxShape(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "nix/store/x-entire/bin/entire", "home/.nix-profile/bin/entire")
+	profile := filepath.Join(root, "home/.nix-profile/bin/entire")
+	pluginLink := claudePluginLinkForTest(t, root, profile)
+	writeClaudePluginLinkMarker(t, filepath.Dir(pluginLink), claudePluginLinkMarkerToken+"\n")
+	places := hookBinaryPlaces{stores: []versionManagerDir{{what: "a Nix store path", dir: filepath.Join(root, "nix/store")}}}
+
+	got, err := selectHookBinary(ctx, filepath.Join(root, "nix/store/x-entire/bin/entire"), []string{pluginLink}, places)
+	require.NoError(t, err)
+	assert.Equal(t, profile, got)
 }
 
 // claudePluginLinkForTest links target at the plugin's link path under root,

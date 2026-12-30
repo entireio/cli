@@ -328,6 +328,41 @@ func TestClaudePluginSessionStart_PinRecord(t *testing.T) {
 		}
 	})
 
+	// A Windows drive path in the option is absolute, as the module takes
+	// it: Git Bash opens it through cygpath as /c/x. A stub cygpath maps it
+	// onto a binary here.
+	t.Run("windows_drive_option_is_absolute", func(t *testing.T) {
+		t.Parallel()
+		h, _, linkDir := pinnedBinHook(t)
+		option := writePinnedEntire(t, t.TempDir())
+		writeExecutable(t, filepath.Join(h.binDir, "cygpath"), "#!/bin/sh\nprintf '%s\\n' '"+option+"'\n")
+		h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = `C:\Tools\entire.exe`
+
+		if ctx := h.run(); !strings.Contains(ctx, pluginContextAvailable) {
+			t.Fatalf("context does not report the configured CLI:\n%s", ctx)
+		}
+		if target, err := os.Readlink(filepath.Join(linkDir, "entire")); err != nil || target != option {
+			t.Errorf("entire links to %q (err=%v), want the option %s", target, err, option)
+		}
+	})
+
+	// A relative path with backslashes is ignored like one with slashes,
+	// even where a file by that name is on PATH (a legal Unix name, which
+	// `command -v` would find): the pin is used instead.
+	t.Run("backslash_relative_option_is_ignored", func(t *testing.T) {
+		t.Parallel()
+		h, pinnedDir, linkDir := pinnedBinHook(t)
+		writeExecutable(t, filepath.Join(h.binDir, `sub\entire`), pluginFixtureEntire)
+		h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = `sub\entire`
+
+		if ctx := h.run(); !strings.Contains(ctx, pluginContextAvailable) {
+			t.Fatalf("context does not report the pinned CLI:\n%s", ctx)
+		}
+		if target, err := os.Readlink(filepath.Join(linkDir, "entire")); err != nil || target != filepath.Join(pinnedDir, "entire") {
+			t.Errorf("entire links to %q (err=%v), want the pin", target, err)
+		}
+	})
+
 	// A managed copy on PATH that is due for an update is updated only
 	// when it is the binary found: with a usable pin, the pin is.
 	t.Run("pin_wins_over_path", func(t *testing.T) {

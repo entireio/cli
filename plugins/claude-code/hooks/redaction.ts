@@ -41,9 +41,14 @@ export async function redactionScope($: EngineInterface, ctx: Ctx, cloud: boolea
     const detail = lastLines(out, 5) || `exited with code ${ran.exitCode}`;
     return { ok: false, text: `Streaming would not start: the redaction rules could not be resolved (\`entire redaction-config\`):\n${detail}` };
   }
+  // The rules are read whole: every pack rule's regex and every pattern can
+  // take far more than the output cap the module shows.
+  if (ran.stdoutTruncated) {
+    return { ok: false, text: "Streaming would not start: the redaction rules are too large to read (`entire redaction-config --json` printed more than the plugin can take)." };
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(ran.stdout);
+    parsed = JSON.parse(ran.fullStdout ?? ran.stdout);
   } catch {
     parsed = undefined;
   }

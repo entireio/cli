@@ -16,10 +16,12 @@ export const USAGE =
   "Usage: `/entire` or `/entire status`, `/entire login`, `/entire logout`, " +
   "`/entire stream` (`stream off`, `stream status`), `/entire help`, or `/entire <request>` to ask Claude to do it with the Entire CLI.";
 
-/** What a stream tool start prompt asked the person about: its run streams only that. */
+/**
+ * The session a stream tool start's permission prompt named: its run streams
+ * only that session. Not consent to the rules: Claude Code may not show the
+ * prompt's text, so the run asks about them itself (stream.ts).
+ */
 export type ToolConsent = {
-  /** The redaction policy the prompt described (redaction.ts). */
-  policy: string;
   /** The session the prompt named; undefined when its lookup failed and it said "this session". */
   sessionId: string | undefined;
   /** `endSeq` from before the prompt looked up the session: the run starts nothing once that session has ended since. */
@@ -27,7 +29,7 @@ export type ToolConsent = {
 };
 
 export type Ctx = {
-  /** The `entire` executable, as binary.ts finds it: the option, the pinned binary, `entire` from PATH, or the plugin's own copy. */
+  /** The `entire` executable, as binary.ts finds it: the option, the pinned binary, `entire` from PATH, `entire` in the plugin's install directory, or the plugin's own copy. */
   bin: string;
   /** Whether this is Claude Code on the web, as session start found it; undefined before then. */
   cloud: boolean | undefined;
@@ -43,7 +45,7 @@ export type Ctx = {
   reqSeq: number;
   /** The number of the latest stream stop, per session id: a start numbered before it starts nothing. */
   stoppedAt: Map<string, number>;
-  /** What each stream tool start prompt described, by tool_use_id, until its run takes it. */
+  /** The session each stream tool start prompt named, by tool_use_id, until its run takes it. */
   toolConsent: Map<string, ToolConsent>;
   /** The one `entire login` child, while it waits for approval. */
   login: Login | undefined;
@@ -70,8 +72,13 @@ export function newCtx(bin: string): Ctx {
 export type RunOutcome = {
   /** The exit code, or undefined when the command could not run at all. */
   exitCode: number | undefined;
+  /** Stdout cut to the output cap, for display. */
   stdout: string;
   stderr: string;
+  /** Stdout in full, for output read as data (JSON): the cap would cut it mid-value. */
+  fullStdout?: string;
+  /** The engine cut stdout at its own limit (4 MiB), so fullStdout is incomplete too. */
+  stdoutTruncated?: boolean;
   /** Why the command could not run (not found, timed out). */
   error?: string;
 };
@@ -208,11 +215,17 @@ export function childEnv(fileStore: boolean): Record<string, string> {
   return fileStore ? { ENTIRE_NO_AUTO_UPDATE: "1", ENTIRE_TOKEN_STORE: "file" } : { ENTIRE_NO_AUTO_UPDATE: "1" };
 }
 
-/** Runs `entire <args>` (no shell) and keeps at most the output cap of each stream. */
+/** Runs `entire <args>` (no shell); stdout and stderr keep at most the output cap, fullStdout all of it. */
 export async function runEntire($: EngineInterface, ctx: Ctx, args: readonly string[], cloud: boolean): Promise<RunOutcome> {
   try {
     const ran = await $.process.run([ctx.bin, ...args], { env: childEnv(cloud), timeoutMs: RUN_TIMEOUT_MS });
-    return { exitCode: ran.exitCode, stdout: capText(ran.stdout), stderr: capText(ran.stderr) };
+    return {
+      exitCode: ran.exitCode,
+      stdout: capText(ran.stdout),
+      stderr: capText(ran.stderr),
+      fullStdout: ran.stdout,
+      stdoutTruncated: ran.isStdoutTruncated === true,
+    };
   } catch (err) {
     return { exitCode: undefined, stdout: "", stderr: "", error: errorMessage(err) };
   }
@@ -228,7 +241,13 @@ export type AuthState =
   | { kind: "out" }
   | { kind: "error"; detail: string; unrunnable?: true };
 
-/** Reads `entire auth status --json`: `logged_in` decides, not the exit code. */
+/**
+ * Reads `entire auth status --json`. `logged_in` decides, except that a
+ * non-zero exit with an `error` is a check that failed (an unreachable
+ * server, an unreadable login store), not a logout: the CLI reports those as
+ * `logged_in: false` too. A login that is no longer valid exits 0 and reads
+ * as logged out.
+ */
 export async function authStatus($: EngineInterface, ctx: Ctx, cloud: boolean): Promise<AuthState> {
   const ran = await runEntire($, ctx, ["auth", "status", "--json"], cloud);
   if (ran.error !== undefined) return { kind: "error", detail: couldNotRun(ctx.bin, ran.error), unrunnable: true };
@@ -250,6 +269,8 @@ export async function authStatus($: EngineInterface, ctx: Ctx, cloud: boolean): 
       envToken: s.env_token === true,
     };
   }
+  const failed = ran.exitCode !== 0 ? str(s.error) : undefined;
+  if (failed) return { kind: "error", detail: failed };
   if (s.logged_in === false) return { kind: "out" };
   return { kind: "error", detail: str(s.error) ?? "unexpected output from `entire auth status --json`" };
 }
