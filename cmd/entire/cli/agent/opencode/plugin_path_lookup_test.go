@@ -91,12 +91,14 @@ childProcess.spawn = (file, args, options) => {
 update()
 `
 	const check = `
-assert.equal(detached.length, 2)
-const [, script, , exe, command] = detached[1]
+// The starts also have their own process groups, but both have finished
+// when cleanup begins. Only turn-end (PID 1236) is still running.
+assert.deepEqual(detached.map(args => args[1].split(" ").at(-1)), ["session-start", "turn-start", "turn-end", "session-end"])
+const [, script, , exe, command] = detached[3]
 assert.doesNotMatch(script, /kill -0/)
 assert.match(script, /"\$1".*-NoProfile.*-Command "\$2" <\/dev\/null.*session-end/)
 assert.equal(path.normalize(exe), path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
-assert.match(command, /^Wait-Process -Id 1234 -Timeout 120\b/)
+assert.match(command, /^Wait-Process -Id 1236 -Timeout 120\b/)
 `
 	testutil.RunNodeRecordingSpawns(t, dir, record+pathLookupDriver+check,
 		testutil.SpawnLookupConfig{Platform: "win32", Path: []string{bin}}, []string{"OPENCODE="}, plugin)

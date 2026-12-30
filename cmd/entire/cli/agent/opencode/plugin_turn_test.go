@@ -62,6 +62,24 @@ func v1Busy(session string) map[string]any {
 	return v1Event("session.status", map[string]any{"sessionID": session, "status": map[string]any{"type": "busy"}})
 }
 
+func TestPlugin_TurnStartUsesCurrentAssistantModel(t *testing.T) {
+	t.Parallel()
+	var steps []map[string]any
+	for _, model := range []string{"first", "switched"} {
+		message := "msg-" + model
+		steps = append(steps,
+			v1Message("ses_a", message, "user"), v1Text("ses_a", message, "go", false), v1Busy("ses_a"),
+			v1Event("message.updated", map[string]any{"info": map[string]any{
+				"sessionID": "ses_a", "role": "assistant", "id": "reply-" + model, "parentID": message, "modelID": model,
+			}}), v1Idle("ses_a"))
+	}
+	got := runPluginV1Scenario(t, steps)
+	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a",
+		"turn-start:ses_a", "turn-end:ses_a"}, hookStrings(got))
+	require.Equal(t, "first", got[1].Payload["model"])
+	require.Equal(t, "switched", got[3].Payload["model"])
+}
+
 // Forks copy old messages, including their assistant replies. noReply saves
 // a message through the normal chat hook, but never begins execution.
 func TestPlugin_SavedMessagesWaitForExecution(t *testing.T) {

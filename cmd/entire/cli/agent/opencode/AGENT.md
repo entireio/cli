@@ -47,7 +47,8 @@ synthetic attachment contents. For event-only messages, it captures the
 first nonempty user text part.
 
 While busy, the assistant's parent ID identifies the executing message.
-The plugin starts the turn synchronously then, or at the first coding
+The plugin records the assistant's model before sending the turn start.
+It starts the turn synchronously then, or at the first coding
 request, tool or direct shell hook if the event was missed. A shell can
 report busy before saving its own input, so busy alone starts no turn.
 Idle discards pending messages. Copying history during a fork or saving
@@ -191,8 +192,11 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   its `bash` alias can publish an intent for the top-level session.
 - **Exit and order.** `opencode run --standalone` kills plugin cleanup about
   3s after the turn. `turn-end`, `session-end`, compaction and held subagent
-  stops therefore run detached, each after the session's detached hooks still
-  running. Unix shells poll each PID for up to 120s. On Windows the system
+  stops therefore run detached. They wait for earlier detached hooks in the
+  session and any running session or turn start. If cleanup interrupts a
+  prompt, only starts already sent receive matching ends. A closed session
+  cannot resume the interrupted prompt. Unix shells poll each PID for up to
+  120s. On Windows the system
   PowerShell runs `Wait-Process` on native PIDs with a 120s timeout. The next
   `turn-start` waits for outstanding hooks in its own session. Every
   subagent stop also waits for that call's `subagent-start`. The start

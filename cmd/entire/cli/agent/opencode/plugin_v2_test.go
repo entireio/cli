@@ -20,7 +20,8 @@ import (
 // handled in sequence.
 const pluginV2Driver = `
 import { pathToFileURL } from "node:url"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { deepStrictEqual } from "node:assert"
 import { mock } from "node:test"
 
 // advanceMs steps move this clock forward.
@@ -65,11 +66,23 @@ if (reduced) {
   if (out !== undefined) throw new Error("setup on a reduced context returned " + typeof out)
   process.exit(0)
 }
-const cleanup = await plugin.setup(ctx)
+let cleanup = await plugin.setup(ctx)
 for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
-  if (step.expirePromptWait) {
+  if (step.disposeDuringPrompt) {
+    const ran = hooks["session.prompt"](step.prompt)
+    const deadline = realNow() + 20_000
+    // Run the queued prompt even if the preceding turn-end already started.
+    await new Promise(resolve => setImmediate(resolve))
+    while (!existsSync(process.env.HOOK_LOG + ".starting")) {
+      if (realNow() >= deadline) throw new Error("hook did not start before disposal")
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    await cleanup()
+    cleanup = undefined
+    await ran
+  } else if (step.expirePromptWait) {
     // Advance only the new prompt's deadline. The earlier subagent hook
     // is already running with a real timer and must still finish in order.
     mock.timers.enable({ apis: ["setTimeout"] })
@@ -84,6 +97,7 @@ for (const step of steps) {
     }
   } else if (step.prompt) await hooks["session.prompt"](step.prompt)
   if (step.context) await hooks["session.context"](step.context)
+  if (step.wantSystem) deepStrictEqual(step.context.system, step.wantSystem)
   if (step.before) await hooks["tool.execute.before"](step.before)
   if (step.after) {
     // noWait: OpenCode keeps delivering events while this hook runs.
@@ -185,9 +199,14 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	// One line per hook: name, tab, payload. A short sleep makes ordering
 	// races between detached hooks visible.
 	script := "#!/bin/sh\nbody=$(cat)\n" +
+		"if [ \"$3\" = \"$DISPOSE_DURING\" ]; then : > \"$HOOK_LOG.starting\"; sleep 0.8; fi\n" +
 		"[ \"$3\" = subagent-start ] && [ -n \"$SLOW_SUBAGENT_START\" ] && sleep \"$SLOW_SUBAGENT_START\"\n" +
 		"[ \"$3\" = turn-end ] && [ -n \"$SLOW_TURN_END\" ] && sleep 0.6\n" +
-		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> \"$HOOK_LOG\"\n"
+		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> \"$HOOK_LOG\"\n" +
+		`case "$3:$body" in
+  turn-start:*'"prompt":"with context"'*) echo '{"inject_context":"once"}' ;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +219,9 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=", "HOOK_LOG="+logPath)
 	if seconds, ok := scenario["subagentStartSeconds"].(int); ok {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("SLOW_SUBAGENT_START=%d", seconds))
+	}
+	if stage, ok := scenario["disposeDuring"].(string); ok {
+		cmd.Env = append(cmd.Env, "DISPOSE_DURING="+stage)
 	}
 	if slow, _ := scenario["slowTurnEnd"].(bool); slow { //nolint:errcheck // absent means false
 		cmd.Env = append(cmd.Env, "SLOW_TURN_END=1")
@@ -316,6 +338,53 @@ func TestPluginV2_TurnLifecycle(t *testing.T) {
 	}
 	if hooks[2].Payload["model"] != "m1" {
 		t.Errorf("turn-end model = %v, want the context hook's model", hooks[2].Payload["model"])
+	}
+}
+
+// Entire's one-time session guidance can arrive before the first model
+// call. An interruption must not discard it, but closing the session must.
+func TestPluginV2_ContextOnlyOnceWithinSession(t *testing.T) {
+	t.Parallel()
+	system := func(want []map[string]string) map[string]any {
+		return map[string]any{"context": map[string]any{"sessionID": "ses_a", "system": []any{}}, "wantSystem": want}
+	}
+	empty := []map[string]string{}
+	injected := []map[string]string{{"type": "text", "text": "once"}}
+	runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+		v2Prompt("ses_a", "with context"), v2Execution("ses_a", "interrupted"),
+		v2Prompt("ses_a", "plain"), system(injected), system(empty),
+		v2Execution("ses_a", "succeeded"),
+		v2Prompt("ses_a", "with context"), v2Event("session.deleted", map[string]any{"sessionID": "ses_a"}),
+		v2Prompt("ses_a", "plain"), system(empty),
+	})
+}
+
+// Cleanup can interrupt a prompt while it waits for a previous turn-end
+// or either start hook. Only turns already sent need a matching end.
+func TestPluginV2_CleanupDuringStart(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"session-start", "turn-start", "turn-end"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			var steps []map[string]any
+			if stage == "turn-end" {
+				steps = append(steps, v2Prompt("ses_a", "previous"), v2Execution("ses_a", "succeeded"))
+			}
+			next := v2Prompt("ses_a", "next")
+			next["disposeDuringPrompt"] = true
+			hooks := runPluginV2(t, map[string]any{
+				"parents":       parentsJSON(map[string]string{"ses_a": ""}),
+				"steps":         append(steps, next),
+				"disposeDuring": stage,
+			})
+			want := []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}
+			if stage == "session-start" {
+				want = []string{"session-start:ses_a", "session-end:ses_a"}
+			}
+			if got := hookStrings(hooks); !slices.Equal(got, want) {
+				t.Fatalf("hooks = %v, want %v", got, want)
+			}
+		})
 	}
 }
 

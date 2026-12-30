@@ -686,9 +686,9 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
             if (!info?.id || !sessionID) break
             const state = sessionState(sessionID)
             if (info.role === "assistant") {
+              if (info.modelID) state.model = info.modelID
               // A copied assistant in a fork has no execution behind it.
               if (info.parentID && busySessions.has(sessionID)) await startPending(sessionID, info.parentID)
-              if (info.modelID) state.model = info.modelID
               break
             }
             if (info.role !== "user" || state.seen.has(info.id)) break
@@ -848,10 +848,9 @@ async function entireSetup(ctx: any) {
   // session's next LLM call.
   const pendingInjection = new Map<string, string>()
   type HookProcess = { done: Promise<void>; pid?: number }
-  // Session -> its detached hooks still running (turn-end, session-end,
-  // compaction, held subagent stops). Each new detached hook waits for these
-  // by PID (it may outlive this process) and the next turn-start awaits them,
-  // so a session's hooks land in the order OpenCode 1 sends them.
+  // Session -> its running session/turn starts and detached hooks. Each
+  // detached hook waits for these by PID (it may outlive this process).
+  // The next turn-start awaits them too.
   const inflight = new Map<string, Set<HookProcess>>()
   const { parentOf, topLevelSession, trackChild } = sessionTree()
   // Per subagent call, keyed by callKey(calling session, callID). A callID is
@@ -918,14 +917,14 @@ async function entireSetup(ctx: any) {
           return
         }
         const [cmd, ...args] = hook
-        // A subagent start can still be running when its detached stop
-        // takes over. Keep it out of the host's process group and avoid
-        // writing back to a closed pipe if standalone shutdown intervenes.
+        // Starts can still be running when detached ends take over. Keep
+        // them out of the host's process group during standalone shutdown.
+        // Only turn-start returns context to the plugin.
         const proc = spawn(cmd, args, {
           cwd: directory,
           env: hookEnv,
           detached: !!running,
-          stdio: ["pipe", running ? "ignore" : "pipe", "ignore"],
+          stdio: ["pipe", hookName === "turn-start" ? "pipe" : "ignore", "ignore"],
         })
         if (running) {
           running.pid = proc.pid
@@ -948,14 +947,28 @@ async function entireSetup(ctx: any) {
     })
   }
 
-  // runDetached starts a session's hook in its own process group so it
-  // survives OpenCode exiting, after the session's detached hooks still
-  // running (it polls their PIDs, bounded). done settles if this process
-  // lives to see the hook finish.
-  function runDetached(sessionID: string, hookName: string, payload: Record<string, unknown>, afterPID?: number): Promise<void> {
-    const running = inflight.get(sessionID) ?? new Set()
+  function trackHook(sessionID: string, entry: HookProcess) {
+    const running = inflight.get(sessionID) ?? new Set<HookProcess>()
     inflight.set(sessionID, running)
-    const pids = [...running].map((h) => h.pid).filter((pid): pid is number => typeof pid === "number")
+    running.add(entry)
+    entry.done.then(() => {
+      running.delete(entry)
+      if (running.size === 0) inflight.delete(sessionID)
+    })
+  }
+
+  function runStartHook(sessionID: string, name: "session-start" | "turn-start", payload: Record<string, unknown>) {
+    const entry: HookProcess = { done: Promise.resolve() }
+    const result = runHook(name, payload, entry)
+    entry.done = result.then(() => {})
+    trackHook(sessionID, entry)
+    return result
+  }
+
+  // Detached hooks survive OpenCode exiting. Wait for earlier hooks in the
+  // same session by PID, even if cleanup interrupted a session or turn start.
+  function runDetached(sessionID: string, hookName: string, payload: Record<string, unknown>, afterPID?: number): Promise<void> {
+    const pids = [...(inflight.get(sessionID) ?? [])].map((h) => h.pid).filter((pid): pid is number => typeof pid === "number")
     if (afterPID !== undefined) pids.push(afterPID)
     const entry: HookProcess = { done: Promise.resolve() }
     entry.done = new Promise<void>((resolve) => {
@@ -976,11 +989,8 @@ async function entireSetup(ctx: any) {
       } catch {
         resolve()
       }
-    }).then(() => {
-      running.delete(entry)
-      if (running.size === 0) inflight.delete(sessionID)
     })
-    running.add(entry)
+    trackHook(sessionID, entry)
     return entry.done
   }
 
@@ -1012,14 +1022,19 @@ async function entireSetup(ctx: any) {
   }
 
   async function startTurn(sessionID: string, prompt: string) {
-    activeTurns.add(sessionID)
-    stillHereChecks.set(sessionID, performance.now())
+    // Cleanup runs outside the queue. Claim each start only as we send it,
+    // and never resume a closed session after an await.
     await settled(sessionID)
+    if (abort.signal.aborted || !sessions.has(sessionID) || closing.has(sessionID)) return
     if (!startedSessions.has(sessionID)) {
       startedSessions.add(sessionID)
-      await runHook("session-start", { session_id: sessionID })
+      await runStartHook(sessionID, "session-start", { session_id: sessionID })
+      if (abort.signal.aborted || !startedSessions.has(sessionID)) return
     }
-    const out = await runHook("turn-start", { session_id: sessionID, prompt, model: models.get(sessionID) ?? "" })
+    activeTurns.add(sessionID)
+    stillHereChecks.set(sessionID, performance.now())
+    const out = await runStartHook(sessionID, "turn-start", { session_id: sessionID, prompt, model: models.get(sessionID) ?? "" })
+    if (abort.signal.aborted || !activeTurns.has(sessionID)) return
     const injected = parseInjectedContext(out)
     if (injected) pendingInjection.set(sessionID, injected)
   }
