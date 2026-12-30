@@ -187,16 +187,16 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   `ctx.session.get` (a child's prompt reaches the hook before any event names
   its parent). Hooks never block: those that must finish first are awaited
   asynchronous spawns with a timeout.
-- **Turns.** A turn is one execution. `turn-start` fires from the prompt hook
-  when the session has no active turn; a prompt sent mid-turn joins it and is
-  read from the transcript. If the prompt hook runs before the previous
-  execution's end reaches the plugin, the next execution recovers the text
-  from `session.inbox.enqueued`. Delivery or cancellation removes that inbox
-  ID, so a consumed steer cannot become a later turn's prompt. A background
-  result can start a turn with no prompt. The first context or tool hook
-  waits for the start or initiates it if the event is late. A hook that
-  overtakes a pending prompt waits outside the queue so the stream can
-  deliver the matching inbox event and the previous turn end. `turn-end` fires on
+- **Turns.** A turn is one execution. The prompt hook identifies the session
+  before OpenCode validates attachments. A rejected prompt starts no turn.
+  `session.inbox.enqueued` supplies the accepted user text and
+  `session.execution.started` opens the turn. Delivery or cancellation
+  removes that inbox ID, so a consumed steer cannot become a later turn's
+  prompt. A background result can start a turn with no prompt. The first
+  context or tool hook waits for the start or initiates it if the event is
+  late. If it overtakes inbox admission, it gives the stream up to 500 ms
+  outside the queue to catch up. A failed preparation cannot hold up later
+  calls for the full hook timeout. `turn-end` fires on
   `session.execution.{succeeded,failed,interrupted}`, compaction on
   `session.compaction.ended`, `session-end` on deletion or shutdown. Cleanup
   also waits for session ends already started by deletion. Both `shell` and
@@ -205,8 +205,8 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   3s after the turn. `turn-end`, `session-end`, compaction and all subagent
   stops therefore run detached. They wait for earlier detached hooks in the
   session and any running session or turn start. If cleanup interrupts a
-  prompt, only starts already sent receive matching ends. A closed session
-  cannot resume the interrupted prompt. Unix shells poll each PID for up to
+  start, only starts already sent receive matching ends. A closed session
+  cannot resume the interrupted start. Unix shells poll each PID for up to
   120s. On Windows the system
   PowerShell runs `Wait-Process` on native PIDs with a 120s timeout. The next
   `turn-start` waits for outstanding hooks in its own session. Every
@@ -217,7 +217,7 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   Cleanup waits up to 2.5s for the final hooks. A slower `turn-end` can still
   be running when the next `opencode run` starts. Prompts and events share a
   queue per top-level session. The prompt hook waits up to 60s for its place
-  in the queue and its hooks. If that deadline expires, the prompt keeps its
+  in the queue and session lookup. If that deadline expires, the prompt keeps its
   place ahead of later execution events. Other sessions continue
   independently. Hooks run without the
   service's `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR`.

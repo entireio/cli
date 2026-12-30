@@ -816,13 +816,15 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
 //   - `opencode run --standalone` kills plugin cleanup about 3s after the
 //     turn ends, so turn-end, session-end and all subagent stops run detached
 //     and outlive it, each after the session's earlier detached hooks.
-// A turn is one execution: a prompt sent while one runs joins it, so turn-start
-// fires only when the session has no active turn (later prompts are read from
-// the transcript). OpenCode 1 also calls setup, with a reduced context; the
-// guard below leaves it to EntirePlugin.
+// A turn is one execution. The prompt hook precedes attachment validation
+// and inbox admission. Only actual execution can open a turn. OpenCode 1
+// also calls setup with a reduced context; leave it to EntirePlugin.
 
 // Awaited hooks give up after this long rather than hang the shared service.
 const v2HookTimeoutMs = 60_000
+// A rejected prompt has no inbox event. Give the event stream a short
+// chance to catch up with the first model or tool call, once per input.
+const v2AdmissionWaitMs = 500
 // Cleanup waits this long for the final turn-end and session-end, inside the
 // ~3s `opencode run --standalone` allows it, so a run's session-end lands
 // before the next run's turn-start. Hooks still running then finish detached.
@@ -867,8 +869,7 @@ async function entireSetup(ctx: any) {
   // Accepted user prompts not yet delivered or cancelled, by inbox ID.
   // A prompt hook can run before we receive the previous execution's end.
   const pendingPrompts = new Map<string, Map<string, string>>()
-  // Prompt hooks that saw an active turn, before the stream tells us
-  // whether their input belongs to that turn or a later one.
+  // Prompt IDs seen before OpenCode has finished preparing the input.
   type Admission = { ready: Promise<void>; release: () => void }
   const admissions = new Map<string, Map<string, Admission>>()
   // Session -> model ID of its latest LLM call (from the context hook).
@@ -1076,11 +1077,14 @@ async function entireSetup(ctx: any) {
     let done!: () => void
     const ready = new Promise<void>(resolve => { done = resolve })
     const release = () => {
+      if (pending.get(messageID)?.release !== release) return
       clearTimeout(timer)
       pending.delete(messageID)
       if (!pending.size) admissions.delete(sessionID)
       done()
     }
+    // Bound retention even if the session never runs. No hook waits this long
+    // for an inbox event.
     const timer = setTimeout(release, v2HookTimeoutMs)
     timer.unref()
     pending.set(messageID, { ready, release })
@@ -1093,9 +1097,11 @@ async function entireSetup(ctx: any) {
 
   // Inbox admission and execution events arrive in order on the same
   // stream. Never carry a consumed steer into a background wake-up.
-  async function startExecution(sessionID: string) {
+  async function startExecution(sessionID: string, needsPrompt = false) {
     if (!sessions.has(sessionID) || activeTurns.has(sessionID)) return
-    await startTurn(sessionID, pendingPrompts.get(sessionID)?.values().next().value ?? "")
+    const prompt = pendingPrompts.get(sessionID)?.values().next().value
+    if (needsPrompt && prompt === undefined) return
+    await startTurn(sessionID, prompt ?? "")
   }
 
   // The event stream does not hold up a model or tool call. Join a queued
@@ -1103,12 +1109,17 @@ async function entireSetup(ctx: any) {
   async function ensureTurn(sessionID: string) {
     if (!sessions.has(sessionID)) return
     const pending = admissions.get(sessionID)
-    if (!pending && activeTurns.has(sessionID) && !eventQueues.has(sessionID)) return
     // Wait outside the queue so it can deliver the old end and the
-    // admission. A hook can beat both, even while the old turn looks active.
-    const start = () => enqueue(sessionID, () => startExecution(sessionID))
-    const ready = pending ? Promise.all([...pending.values()].map(p => p.ready)).then(start) : start()
-    await within(ready, v2HookTimeoutMs)
+    // admission. Retire only the IDs this call saw if preparation failed.
+    if (pending) {
+      const waiting = [...pending.values()]
+      await within(Promise.all(waiting.map(p => p.ready)), v2AdmissionWaitMs)
+      for (const entry of waiting) entry.release()
+    }
+    if (!sessions.has(sessionID) || (activeTurns.has(sessionID) && !eventQueues.has(sessionID))) return
+    // An unconfirmed prompt cannot supply the baseline for a new turn.
+    // Leave a promptless start to the execution event in this case.
+    await within(enqueue(sessionID, () => startExecution(sessionID, !!pending)), v2HookTimeoutMs)
   }
 
   function endTurn(sessionID: string) {
@@ -1181,14 +1192,13 @@ async function entireSetup(ctx: any) {
   // children end with it (a child whose end arrived before it was tracked
   // would otherwise hold its call forever), and the session's state is
   // dropped: the plugin lives as long as the shared service.
-  async function endSession(sessionID: string): Promise<void> {
+  async function endSession(sessionID: string, children: string[]): Promise<void> {
     // Cleanup can overtake a queued failure while its start is running.
     // Claim the announced calls before forgetting their keys.
     for (const [key, payload] of liveTasks) {
       if (payload.session_id === sessionID) void stopTask(payload, taskStarts.get(key))
     }
     endTurn(sessionID)
-    const children = [...parentOf.keys()].filter(id => topLevelSession(id) === sessionID)
     for (const child of children) drainBackgroundTasks(child)
     const ended = runDetached(sessionID, "session-end", { session_id: sessionID })
     forgetSession(sessionID, children)
@@ -1223,31 +1233,31 @@ async function entireSetup(ctx: any) {
   const closing = new Map<string, Promise<void>>()
 
   function closeSession(id: string) {
-    if (!startedSessions.delete(id)) return closing.get(id)
-    const done = endSession(id).finally(() => closing.delete(id))
+    if (!sessions.has(id)) return closing.get(id)
+    const children = [...parentOf.keys()].filter(child => topLevelSession(child) === id)
+    if (!startedSessions.delete(id)) {
+      // A rejected prompt can be the only activity in this session.
+      forgetSession(id, children)
+      return
+    }
+    const done = endSession(id, children).finally(() => closing.delete(id))
     closing.set(id, done)
     return done
   }
 
   function endSessions() {
-    for (const id of startedSessions) closeSession(id)
+    for (const id of sessions) closeSession(id)
     return Promise.all(closing.values())
   }
 
   await ctx.session.hook("prompt", async (e: any) => {
     const sessionID: string | undefined = e?.sessionID
     if (!sessionID || isChild(sessionID)) return
-    const prompt = typeof e?.prompt?.text === "string" ? e.prompt.text : ""
-    // Keep this prompt behind any queued end and ahead of later events.
-    // Bound the caller's wait, leaving the prompt queued if time runs out.
+    // The prompt can still fail validation or be cancelled before it runs.
+    // Classify the session now, then read the accepted text from the inbox.
     const queued = enqueue(sessionID, async () => {
       if ((await classify(sessionID)) !== "top" || abort.signal.aborted) return
-      if (activeTurns.has(sessionID)) {
-        if (e.messageID) expectAdmission(sessionID, e.messageID)
-        return
-      }
-      clearAdmissions(sessionID)
-      await startTurn(sessionID, prompt)
+      if (e.messageID) expectAdmission(sessionID, e.messageID)
     })
     await within(queued, v2HookTimeoutMs)
   })

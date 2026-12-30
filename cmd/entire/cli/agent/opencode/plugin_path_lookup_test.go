@@ -11,7 +11,7 @@ import (
 // pathLookupDriver loads the plugin and fires hooks through every way it
 // starts one. Under OPENCODE=1 the default export is the OpenCode 1 plugin:
 // session.created starts session-start with spawnSync, and session.compacted
-// starts compaction with spawn. Otherwise it is the OpenCode 2 plugin: a prompt
+// starts compaction with spawn. Otherwise it is the OpenCode 2 plugin: a model call
 // starts session-start and turn-start with runHook, and cleanup starts
 // turn-end and session-end with runDetached.
 const pathLookupDriver = `
@@ -34,6 +34,7 @@ if (typeof plugin === "function") {
     event: { subscribe: () => ({ [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}) } } }) },
   })
   await hooks.prompt({ sessionID: "s1", prompt: { text: "hi" } })
+  await hooks.context({ sessionID: "s1", system: [] })
   await cleanup()
 }
 `

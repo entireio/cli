@@ -15,9 +15,8 @@ import (
 
 // pluginV2Driver loads the plugin's OpenCode 2 entry point under Node with a
 // fake setup context and replays a scenario of hook calls and events, in
-// order. Each event is handed to the plugin's subscription and the next step
-// waits until the plugin asks for the following event, so events are fully
-// handled in sequence.
+// order. Delivery to the subscription and processing in the session queue
+// are separate, so tests can also let hooks overtake events.
 const pluginV2Driver = `
 import { pathToFileURL } from "node:url"
 import { existsSync, readFileSync } from "node:fs"
@@ -68,11 +67,30 @@ if (reduced) {
 }
 let cleanup = await plugin.setup(ctx)
 let pendingContext
+function deliver(event) {
+  return new Promise((resolve) => {
+    handled = resolve
+    if (waiting) { const w = waiting; waiting = null; w({ value: event, done: false }) }
+    else pending.push(event)
+  })
+}
+// A normal top-level prompt is admitted, starts an execution and is
+// delivered. Tests of other orderings and child runs send their own events.
+async function executePrompt(step) {
+  const { sessionID, messageID: inboxID, prompt, delivery } = step.prompt
+  if (step.promptOnly || parents[sessionID] !== null) return
+  const item = { type: "user", payload: prompt, delivery }
+  await deliver({type: "session.inbox.enqueued", data: {sessionID, inboxID, item}})
+  await deliver({type: "session.execution.started", data: {sessionID}})
+  await deliver({type: "session.inbox.delivered", data: {sessionID, inboxID}})
+  // Wait for the start without consuming any pending system injection.
+  await hooks["session.context"]({sessionID})
+}
 for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
   if (step.disposeDuringPrompt) {
-    const ran = hooks["session.prompt"](step.prompt)
+    const ran = hooks["session.prompt"](step.prompt).then(() => executePrompt(step))
     const deadline = realNow() + 20_000
     // Run the queued prompt even if the preceding turn-end already started.
     await new Promise(resolve => setImmediate(resolve))
@@ -97,6 +115,17 @@ for (const step of steps) {
       mock.timers.reset()
     }
   } else if (step.prompt) await hooks["session.prompt"](step.prompt)
+  if (step.prompt && !step.disposeDuringPrompt) await executePrompt(step)
+  if (step.missingAdmission) {
+    const sessionID = step.missingAdmission
+    const calls = Promise.all([
+      hooks["session.context"]({sessionID, system: []}),
+      hooks["tool.execute.before"]({sessionID, tool: "shell", id: "commit"}),
+    ])
+    await Promise.race([calls, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("a rejected prompt stalled the active turn")), 2500).unref()
+    })])
+  }
   if (step.contextNoWait) {
     const input = step.contextNoWait
     pendingContext = hooks["session.context"](input).then(() => structuredClone(input.system))
@@ -120,11 +149,7 @@ for (const step of steps) {
   }
   if (step.event?.location?.directory === "$CWD") step.event.location.directory = process.cwd()
   if (step.event) {
-    const delivered = new Promise((resolve) => {
-      handled = resolve
-      if (waiting) { const w = waiting; waiting = null; w({ value: step.event, done: false }) }
-      else pending.push(step.event)
-    })
+    const delivered = deliver(step.event)
     // progressNoWait: OpenCode does not wait for a plugin to take an event,
     // so the next step may overlap it. Otherwise the plugin, which queues
     // events and handles them asynchronously, gets time to handle it first.
@@ -297,6 +322,12 @@ func v2Prompt(sessionID, text string) map[string]any {
 	return map[string]any{"prompt": map[string]any{"sessionID": sessionID, "messageID": "msg_" + text, "delivery": "steer", "prompt": map[string]any{"text": text}}}
 }
 
+func v2PromptOnly(sessionID, text string) map[string]any {
+	step := v2Prompt(sessionID, text)
+	step["promptOnly"] = true
+	return step
+}
+
 func v2Event(eventType string, data map[string]any) map[string]any {
 	return map[string]any{"event": map[string]any{"type": eventType, "data": data}}
 }
@@ -343,7 +374,6 @@ func TestPluginV2_TurnLifecycle(t *testing.T) {
 	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
 		v2Prompt("ses_a", "make it red"),
 		{"context": map[string]any{"sessionID": "ses_a", "model": map[string]any{"id": "m1", "providerID": "p"}, "system": []any{}}},
-		v2Event("session.execution.started", map[string]any{"sessionID": "ses_a"}),
 		v2Execution("ses_a", "succeeded"),
 		v2Shutdown("$CWD"),
 		v2Prompt("ses_a", "after shutdown"),
@@ -380,7 +410,7 @@ func TestPluginV2_ContextOnlyOnceWithinSession(t *testing.T) {
 	})
 }
 
-// Cleanup can interrupt a prompt while it waits for a previous turn-end
+// Cleanup can interrupt a new execution while it waits for a previous turn-end
 // or either start hook. Only turns already sent need a matching end.
 func TestPluginV2_CleanupDuringStart(t *testing.T) {
 	t.Parallel()
@@ -433,8 +463,7 @@ func TestPluginV2_PromptDuringTurnJoinsIt(t *testing.T) {
 	t.Parallel()
 	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
 		v2Prompt("ses_a", "first"),
-		v2Event("session.execution.started", map[string]any{"sessionID": "ses_a"}),
-		v2Prompt("ses_a", "steer"),
+		v2PromptOnly("ses_a", "steer"), v2Inbox("enqueued", "steer"), v2Inbox("delivered", "steer"),
 		v2Execution("ses_a", "succeeded"),
 		v2Prompt("ses_a", "next"),
 		v2Execution("ses_a", "failed"),
@@ -445,19 +474,42 @@ func TestPluginV2_PromptDuringTurnJoinsIt(t *testing.T) {
 	}
 }
 
+// A bad attachment fails after the prompt hook. No admission or execution
+// follows. It must neither claim the next turn nor stall one in progress.
+func TestPluginV2_RejectedPrompt(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"first", "active"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			steps := []map[string]any{v2PromptOnly("ses_a", "rejected"), v2Prompt("ses_a", "accepted")}
+			if phase == "active" {
+				steps = []map[string]any{v2Prompt("ses_a", "accepted"), v2PromptOnly("ses_a", "rejected"),
+					{"missingAdmission": "ses_a"}}
+			}
+			// A session with only rejected input has no lifecycle at cleanup.
+			steps = append(steps, v2PromptOnly("ses_b", "never ran"))
+			hooks := runPluginV2Scenario(t, map[string]string{"ses_a": "", "ses_b": ""}, steps)
+			want := []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}
+			if got := hookStrings(hooks); !slices.Equal(got, want) || hooks[1].Payload["prompt"] != "accepted" {
+				t.Fatalf("hooks = %v, want one turn with the accepted prompt", got)
+			}
+		})
+	}
+}
+
 // The prompt hook runs before admission. The subscriber can still be waiting
 // for the previous execution's terminal event when the hook runs.
 func TestPluginV2_PromptOvertakesExecutionEnd(t *testing.T) {
 	t.Parallel()
 	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
-		v2Prompt("ses_a", "first"), v2Execution("ses_a", "started"),
-		v2Prompt("ses_a", "second"), v2Execution("ses_a", "succeeded"),
+		v2Prompt("ses_a", "first"),
+		v2PromptOnly("ses_a", "second"), v2Execution("ses_a", "succeeded"),
 		v2Inbox("enqueued", "second"), v2Execution("ses_a", "started"),
 		v2Inbox("delivered", "second"),
 		// Neither input consumed by this execution nor cancelled input
 		// should become the prompt of a later background-result execution.
-		v2Prompt("ses_a", "steer"), v2Inbox("enqueued", "steer"), v2Inbox("delivered", "steer"),
-		v2Prompt("ses_a", "cancel"), v2Inbox("enqueued", "cancel"), v2Inbox("cancelled", "cancel"),
+		v2PromptOnly("ses_a", "steer"), v2Inbox("enqueued", "steer"), v2Inbox("delivered", "steer"),
+		v2PromptOnly("ses_a", "cancel"), v2Inbox("enqueued", "cancel"), v2Inbox("cancelled", "cancel"),
 		v2Execution("ses_a", "succeeded"), v2Execution("ses_a", "started"), v2Execution("ses_a", "succeeded"),
 	})
 	var prompts []any
@@ -485,8 +537,8 @@ func TestPluginV2_ContextOvertakesPromptAdmission(t *testing.T) {
 				first, second = context, end
 			}
 			hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
-				v2Prompt("ses_a", "first"), v2Execution("ses_a", "started"),
-				v2Prompt("ses_a", "with context"), first, second,
+				v2Prompt("ses_a", "first"),
+				v2PromptOnly("ses_a", "with context"), first, second,
 				v2Inbox("enqueued", "with context"), v2Execution("ses_a", "started"),
 				v2Inbox("delivered", "with context"),
 				{"wantPendingContext": []map[string]string{{"type": "text", "text": "once"}}},
@@ -504,7 +556,7 @@ func TestPluginV2_ContextOvertakesPromptAdmission(t *testing.T) {
 func TestPluginV2_DeleteDuringPromptAdmission(t *testing.T) {
 	t.Parallel()
 	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
-		v2Prompt("ses_a", "first"), v2Prompt("ses_a", "unconfirmed"), v2Execution("ses_a", "succeeded"),
+		v2Prompt("ses_a", "first"), v2PromptOnly("ses_a", "unconfirmed"), v2Execution("ses_a", "succeeded"),
 		{"contextNoWait": map[string]any{"sessionID": "ses_a", "system": []any{}}},
 		v2Event("session.deleted", map[string]any{"sessionID": "ses_a"}),
 		{"wantPendingContext": []any{}},
@@ -825,9 +877,9 @@ func checkV2QueuedPrompt(t *testing.T, delay int, expire bool) {
 			{"progressNoWait": true, "event": v2SubagentProgress("call")["event"]},
 			{"progressNoWait": true, "event": failed["event"]},
 			{"progressNoWait": true, "event": v2Execution("ses_a", "interrupted")["event"]},
-			next, v2Execution("ses_a", "started"),
+			next,
 			// This prompt joins the new turn and waits for the queue to drain.
-			v2Prompt("ses_a", "additional context"), v2Execution("ses_a", "succeeded"),
+			v2PromptOnly("ses_a", "additional context"), v2Execution("ses_a", "succeeded"),
 		},
 	})
 	want := []string{"session-start:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",
