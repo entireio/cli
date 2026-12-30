@@ -9,11 +9,15 @@ func TestClientFromEnv(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		value string
-		want  string
+		name   string
+		value  string
+		thread string
+		want   string
 	}{
 		{name: "unset", value: "", want: ""},
+		{name: "t3 thread id", thread: "thread-123", want: ClientT3Code},
+		{name: "blank t3 thread id", thread: "  ", want: ""},
+		{name: "unknown slug with t3 thread id", value: "my-gui", thread: "thread-123", want: ClientT3Code},
 		{name: "known", value: "t3code", want: ClientT3Code},
 		{name: "case and space folded", value: "  T3Code ", want: ClientT3Code},
 		{name: "unknown slug", value: "my-gui", want: ""},
@@ -23,8 +27,11 @@ func TestClientFromEnv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			getenv := func(name string) string {
-				if name == EnvClient {
+				switch name {
+				case EnvClient:
 					return tt.value
+				case EnvT3CodeThreadID:
+					return tt.thread
 				}
 				return ""
 			}

@@ -30,10 +30,16 @@ func IsKnownClient(slug string) bool {
 // processes it starts; it is inherited by their hooks and git hooks.
 const EnvClient = "ENTIRE_CLIENT"
 
+// EnvT3CodeThreadID is set by T3 Code on every agent process it starts (Claude,
+// Codex shells, OpenCode, Pi, Copilot, ACP agents) so tools can find their
+// thread. Its presence means the session runs inside T3 Code; the value itself
+// is never read or stored.
+const EnvT3CodeThreadID = "T3CODE_THREAD_ID"
+
 // clientEnvVars is every variable ClientFromEnv reads. Test harnesses clear the
 // set so a developer running tests inside a client app does not leak its tag
 // into spawned CLIs (see CallerSessionEnvVars for the same concern).
-var clientEnvVars = []string{EnvClient}
+var clientEnvVars = []string{EnvClient, EnvT3CodeThreadID}
 
 // ClientEnvVars returns every variable name client detection reads.
 func ClientEnvVars() []string {
@@ -50,6 +56,9 @@ func ClientFromEnv(getenv func(string) string) string {
 	slug := strings.ToLower(strings.TrimSpace(getenv(EnvClient)))
 	if IsKnownClient(slug) {
 		return slug
+	}
+	if strings.TrimSpace(getenv(EnvT3CodeThreadID)) != "" {
+		return ClientT3Code
 	}
 	return ""
 }
