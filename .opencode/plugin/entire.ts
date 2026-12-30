@@ -163,7 +163,7 @@ function shadowedByLegacyCopy(): boolean {
 
 // Only the direct parent is stable. A nested child can arrive before its
 // parent, so follow the links we know at the time a hook is sent.
-function sessionTree() {
+function sessionTree(onChild?: (id: string) => void) {
   const parentOf = new Map<string, string>()
   function topLevelSession(id: string): string {
     let parent: string | undefined
@@ -173,6 +173,7 @@ function sessionTree() {
   function trackChild(child: string, parent: string) {
     if (!child || !parent || parentOf.has(child) || topLevelSession(parent) === child) return
     parentOf.set(child, parent)
+    onChild?.(child)
   }
   return { parentOf, topLevelSession, trackChild }
 }
@@ -191,7 +192,14 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     injection: string | null
   }
   const sessions = new Map<string, Session>()
-  const { parentOf, topLevelSession, trackChild } = sessionTree()
+  // Top-level session -> when a tool call last called the session-intent hook.
+  const stillHereChecks = new Map<string, number>()
+  const { parentOf, topLevelSession, trackChild } = sessionTree(id => {
+    // chat.message can arrive before the child's parent link. Drop its
+    // draft so onlySession can still identify the sole top-level session.
+    sessions.delete(id)
+    stillHereChecks.delete(id)
+  })
   // The per-call maps and sets below are keyed by callKey: the calling
   // session plus the hook key. A callID is unique only within one session
   // (some providers number calls per conversation), so a child's own task
@@ -234,8 +242,6 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // them mid-run. Cancelling a job does not cancel a joined run already
   // executing, so the child's own idle, not the abort, is when it ends.
   const drainAtIdle = new Set<string>()
-  // Top-level session -> when a tool call last called the session-intent hook.
-  const stillHereChecks = new Map<string, number>()
 
   /**
    * Pipe JSON payload to an entire hooks command (async).
@@ -331,15 +337,16 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // turn. If no user text arrived, start it before its first model or tool
   // call, or before it ends. Start messages in order, even if their parts
   // arrive out of order. While collecting text, stop at the first gap.
-  function flushPending(sessionID: string, allowEmpty = true) {
+  function flushPending(sessionID: string, options: { waitForText?: boolean; through?: string } = {}) {
     const state = sessions.get(sessionID)
-    if (!state) return
+    if (!state || (options.through && !state.pending.has(options.through))) return
     for (const id of state.pending) {
       const prompt = state.prompts.get(id)
-      if (prompt === undefined && !allowEmpty) break
+      if (prompt === undefined && options.waitForText) break
       state.pending.delete(id)
       state.prompts.delete(id)
       fireTurnStart(sessionID, state, prompt ?? "")
+      if (id === options.through) break
     }
   }
 
@@ -492,7 +499,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
       const state = sessionState(sessionID)
       if (state.seen.has(id) && !state.pending.has(id)) return
       state.prompts.set(id, prompt)
-      flushPending(sessionID, false)
+      flushPending(sessionID, { waitForText: true })
     },
     "experimental.chat.system.transform": async (input: { sessionID?: string }, output: { system: string[] }) => {
       const sessionID = input?.sessionID ?? onlySession()
@@ -639,7 +646,9 @@ const EntirePlugin: Plugin = async ({ directory }) => {
               callHookSync("session-start", { session_id: sessionID })
             }
             if (info.role === "assistant") {
-              flushPending(sessionID)
+              // Old assistant messages can get new metadata. Only the
+              // referenced user message and its predecessors are ready.
+              if (info.parentID) flushPending(sessionID, { through: info.parentID })
               if (info.modelID) state.model = info.modelID
               break
             }
@@ -647,7 +656,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             state.seen.add(info.id)
             state.pending.add(info.id)
             stillHereChecks.set(sessionID, performance.now())
-            flushPending(sessionID, false)
+            flushPending(sessionID, { waitForText: true })
             break
           }
 
@@ -661,7 +670,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             const state = sessions.get(sessionID)
             if (!state?.pending.has(part.messageID) || state.prompts.has(part.messageID)) break
             state.prompts.set(part.messageID, part.text)
-            flushPending(sessionID, false)
+            flushPending(sessionID, { waitForText: true })
             break
           }
 

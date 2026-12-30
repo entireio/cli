@@ -16,6 +16,22 @@ func v1Message(session, id, role string) map[string]any {
 	}})
 }
 
+func v1Assistant(session, id, parent string) map[string]any {
+	return v1Event("message.updated", map[string]any{"info": map[string]any{
+		"id": id, "sessionID": session, "role": "assistant", "parentID": parent,
+	}})
+}
+
+func v1Chat(session, id string, parts ...map[string]any) map[string]any {
+	return map[string]any{"chat": map[string]any{
+		"input": map[string]any{"sessionID": session},
+		"output": map[string]any{
+			"message": map[string]any{"id": id, "role": "user", "sessionID": session},
+			"parts":   parts,
+		},
+	}}
+}
+
 func v1Text(session, id, text string, synthetic bool) map[string]any {
 	return v1Event("message.part.updated", map[string]any{"part": map[string]any{
 		"messageID": id, "sessionID": session, "type": "text", "text": text, "synthetic": synthetic,
@@ -68,17 +84,10 @@ func TestPlugin_UserPromptOnce(t *testing.T) {
 func TestPlugin_PromptReadyBeforeFirstTool(t *testing.T) {
 	t.Parallel()
 	got := runPluginV1Scenario(t, []map[string]any{
-		{"chat": map[string]any{
-			"input": map[string]any{"sessionID": "ses_a"},
-			"output": map[string]any{
-				"message": map[string]any{"id": "m", "role": "user", "sessionID": "ses_a"},
-				"parts": []map[string]any{
-					{"type": "text", "synthetic": true, "text": "attachment"},
-					{"type": "text", "text": "commit this"},
-					{"type": "text", "text": "and push"},
-				},
-			},
-		}},
+		v1Chat("ses_a", "m",
+			map[string]any{"type": "text", "synthetic": true, "text": "attachment"},
+			map[string]any{"type": "text", "text": "commit this"},
+			map[string]any{"type": "text", "text": "and push"}),
 		v1Message("ses_a", "m", "user"),
 		{"before": map[string]any{"tool": "bash", "sessionID": "ses_a", "callID": "c"}},
 		v1Text("ses_a", "m", "commit this", false),
@@ -92,7 +101,7 @@ func TestPlugin_MissingPromptStartsBeforeWork(t *testing.T) {
 	for name, boundary := range map[string]map[string]any{
 		"tool":      {"before": map[string]any{"tool": "bash", "sessionID": "ses_a", "callID": "c"}},
 		"system":    v1Transform("ses_a", "context A"),
-		"assistant": v1Message("ses_a", "reply", "assistant"),
+		"assistant": v1Assistant("ses_a", "reply", "m"),
 		"idle":      v1Event("session.status", map[string]any{"sessionID": "ses_a", "status": map[string]any{"type": "idle"}}),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -186,4 +195,44 @@ func TestPlugin_ContextClearedOnClose(t *testing.T) {
 			require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "session-end:ses_a", "session-start:ses_a"}, hookStrings(got))
 		})
 	}
+}
+
+// OpenCode may publish an old assistant message again while a newer prompt
+// is still arriving. An assistant can only confirm work through its parent.
+func TestPlugin_AssistantOnlyStartsItsOwnPendingTurn(t *testing.T) {
+	t.Parallel()
+	got := runPluginV1Scenario(t, []map[string]any{
+		v1Message("ses_a", "first", "user"), v1Text("ses_a", "first", "result", true),
+		v1Message("ses_a", "second", "user"),
+		v1Assistant("ses_a", "reply", "first"),
+		v1Text("ses_a", "second", "real text", false),
+		v1Message("ses_a", "third", "user"),
+		v1Assistant("ses_a", "reply", "first"), v1Message("ses_a", "old", "assistant"),
+		v1Chat("ses_a", "third", map[string]any{"type": "text", "text": "late prompt"}),
+		before("ses_a", "tool"),
+	})
+	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-start:ses_a", "turn-start:ses_a"}, hookStrings(got))
+	require.Empty(t, got[1].Payload["prompt"])
+	require.Equal(t, "real text", got[2].Payload["prompt"])
+	require.Equal(t, "late prompt", got[3].Payload["prompt"])
+}
+
+// A draft for a child can arrive before the event that identifies its
+// parent. Later events without IDs must still reach the sole user session.
+func TestPlugin_ChildPromptBeforeParentLink(t *testing.T) {
+	t.Parallel()
+	got := runPluginV1ScenarioWith(t, injectV1Context, []map[string]any{
+		v1Message("ses_a", "m", "user"),
+		v1Chat("child", "cm", map[string]any{"type": "text", "text": "child task"}),
+		v1ChildCreated("child", "ses_a"),
+		v1Message("child", "cm", "user"),
+		v1Event("message.part.updated", map[string]any{"part": map[string]any{
+			"messageID": "m", "type": "text", "text": "parent prompt",
+		}}),
+		{"transform": map[string]any{}, "wantSystem": []string{"context A"}},
+		v1Event("session.status", map[string]any{"status": map[string]any{"type": "idle"}}),
+		v1Event("server.instance.disposed", nil),
+	})
+	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}, hookStrings(got))
+	require.Equal(t, "parent prompt", got[1].Payload["prompt"])
 }

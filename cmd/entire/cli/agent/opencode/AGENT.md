@@ -47,12 +47,14 @@ with the user text, excluding synthetic parts such as attachment contents.
 When only events are available, the first nonempty user text part starts the
 pending turn. A synthetic-only turn starts with an empty prompt before model
 or tool work, idle or session end. Pending turns start in message order.
-Each message starts at most one turn, including when OpenCode later updates
-its summary.
+An assistant update can start pending turns only through its own parent
+message. Each message starts at most one turn, including when OpenCode
+later updates its summary.
 
 Deletion ends only the named session. Instance disposal ends every remaining
 started session. A hook without a session ID can use the sole known session
-when there is exactly one.
+when there is exactly one. When a child is identified after its prompt,
+the plugin drops that draft from top-level session tracking.
 
 ## Event Mapping
 
