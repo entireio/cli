@@ -1230,6 +1230,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 		// Record a skill event for a leading "/<command>" in the raw prompt. Only
 		// once ownership is known — TurnStart bypasses the owner filter so
 		// InitializeSession can repair it — and never overriding native adapter events.
+		// The client is adopted under the same ownership check.
 		if state.AgentType == "" || state.AgentType == ag.Type() {
 			skillEventSource.SkillEvents = agent.AppendPromptSlashCommandSkillEvent(
 				skillEventSource.SkillEvents,
@@ -1237,11 +1238,9 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 				event.Prompt,
 				event.Timestamp,
 			)
-		}
-		appendedSkillEvents = appendEventSkillEventsToState(&skillEventSource, state)
-		if state.AgentType == "" || state.AgentType == ag.Type() {
 			adoptEventClient(event, state, os.Getenv)
 		}
+		appendedSkillEvents = appendEventSkillEventsToState(&skillEventSource, state)
 		refusalChanged := applyTranscriptRefusal(ag, event, state)
 		if !refusalChanged &&
 			state.Kind == before.Kind &&
