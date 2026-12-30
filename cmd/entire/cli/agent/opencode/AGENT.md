@@ -197,8 +197,10 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   `turn-start` waits for outstanding hooks in its own session. Every
   subagent stop also waits for that call's `subagent-start`. Cleanup waits up
   to 2.5s for the final hooks; a slower `turn-end` can still be running when
-  the next `opencode run` starts. Events are queued per top-level session, so
-  one session's slow hook never delays another's. Hooks run without the
+  the next `opencode run` starts. Prompts and events share a queue per
+  top-level session. A prompt waits for a queued turn end even if a subagent
+  hook takes longer than the cleanup budget. Other sessions continue
+  independently. Hooks run without the
   service's `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR`.
 - **Subagents.** The tool is `subagent` (`{agent, description, prompt,
   background?, sessionID?}`). The child ID is first on `session.tool.progress`

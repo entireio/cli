@@ -886,8 +886,10 @@ async function entireSetup(ctx: any) {
   const endedUnheld = new Set<string>()
   // Top-level session -> when a tool call last called the session-intent hook.
   const stillHereChecks = new Map<string, number>()
-  // Top-level session -> its pending event handling (see enqueueEvent).
+  // Prompts and events share a queue so the next execution cannot overtake
+  // its prompt while the previous execution's end is still waiting.
   const eventQueues = new Map<string, Promise<void>>()
+  const abort = new AbortController()
 
   function callKey(sessionID: string, callID: string): string {
     return sessionID + "\0" + callID
@@ -895,9 +897,10 @@ async function entireSetup(ctx: any) {
 
   // within resolves when p settles or after ms, whichever is first. The timer
   // also keeps the process alive while waiting on an unref'd detached hook.
-  function within(p: Promise<unknown>, ms: number): Promise<void> {
+  function within(p: Promise<unknown>, ms: number, keepAlive = true): Promise<void> {
     return new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, ms)
+      if (!keepAlive) timer.unref()
       p.finally(() => { clearTimeout(timer); resolve() })
     })
   }
@@ -1112,7 +1115,9 @@ async function entireSetup(ctx: any) {
     if (pending && pending.size > 0) await within(Promise.all(pending), v2CleanupWaitMs - 500)
     const ended = runDetached(sessionID, "session-end", { session_id: sessionID })
     forgetSession(sessionID, children)
-    await ended
+    // Bound a stalled deletion in the queue, but let the shorter cleanup
+    // timer decide how long a standalone process stays alive.
+    await within(ended, v2HookTimeoutMs, false)
   }
 
   function forgetSession(sessionID: string, children: string[]) {
@@ -1151,18 +1156,15 @@ async function entireSetup(ctx: any) {
   }
 
   await ctx.session.hook("prompt", async (e: any) => {
-    try {
-      const sessionID: string | undefined = e?.sessionID
-      if (!sessionID) return
-      // Events already received for the session (its last turn's end) are
-      // handled first, or a turn that has ended would still look active.
-      const queued = eventQueues.get(sessionID) ?? closing.get(sessionID)
-      if (queued) await within(queued, v2CleanupWaitMs)
-      if ((await classify(sessionID)) !== "top" || activeTurns.has(sessionID)) return
-      await startTurn(sessionID, typeof e?.prompt?.text === "string" ? e.prompt.text : "")
-    } catch {
-      // Silently ignore — plugin failures must not crash OpenCode
-    }
+    const sessionID: string | undefined = e?.sessionID
+    if (!sessionID || isChild(sessionID)) return
+    const prompt = typeof e?.prompt?.text === "string" ? e.prompt.text : ""
+    // The standalone cleanup deadline does not apply to a live session.
+    // Keep this prompt behind any queued end and ahead of later events.
+    await enqueue(sessionID, async () => {
+      if ((await classify(sessionID)) !== "top" || activeTurns.has(sessionID) || abort.signal.aborted) return
+      await startTurn(sessionID, prompt)
+    })
   })
 
   await ctx.session.hook("context", async (e: any) => {
@@ -1255,7 +1257,6 @@ async function entireSetup(ctx: any) {
 
   // The event stream is the only source of turn ends; if it ends before
   // shutdown, subscribe again rather than leave every turn open.
-  const abort = new AbortController()
   ;(async () => {
     while (!abort.signal.aborted) {
       try {
@@ -1267,31 +1268,30 @@ async function entireSetup(ctx: any) {
     }
   })()
 
-  // Events are handled in order per top-level session (a child's events with
-  // its parent's), but one session's slow hook never holds up another's
-  // events: a turn end stuck behind it would make the next prompt skip its
-  // turn-start. location.shutdown waits for every session's queue.
-  function enqueueEvent(event: any) {
-    const sessionID: string | undefined = event?.data?.sessionID
-    if (event?.type === "location.shutdown") {
-      const all = Promise.all([...eventQueues.values()])
-      eventQueues.set("", all.then(() => runEvent(event)))
-      return
-    }
-    const key = sessionID ? topLevelSession(sessionID) : ""
-    const next = (eventQueues.get(key) ?? Promise.resolve()).then(() => runEvent(event))
+  // A slow hook holds up only its own session. A failed hook must not
+  // break OpenCode or prevent the rest of the queue from running.
+  function enqueue(key: string, run: () => Promise<void>): Promise<void> {
+    const previous = eventQueues.get(key) ?? closing.get(key) ?? Promise.resolve()
+    const next = previous.then(run).catch(() => {})
     eventQueues.set(key, next)
     next.then(() => {
       if (eventQueues.get(key) === next) eventQueues.delete(key)
     })
+    return next
   }
 
-  async function runEvent(event: any) {
-    try {
-      await handleEvent(event)
-    } catch {
-      // Silently ignore — plugin failures must not crash OpenCode
+  // Children share their parent's queue. Shutdown waits for every queue.
+  function enqueueEvent(event: any) {
+    if (event?.type === "location.shutdown") {
+      const all = Promise.all([...eventQueues.values()])
+      void enqueue("", async () => {
+        await all
+        await handleEvent(event)
+      })
+      return
     }
+    const sessionID: string | undefined = event?.data?.sessionID
+    void enqueue(sessionID ? topLevelSession(sessionID) : "", () => handleEvent(event))
   }
 
   async function handleEvent(event: any) {

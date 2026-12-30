@@ -163,7 +163,7 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	// One line per hook: name, tab, payload. A short sleep makes ordering
 	// races between detached hooks visible.
 	script := "#!/bin/sh\nbody=$(cat)\n" +
-		"[ \"$3\" = subagent-start ] && [ -n \"$SLOW_SUBAGENT_START\" ] && sleep 1\n" +
+		"[ \"$3\" = subagent-start ] && [ -n \"$SLOW_SUBAGENT_START\" ] && sleep \"$SLOW_SUBAGENT_START\"\n" +
 		"[ \"$3\" = turn-end ] && [ -n \"$SLOW_TURN_END\" ] && sleep 0.6\n" +
 		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> \"$HOOK_LOG\"\n"
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
@@ -176,8 +176,8 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 	// OpenCode 2 does not set OPENCODE; a test run from inside OpenCode 1
 	// would inherit it and load the OpenCode 1 plugin instead.
 	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=", "HOOK_LOG="+logPath)
-	if slow, _ := scenario["slowSubagentStart"].(bool); slow { //nolint:errcheck // absent means false
-		cmd.Env = append(cmd.Env, "SLOW_SUBAGENT_START=1")
+	if seconds, ok := scenario["subagentStartSeconds"].(int); ok {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("SLOW_SUBAGENT_START=%d", seconds))
 	}
 	if slow, _ := scenario["slowTurnEnd"].(bool); slow { //nolint:errcheck // absent means false
 		cmd.Env = append(cmd.Env, "SLOW_TURN_END=1")
@@ -527,14 +527,41 @@ func TestPluginV2_FastForegroundSubagentStartsBeforeItStops(t *testing.T) {
 	}
 }
 
+// The next prompt arrives while the interrupted execution's end is queued
+// behind a subagent start that outlasts the standalone cleanup budget.
+func TestPluginV2_PromptWaitsForQueuedTurnEnd(t *testing.T) {
+	t.Parallel()
+	failed := v2Event("session.tool.failed", map[string]any{"sessionID": "ses_a", "id": "call"})
+	hooks := runPluginV2(t, map[string]any{
+		"subagentStartSeconds": 3,
+		"parents":              parentsJSON(map[string]string{"ses_a": "", "ses_child": "ses_a"}),
+		"steps": []map[string]any{
+			v2Prompt("ses_a", "delegate"), v2SubagentBefore("call", false),
+			{"progressNoWait": true, "event": v2SubagentProgress("call")["event"]},
+			{"progressNoWait": true, "event": failed["event"]},
+			{"progressNoWait": true, "event": v2Execution("ses_a", "interrupted")["event"]},
+			v2Prompt("ses_a", "next prompt"),
+			v2Execution("ses_a", "started"), v2Execution("ses_a", "succeeded"),
+		},
+	})
+	want := []string{"session-start:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",
+		"subagent-stop:ses_a:call", "turn-end:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+	if prompt := hooks[5].Payload["prompt"]; prompt != "next prompt" {
+		t.Fatalf("turn-start prompt = %q, want next prompt", prompt)
+	}
+}
+
 // One session's slow hook must not hold up another session's events: B's
 // turn end has to be handled before B's next prompt, or that prompt would
 // find B's turn still active and skip its turn-start.
 func TestPluginV2_SlowHookDoesNotBlockOtherSessions(t *testing.T) {
 	t.Parallel()
 	hooks := runPluginV2(t, map[string]any{
-		"slowSubagentStart": true,
-		"parents":           parentsJSON(map[string]string{"ses_a": "", "ses_b": "", "ses_child": "ses_a"}),
+		"subagentStartSeconds": 1,
+		"parents":              parentsJSON(map[string]string{"ses_a": "", "ses_b": "", "ses_child": "ses_a"}),
 		"steps": []map[string]any{
 			v2Prompt("ses_a", "delegate"),
 			v2Prompt("ses_b", "first"),
@@ -562,8 +589,8 @@ func TestPluginV2_SlowHookDoesNotBlockOtherSessions(t *testing.T) {
 func TestPluginV2_ShutdownWaitsForHeldStopsBehindTheirStart(t *testing.T) {
 	t.Parallel()
 	hooks := runPluginV2(t, map[string]any{
-		"slowSubagentStart": true,
-		"parents":           parentsJSON(map[string]string{"ses_a": "", "ses_child": "ses_a"}),
+		"subagentStartSeconds": 1,
+		"parents":              parentsJSON(map[string]string{"ses_a": "", "ses_child": "ses_a"}),
 		"steps": []map[string]any{
 			v2Prompt("ses_a", "launch"),
 			v2SubagentBefore("call_bg", true),
