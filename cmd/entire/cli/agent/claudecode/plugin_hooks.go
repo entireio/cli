@@ -81,8 +81,10 @@ func PluginCapabilitiesLine() string {
 
 // HookSpec is one hook Entire installs in a project's .claude/settings.json:
 // the event, its matcher, the verb the command runs, the timeout in seconds
-// (0 for Claude Code's default), its `if` (no hook carries one now; CLIs up to
-// v0.14.1 gave the session-intent hook one), and whether it runs async.
+// (0 for Claude Code's default), its `if`, and whether it runs async. No hook
+// carries an `if` now (CLIs up to v0.14.1 gave the session-intent hook one);
+// the field is kept so the plugin layout check fails on a hooks.json entry
+// that gains one.
 type HookSpec struct {
 	Event   string
 	Matcher string
@@ -212,9 +214,9 @@ func (h settingsHooks) anyEntire() bool {
 }
 
 // cover returns the hook commands under want's event that run want.verb for
-// want: the entry's matcher covers want.matchOn (matcherCoversForDedupe), its
-// `if` is empty or the plugin's own for the verb (pluginHookIf), and its
-// command invokes `entire hooks claude-code <want.verb>` (claudeCodeHookVerbs).
+// want: the entry's matcher covers want.matchOn (matcherCoversForDedupe), it
+// has no `if` (no hook the plugin or `entire enable` writes carries one), and
+// its command invokes `entire hooks claude-code <want.verb>` (claudeCodeHookVerbs).
 // nil when none does.
 //
 // This is exact for every hook shape and filter `entire enable` and global
@@ -238,24 +240,14 @@ func (h settingsHooks) cover(want pluginHookTarget) []string {
 }
 
 // hookRunsVerb reports whether a hook entry runs `entire hooks claude-code
-// <verb>` on every event the plugin's own hook for verb runs on: an `if`
-// other than the plugin's narrows it to fewer tool calls, or different ones.
+// <verb>` on every event the plugin's own hook for verb runs on. The plugin's
+// hooks carry no `if`, so any `if` narrows the entry to fewer tool calls, or
+// different ones.
 func hookRunsVerb(hook ClaudeHookEntry, verb string) bool {
-	if hook.If != "" && hook.If != pluginHookIf(verb) {
+	if hook.If != "" {
 		return false
 	}
 	return slices.Contains(claudeCodeHookVerbs(hook.Command), verb)
-}
-
-// pluginHookIf is the `if` the plugin's hook for verb carries, which is the
-// one `entire enable` installs (CommittedHookSpecs); "" for none.
-func pluginHookIf(verb string) string {
-	for _, spec := range CommittedHookSpecs() {
-		if spec.Verb == verb && spec.If != "" {
-			return spec.If
-		}
-	}
-	return ""
 }
 
 // matcherCoversForDedupe is matcherCoversTool for the step-aside decision,

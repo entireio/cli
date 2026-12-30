@@ -112,7 +112,7 @@ func writeDedupeSettings(t *testing.T, path string, hooks ...dedupeHook) {
 // count, the command's verb and agent count on every event, a matcher Go
 // cannot compile covers nothing, a foreign `if` narrows the hook so it covers
 // nothing, and a command Entire did not write that still runs the verb
-// covers. Lettered cases are the review's scenarios.
+// covers.
 func TestPluginCopySuperseded_ExactProjectCoverage(t *testing.T) {
 	sessionStart := projectCmd(HookNameSessionStart)
 	for name, tc := range map[string]struct {

@@ -131,9 +131,11 @@ MANAGED_MARKER=".entire-plugin-install"
 # cmd/entire/cli/global_enable_binary.go).
 PINNED_BIN_MARKER=".entire-plugin-pinned-bin"
 PINNED_BIN_MARKER_TOKEN="entire-claude-plugin-pinned-bin v1"
-# Seconds between update checks of a managed copy of the latest release, and
-# between retries while that copy is too old for session capture.
+# Seconds between update checks of a managed copy of the latest release,
+# before an update that failed is tried again for the same release, and
+# between update attempts while that copy is too old for session capture.
 REFRESH_LATEST_SECONDS=604800
+REFRESH_RETRY_SECONDS=86400
 REFRESH_TOO_OLD_SECONDS=86400
 
 DEFAULT_RELEASE_BASES="https://install.entire.com https://github.com/entireio/cli/releases"
@@ -836,7 +838,7 @@ refresh_reason() {
 }
 
 # update_failed_recently REF reports whether an update to REF failed less
-# than REFRESH_TOO_OLD_SECONDS ago (cli-refresh-failed, written by
+# than REFRESH_RETRY_SECONDS ago (cli-refresh-failed, written by
 # refresh_managed_copy): an origin that cannot serve REF is then not asked
 # again on every session start.
 update_failed_recently() {
@@ -845,7 +847,7 @@ update_failed_recently() {
 	now=$(date +%s 2>/dev/null) || return 1
 	IFS=' ' read -r at ref <"$CLAUDE_PLUGIN_DATA/cli-refresh-failed" || [ -n "$at" ] || return 1
 	case "$now$at" in "" | *[!0-9]*) return 1 ;; esac
-	[ "$ref" = "$1" ] && [ "$((now - at))" -lt "$REFRESH_TOO_OLD_SECONDS" ]
+	[ "$ref" = "$1" ] && [ "$((now - at))" -lt "$REFRESH_RETRY_SECONDS" ]
 }
 
 # managed_copy prints the managed copy to keep current: the binary found

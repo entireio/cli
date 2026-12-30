@@ -206,10 +206,14 @@ func (s PluginCaptureState) Recording() bool { return s == PluginCaptureRecordin
 // PluginCaptureReporter is implemented by UserHookInstallers whose capture
 // under global enable can move from user-level hooks to a plugin of the
 // agent's own (Claude Code's Entire plugin, after `entire enable --global
-// --claude-capture=plugin`). Doctor, status and `entire enable --global` ask
-// it, never the agent's name, whether an agent's capture runs through its
-// plugin and whether that plugin records; an agent without it has no plugin
-// capture, so none of them reports one for it.
+// --claude-capture=plugin`). Status, the plugin-scope hook path and the
+// per-agent report of `entire enable --global` ask it, not the agent's name,
+// whether an agent's capture runs through its plugin and whether that plugin
+// records; an agent without it has no plugin capture, so none of them
+// reports one for it. What only Claude Code has (the --claude-capture flag,
+// doctor's offer to switch, the enabledPlugins setting, the plugin's install
+// hint and recorded profile) is read from the claudecode package directly,
+// in global_enable_claude_capture.go and global enable's off message.
 type PluginCaptureReporter interface {
 	// CapturesThroughPlugin reports whether the current profile is set to
 	// record through the plugin. A setting that cannot be read reads as no.

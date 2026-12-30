@@ -104,7 +104,7 @@ func TestCommittedHookSpecs_MatchesInstall(t *testing.T) {
 
 type testHook struct{ event, matcher, command string }
 
-// writeSettingsFile writes a Claude settings file with hooks and any extra
+// writePluginTestSettings writes a Claude settings file with hooks and any extra
 // top-level fields.
 func writePluginTestSettings(t *testing.T, path string, extra map[string]any, hooks ...testHook) {
 	t.Helper()
