@@ -1246,8 +1246,8 @@ time it is known and never changes it (`adoptEventClient` in `lifecycle.go`).
 The agent's own session data wins over the environment, because environment
 variables are inherited by nested agents and terminals the client starts.
 Signals, strongest first: Codex's `session_meta.originator` (`"T3 Code"`;
-any other originator, such as `codex_cli_rs`, records no client and skips the
-environment), then `ENTIRE_CLIENT=<slug>`, then the presence of
+Codex never consults the environment, on any event, so a Codex CLI started
+from a terminal inside T3 Code records no client), then `ENTIRE_CLIENT=<slug>`, then the presence of
 `T3CODE_THREAD_ID`, which T3 Code sets on every agent it starts (Claude, Pi,
 Copilot, ACP agents); its value is never read. Values outside the allow-list (`agent/client.go`)
 are ignored, so the field needs no redaction. A CLI that predates the field

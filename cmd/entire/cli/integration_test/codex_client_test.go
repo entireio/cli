@@ -15,10 +15,10 @@ import (
 
 // TestCodexClient_RecordedThroughHooks drives the real Codex hooks from turn
 // start through condensation and checks the client stored in the checkpoint's
-// session metadata. The rollout's session_meta.originator is the agent's own
-// statement of what started it, so it decides the client whenever present;
-// the T3CODE_THREAD_ID environment variable only fills in when it is absent,
-// because a Codex CLI started from a terminal inside T3 Code inherits it.
+// session metadata. Codex names its client through the rollout's
+// session_meta.originator, so T3CODE_THREAD_ID is never consulted for Codex,
+// on turn events or on session start and end: a Codex CLI started from a
+// terminal inside T3 Code inherits that variable without being a T3 session.
 func TestCodexClient_RecordedThroughHooks(t *testing.T) {
 	t.Parallel()
 
@@ -30,7 +30,7 @@ func TestCodexClient_RecordedThroughHooks(t *testing.T) {
 	}{
 		{name: "T3 Code originator", originator: "T3 Code", want: agent.ClientT3Code},
 		{name: "Codex CLI originator inside a T3 terminal", originator: "codex_cli_rs", threadEnv: true, want: ""},
-		{name: "no originator, T3 environment", threadEnv: true, want: agent.ClientT3Code},
+		{name: "no originator, T3 environment", threadEnv: true, want: ""},
 		{name: "no originator, no environment", want: ""},
 	}
 	for _, tt := range tests {
@@ -70,6 +70,9 @@ func TestCodexClient_RecordedThroughHooks(t *testing.T) {
 				require.NoError(t, runner.runCodexHook(name, b))
 			}
 
+			// A resumed session fires session-start before any turn; it must not
+			// let the environment decide the client.
+			hook("session-start", map[string]any{"hook_event_name": "SessionStart", "source": "resume"})
 			hook("user-prompt-submit", map[string]any{"prompt": "add feature.txt", "hook_event_name": "UserPromptSubmit"})
 			state, err := env.GetSessionState(sessionID)
 			require.NoError(t, err)
@@ -78,6 +81,7 @@ func TestCodexClient_RecordedThroughHooks(t *testing.T) {
 			env.WriteFile("feature.txt", "hi\n")
 			applyPatchHook(hook, "call_1", "*** Begin Patch\n*** Add File: feature.txt\n+hi\n*** End Patch\n")
 			hook("stop", map[string]any{"hook_event_name": "Stop"})
+			hook("session-end", map[string]any{"hook_event_name": "SessionEnd"})
 
 			env.GitCommitWithHooksAsAgent("Add feature", "feature.txt")
 			checkpointID := env.TryGetLatestCheckpointID()

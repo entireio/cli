@@ -105,8 +105,6 @@ type rolloutClassificationResult struct {
 	Detail         string
 	// Client is the allow-listed app named by session_meta.originator, or "".
 	Client string
-	// HasOriginator reports that session_meta named an originator at all.
-	HasOriginator bool
 }
 
 // sessionMetaPayload is the payload for type="session_meta" lines.
@@ -161,7 +159,6 @@ func classifyRolloutDetailed(path string, roots []string) rolloutClassificationR
 
 	result := classifySessionMeta(meta)
 	result.Client = codexOriginatorClients[meta.Originator]
-	result.HasOriginator = strings.TrimSpace(meta.Originator) != ""
 	return result
 }
 
