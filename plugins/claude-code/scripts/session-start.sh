@@ -801,8 +801,28 @@ managed_copy() {
 # told to leave it alone.
 use_managed_copy() {
 	ENTIRE_PLUGIN_BIN=$1
-	path_dir_for_copy "${1%/*}"
+	expose_managed_copy "$1"
+}
+
+# expose_managed_copy BIN gives Claude's shell commands BIN, a managed copy,
+# through its own directory (path_dir_for_copy). That reaches them only when
+# the directory goes first: a shared one goes last, and one already on PATH
+# stays where it is, so another entire earlier on PATH would still win.
+# Then BIN is linked first as well (expose_found), as any other binary the
+# plugin finds is.
+expose_managed_copy() {
+	local bin=$1 dir=${1%/*} first=0
+	if only_entire_in "$dir" && ! on_path "$dir"; then
+		first=1
+	fi
+	path_dir_for_copy "$dir"
 	env_export "export ENTIRE_NO_AUTO_UPDATE=1"
+	[ "$first" = 0 ] || return 0
+	command -v entire >/dev/null 2>&1 || return 0
+	path_runs "$bin" && return 0
+	expose_found "$bin" && return 0
+	log "cannot put $bin on PATH for Claude's shell commands"
+	ENTIRE_PLUGIN_OFF_PATH=1
 }
 
 # refresh_managed_copy reinstalls the managed copy when refresh_reason says
@@ -933,15 +953,14 @@ path_runs() {
 }
 
 # export_found_cli gives Claude's shell commands the binary find_entire
-# found: a managed copy through its own directory, anything else that
+# found: a managed copy through expose_managed_copy, anything else that
 # `entire` on PATH does not already run through expose_found. When that
 # fails, the note names the binary's path.
 export_found_cli() {
 	local bin=$ENTIRE_PLUGIN_BIN
 	[ -n "$bin" ] || return 0
 	if is_managed "$bin"; then
-		path_dir_for_copy "${bin%/*}"
-		env_export "export ENTIRE_NO_AUTO_UPDATE=1"
+		expose_managed_copy "$bin"
 	elif ! path_runs "$bin" && ! expose_found "$bin"; then
 		log "cannot put $bin on PATH for Claude's shell commands"
 		ENTIRE_PLUGIN_OFF_PATH=1

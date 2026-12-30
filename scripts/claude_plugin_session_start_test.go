@@ -1140,6 +1140,64 @@ func TestClaudePluginSessionStart_SharedInstallDirIsAppended(t *testing.T) {
 	}
 }
 
+// requireShellRunsManagedCopy checks that `entire` in Claude's shell runs
+// bin, a managed copy, through the plugin's link directory: another entire
+// earlier on PATH must not win.
+func (h *pluginHook) requireShellRunsManagedCopy(bin, wantOutput string) {
+	h.t.Helper()
+	linkDir := filepath.Join(h.pluginData, "pinned-bin")
+	resolved, output := h.shellEntire()
+	if resolved != filepath.Join(linkDir, "entire") || output != wantOutput {
+		h.t.Errorf("shell commands resolve entire to %q printing %q, want %s printing %q", resolved, output, filepath.Join(linkDir, "entire"), wantOutput)
+	}
+	if target, err := os.Readlink(filepath.Join(linkDir, "entire")); err != nil || target != bin {
+		h.t.Errorf("%s/entire links to %q (err=%v), want %s", linkDir, target, err, bin)
+	}
+}
+
+// A managed copy the entireBinary option selects, in a directory PATH lists
+// after another entire, reaches Claude's shell commands through the link
+// directory, whether the session finds it as it is or updates it.
+func TestClaudePluginSessionStart_ManagedCopyBehindAnotherEntire(t *testing.T) {
+	t.Parallel()
+
+	setup := func(t *testing.T) (*pluginHook, string) {
+		t.Helper()
+		h := newPluginHook(t)
+		// A shared directory (another tool beside the copy) that PATH lists
+		// after the one holding the other entire.
+		managed := seedManagedCopy(t, h.installDir, pluginFixtureEntire, "v1.0.0")
+		writeExecutable(t, filepath.Join(h.installDir, "python3"), "#!/bin/sh\necho install-dir-python\n")
+		writeExecutable(t, filepath.Join(h.binDir, "entire"), "#!/bin/sh\necho other-entire\n")
+		h.env["PATH"] = h.binDir + ":" + h.installDir
+		h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = managed
+		return h, managed
+	}
+
+	t.Run("found", func(t *testing.T) {
+		t.Parallel()
+		h, managed := setup(t)
+
+		if ctx := h.run(); !strings.Contains(ctx, pluginContextAvailable) {
+			t.Fatalf("context does not report the CLI:\n%s", ctx)
+		}
+		h.requireShellRunsManagedCopy(managed, "fixture-entire\n")
+	})
+
+	t.Run("updated", func(t *testing.T) {
+		t.Parallel()
+		h, managed := setup(t)
+		h.cloud()
+		h.env["ENTIRE_PLUGIN_CLI_VERSION"] = "v9.9.9"
+		h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "v9.9.9", "")
+
+		if res := h.runResult(); !strings.Contains(res.context, pluginContextUpdated) {
+			t.Fatalf("did not update the copy: %+v", res)
+		}
+		h.requireShellRunsManagedCopy(managed, "fixture-entire\n")
+	})
+}
+
 // An update to a release that keeps failing is not retried on every session
 // start: each attempt can spend most of the download budget.
 func TestClaudePluginSessionStart_FailedUpdateIsNotRetriedEverySession(t *testing.T) {
