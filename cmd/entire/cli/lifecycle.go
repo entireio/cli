@@ -3735,7 +3735,7 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 		// an ended session may never be read again. Copilot can append its
 		// last call's usage only after this hook returns; the session's next
 		// reading (a resume's turn start) counts it.
-		strategy.ObserveTokenLedger(ctx, state)
+		GetStrategy(ctx).SettleLateUsage(ctx, state)
 		if transErr := strategy.TransitionAndLog(ctx, state, session.EventSessionStop, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "lifecycle"), "session stop transition failed",
 				slog.String("error", transErr.Error()))

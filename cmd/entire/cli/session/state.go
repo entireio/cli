@@ -217,6 +217,11 @@ type State struct {
 	//   - Cleared when session is reset (ResetSession deletes the state file entirely)
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids,omitempty"`
 
+	// LateUsageCheckpointID is the last checkpoint the previous turn committed,
+	// for an agent.LateUsageWriter: that turn's tokens are added to it once the
+	// agent has written them. Cleared then, and at the next turn start.
+	LateUsageCheckpointID string `json:"late_usage_checkpoint_id,omitempty"`
+
 	// CheckpointIDs is every checkpoint this session contributed to, oldest
 	// first: the session's own checkpoint history. Unlike TurnCheckpointIDs
 	// and LastCheckpointID it is never cleared.

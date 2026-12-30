@@ -50,6 +50,7 @@ var (
 	_ agent.HomeLayoutProvider          = (*GrokAgent)(nil)
 	_ agent.RestoredSessionPathResolver = (*GrokAgent)(nil)
 	_ agent.UsageCounterSource          = (*GrokAgent)(nil)
+	_ agent.LateUsageWriter             = (*GrokAgent)(nil)
 	_ agent.UserHookInstaller           = (*GrokAgent)(nil)
 )
 

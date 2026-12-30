@@ -16,7 +16,7 @@ anyone else's.
 | `SessionStart` | `SessionStart` | No transcript path. Does not fire for a subagent's session. |
 | `UserPromptSubmit` | `TurnStart` | No transcript path, so it is resolved from the session ID. Grok discards `additionalContext`, so nothing can be injected. |
 | `PostToolUse` | `ToolUse` | Only writes report a file; reading a file does not. |
-| `Stop` | `TurnEnd` | Runs **before** Grok appends the turn's `turn_completed`, so that turn's tokens are picked up at the next event or the commit. |
+| `Stop` | `TurnEnd` | Runs **before** Grok appends the turn's `turn_completed`, so that turn's tokens are picked up at the next event or the commit, and added to the checkpoint the turn committed, if any. |
 | `StopCancelled`, `StopFailure` | `TurnEnd` | Fire instead of `Stop`. |
 | teardown `Stop` | none | `reason` is `shutdown` or `channel_closed` and there is no `promptId`. |
 | `SubagentStop` | the child's `TurnEnd` | Fires inside the child session, which gets no `Stop`. |

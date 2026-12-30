@@ -2,10 +2,13 @@ package strategy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 )
@@ -76,6 +79,68 @@ func ObserveTokenLedger(ctx context.Context, state *SessionState) bool {
 	}
 	state.TokenUsage = ledger.Total()
 	return true
+}
+
+// recordLateUsageCheckpoint notes, at turn end, the last checkpoint the turn
+// committed when its agent has yet to write the turn's usage.
+func recordLateUsageCheckpoint(state *SessionState) {
+	if len(state.TurnCheckpointIDs) == 0 || state.TokenLedger == nil {
+		return
+	}
+	if ag, err := agent.GetByAgentType(state.AgentType); err == nil && agent.WritesUsageAfterTurnEnd(ag) {
+		state.LateUsageCheckpointID = state.TurnCheckpointIDs[len(state.TurnCheckpointIDs)-1]
+	}
+}
+
+// SettleLateUsage is ObserveTokenLedger for the hooks that follow a turn: usage
+// the agent wrote after the turn ended is added to the checkpoint the turn
+// committed (State.LateUsageCheckpointID) instead of waiting for the next one.
+// If it cannot be added it stays pending, so the next checkpoint stores it.
+func (s *ManualCommitStrategy) SettleLateUsage(ctx context.Context, state *SessionState) bool {
+	active := ObserveTokenLedger(ctx, state)
+	if !active || state.LateUsageCheckpointID == "" || !state.TokenLedger.HasPending() {
+		return active
+	}
+	checkpointID := state.LateUsageCheckpointID
+	state.LateUsageCheckpointID = ""
+	logCtx := logging.WithComponent(ctx, "tokens")
+	if err := s.addLateUsage(ctx, state, checkpointID); err != nil {
+		logging.Warn(logCtx, "could not add a finished turn's tokens to its checkpoint; the next one stores them",
+			slog.String("session_id", state.SessionID),
+			slog.String("checkpoint_id", checkpointID),
+			slog.String("error", err.Error()))
+		return active
+	}
+	state.TokenLedger.MarkCheckpointed()
+	logging.Info(logCtx, "added a finished turn's tokens to its checkpoint",
+		slog.String("session_id", state.SessionID),
+		slog.String("checkpoint_id", checkpointID))
+	return active
+}
+
+func (s *ManualCommitStrategy) addLateUsage(ctx context.Context, state *SessionState, checkpointID string) error {
+	cpID, err := id.NewCheckpointID(checkpointID)
+	if err != nil {
+		return fmt.Errorf("checkpoint ID: %w", err)
+	}
+	repo, err := OpenRepository(ctx)
+	if err != nil {
+		return fmt.Errorf("open repository: %w", err)
+	}
+	defer repo.Close()
+	stores, err := checkpoint.Open(ctx, repo, s.hookCheckpointStoreOptions(ctx))
+	if err != nil {
+		return fmt.Errorf("open checkpoint store: %w", err)
+	}
+	if err := stores.Persistent.Write(ctx, checkpoint.SessionTranscript(checkpoint.UpdateOptions{
+		CheckpointID:      cpID,
+		SessionID:         state.SessionID,
+		LateTokenUsage:    state.TokenLedger.Pending(),
+		SessionTokenUsage: SessionTokenUsage(state),
+	})); err != nil {
+		return fmt.Errorf("update checkpoint: %w", err)
+	}
+	return nil
 }
 
 // observeTokenLedger folds one reading of the session's running totals into

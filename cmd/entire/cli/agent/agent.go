@@ -815,6 +815,14 @@ type ParentCountsSubagentUsage interface {
 	ParentCountsSubagentUsage() bool
 }
 
+// LateUsageWriter is implemented by agents that write a turn's token usage only
+// after the hook that ends the turn. A checkpoint the agent committed during the
+// turn cannot hold that usage yet, so it is added at the session's next hook.
+type LateUsageWriter interface {
+	Agent
+	WritesUsageAfterTurnEnd() bool
+}
+
 // SubagentAwareExtractor provides methods for extracting files and tokens including subagents.
 // Agents that support spawning subagents (like Claude Code's Task tool) should implement this
 // to ensure subagent contributions are included in checkpoints.

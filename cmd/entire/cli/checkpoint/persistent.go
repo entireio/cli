@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -335,6 +336,9 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 		return plumbing.ZeroHash, err
 	}
 	sessionIndex, sessionMeta := s.findBackfillSession(ctx, opts, basePath, folders, entries)
+	if opts.LateTokenUsage != nil {
+		return s.addLateTokenUsage(ctx, opts, basePath, folders, sessionIndex, sessionMeta, checkpointSummary, entries)
+	}
 	sessionDir := checkpointSubtreePath(basePath, folders[sessionIndex])
 
 	// Replace transcript (full replace, not append).
@@ -408,18 +412,8 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 		}
 	}
 	if summaryChanged {
-		summaryJSON, err := jsonutil.MarshalIndentWithNewline(checkpointSummary, "", "  ")
-		if err != nil {
-			return plumbing.ZeroHash, fmt.Errorf("failed to marshal checkpoint summary: %w", err)
-		}
-		summaryHash, err := CreateBlobFromContent(s.repo, summaryJSON)
-		if err != nil {
-			return plumbing.ZeroHash, fmt.Errorf("failed to create checkpoint summary blob: %w", err)
-		}
-		entries[rootMetadataPath] = object.TreeEntry{
-			Name: rootMetadataPath,
-			Mode: filemode.Regular,
-			Hash: summaryHash,
+		if err := s.replaceSummary(checkpointSummary, rootMetadataPath, entries); err != nil {
+			return plumbing.ZeroHash, err
 		}
 	}
 
@@ -445,6 +439,57 @@ func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOpt
 	}
 
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
+}
+
+// replaceSummary rewrites the checkpoint's root metadata.json.
+func (s *treeWriter) replaceSummary(summary *CheckpointSummary, rootMetadataPath string, entries map[string]object.TreeEntry) error {
+	summaryJSON, err := jsonutil.MarshalIndentWithNewline(summary, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal checkpoint summary: %w", err)
+	}
+	summaryHash, err := CreateBlobFromContent(s.repo, summaryJSON)
+	if err != nil {
+		return fmt.Errorf("failed to create checkpoint summary blob: %w", err)
+	}
+	entries[rootMetadataPath] = object.TreeEntry{
+		Name: rootMetadataPath,
+		Mode: filemode.Regular,
+		Hash: summaryHash,
+	}
+	return nil
+}
+
+// addLateTokenUsage applies UpdateOptions.LateTokenUsage to one session and the
+// checkpoint's total, returning the new subtree hash. sessionMeta is what
+// findBackfillSession found, which can be another session's.
+func (s *treeWriter) addLateTokenUsage(ctx context.Context, opts UpdateOptions, basePath string, folders []string, sessionIndex int, sessionMeta *Metadata, summary *CheckpointSummary, entries map[string]object.TreeEntry) (plumbing.Hash, error) {
+	if sessionMeta == nil || sessionMeta.SessionID != opts.SessionID {
+		return plumbing.ZeroHash, fmt.Errorf("checkpoint %s has no session %s to add token usage to", opts.CheckpointID, opts.SessionID)
+	}
+	sessionDir := checkpointSubtreePath(basePath, folders[sessionIndex])
+	if err := s.updateSessionMetadata(sessionDir, entries, func(metadata *Metadata) {
+		AddLateTokenUsage(metadata, opts)
+	}); err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("failed to add token usage: %w", err)
+	}
+	_, _, tokenUsage, _, err := s.reaggregateFromEntries(basePath, folders, entries)
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("failed to total token usage: %w", err)
+	}
+	summary.TokenUsage = tokenUsage
+	if err := s.replaceSummary(summary, checkpointSubtreePath(basePath, paths.MetadataFileName), entries); err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return s.buildCheckpointSubtree(ctx, entries, basePath)
+}
+
+// AddLateTokenUsage applies UpdateOptions.LateTokenUsage to a session's metadata.
+func AddLateTokenUsage(metadata *Metadata, opts UpdateOptions) {
+	if opts.SessionTokenUsage != nil && reflect.DeepEqual(metadata.SessionTokenUsage, opts.SessionTokenUsage) {
+		return
+	}
+	metadata.TokenUsage = types.AddTokenUsage(metadata.TokenUsage, opts.LateTokenUsage)
+	metadata.SessionTokenUsage = opts.SessionTokenUsage
 }
 
 // findBackfillSession returns the position of the session with opts.SessionID

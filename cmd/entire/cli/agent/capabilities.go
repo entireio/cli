@@ -386,6 +386,13 @@ func SubagentUsageInParent(ag Agent) bool {
 	return ok && counter.ParentCountsSubagentUsage()
 }
 
+// WritesUsageAfterTurnEnd reports whether ag is a LateUsageWriter. Built-in
+// only: it matters to sessions with a token ledger, which external agents lack.
+func WritesUsageAfterTurnEnd(ag Agent) bool {
+	writer, ok := builtinCapability[LateUsageWriter](ag)
+	return ok && writer.WritesUsageAfterTurnEnd()
+}
+
 // AsSessionBaseDirProvider returns the agent as SessionBaseDirProvider if it implements
 // the interface. No capability declaration is needed since this is a built-in-only feature
 // (external agents use the agent binary's own session resolution).

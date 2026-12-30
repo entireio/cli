@@ -13,3 +13,7 @@ var _ agent.TurnEndHookTimeouter = (*GrokAgent)(nil)
 func (*GrokAgent) TurnEndHookTimeout() time.Duration {
 	return turnEndTimeoutSeconds * time.Second
 }
+
+// WritesUsageAfterTurnEnd implements agent.LateUsageWriter: Grok appends
+// turn_completed, the only record of a turn's usage, after its Stop hooks.
+func (*GrokAgent) WritesUsageAfterTurnEnd() bool { return true }

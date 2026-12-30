@@ -820,8 +820,12 @@ func (s *ManualCommitStrategy) condenseSession(ctx context.Context, repo *git.Re
 	extractDuration := time.Since(extractStart)
 
 	// Read the live transcript now, so a commit in the middle of a turn
-	// stores everything used up to it.
-	if ObserveTokenLedger(ctx, state) {
+	// stores everything used up to it. When this rewrites the checkpoint the
+	// last turn committed (an amend), its late usage belongs in this write.
+	if state.LateUsageCheckpointID == checkpointID.String() {
+		state.LateUsageCheckpointID = ""
+	}
+	if s.SettleLateUsage(ctx, state) {
 		// Child sessions' usage is credited outside the ledger; add it here as
 		// resolveCondensedTokenUsage does, and resetCheckpointWindow rebaselines it.
 		sessionData.TokenUsage = session.WithChildSessionTokens(state.TokenLedger.Pending(), state.PendingChildSessionTokens())

@@ -3670,7 +3670,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	var homeAgentType types.AgentType
 	var started StartedTurn
 	turnStartErr := MutateSessionStateOnSaved(ctx, sessionID, func(state *SessionState) error {
-		out, err := startTurnOnExistingState(ctx, repo, state, turnStartInput{
+		out, err := s.startTurnOnExistingState(ctx, repo, state, turnStartInput{
 			sessionID: sessionID, transcriptPath: transcriptPath, userPrompt: userPrompt,
 			model: model, dedupe: dedupe, resolvedAgentType: resolvedAgentType,
 		})
@@ -3745,7 +3745,7 @@ type turnStartOutput struct {
 // base commit, ErrMutationSkip for an adopted-away session, and
 // ErrDuplicateTurnStart for a repeat of the prompt the running turn started
 // from.
-func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *SessionState, in turnStartInput) (turnStartOutput, error) {
+func (s *ManualCommitStrategy) startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *SessionState, in turnStartInput) (turnStartOutput, error) {
 	var out turnStartOutput
 	sessionID, transcriptPath, userPrompt, model, resolvedAgentType :=
 		in.sessionID, in.transcriptPath, in.userPrompt, in.model, in.resolvedAgentType
@@ -3807,7 +3807,8 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 	// Read before the turn's calls: a transcript rewritten since the last
 	// reading (a resume restoring an older copy) still reads lower than
 	// the session's total, which is how the ledger tells it apart.
-	ObserveTokenLedger(ctx, state)
+	s.SettleLateUsage(ctx, state)
+	state.LateUsageCheckpointID = "" // from here on, usage is this turn's
 	remember := updateSessionAgentHome(ctx, state)
 	out.remember, out.homeAgentType = remember, state.AgentType
 	captureSessionOwner(state)
@@ -4044,6 +4045,7 @@ func (s *ManualCommitStrategy) HandleTurnEnd(ctx context.Context, state *Session
 	}
 
 	hadMidTurnCommits := len(state.TurnCheckpointIDs) > 0
+	recordLateUsageCheckpoint(state)
 
 	// Finalize all checkpoints from this turn with the full transcript.
 	//
