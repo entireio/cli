@@ -18,7 +18,7 @@ import (
 func useOpenCodeCLI(t *testing.T, legacy bool) {
 	t.Helper()
 	prev := detectOpenCodeCLI
-	detectOpenCodeCLI = func(context.Context) openCodeCLI { return openCodeCLI{legacy: legacy} }
+	detectOpenCodeCLI = func(context.Context, string) openCodeCLI { return openCodeCLI{legacy: legacy} }
 	t.Cleanup(func() { detectOpenCodeCLI = prev })
 }
 
@@ -49,7 +49,7 @@ func TestProbeOpenCodeCLI(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			stubOpenCode(t, tt.script)
-			cli, cacheable := probeOpenCodeCLI(t.Context())
+			cli, cacheable := probeOpenCodeCLI(t.Context(), "opencode")
 			if cli.legacy != tt.legacy {
 				t.Fatalf("probe = %+v, want legacy=%v", cli, tt.legacy)
 			}
@@ -213,7 +213,7 @@ func TestWriteSession_OpenCode1DropsStoredPermissions(t *testing.T) {
 func TestRunOpenCodeExportToFile_GuessedVersionFallsBack(t *testing.T) {
 	// No t.Parallel: t.Setenv.
 	prev := detectOpenCodeCLI
-	detectOpenCodeCLI = func(context.Context) openCodeCLI { return openCodeCLI{guessed: true} }
+	detectOpenCodeCLI = func(context.Context, string) openCodeCLI { return openCodeCLI{guessed: true} }
 	t.Cleanup(func() { detectOpenCodeCLI = prev })
 	dir := t.TempDir()
 	// An OpenCode 1: rejects `session export --standalone`, accepts `export <id>`.

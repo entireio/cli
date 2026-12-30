@@ -26,7 +26,7 @@ func TestClassifyOpenCodeExportError(t *testing.T) {
 			name:      "missing executable",
 			err:       &exec.Error{Name: "opencode", Err: exec.ErrNotFound},
 			sessionID: "ses_missing_binary",
-			want:      "OpenCode is not installed or is not available in PATH.",
+			want:      "OpenCode is not installed: no opencode on PATH or in OpenCode's own install locations.",
 		},
 		{
 			name:      "permission denied",
