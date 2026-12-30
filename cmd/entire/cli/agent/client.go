@@ -30,8 +30,8 @@ func IsKnownClient(slug string) bool {
 // processes it starts; it is inherited by their hooks and git hooks.
 const EnvClient = "ENTIRE_CLIENT"
 
-// EnvT3CodeThreadID is set by T3 Code on every agent process it starts (Claude,
-// Codex shells, OpenCode, Pi, Copilot, ACP agents) so tools can find their
+// EnvT3CodeThreadID is set by T3 Code on the agent processes it starts (Claude,
+// Pi, Copilot, ACP agents, and Codex tool shells) so tools can find their
 // thread. Its presence means the session runs inside T3 Code; the value itself
 // is never read or stored.
 const EnvT3CodeThreadID = "T3CODE_THREAD_ID"

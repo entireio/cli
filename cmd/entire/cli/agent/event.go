@@ -115,6 +115,13 @@ type Event struct {
 	// session_meta.originator. Empty when unknown.
 	Client string
 
+	// ClientFromSession reports that the agent's own session data named the
+	// app that started it, even when that app is not an allow-listed client
+	// (Client is then empty). The environment fallback is skipped: a Codex CLI
+	// started from a terminal inside T3 Code inherits T3's variables but is not
+	// a T3 Code session.
+	ClientFromSession bool
+
 	// Timestamp is when the event occurred.
 	Timestamp time.Time
 

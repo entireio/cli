@@ -1243,10 +1243,13 @@ Claude Code binary through the Claude Agent SDK and Codex through `codex
 app-server`. It sits beside `agent` rather than replacing it; model, tokens
 and transcript still belong to the agent. Session state records it the first
 time it is known and never changes it (`adoptEventClient` in `lifecycle.go`).
-The agent's own session data wins over the environment: Codex's
-`session_meta.originator` (`"T3 Code"`) comes first, `ENTIRE_CLIENT=<slug>`
-second, because environment variables are inherited by nested agents and
-terminals the client starts. Values outside the allow-list (`agent/client.go`)
+The agent's own session data wins over the environment, because environment
+variables are inherited by nested agents and terminals the client starts.
+Signals, strongest first: Codex's `session_meta.originator` (`"T3 Code"`;
+any other originator, such as `codex_cli_rs`, records no client and skips the
+environment), then `ENTIRE_CLIENT=<slug>`, then the presence of
+`T3CODE_THREAD_ID`, which T3 Code sets on every agent it starts (Claude, Pi,
+Copilot, ACP agents); its value is never read. Values outside the allow-list (`agent/client.go`)
 are ignored, so the field needs no redaction. A CLI that predates the field
 drops it if it rewrites that session's metadata.
 

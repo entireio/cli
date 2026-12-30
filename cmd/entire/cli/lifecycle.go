@@ -3883,22 +3883,19 @@ func persistEventMetadataToState(event *agent.Event, state *strategy.SessionStat
 }
 
 // adoptEventClient records the app the session runs inside the first time one
-// is known, and reports whether it changed state. The agent's own session data
-// (event.Client) outranks the environment: environment variables are inherited
-// by everything a client spawns, including nested agents and terminals.
-func adoptEventClient(event *agent.Event, state *strategy.SessionState, getenv func(string) string) bool {
+// is known. The agent's own session data outranks the environment: environment
+// variables are inherited by everything a client spawns, including nested
+// agents and terminals, so when the session data names its originator
+// (event.ClientFromSession) the environment is not consulted at all.
+func adoptEventClient(event *agent.Event, state *strategy.SessionState, getenv func(string) string) {
 	if state.Client != "" {
-		return false
+		return
 	}
 	client := event.Client
-	if client == "" {
+	if client == "" && !event.ClientFromSession {
 		client = agent.ClientFromEnv(getenv)
 	}
-	if client == "" {
-		return false
-	}
 	state.Client = client
-	return true
 }
 
 // appendEventSkillEventsToState appends the event's hook-provided skill events

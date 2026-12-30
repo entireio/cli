@@ -717,7 +717,9 @@ func (env *TestEnv) WriteSessionState(sessionID string, state *strategy.SessionS
 // CodexHookRunner executes Codex hooks in the test environment.
 type CodexHookRunner struct {
 	RepoDir string
-	T       interface {
+	// ExtraEnv is appended to every Codex hook subprocess's environment.
+	ExtraEnv []string
+	T        interface {
 		Helper()
 		Fatalf(format string, args ...interface{})
 		Logf(format string, args ...interface{})
@@ -743,6 +745,7 @@ func (r *CodexHookRunner) runCodexHook(hookName string, inputJSON []byte) error 
 	cmd.Dir = r.RepoDir
 	cmd.Stdin = bytes.NewReader(inputJSON)
 	cmd.Env = append(testutil.GitIsolatedEnv(), "ENTIRE_TEST_CODEX_SESSION_DIR="+filepath.Join(r.RepoDir, ".entire", "tmp"))
+	cmd.Env = append(cmd.Env, r.ExtraEnv...)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
