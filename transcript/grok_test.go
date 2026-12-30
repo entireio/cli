@@ -113,3 +113,74 @@ func TestConvert_GrokToolFailure(t *testing.T) {
 		t.Errorf("got %s (err %v)", got, err)
 	}
 }
+
+// Feeding a session as it grows gives the records Convert folds, however the
+// bytes are split.
+func TestGrokAdapter_MatchesConvert(t *testing.T) {
+	t.Parallel()
+	opts := Options{Agent: "grok", CLIVersion: "1.0"}
+	want, err := Convert([]byte(grokUpdatesJSONL), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{1, 7, 500, len(grokUpdatesJSONL)} {
+		adapter := NewGrokAdapter()
+		var records []Record
+		for chunk := range slices.Chunk([]byte(grokUpdatesJSONL), size) {
+			records = append(records, adapter.Feed(chunk)...)
+		}
+		got, err := Fold(records, opts)
+		if err != nil || string(got) != string(want) {
+			t.Errorf("chunks of %d: got %s (err %v), want %s", size, got, err, want)
+		}
+	}
+}
+
+// /rewind undoes a turn and every later one; the next prompt reuses its index.
+func TestConvert_GrokRewind(t *testing.T) {
+	t.Parallel()
+	turn := func(index, prompt, answer string) string {
+		return `{"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"` + prompt + `"},"_meta":{"promptIndex":` + index + `}}}}
+{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + answer + `"}}}}
+{"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":1}}}}
+`
+	}
+	in := turn("0", "one", "ONE") + turn("1", "two", "TWO") + turn("2", "three", "THREE") +
+		`{"params":{"update":{"sessionUpdate":"rewind_marker","target_prompt_index":1}}}` + "\n" +
+		turn("1", "four", "FOUR")
+	texts := func(opts Options) string {
+		t.Helper()
+		got, err := Convert([]byte(in), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, text := range []string{"one", "ONE", "two", "TWO", "three", "THREE", "four", "FOUR"} {
+			if strings.Contains(string(got), `"text":"`+text+`"`) {
+				found = append(found, text)
+			}
+		}
+		return strings.Join(found, " ")
+	}
+	if got := texts(Options{Agent: "grok"}); got != "one ONE four FOUR" {
+		t.Errorf("whole session = %q", got)
+	}
+	// The slice starts inside the second turn, which the marker undoes.
+	if got := texts(Options{Agent: "grok", StartLine: 4}); got != "four FOUR" {
+		t.Errorf("slice = %q", got)
+	}
+}
+
+// A checkpoint can start in the middle of a message, after a commit the model
+// made itself. The tool calls after it are that checkpoint's work.
+func TestConvert_GrokSliceInsideMessage(t *testing.T) {
+	t.Parallel()
+	call := func(id string) string {
+		return `{"params":{"update":{"sessionUpdate":"tool_call","toolCallId":"` + id + `","title":"bash","rawInput":{}}}}` + "\n"
+	}
+	in := []byte(call("before") + call("after"))
+	_, boundary, err := ConvertWithBoundary(in, Options{Agent: "grok", StartLine: 1})
+	if err != nil || boundary != 0 {
+		t.Errorf("boundary = %d (err %v), want 0: the message is still growing", boundary, err)
+	}
+}

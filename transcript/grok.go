@@ -3,6 +3,7 @@ package transcript
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -38,6 +39,9 @@ type GrokUpdate struct {
 	} `json:"_meta"`
 
 	Usage *GrokUsage `json:"usage"`
+
+	// RewindTo is, on a rewind marker, the first prompt /rewind undid.
+	RewindTo *int `json:"target_prompt_index"`
 }
 
 // GrokPath is a file a tool call touched.
@@ -63,6 +67,8 @@ const (
 	GrokToolCall       = "tool_call"
 	GrokToolUpdate     = "tool_call_update"
 	GrokTurnCompleted  = "turn_completed"
+
+	grokRewind = "rewind_marker"
 
 	grokStatusCompleted = "completed"
 	grokStatusFailed    = "failed"
@@ -255,218 +261,307 @@ func isGrokUpdates(content []byte) bool {
 	return false
 }
 
-// GrokPrompts returns the prompts in content, either format.
+// GrokPrompts returns the prompts in content, either format. A prompt undone
+// by /rewind was still typed, so it is included.
 func GrokPrompts(content []byte) []string {
 	var prompts []string
-	for _, line := range grokLines(content) {
-		if line.kind == TypeUser {
-			prompts = append(prompts, line.text())
+	for _, message := range readGrok(content).messages {
+		if message.role == TypeUser {
+			prompts = append(prompts, message.text)
 		}
 	}
 	return prompts
 }
 
-// compactGrok converts either Grok format into the compact format.
-func compactGrok(content []byte, opts Options) []byte {
+// compactGrok converts either Grok format into the compact format by folding
+// its records, so checkpoints and live streams share one path. The whole
+// transcript is read even for a slice, since a /rewind in the slice can undo
+// turns that start before it. A message that spans the start is in the slice.
+func compactGrok(content []byte, opts Options) ([]byte, error) {
+	r := readGrok(content)
+	f := NewFolder(opts)
+	if _, err := f.Apply(r.out); err != nil {
+		return nil, fmt.Errorf("folding grok transcript records: %w", err)
+	}
 	var out []byte
-	for _, line := range grokLines(content) {
-		if compact, ok := line.compact(opts); ok {
-			appendLine(&out, compact)
+	for _, message := range r.messages {
+		if message.grew <= opts.StartLine {
+			continue
+		}
+		if line, ok := f.Line(message.id); ok {
+			out = append(out, line...)
+			out = append(out, '\n')
 		}
 	}
-	return out
+	return out, nil
 }
 
-// grokLine is one compact line being assembled.
-type grokLine struct {
-	kind   string
-	ts     int64
-	blocks []grokOutBlock
-	usage  *CallUsage
+// GrokAdapter turns a Grok updates.jsonl into transcript records as it is
+// written. Feed accepts the transcript in chunks split anywhere, and the
+// records depend only on the bytes fed. Convert folds the same records.
+//
+// Grok only appends to the file. /rewind appends a marker naming the first
+// turn it undoes, whose messages are then dropped (OpDrop). A message is keyed
+// by the line it starts on. Records carry no redaction: redact the transcript
+// before feeding it.
+type GrokAdapter struct {
+	lines  lineSplitter
+	reader grokReader
+}
+
+// NewGrokAdapter returns an adapter for one updates.jsonl, to be fed from its
+// first line.
+func NewGrokAdapter() *GrokAdapter {
+	return &GrokAdapter{reader: newGrokReader()}
+}
+
+// Feed consumes the next chunk of the transcript and returns the records
+// implied by every line it completed. A trailing partial line is held until a
+// later chunk completes it.
+func (a *GrokAdapter) Feed(chunk []byte) []Record {
+	a.reader.out = nil
+	a.lines.feed(chunk, func(line []byte) bool {
+		a.reader.update(line)
+		return true
+	})
+	return a.reader.out
+}
+
+// grokMessage is one message: a prompt, or the text the model wrote and the
+// tool calls it made after it.
+type grokMessage struct {
+	id      string
+	grew    int // the source line that last added text or a tool call, from 1
+	role    string
+	ts      json.RawMessage
+	prompt  int    // the index of the prompt it is or answers
+	text    string // its text so far
+	ended   bool   // it has its turn's usage: a tool call starts a new message
+	dropped bool
 }
 
 type grokOutBlock struct {
-	Type   string          `json:"type,omitempty"`
-	Text   string          `json:"text,omitempty"`
-	ID     string          `json:"id,omitempty"`
-	Name   string          `json:"name,omitempty"`
-	Input  json.RawMessage `json:"input,omitempty"`
-	Result *ToolResult     `json:"result,omitempty"`
+	Type  string          `json:"type,omitempty"`
+	Text  string          `json:"text,omitempty"`
+	ID    string          `json:"id,omitempty"`
+	Name  string          `json:"name,omitempty"`
+	Input json.RawMessage `json:"input,omitempty"`
 }
 
-func (l *grokLine) text() string {
-	var sb strings.Builder
-	for _, block := range l.blocks {
-		sb.WriteString(block.Text)
-	}
-	return sb.String()
-}
-
-func (l *grokLine) compact(opts Options) (transcriptLine, bool) {
-	content, err := json.Marshal(l.blocks)
-	if err != nil {
-		return transcriptLine{}, false
-	}
-	line := newTranscriptLine(opts)
-	line.Type, line.Content = l.kind, content
-	if l.ts > 0 {
-		if ts, err := json.Marshal(time.Unix(l.ts, 0).UTC().Format(time.RFC3339)); err == nil {
-			line.TS = ts
-		}
-	}
-	if l.usage != nil {
-		applyCallUsage(&line, l.usage)
-	}
-	return line, true
-}
-
-// grokBuilder assembles lines. A line holds one message: the text the model
-// wrote and the tool calls it made after it.
-type grokBuilder struct {
-	lines []*grokLine
-	// calls finds a tool call's block for its result.
-	calls map[string]*grokOutBlockRef
+// grokReader reads either format line by line into records.
+type grokReader struct {
+	out      []Record
+	line     int
+	messages []*grokMessage
+	calls    map[string]*grokMessage // the message each tool call is in
 	// chunk is the kind of the last entry, which the next chunk continues.
 	chunk string
-	// prompt is the index of the last prompt; a new one starts a new line.
+	// prompt is the index of the last prompt; a new one starts a new message.
 	prompt int
 	model  string
 }
 
-type grokOutBlockRef struct {
-	line  *grokLine
-	index int
+func newGrokReader() grokReader {
+	return grokReader{calls: map[string]*grokMessage{}}
 }
 
-func grokLines(content []byte) []*grokLine {
-	b := &grokBuilder{calls: map[string]*grokOutBlockRef{}}
-	history := IsGrokHistory(content)
-	for raw := range bytes.SplitSeq(content, []byte{'\n'}) {
-		if history {
-			var message GrokHistoryMessage
-			if json.Unmarshal(raw, &message) == nil {
-				b.addMessage(message)
-			}
-		} else if update, ts, ok := ParseGrokUpdate(raw); ok {
-			b.addUpdate(update, ts)
+func readGrok(content []byte) grokReader {
+	r := newGrokReader()
+	read := r.update
+	if IsGrokHistory(content) {
+		read = r.history
+	}
+	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
+		read(line)
+	}
+	return r
+}
+
+// last returns the last message, or nil.
+func (r *grokReader) last() *grokMessage {
+	if len(r.messages) == 0 {
+		return nil
+	}
+	return r.messages[len(r.messages)-1]
+}
+
+func (r *grokReader) emit(record Record, blocks ...grokOutBlock) {
+	if len(blocks) > 0 {
+		content, err := json.Marshal(blocks)
+		if err != nil {
+			return
+		}
+		record.Content = content
+	}
+	r.out = append(r.out, record)
+}
+
+// add starts a message.
+func (r *grokReader) add(role string, ts int64, text string, blocks ...grokOutBlock) *grokMessage {
+	m := &grokMessage{id: fmt.Sprintf("grok:line-%d", r.line), grew: r.line, role: role, prompt: r.prompt, text: text}
+	if ts > 0 {
+		if raw, err := json.Marshal(time.Unix(ts, 0).UTC().Format(time.RFC3339)); err == nil {
+			m.ts = raw
 		}
 	}
-	return b.lines
+	r.messages = append(r.messages, m)
+	r.emit(Record{Op: OpMessage, ID: m.id, Role: role, TS: m.ts}, blocks...)
+	return m
 }
 
-func (b *grokBuilder) add(line *grokLine) *grokLine {
-	b.lines = append(b.lines, line)
-	return line
-}
-
-// assistant returns the line a new block of the model's message belongs to.
-func (b *grokBuilder) assistant(ts int64) *grokLine {
-	if n := len(b.lines); n > 0 && b.lines[n-1].kind == TypeAssistant && b.lines[n-1].usage == nil {
-		return b.lines[n-1]
+func grokTextBlock(role, text string) grokOutBlock {
+	if role == TypeUser {
+		return grokOutBlock{Text: text}
 	}
-	return b.add(&grokLine{kind: TypeAssistant, ts: ts})
+	return grokOutBlock{Type: ContentTypeText, Text: text}
 }
 
-func (b *grokBuilder) addUpdate(u GrokUpdate, ts int64) {
+// update reads a line of updates.jsonl.
+func (r *grokReader) update(line []byte) {
+	r.line++
+	u, ts, ok := ParseGrokUpdate(line)
+	if !ok {
+		return
+	}
 	if u.Meta.ModelID != "" {
-		b.model = u.Meta.ModelID
+		r.model = u.Meta.ModelID
 	}
-	previous := b.chunk
-	if index := u.Meta.PromptIndex; index != nil && *index != b.prompt {
-		b.prompt, previous = *index, ""
+	previous := r.chunk
+	if index := u.Meta.PromptIndex; index != nil && *index != r.prompt {
+		r.prompt, previous = *index, ""
 	}
 	switch u.Kind {
 	case GrokUserChunk, GrokAssistantChunk:
-		if b.addText(u, ts, previous == u.Kind) {
-			b.chunk = u.Kind
+		if r.addText(u, ts, previous == u.Kind) {
+			r.chunk = u.Kind
 		} else if previous != u.Kind {
-			b.chunk = "" // an image: text after it has no line to continue
+			r.chunk = "" // an image: text after it has no message to continue
 		}
 	case GrokToolCall:
-		b.chunk = u.Kind
+		r.chunk = u.Kind
 		name := u.Meta.Tool.Name
 		if name == "" {
 			name = u.Title
 		}
-		b.addCall(ts, u.ToolCallID, name, u.RawInput)
+		r.addCall(ts, grokOutBlock{Type: ContentTypeToolUse, ID: u.ToolCallID, Name: name, Input: u.RawInput})
 	case GrokToolUpdate:
 		if u.Status == grokStatusCompleted || u.Status == grokStatusFailed {
-			b.setResult(u.toolResult())
+			r.setResult(u.toolResult())
 		}
 	case GrokTurnCompleted:
-		b.chunk = u.Kind
-		if n := len(b.lines); u.Usage != nil && n > 0 && b.lines[n-1].kind == TypeAssistant {
-			b.lines[n-1].usage = &CallUsage{
-				Model:            b.model,
-				InputTokens:      int64(max(u.Usage.InputTokens-u.Usage.CachedReadTokens-u.Usage.CacheCreationTokens, 0)),
-				OutputTokens:     int64(u.Usage.OutputTokens),
-				CacheReadTokens:  int64(u.Usage.CachedReadTokens),
-				CacheWriteTokens: int64(u.Usage.CacheCreationTokens),
-				ReasoningTokens:  int64(u.Usage.ReasoningTokens),
-			}
+		r.chunk = u.Kind
+		r.setUsage(u.Usage)
+	case grokRewind:
+		r.chunk = u.Kind
+		if u.RewindTo != nil {
+			r.rewind(*u.RewindTo)
 		}
 	}
 }
 
 // addText adds a chunk of a message, joining it to the chunk it continues.
 // False means the chunk has no text.
-func (b *grokBuilder) addText(u GrokUpdate, ts int64, continues bool) bool {
+func (r *grokReader) addText(u GrokUpdate, ts int64, continues bool) bool {
 	text := u.chunkText()
 	if text == "" {
 		return false
 	}
-	if n := len(b.lines); continues && n > 0 {
-		blocks := b.lines[n-1].blocks
-		blocks[len(blocks)-1].Text += text
+	if m := r.last(); continues && m != nil {
+		m.text += text
+		m.grew = r.line
+		r.emit(Record{Op: OpMessage, ID: m.id, Role: m.role, TS: m.ts}, grokTextBlock(m.role, m.text))
 		return true
 	}
+	role := TypeAssistant // after a tool call too: it is the model's next message
 	if u.Kind == GrokUserChunk {
-		b.add(&grokLine{kind: TypeUser, ts: ts, blocks: []grokOutBlock{{Text: text}}})
-		return true
+		role = TypeUser
 	}
-	// Text after a tool call is the model's next message.
-	b.add(&grokLine{kind: TypeAssistant, ts: ts, blocks: []grokOutBlock{{Type: ContentTypeText, Text: text}}})
+	r.add(role, ts, text, grokTextBlock(role, text))
 	return true
 }
 
-func (b *grokBuilder) addCall(ts int64, id, name string, input json.RawMessage) {
-	line := b.assistant(ts)
-	line.blocks = append(line.blocks, grokOutBlock{Type: ContentTypeToolUse, ID: id, Name: name, Input: input})
-	b.calls[id] = &grokOutBlockRef{line: line, index: len(line.blocks) - 1}
+// addCall adds a tool call to the model's message, or starts one.
+func (r *grokReader) addCall(ts int64, call grokOutBlock) {
+	m := r.last()
+	if m == nil || m.role != TypeAssistant || m.ended || m.dropped {
+		m = r.add(TypeAssistant, ts, "", call)
+	} else {
+		m.grew = r.line
+		// An append without the message's time would clear it.
+		r.emit(Record{Op: OpAppend, ID: m.id, TS: m.ts}, call)
+	}
+	r.calls[call.ID] = m
 }
 
-// setResult adds a result to its call. A slice can start after the call; its
-// result is then dropped, as for the other formats.
-func (b *grokBuilder) setResult(result toolResultEntry) {
-	if call := b.calls[result.toolUseID]; call != nil {
-		call.line.blocks[call.index].Result = toolResult(result)
+// setResult adds a result to its call. One whose call was never read is
+// dropped, as for the other formats.
+func (r *grokReader) setResult(result toolResultEntry) {
+	if m := r.calls[result.toolUseID]; m != nil {
+		r.emit(Record{Op: OpResult, ID: m.id, ToolUseID: result.toolUseID, Result: toolResult(result)})
 	}
 }
 
-func (b *grokBuilder) addMessage(m GrokHistoryMessage) {
+// setUsage puts a turn's usage on its last message.
+func (r *grokReader) setUsage(usage *GrokUsage) {
+	m := r.last()
+	if usage == nil || m == nil || m.role != TypeAssistant || m.dropped {
+		return
+	}
+	m.ended = true
+	r.emit(Record{Op: OpUsage, ID: m.id, Usage: &CallUsage{
+		Model:            r.model,
+		InputTokens:      int64(max(usage.InputTokens-usage.CachedReadTokens-usage.CacheCreationTokens, 0)),
+		OutputTokens:     int64(usage.OutputTokens),
+		CacheReadTokens:  int64(usage.CachedReadTokens),
+		CacheWriteTokens: int64(usage.CacheCreationTokens),
+		ReasoningTokens:  int64(usage.ReasoningTokens),
+	}})
+}
+
+// rewind drops the messages of prompt index to and every later one.
+func (r *grokReader) rewind(to int) {
+	for _, m := range r.messages {
+		if m.prompt >= to && !m.dropped {
+			m.dropped = true
+			r.emit(Record{Op: OpDrop, ID: m.id})
+		}
+	}
+}
+
+// history reads a line of chat_history.jsonl.
+func (r *grokReader) history(line []byte) {
+	r.line++
+	var m GrokHistoryMessage
+	if json.Unmarshal(line, &m) != nil {
+		return
+	}
 	switch m.Type {
 	case TypeUser:
 		if prompt := m.prompt(); prompt != "" {
-			b.add(&grokLine{kind: TypeUser, blocks: []grokOutBlock{{Text: prompt}}})
+			r.add(TypeUser, 0, prompt, grokTextBlock(TypeUser, prompt))
 		}
 	case TypeAssistant:
-		line := &grokLine{kind: TypeAssistant}
-		if text := m.text(); text != "" {
-			line.blocks = append(line.blocks, grokOutBlock{Type: ContentTypeText, Text: text})
+		var blocks []grokOutBlock
+		text := m.text()
+		if text != "" {
+			blocks = append(blocks, grokTextBlock(TypeAssistant, text))
 		}
 		for _, call := range m.ToolCalls {
 			input := json.RawMessage(call.Arguments)
 			if !json.Valid(input) {
 				input = nil
 			}
-			line.blocks = append(line.blocks, grokOutBlock{Type: ContentTypeToolUse, ID: call.ID, Name: call.Name, Input: input})
-			b.calls[call.ID] = &grokOutBlockRef{line: line, index: len(line.blocks) - 1}
+			blocks = append(blocks, grokOutBlock{Type: ContentTypeToolUse, ID: call.ID, Name: call.Name, Input: input})
 		}
-		if len(line.blocks) > 0 {
-			b.add(line)
+		if len(blocks) == 0 {
+			return
+		}
+		message := r.add(TypeAssistant, 0, text, blocks...)
+		for _, call := range m.ToolCalls {
+			r.calls[call.ID] = message
 		}
 	case "tool_result":
-		b.setResult(toolResultEntry{toolUseID: m.ToolCallID, output: m.text()})
+		r.setResult(toolResultEntry{toolUseID: m.ToolCallID, output: m.text()})
 	}
 }
 

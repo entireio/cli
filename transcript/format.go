@@ -87,6 +87,8 @@ func convertAs(content []byte, format string, opts Options) ([]byte, error) {
 		return compactPi(content, opts)
 	case FormatCodex:
 		return compactCodex(content, opts)
+	case FormatGrok:
+		return compactGrok(content, opts)
 	}
 
 	truncated := SliceFromLine(content, opts.StartLine)
@@ -98,8 +100,6 @@ func convertAs(content []byte, format string, opts Options) ([]byte, error) {
 		return compactCopilot(truncated, opts)
 	case FormatDroid:
 		return compactDroid(truncated, opts)
-	case FormatGrok:
-		return compactGrok(truncated, opts), nil
 	case FormatClaudeCode:
 		return foldJSONL(truncated, opts, NewClaudeAdapter())
 	case FormatCursor:
