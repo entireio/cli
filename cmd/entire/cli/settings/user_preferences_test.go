@@ -74,6 +74,45 @@ func TestUserTier_ReposEntryMatchesByOrigin(t *testing.T) {
 	}
 }
 
+func TestSetRepoSessionIntentDisabled_ResolvesSSHAlias(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	calls := testutil.InstallFakeSSH(t, map[string]string{"github-work": "github.com"})
+	root, _, _ := newUserTierRepo(t)
+	testutil.InitRepo(t, root)
+	testutil.AddRemote(t, root, "origin", "git@github-work:Acme/Widgets.git")
+
+	keys, err := SetRepoSessionIntentDisabled(t.Context(), root, true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gh/acme/widgets"}, keys)
+	assert.Equal(t, []string{"github-work"}, calls(), "fetch and push share one lookup")
+}
+
+func TestUserTier_SessionIntentOptOutWithSSHAlias(t *testing.T) {
+	testutil.IsolateGitConfigEnv(t)
+	testutil.InstallFakeSSH(t, map[string]string{"github-work": "github.com", "broken": ""})
+
+	for _, tc := range []struct {
+		name, host, key string
+		wantEnabled     bool
+	}{
+		{"GitHub alias", "github-work", "gh/acme/widgets", false},
+		{"existing alias entry", "github-work", "github-work/acme/widgets", false},
+		{"unrelated host", "git.example.com", "gh/acme/widgets", true},
+		{"failed lookup", "broken", "gh/acme/widgets", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, project, local := newUserTierRepo(t)
+			testutil.InitRepo(t, root)
+			testutil.AddRemote(t, root, "origin", "git@"+tc.host+":acme/widgets.git")
+			writeUserSettings(t, `{"repos":{"`+tc.key+`":{"disable_session_intent":true}}}`)
+
+			s, err := loadMergedSettings(t.Context(), project, "", local)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnabled, s.IsSessionIntentEnabled())
+		})
+	}
+}
+
 // The allowlist is the boundary. An unknown key drops that block alone, with a
 // reason recorded — it must never fail the load, because a mistyped review
 // preference would then take the whole repository's settings down with it.
