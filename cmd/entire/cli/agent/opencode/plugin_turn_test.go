@@ -62,6 +62,26 @@ func v1Busy(session string) map[string]any {
 	return v1Event("session.status", map[string]any{"sessionID": session, "status": map[string]any{"type": "busy"}})
 }
 
+// The OpenCode 1 bus can start a prompt without awaiting session.created.
+// Delay session-start so an overlapping first turn would finish before it.
+func TestPlugin_FirstTurnWaitsForSessionStart(t *testing.T) {
+	t.Parallel()
+	created := v1SessionEvent("session.created", "ses_a")
+	created["noWait"] = true
+	const slowStart = `#!/bin/sh
+body=$(cat)
+if [ "$3" = session-start ]; then sleep 0.4; fi
+printf '%s\t%s\n' "$3" "$body" >> "$HOOK_LOG"
+`
+	got := runPluginV1ScenarioWith(t, slowStart, []map[string]any{
+		created, v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "first prompt", false),
+		v1Busy("ses_a"), v1Transform("ses_a"), v1Assistant("ses_a", "reply", "m"),
+		v1Idle("ses_a"), v1SessionEvent("session.deleted", "ses_a"),
+	})
+	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}, hookStrings(got))
+	require.Equal(t, "first prompt", got[1].Payload["prompt"])
+}
+
 func TestPlugin_TurnStartUsesCurrentAssistantModel(t *testing.T) {
 	t.Parallel()
 	var steps []map[string]any

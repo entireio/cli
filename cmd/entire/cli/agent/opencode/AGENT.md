@@ -40,6 +40,11 @@ probe script that is not kept in the repo.
 
 ## OpenCode 1 turns
 
+OpenCode 1 can deliver the first prompt before an asynchronous
+`session.created` handler returns. Run `session-start` synchronously on
+creation or at the first turn of a resumed session. Both paths share the
+same per-session flag, so the first turn always follows a single start.
+
 Each top-level session keeps its own message IDs, model and one-time context
 injection. `chat.message` supplies the resolved parts before OpenCode saves
 the user message. The plugin remembers the last saved prompt, excluding

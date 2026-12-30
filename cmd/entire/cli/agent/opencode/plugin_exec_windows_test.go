@@ -13,9 +13,8 @@ import (
 // TestWindowsPlugin_IgnoresWorkingDirectorySh runs the plugin under Node, with
 // each plugin API, from a directory holding decoy sh.com, sh.exe and
 // entire.exe, and checks that hooks reach the `entire` on PATH through the sh
-// on PATH and that no decoy runs. Without an sh on PATH no hook runs, nothing
-// fails, and the decoys stay untouched. OpenCode itself runs plugins under Bun,
-// which this does not cover.
+// on PATH or the shell bundled with Git for Windows. With neither available,
+// no hook runs. The decoys must stay untouched in all cases.
 func TestWindowsPlugin_IgnoresWorkingDirectorySh(t *testing.T) {
 	t.Parallel()
 	sh, err := exec.LookPath("sh")
@@ -34,7 +33,7 @@ func TestWindowsPlugin_IgnoresWorkingDirectorySh(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			testutil.PlantDecoys(t, dir, decoy, "sh.com", "sh.exe", "entire.exe", "powershell.exe")
+			testutil.PlantDecoys(t, dir, decoy, "sh.com", "sh.exe", "git.exe", "entire.exe", "powershell.exe")
 			log := testutil.RunNodeWithHookLog(t, dir, filepath.Join(dir, "driver.mjs"), pathDirs,
 				[]string{api.env}, filepath.Join(dir, "entire.ts"))
 			return dir, log
@@ -49,7 +48,28 @@ func TestWindowsPlugin_IgnoresWorkingDirectorySh(t *testing.T) {
 			}
 		})
 
-		t.Run(api.name+"/no sh on PATH", func(t *testing.T) {
+		t.Run(api.name+"/Git cmd only", func(t *testing.T) {
+			t.Parallel()
+			// Git for Windows installs sh.exe in bin and usr/bin. Give
+			// the plugin only the cmd directory from that installation.
+			root := filepath.Dir(filepath.Dir(sh))
+			if strings.EqualFold(filepath.Base(root), "usr") {
+				root = filepath.Dir(root)
+			}
+			cmd := filepath.Join(root, "cmd")
+			if _, err := os.Stat(filepath.Join(cmd, "git.exe")); err != nil {
+				t.Skipf("sh at %s is outside a Git for Windows installation", sh)
+			}
+			dir, log := run(t, []string{cmd, system32})
+			testutil.AssertNoDecoyRan(t, dir)
+			for _, hook := range []string{"session-start", "turn-start", "turn-end"} {
+				if strings.Count(log, hook+" pathonly=1") != 1 {
+					t.Fatalf("expected one %s via the bundled shell, got %q", hook, log)
+				}
+			}
+		})
+
+		t.Run(api.name+"/no sh or Git on PATH", func(t *testing.T) {
 			t.Parallel()
 			dir, log := run(t, []string{system32})
 			testutil.AssertNoDecoyRan(t, dir)

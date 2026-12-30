@@ -433,7 +433,7 @@ func TestCommittedDogfoodPluginIsCurrent(t *testing.T) {
 
 // TestPlugin_SpawnsHooksUnderNode is the #2014 canary: load the installed plugin
 // under Node (Desktop's runtime) and assert hooks actually spawn. Covers both
-// async spawn (session-start via session.created) and sync spawnSync (turn-end
+// async spawn (compaction via session.compacted) and sync spawnSync (turn-end
 // via session.status). Before the child_process fix this threw
 // ReferenceError: Bun is not defined inside a swallowed catch, so hooks
 // silently never ran.
@@ -491,6 +491,9 @@ await handlers.event({
 })
 await handlers["shell.env"]({ sessionID: "sess-canary" }, { env: {} })
 await handlers.event({
+  event: { type: "session.compacted", properties: { sessionID: "sess-canary" } },
+})
+await handlers.event({
   event: {
     type: "session.status",
     properties: { status: { type: "idle" }, sessionID: "sess-canary" },
@@ -515,7 +518,10 @@ await handlers.event({
 	}
 	marker := string(got)
 	if !strings.Contains(marker, "session-start") {
-		t.Fatalf("expected session-start (async spawn) in marker, got %q\nnode output:\n%s", marker, out)
+		t.Fatalf("expected session-start in marker, got %q\nnode output:\n%s", marker, out)
+	}
+	if !strings.Contains(marker, "compaction") {
+		t.Fatalf("expected compaction (async spawn) in marker, got %q\nnode output:\n%s", marker, out)
 	}
 	if !strings.Contains(marker, "turn-end") {
 		t.Fatalf("expected turn-end (sync spawnSync) in marker, got %q\nnode output:\n%s", marker, out)

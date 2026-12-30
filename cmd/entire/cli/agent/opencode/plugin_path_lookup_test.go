@@ -10,8 +10,8 @@ import (
 
 // pathLookupDriver loads the plugin and fires hooks through every way it
 // starts one. Under OPENCODE=1 the default export is the OpenCode 1 plugin:
-// session.created starts session-start with spawn, an idle status starts
-// turn-end with spawnSync. Otherwise it is the OpenCode 2 plugin: a prompt
+// session.created starts session-start with spawnSync, and session.compacted
+// starts compaction with spawn. Otherwise it is the OpenCode 2 plugin: a prompt
 // starts session-start and turn-start with runHook, and cleanup starts
 // turn-end and session-end with runDetached.
 const pathLookupDriver = `
@@ -23,6 +23,7 @@ if (typeof plugin === "function") {
   await h.event({ event: { type: "message.updated", properties: { info: { id: "m", sessionID: "s1", role: "user" } } } })
   await h.event({ event: { type: "session.status", properties: { status: { type: "busy" }, sessionID: "s1" } } })
   await h["shell.env"]({ sessionID: "s1" }, { env: {} })
+  await h.event({ event: { type: "session.compacted", properties: { sessionID: "s1" } } })
   await h.event({ event: { type: "session.status", properties: { status: { type: "idle" }, sessionID: "s1" } } })
 } else {
   const hooks = {}
@@ -43,20 +44,58 @@ if (typeof plugin === "function") {
 // host; the Windows CI job also runs it with Windows path rules.
 func TestPlugin_WindowsStartsShFromPath(t *testing.T) {
 	t.Parallel()
-	for _, api := range []struct {
-		name   string
-		env    string
-		starts int
-	}{
-		{"opencode1", "OPENCODE=1", 3},
-		{"opencode2", "OPENCODE=", 4},
-	} {
-		testutil.RunShPathLookupCases(t, api.name+"/", api.starts, renderPlugin(), "entire.ts",
+	for _, api := range []struct{ name, env string }{{"opencode1", "OPENCODE=1"}, {"opencode2", "OPENCODE="}} {
+		testutil.RunShPathLookupCases(t, api.name+"/", 4, renderPlugin(), "entire.ts",
 			func(t *testing.T, dir string, cfg testutil.SpawnLookupConfig) []testutil.SpawnCall {
 				t.Helper()
 				return testutil.RunNodeRecordingSpawns(t, dir, pathLookupDriver, cfg,
 					[]string{api.env}, filepath.Join(dir, "entire.ts"))
 			})
+	}
+}
+
+// The default Git for Windows PATH entry contains git.exe but no shell.
+// Check both APIs, including the case where an explicit sh takes precedence.
+func TestPlugin_WindowsGitCmdShell(t *testing.T) {
+	t.Parallel()
+	for _, api := range []struct{ name, env string }{{"opencode1", "OPENCODE=1"}, {"opencode2", "OPENCODE="}} {
+		t.Run(api.name, func(t *testing.T) {
+			t.Parallel()
+			work := t.TempDir()
+			plugin := filepath.Join(work, "entire.ts")
+			if err := os.WriteFile(plugin, []byte(renderPlugin()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteEmptyFiles(t, work, "sh.exe", "git.exe")
+			testutil.WriteEmptyFiles(t, filepath.Join(work, "cmd"), "git.exe")
+			testutil.WriteEmptyFiles(t, filepath.Join(work, "bin"), "sh.exe")
+			git := filepath.Join(t.TempDir(), "Git For Windows")
+			cmd := filepath.Join(git, "cmd")
+			bin := filepath.Join(git, "bin")
+			usrBin := filepath.Join(git, "usr", "bin")
+			testutil.WriteEmptyFiles(t, cmd, "git.exe")
+			testutil.WriteEmptyFiles(t, usrBin, "sh.exe")
+			check := func(want string, dirs ...string) {
+				t.Helper()
+				cfg := testutil.SpawnLookupConfig{Platform: "win32", Path: dirs}
+				got := testutil.RunNodeRecordingSpawns(t, work, pathLookupDriver, cfg, []string{api.env}, plugin)
+				if want == "" {
+					testutil.AssertSpawns(t, got, 0, "", "")
+					return
+				}
+				testutil.AssertSpawns(t, got, 4, filepath.Join(want, "sh.exe"), "1")
+			}
+			check("", "", ".", "cmd")
+			shims := filepath.Join(git, "shims")
+			testutil.WriteEmptyFiles(t, shims, "git.exe")
+			check("", shims)
+			check(usrBin, "cmd", cmd)
+			testutil.WriteEmptyFiles(t, bin, "sh.exe")
+			check(bin, cmd)
+			explicit := t.TempDir()
+			testutil.WriteEmptyFiles(t, explicit, "sh.exe")
+			check(explicit, cmd, explicit)
+		})
 	}
 }
 

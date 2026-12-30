@@ -21,7 +21,7 @@ import type { Plugin } from "@opencode-ai/plugin"
 // On Windows, Bun and Node look for a program started by bare name in the
 // child's working directory before PATH, so an sh.exe at a repository root
 // would run in place of the shell the hooks start. On Windows the hooks
-// therefore start the first sh on PATH by its full path, and give it
+// therefore start a shell by its full path (see hookShell), and give it
 // NoDefaultCurrentDirectoryInExePath=1 so cmd.exe, and other Windows programs
 // that honour the variable, started further down also resolve from PATH only.
 // This process's own environment is left as it is.
@@ -56,14 +56,31 @@ function stillHereCheckDue(lastChecked: Map<string, number>, sessionID: string):
   return true
 }
 
-// hookShell returns the program the hooks start as `sh`: the bare name off
-// Windows, where lookup already uses PATH only; on Windows the full path of
-// the first sh on PATH, or null when there is none, in which case the hook is
-// skipped as a missing sh always was. Looked up once per process.
+// Resolve once on Windows. An explicit shell on PATH takes precedence over
+// the shell bundled with Git for Windows.
 function hookShell(): string | null {
   if (process.platform !== "win32") return "sh"
-  if (shPath === undefined) shPath = findOnPath("sh")
+  if (shPath === undefined) shPath = findOnPath("sh") ?? gitForWindowsShell()
   return shPath
+}
+
+// The standard installation adds only Git\cmd to PATH. Derive the shell
+// from that installation's git.exe, never from a relative PATH entry,
+// a git shim in some other directory, or the repository being served.
+function gitForWindowsShell(): string | null {
+  const git = findOnPath("git")
+  if (!git || path.basename(git).toLowerCase() !== "git.exe") return null
+  const cmd = path.dirname(git)
+  if (path.basename(cmd).toLowerCase() !== "cmd") return null
+  const root = path.dirname(cmd)
+  for (const sh of [path.join(root, "bin", "sh.exe"), path.join(root, "usr", "bin", "sh.exe")]) {
+    try {
+      if (statSync(sh).isFile()) return sh
+    } catch {
+      // This installation may lack the launcher or the shell itself.
+    }
+  }
+  return null
 }
 
 // findOnPath returns the first name+extension file in a PATH directory,
@@ -355,6 +372,14 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
     state.pending.length = 0
   }
 
+  // OpenCode 1 does not await session.created before delivering the first
+  // prompt or a deletion. Finish the start before either can overtake it.
+  function ensureSessionStarted(sessionID: string, state: Session) {
+    if (state.started) return
+    state.started = true
+    callHookSync("session-start", { session_id: sessionID })
+  }
+
   // A shell reports busy before its own input exists. Wait for the busy
   // execution's assistant to identify its parent, or take the latest saved
   // message at an awaited model or tool hook if the event was missed.
@@ -365,10 +390,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
     if (sessions.get(sessionID) !== state || state.active) return
     const id = parentID ?? state.pending.at(-1)
     if (!id || !state.pending.includes(id)) return
-    if (!state.started) {
-      state.started = true
-      callHookSync("session-start", { session_id: sessionID })
-    }
+    ensureSessionStarted(sessionID, state)
     const prompt = state.prompts.get(id) ?? ""
     clearPending(state)
     state.active = true
@@ -676,10 +698,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
         switch (event.type) {
           case "session.created": {
             if (!info?.id) break
-            const state = sessionState(info.id, true)
-            if (state.started) break
-            state.started = true
-            await callHook("session-start", { session_id: info.id })
+            ensureSessionStarted(info.id, sessionState(info.id, true))
             break
           }
 
