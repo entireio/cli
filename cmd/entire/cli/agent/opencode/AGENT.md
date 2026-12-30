@@ -195,13 +195,16 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   running. Unix shells poll each PID for up to 120s. On Windows the system
   PowerShell runs `Wait-Process` on native PIDs with a 120s timeout. The next
   `turn-start` waits for outstanding hooks in its own session. Every
-  subagent stop also waits for that call's `subagent-start`. Cleanup waits up
-  to 2.5s for the final hooks; a slower `turn-end` can still be running when
-  the next `opencode run` starts. Prompts and events share a queue per
-  top-level session. The prompt hook waits up to 60s for its place in the
-  queue and its hooks. If that deadline expires, the prompt keeps its place
-  ahead of later execution events. Other sessions continue independently.
-  Hooks run without the
+  subagent stop also waits for that call's `subagent-start`. The start
+  runs in its own process group so it can finish during host shutdown.
+  A released background stop waits for the start PID in its own detached
+  process. Deletion and shutdown can immediately order `session-end` after it.
+  Cleanup waits up to 2.5s for the final hooks. A slower `turn-end` can still
+  be running when the next `opencode run` starts. Prompts and events share a
+  queue per top-level session. The prompt hook waits up to 60s for its place
+  in the queue and its hooks. If that deadline expires, the prompt keeps its
+  place ahead of later execution events. Other sessions continue
+  independently. Hooks run without the
   service's `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR`.
 - **Subagents.** The tool is `subagent` (`{agent, description, prompt,
   background?, sessionID?}`). The child ID is first on `session.tool.progress`

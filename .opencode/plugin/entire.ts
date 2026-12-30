@@ -847,16 +847,12 @@ async function entireSetup(ctx: any) {
   // Session -> one-time context injection from turn-start, applied on the
   // session's next LLM call.
   const pendingInjection = new Map<string, string>()
+  type HookProcess = { done: Promise<void>; pid?: number }
   // Session -> its detached hooks still running (turn-end, session-end,
   // compaction, held subagent stops). Each new detached hook waits for these
   // by PID (it may outlive this process) and the next turn-start awaits them,
   // so a session's hooks land in the order OpenCode 1 sends them.
-  const inflight = new Map<string, Set<{ done: Promise<void>; pid?: number }>>()
-  // Session -> held subagent stops released but still waiting for their
-  // call's subagent-start, before they become detached hooks. Counted from
-  // the moment they are released, so neither session-end nor the next
-  // turn-start can overtake them.
-  const pendingStops = new Map<string, Set<Promise<void>>>()
+  const inflight = new Map<string, Set<HookProcess>>()
   const { parentOf, topLevelSession, trackChild } = sessionTree()
   // Per subagent call, keyed by callKey(calling session, callID). A callID is
   // unique only within its session.
@@ -864,7 +860,7 @@ async function entireSetup(ctx: any) {
   // Call key -> its subagent-start, which every stop of the call awaits; it
   // also marks the call announced, so a late progress update cannot announce
   // it again. Cleared when a new call reuses the key.
-  const taskStarts = new Map<string, Promise<void>>()
+  const taskStarts = new Map<string, HookProcess>()
   // Announced calls not yet stopped: call key -> subagent-stop payload.
   const liveTasks = new Map<string, Record<string, unknown>>()
   // Calls stopped before their running progress was seen; a late progress
@@ -873,7 +869,8 @@ async function entireSetup(ctx: any) {
   // Background children: child -> held calls, oldest first. Each of the
   // child's executions ends the oldest held call (a resumed call that joins a
   // running child queues behind it as its own execution).
-  const backgroundTasks = new Map<string, { key: string; payload: Record<string, unknown> }[]>()
+  type HeldTask = { start: HookProcess; payload: Record<string, unknown> }
+  const backgroundTasks = new Map<string, HeldTask[]>()
   // Children with an execution running; children whose held calls all end
   // when that execution ends (their launcher was interrupted); and children
   // whose execution ended with no call held yet (a launch result that arrives
@@ -912,7 +909,7 @@ async function entireSetup(ctx: any) {
 
   // runHook pipes the payload to a hook and resolves with its stdout. Errors
   // and timeouts resolve with "" — plugin failures must not break OpenCode.
-  function runHook(hookName: string, payload: Record<string, unknown>): Promise<string> {
+  function runHook(hookName: string, payload: Record<string, unknown>, running?: HookProcess): Promise<string> {
     return new Promise<string>((resolve) => {
       try {
         const hook = hookCmd(hookName)
@@ -921,7 +918,19 @@ async function entireSetup(ctx: any) {
           return
         }
         const [cmd, ...args] = hook
-        const proc = spawn(cmd, args, { cwd: directory, env: hookEnv, stdio: ["pipe", "pipe", "ignore"] })
+        // A subagent start can still be running when its detached stop
+        // takes over. Keep it out of the host's process group and avoid
+        // writing back to a closed pipe if standalone shutdown intervenes.
+        const proc = spawn(cmd, args, {
+          cwd: directory,
+          env: hookEnv,
+          detached: !!running,
+          stdio: ["pipe", running ? "ignore" : "pipe", "ignore"],
+        })
+        if (running) {
+          running.pid = proc.pid
+          proc.once("exit", () => { running.pid = undefined })
+        }
         let out = ""
         const timer = setTimeout(() => {
           try { proc.kill() } catch {}
@@ -943,11 +952,12 @@ async function entireSetup(ctx: any) {
   // survives OpenCode exiting, after the session's detached hooks still
   // running (it polls their PIDs, bounded). done settles if this process
   // lives to see the hook finish.
-  function runDetached(sessionID: string, hookName: string, payload: Record<string, unknown>): Promise<void> {
+  function runDetached(sessionID: string, hookName: string, payload: Record<string, unknown>, afterPID?: number): Promise<void> {
     const running = inflight.get(sessionID) ?? new Set()
     inflight.set(sessionID, running)
     const pids = [...running].map((h) => h.pid).filter((pid): pid is number => typeof pid === "number")
-    const entry: { done: Promise<void>; pid?: number } = { done: Promise.resolve() }
+    if (afterPID !== undefined) pids.push(afterPID)
+    const entry: HookProcess = { done: Promise.resolve() }
     entry.done = new Promise<void>((resolve) => {
       try {
         const hook = hookCmd(hookName)
@@ -974,11 +984,9 @@ async function entireSetup(ctx: any) {
     return entry.done
   }
 
-  // settled resolves once the session's detached hooks, including held
-  // stops not yet started, have finished.
+  // Every released background stop is already in the detached hook set.
   function settled(sessionID: string): Promise<void> {
-    const waits = [...(pendingStops.get(sessionID) ?? [])]
-    for (const h of inflight.get(sessionID) ?? []) waits.push(h.done)
+    const waits = [...(inflight.get(sessionID) ?? [])].map(h => h.done)
     if (waits.length === 0) return Promise.resolve()
     return within(Promise.all(waits), v2HookTimeoutMs)
   }
@@ -1035,37 +1043,28 @@ async function entireSetup(ctx: any) {
 
   // announceTask sends subagent-start once per call and records it, so every
   // stop path can wait for it.
-  function announceTask(key: string, payload: Record<string, unknown>): Promise<void> {
+  function announceTask(key: string, payload: Record<string, unknown>): HookProcess {
     const existing = taskStarts.get(key)
     if (existing) return existing
-    const started = runHook("subagent-start", payload).then(() => {})
+    const started: HookProcess = { done: Promise.resolve() }
+    started.done = runHook("subagent-start", payload, started).then(() => {})
     taskStarts.set(key, started)
     return started
   }
 
   async function stopForegroundTask(key: string, payload: Record<string, unknown>) {
     const started = taskStarts.get(key)
-    if (started) await within(started, v2HookTimeoutMs)
+    if (started) await within(started.done, v2HookTimeoutMs)
     else stoppedBeforeStart.add(key)
     await runHook("subagent-stop", payload)
   }
 
-  // A held stop runs detached (the child can end as OpenCode exits), after
-  // its call's start and the session's earlier detached hooks.
-  function stopHeldTask(held: { key: string; payload: Record<string, unknown> }) {
+  // Launch the stop immediately, even if its start is still running.
+  // The detached shell waits for that start by PID, and session-end can
+  // already wait for the stop if deletion or shutdown follows.
+  function stopHeldTask(held: HeldTask) {
     const sessionID = held.payload.session_id as string
-    const pending = pendingStops.get(sessionID) ?? new Set()
-    pendingStops.set(sessionID, pending)
-    const started = taskStarts.get(held.key) ?? Promise.resolve()
-    const stop = within(started, v2HookTimeoutMs).then(() => {
-      // Register the detached hook before removing the pending stop. Session
-      // end and the next turn can always find one of them.
-      const done = runDetached(sessionID, "subagent-stop", held.payload)
-      pending.delete(stop)
-      if (pending.size === 0) pendingStops.delete(sessionID)
-      return done
-    })
-    pending.add(stop)
+    void runDetached(sessionID, "subagent-stop", held.payload, held.start.pid)
   }
 
   function finishBackgroundTask(childID: string) {
@@ -1108,8 +1107,6 @@ async function entireSetup(ctx: any) {
     endTurn(sessionID)
     const children = [...parentOf.keys()].filter(id => topLevelSession(id) === sessionID)
     for (const child of children) drainBackgroundTasks(child)
-    const pending = pendingStops.get(sessionID)
-    if (pending && pending.size > 0) await within(Promise.all(pending), v2CleanupWaitMs - 500)
     const ended = runDetached(sessionID, "session-end", { session_id: sessionID })
     forgetSession(sessionID, children)
     // Bound a stalled deletion in the queue, but let the shorter cleanup
@@ -1239,12 +1236,12 @@ async function entireSetup(ctx: any) {
       trackChild(childID, e.sessionID)
       const payload = announced ?? taskPayload(e.sessionID, e.id, childID, call, e.input)
       if (e.status !== "error" && output?.status === "running") {
-        // Background launch, often before its first progress update: hold the
-        // stop first, so the child's end cannot slip past it, then announce.
-        backgroundTasks.set(childID, [...(backgroundTasks.get(childID) ?? []), { key, payload }])
-        const started = announceTask(key, payload)
+        // Retain this call's start even if another call reuses its ID.
+        // Register the held stop before awaiting the start.
+        const start = announceTask(key, payload)
+        backgroundTasks.set(childID, [...(backgroundTasks.get(childID) ?? []), { start, payload }])
         if (endedUnheld.delete(childID)) finishBackgroundTask(childID)
-        await started
+        await start.done
         return
       }
       await stopForegroundTask(key, payload)
@@ -1309,7 +1306,7 @@ async function entireSetup(ctx: any) {
         if (!call) return // a call this instance never saw begin
         const payload = taskPayload(sessionID, data.id, childID, call)
         liveTasks.set(key, payload)
-        await announceTask(key, payload)
+        await announceTask(key, payload).done
         return
       }
       case "session.tool.failed": {

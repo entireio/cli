@@ -107,6 +107,14 @@ for (const step of steps) {
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
   }
+  if (step.waitForSessionEnd) {
+    // Observe deletion in a live service before the driver calls cleanup.
+    const deadline = realNow() + 20_000
+    while (!readFileSync(process.env.HOOK_LOG, "utf8").includes("session-end\t")) {
+      if (realNow() >= deadline) throw new Error("session-end missing after deletion")
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
 }
 if (cleanup) await cleanup()
 if (checkDeletion) {
@@ -640,6 +648,33 @@ func TestPluginV2_ShutdownWaitsForHeldStopsBehindTheirStart(t *testing.T) {
 	stop, end := slices.Index(got, "subagent-stop:ses_a:call_bg"), slices.Index(got, "session-end:ses_a")
 	if stop < 0 || end < 0 || stop > end {
 		t.Fatalf("hooks = %v; want the held subagent-stop before session-end", got)
+	}
+}
+
+// Deletion can arrive during execute.after, while the background call's
+// subagent-start is still running. Its stop must land before session-end
+// even when that start takes longer than the standalone cleanup budget.
+func TestPluginV2_DeletionWaitsForHeldStopOnUnixAndWindows(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh on PATH")
+	}
+	hooks := runPluginV2(t, map[string]any{
+		"subagentStartSeconds": 3,
+		"parents":              parentsJSON(map[string]string{"ses_a": "", "ses_child": "ses_a"}),
+		"steps": []map[string]any{
+			v2Prompt("ses_a", "launch"), v2SubagentBefore("call_bg", true),
+			{"noWait": true, "after": v2SubagentAfter("call_bg", "running")["after"]},
+			v2Event("session.deleted", map[string]any{"sessionID": "ses_a"}),
+			{"waitForSessionEnd": true},
+		},
+	})
+	got := hookStrings(hooks)
+	start := slices.Index(got, "subagent-start:ses_a:call_bg")
+	stop := slices.Index(got, "subagent-stop:ses_a:call_bg")
+	end := slices.Index(got, "session-end:ses_a")
+	if len(got) != 6 || start < 0 || stop <= start || end <= stop {
+		t.Fatalf("hooks = %v; want one background start and stop before session-end", got)
 	}
 }
 
