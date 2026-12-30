@@ -30,8 +30,14 @@ performance.now = () => realPerfNow() + skew
 // OPENCODE=1 is set as OpenCode 1 sets it, so the default export is the
 // OpenCode 1 plugin.
 const { default: EntirePlugin } = await import(pathToFileURL(process.argv[2]).href)
-const handlers = await EntirePlugin({ directory: process.cwd() })
-for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
+const steps = JSON.parse(readFileSync(process.argv[3], "utf8"))
+const parents = steps[0]?.parents
+const client = parents && {session: {get: async ({path}) => {
+  await new Promise(resolve => setTimeout(resolve, 10))
+  return {data: {id: path.id, parentID: parents[path.id]}}
+}}}
+const handlers = await EntirePlugin({ directory: process.cwd(), client })
+for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
   if (step.chat) await handlers["chat.message"]?.(step.chat.input, step.chat.output)
@@ -45,7 +51,10 @@ for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
   }
   if (step.before) await handlers["tool.execute.before"](step.before, { args: {} })
   if (step.after) await handlers["tool.execute.after"](step.after.input, step.after.output ?? undefined)
-  if (step.event) await handlers.event({ event: step.event })
+  if (step.event) {
+    const handled = handlers.event({ event: step.event })
+    if (!step.noWait) await handled
+  }
 }
 `
 

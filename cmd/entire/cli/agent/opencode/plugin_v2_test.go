@@ -376,6 +376,53 @@ func TestPluginV2_ForegroundSubagent(t *testing.T) {
 	}
 }
 
+// An interrupt may skip execute.after. OpenCode still publishes a tool
+// failure on the calling session. An after hook or repeated failure for that
+// call cannot stop it twice.
+func TestPluginV2_InterruptedForegroundSubagent(t *testing.T) {
+	t.Parallel()
+	failed := v2Event("session.tool.failed", map[string]any{"sessionID": "ses_a", "id": "call",
+		"error": map[string]any{"type": "aborted"}})
+	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": "", "ses_child": "ses_a"}, []map[string]any{
+		v2Prompt("ses_a", "delegate"), v2SubagentBefore("call", false), v2SubagentProgress("call"),
+		v2Execution("ses_child", "interrupted"), failed, failed,
+		v2Execution("ses_a", "interrupted"),
+		v2Prompt("ses_a", "again"), v2SubagentBefore("call", false), v2SubagentProgress("call"),
+		{"after": map[string]any{"tool": "subagent", "sessionID": "ses_a", "id": "call", "status": "error"}},
+		failed, v2Execution("ses_a", "failed"),
+	})
+	want := []string{"session-start:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",
+		"subagent-stop:ses_a:call", "turn-end:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",
+		"subagent-stop:ses_a:call", "turn-end:ses_a", "session-end:ses_a"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+}
+
+// Some providers reuse a call ID. Delayed progress and failure for the
+// preceding assistant message must leave the new call alone.
+func TestPluginV2_ReusedIDIgnoresOldToolEvents(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+		v2Prompt("ses_a", "delegate"),
+		{"before": map[string]any{"tool": "subagent", "sessionID": "ses_a", "id": "call", "messageID": "new"}},
+		v2Event("session.tool.progress", map[string]any{"sessionID": "ses_a", "id": "call", "assistantMessageID": "old",
+			"metadata": map[string]any{"sessionID": "old_child", "status": "running"}}),
+		v2Event("session.tool.failed", map[string]any{"sessionID": "ses_a", "id": "call", "assistantMessageID": "old"}),
+		v2SubagentProgress("call"),
+		v2Event("session.tool.failed", map[string]any{"sessionID": "ses_a", "id": "call", "assistantMessageID": "new"}),
+		v2Execution("ses_a", "failed"),
+	})
+	want := []string{"session-start:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",
+		"subagent-stop:ses_a:call", "turn-end:ses_a", "session-end:ses_a"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+	if hooks[2].Payload["subagent_id"] != "ses_child" || hooks[3].Payload["subagent_id"] != "ses_child" {
+		t.Fatalf("wrong subagent: %v", hooks)
+	}
+}
+
 // A background call returns at launch, before its first progress update; the
 // stop is held until the child's execution ends, and the result's delivery to
 // the parent is a turn with no prompt.

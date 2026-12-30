@@ -41,13 +41,16 @@ probe script that is not kept in the repo.
 ## OpenCode 1 turns
 
 Each top-level session keeps its own message IDs, model and one-time context
-injection. `chat.message` provides the resolved parts before OpenCode saves
-the user message. At `message.updated` the plugin starts that turn synchronously
-with the user text, excluding synthetic parts such as attachment contents.
-When only events are available, wait for the first message's user text.
-Before model or tool work, idle or session end, use the earliest available
-prompt in message order. A synthetic-only turn starts with an empty prompt.
-An assistant update can start a turn only if its parent is pending.
+injection. `chat.message` supplies the resolved parts before OpenCode saves
+the user message. The plugin remembers the last saved prompt, excluding
+synthetic attachment contents. For event-only messages, it captures the
+first nonempty user text part.
+
+The plugin starts the turn synchronously on busy status, with the coding
+request or first tool as a fallback. A shell can report busy before its
+input, so the matching assistant message can start a busy turn too.
+Copying history during a fork or saving a `noReply` message alone leaves
+the turn inactive. A synthetic-only execution starts with an empty prompt.
 
 One turn lasts until the next idle status. Compaction, synthetic follow-ups
 and queued prompts join the active turn without resetting the baseline.
@@ -61,8 +64,11 @@ that block, the context stays pending.
 
 Deletion ends only the named session. Instance disposal ends every remaining
 started session. A hook without a session ID can use the sole known session
-when there is exactly one. When a child is identified after its prompt,
-the plugin drops that draft from top-level session tracking.
+when there is exactly one. For a session first seen after creation the
+plugin requests its parent once via the OpenCode client. Events for that
+session wait in order for the lookup. If it fails, parent links from
+session and task events still apply. Identifying a child drops its draft
+from top-level session tracking.
 
 ## Event Mapping
 
@@ -195,8 +201,10 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
 - **Subagents.** The tool is `subagent` (`{agent, description, prompt,
   background?, sessionID?}`). The child ID is first on `session.tool.progress`
   (`metadata.sessionID`, status `running`) → `subagent-start`;
-  `tool.execute.after` (`result.output.sessionID`) → `subagent-stop`. A
-  background call returns at launch (`result.output.status: "running"`), often
+  `tool.execute.after` (`result.output.sessionID`) → `subagent-stop`. If an
+  interrupt skips the after hook, `session.tool.failed` stops the announced
+  call once. The assistant message ID distinguishes reused call IDs when
+  available. A background call returns at launch (`result.output.status: "running"`), often
   before its first progress update, so it is announced there and its stop is
   held per child until the child's own execution ends (interrupt of the
   launcher drains every held stop, as on 1.x).

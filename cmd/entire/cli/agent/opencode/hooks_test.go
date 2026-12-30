@@ -484,6 +484,12 @@ await handlers.event({
   },
 })
 await handlers.event({
+  event: { type: "message.updated", properties: { info: { id: "m", sessionID: "sess-canary", role: "user" } } },
+})
+await handlers.event({
+  event: { type: "session.status", properties: { status: { type: "busy" }, sessionID: "sess-canary" } },
+})
+await handlers.event({
   event: {
     type: "session.status",
     properties: { status: { type: "idle" }, sessionID: "sess-canary" },

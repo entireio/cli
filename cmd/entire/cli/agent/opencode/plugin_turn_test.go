@@ -58,8 +58,73 @@ func v1Idle(session string) map[string]any {
 	return v1Event("session.status", map[string]any{"sessionID": session, "status": map[string]any{"type": "idle"}})
 }
 
-// User metadata normally arrives before the parts. Only actual user text may
-// start the turn. A summary update, or another copy of a part, cannot start it again.
+func v1Busy(session string) map[string]any {
+	return v1Event("session.status", map[string]any{"sessionID": session, "status": map[string]any{"type": "busy"}})
+}
+
+// Forks copy old messages, including their assistant replies. noReply saves
+// a message through the normal chat hook, but never begins execution.
+func TestPlugin_SavedMessagesWaitForExecution(t *testing.T) {
+	t.Parallel()
+	saved := []map[string]any{
+		v1SessionEvent("session.created", "ses_a"),
+		v1Message("ses_a", "copied", "user"), v1Text("ses_a", "copied", "history", false),
+		v1Assistant("ses_a", "old", "copied"),
+		v1Chat("ses_a", "draft", map[string]any{"type": "text", "text": "draft only"}),
+		v1Message("ses_a", "draft", "user"), v1Text("ses_a", "draft", "draft only", false),
+	}
+	got := runPluginV1Scenario(t, append(saved, v1Event("server.instance.disposed", nil)))
+	require.Equal(t, []string{"session-start:ses_a", "session-end:ses_a"}, hookStrings(got))
+	got = runPluginV1Scenario(t, append(saved,
+		v1Message("ses_a", "real", "user"), v1Text("ses_a", "real", "do this", false),
+		v1Busy("ses_a"), v1Assistant("ses_a", "reply", "real"), v1Idle("ses_a"), v1Idle("ses_a")))
+	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a"}, hookStrings(got))
+	require.Equal(t, "do this", got[1].Payload["prompt"])
+}
+
+// A resumed child has no session.created in this instance. OpenCode also
+// dispatches events without awaiting the previous event handler.
+func TestPlugin_ResumedChildHasNoTopLevelHooks(t *testing.T) {
+	t.Parallel()
+	for _, fromChat := range []bool{false, true} {
+		steps := []map[string]any{{"parents": map[string]string{"child": "ses_a"}}}
+		if fromChat {
+			steps = append(steps, v1Chat("child", "c", map[string]any{"type": "text", "text": "resume"}))
+		}
+		msg := v1Message("child", "c", "user")
+		msg["noWait"] = true
+		got := runPluginV1Scenario(t, append(steps,
+			msg, v1Text("child", "c", "resume", false), v1Busy("child"),
+			before("child", "task"), v1Idle("child"),
+			v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "parent", false),
+			v1Busy("ses_a"), v1Idle("ses_a"), v1Event("server.instance.disposed", nil)))
+		require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"},
+			hookStrings(got), "fromChat=%t", fromChat)
+		require.Equal(t, "parent", got[1].Payload["prompt"])
+	}
+}
+
+func TestPlugin_PendingLookupPreservesEventOrder(t *testing.T) {
+	t.Parallel()
+	steps := []map[string]any{
+		{"parents": map[string]string{}},
+		v1Message("ses_a", "first", "user"), v1Text("ses_a", "first", "original", false),
+		v1Busy("ses_a"), v1Message("ses_a", "queued", "user"), v1Text("ses_a", "queued", "addition", false),
+		v1Idle("ses_a"), v1Message("ses_a", "second", "user"), v1Text("ses_a", "second", "next", false),
+		v1Busy("ses_a"), v1Idle("ses_a"),
+	}
+	for _, step := range steps[:len(steps)-1] {
+		step["noWait"] = true
+	}
+	got := runPluginV1Scenario(t, steps)
+	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a",
+		"turn-start:ses_a", "turn-end:ses_a"}, hookStrings(got))
+	require.Equal(t, "original", got[1].Payload["prompt"])
+	require.Equal(t, "next", got[3].Payload["prompt"])
+}
+
+// User metadata normally arrives before the parts. Capture only real user
+// text. A summary update or another copy of a part cannot start another turn.
 func TestPlugin_UserPromptOnce(t *testing.T) {
 	t.Parallel()
 	for name, prefix := range map[string][]map[string]any{
@@ -103,10 +168,9 @@ func TestPlugin_PromptReadyBeforeFirstTool(t *testing.T) {
 func TestPlugin_MissingPromptStartsBeforeWork(t *testing.T) {
 	t.Parallel()
 	for name, boundary := range map[string]map[string]any{
-		"tool":      {"before": map[string]any{"tool": "bash", "sessionID": "ses_a", "callID": "c"}},
-		"system":    v1Transform("ses_a", "context A"),
-		"assistant": v1Assistant("ses_a", "reply", "m"),
-		"idle":      v1Idle("ses_a"),
+		"tool":   {"before": map[string]any{"tool": "bash", "sessionID": "ses_a", "callID": "c"}},
+		"system": v1Transform("ses_a", "context A"),
+		"busy":   v1Busy("ses_a"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -114,19 +178,15 @@ func TestPlugin_MissingPromptStartsBeforeWork(t *testing.T) {
 				v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "background result", true),
 				boundary, v1Text("ses_a", "m", "late", false),
 			})
-			want := []string{"session-start:ses_a", "turn-start:ses_a"}
-			if name == "idle" {
-				want = append(want, "turn-end:ses_a")
-			}
-			require.Equal(t, want, hookStrings(got))
+			require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a"}, hookStrings(got))
 			require.Empty(t, got[1].Payload["prompt"])
 		})
 	}
 }
 
-// A background result may be followed by real prompts before the next model
-// call. Use the earliest real prompt in message order for the combined turn.
-func TestPlugin_PendingMessagesUseFirstRealPrompt(t *testing.T) {
+// OpenCode runs the last saved user message. A late part belonging to
+// another message must not change which prompt starts the execution.
+func TestPlugin_PendingMessagesUseExecutingPrompt(t *testing.T) {
 	t.Parallel()
 	got := runPluginV1Scenario(t, []map[string]any{
 		v1Message("ses_a", "result", "user"), v1Text("ses_a", "result", "background", true),
@@ -136,7 +196,7 @@ func TestPlugin_PendingMessagesUseFirstRealPrompt(t *testing.T) {
 		before("ses_a", "tool"),
 	})
 	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a"}, hookStrings(got))
-	require.Equal(t, "first prompt", got[1].Payload["prompt"])
+	require.Equal(t, "second prompt", got[1].Payload["prompt"])
 }
 
 // Compaction and command follow-ups use the user role too. They and real
@@ -145,6 +205,7 @@ func TestPlugin_OneTurnUntilIdle(t *testing.T) {
 	t.Parallel()
 	got := runPluginV1Scenario(t, []map[string]any{
 		v1Message("ses_a", "first", "user"), v1Text("ses_a", "first", "start here", false),
+		v1Busy("ses_a"),
 		v1Message("ses_a", "compact", "user"), v1Assistant("ses_a", "summary", "compact"),
 		v1Message("ses_a", "continue", "user"), v1Text("ses_a", "continue", "continue", true),
 		v1Assistant("ses_a", "reply", "continue"),
@@ -153,7 +214,7 @@ func TestPlugin_OneTurnUntilIdle(t *testing.T) {
 		before("ses_a", "tool"), v1Idle("ses_a"),
 		v1Message("ses_a", "queued", "user"), v1Text("ses_a", "queued", "repeat", false),
 		v1Message("ses_a", "next", "user"), v1Text("ses_a", "next", "next turn", false),
-		v1Idle("ses_a"),
+		v1Busy("ses_a"), v1Idle("ses_a"),
 	})
 	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a",
 		"turn-start:ses_a", "turn-end:ses_a"}, hookStrings(got))
@@ -181,7 +242,9 @@ func TestPlugin_SessionsStayIndependent(t *testing.T) {
 		v1SessionEvent("session.created", "ses_a"),
 		v1SessionEvent("session.created", "ses_a"),
 		v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "A", false),
+		v1Busy("ses_a"),
 		v1Message("ses_b", "m", "user"), v1Text("ses_b", "m", "B", false),
+		v1Busy("ses_b"),
 		v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "duplicate", false),
 		v1ChildCreated("child", "ses_a"),
 		v1Transform("child"), v1Transform("unknown"), {"transform": map[string]any{}, "wantSystem": []string{}}, v1Transform("ses_a", "context A"),
@@ -189,6 +252,7 @@ func TestPlugin_SessionsStayIndependent(t *testing.T) {
 		v1Assistant("ses_b", "reply", "m"), v1Idle("ses_b"),
 		v1Message("ses_a", "queued", "user"), v1Text("ses_a", "queued", "still A", false),
 		v1Message("ses_b", "next", "user"), v1Text("ses_b", "next", "next B", false),
+		v1Busy("ses_b"),
 		v1Event("server.instance.disposed", nil),
 	})
 	require.Equal(t, []string{"session-start:ses_a", "turn-start:ses_a", "session-start:ses_b",
@@ -203,6 +267,7 @@ func TestPlugin_DeletingAnotherSessionPreservesActiveSession(t *testing.T) {
 	got := runPluginV1ScenarioWith(t, injectV1Context, []map[string]any{
 		v1SessionEvent("session.created", "old"),
 		v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "A", false),
+		v1Busy("ses_a"),
 		v1SessionEvent("session.deleted", "old"),
 		v1Transform("ses_a", "context A"), v1Message("ses_a", "m", "user"),
 		v1Event("server.instance.disposed", nil),
@@ -231,6 +296,7 @@ func TestPlugin_ContextClearedOnClose(t *testing.T) {
 			t.Parallel()
 			got := runPluginV1ScenarioWith(t, injectV1Context, []map[string]any{
 				v1Message("ses_a", "m", "user"), v1Text("ses_a", "m", "active", false),
+				v1Busy("ses_a"),
 				v1SessionEvent(event, "ses_a"),
 				v1SessionEvent("session.created", "ses_a"), v1Transform("ses_a"),
 			})
@@ -244,11 +310,12 @@ func TestPlugin_ContextClearedOnClose(t *testing.T) {
 func TestPlugin_AssistantOnlyStartsItsOwnPendingTurn(t *testing.T) {
 	t.Parallel()
 	got := runPluginV1Scenario(t, []map[string]any{
+		v1Busy("ses_a"), // A shell execution can report busy before its input.
 		v1Message("ses_a", "first", "user"), v1Text("ses_a", "first", "result", true),
 		v1Assistant("ses_a", "reply", "first"),
 		v1Idle("ses_a"),
 		v1Message("ses_a", "second", "user"), v1Assistant("ses_a", "reply", "first"),
-		v1Text("ses_a", "second", "real text", false), v1Idle("ses_a"),
+		v1Text("ses_a", "second", "real text", false), v1Busy("ses_a"), v1Idle("ses_a"),
 		v1Message("ses_a", "third", "user"),
 		v1Assistant("ses_a", "reply", "first"), v1Message("ses_a", "old", "assistant"),
 		v1Chat("ses_a", "third", map[string]any{"type": "text", "text": "late prompt"}),

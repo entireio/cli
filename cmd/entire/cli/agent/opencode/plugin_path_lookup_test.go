@@ -20,6 +20,8 @@ const { default: plugin } = await import(pathToFileURL(process.argv[2]).href)
 if (typeof plugin === "function") {
   const h = await plugin({ directory: process.cwd() })
   await h.event({ event: { type: "session.created", properties: { info: { id: "s1" } } } })
+  await h.event({ event: { type: "message.updated", properties: { info: { id: "m", sessionID: "s1", role: "user" } } } })
+  await h.event({ event: { type: "session.status", properties: { status: { type: "busy" }, sessionID: "s1" } } })
   await h.event({ event: { type: "session.status", properties: { status: { type: "idle" }, sessionID: "s1" } } })
 } else {
   const hooks = {}
@@ -45,7 +47,7 @@ func TestPlugin_WindowsStartsShFromPath(t *testing.T) {
 		env    string
 		starts int
 	}{
-		{"opencode1", "OPENCODE=1", 2},
+		{"opencode1", "OPENCODE=1", 3},
 		{"opencode2", "OPENCODE=", 4},
 	} {
 		testutil.RunShPathLookupCases(t, api.name+"/", api.starts, renderPlugin(), "entire.ts",
