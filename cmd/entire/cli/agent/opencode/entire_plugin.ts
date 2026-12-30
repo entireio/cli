@@ -864,6 +864,9 @@ async function entireSetup(ctx: any) {
   const startedSessions = new Set<string>()
   // Top-level sessions with a turn started and not yet ended.
   const activeTurns = new Set<string>()
+  // Accepted user prompts not yet delivered or cancelled, by inbox ID.
+  // A prompt hook can run before we receive the previous execution's end.
+  const pendingPrompts = new Map<string, Map<string, string>>()
   // Session -> model ID of its latest LLM call (from the context hook).
   const models = new Map<string, string>()
   // Session -> one-time context injection from turn-start, applied on the
@@ -1061,6 +1064,20 @@ async function entireSetup(ctx: any) {
     if (injected) pendingInjection.set(sessionID, injected)
   }
 
+  // Inbox admission and execution events arrive in order on the same
+  // stream. Never carry a consumed steer into a background wake-up.
+  async function startExecution(sessionID: string) {
+    if (!sessions.has(sessionID) || activeTurns.has(sessionID)) return
+    await startTurn(sessionID, pendingPrompts.get(sessionID)?.values().next().value ?? "")
+  }
+
+  // The event stream does not hold up a model or tool call. Join a queued
+  // start, or take its place if the awaited hook beats the start event.
+  async function ensureTurn(sessionID: string) {
+    if (!sessions.has(sessionID) || (activeTurns.has(sessionID) && !eventQueues.has(sessionID))) return
+    await within(enqueue(sessionID, () => startExecution(sessionID)), v2HookTimeoutMs)
+  }
+
   function endTurn(sessionID: string) {
     if (!activeTurns.delete(sessionID)) return
     runDetached(sessionID, "turn-end", { session_id: sessionID, model: models.get(sessionID) ?? "" })
@@ -1089,19 +1106,10 @@ async function entireSetup(ctx: any) {
     return started
   }
 
-  async function stopForegroundTask(key: string, payload: Record<string, unknown>) {
-    const started = taskStarts.get(key)
-    if (started) await within(started.done, v2HookTimeoutMs)
-    else stoppedBeforeStart.add(key)
-    await runHook("subagent-stop", payload)
-  }
-
-  // Launch the stop immediately, even if its start is still running.
-  // The detached shell waits for that start by PID, and session-end can
-  // already wait for the stop if deletion or shutdown follows.
-  function stopHeldTask(held: HeldTask) {
-    const sessionID = held.payload.session_id as string
-    void runDetached(sessionID, "subagent-stop", held.payload, held.start.pid)
+  // Register every stop before yielding to cleanup. The detached shell
+  // waits for its own start by PID, and session-end can already wait for it.
+  function stopTask(payload: Record<string, unknown>, start?: HookProcess) {
+    return runDetached(payload.session_id as string, "subagent-stop", payload, start?.pid)
   }
 
   function finishBackgroundTask(childID: string) {
@@ -1112,7 +1120,7 @@ async function entireSetup(ctx: any) {
       return
     }
     if (held!.length === 0) backgroundTasks.delete(childID)
-    stopHeldTask(next)
+    void stopTask(next.payload, next.start)
   }
 
   function drainBackgroundTasks(childID: string) {
@@ -1122,7 +1130,7 @@ async function entireSetup(ctx: any) {
       return
     }
     backgroundTasks.delete(childID)
-    for (const next of held) stopHeldTask(next)
+    for (const next of held) void stopTask(next.payload, next.start)
   }
 
   // An interrupted session ends the held calls of the children it launched:
@@ -1141,6 +1149,11 @@ async function entireSetup(ctx: any) {
   // would otherwise hold its call forever), and the session's state is
   // dropped: the plugin lives as long as the shared service.
   async function endSession(sessionID: string): Promise<void> {
+    // Cleanup can overtake a queued failure while its start is running.
+    // Claim the announced calls before forgetting their keys.
+    for (const [key, payload] of liveTasks) {
+      if (payload.session_id === sessionID) void stopTask(payload, taskStarts.get(key))
+    }
     endTurn(sessionID)
     const children = [...parentOf.keys()].filter(id => topLevelSession(id) === sessionID)
     for (const child of children) drainBackgroundTasks(child)
@@ -1159,6 +1172,7 @@ async function entireSetup(ctx: any) {
       stillHereChecks.delete(id)
       models.delete(id)
       pendingInjection.delete(id)
+      pendingPrompts.delete(id)
       parentOf.delete(id)
       busySessions.delete(id)
       drainAtEnd.delete(id)
@@ -1202,7 +1216,9 @@ async function entireSetup(ctx: any) {
   await ctx.session.hook("context", async (e: any) => {
     try {
       const sessionID: string | undefined = e?.sessionID
-      if (!sessionID || !sessions.has(sessionID)) return
+      if (!sessionID) return
+      await ensureTurn(sessionID)
+      if (!sessions.has(sessionID)) return
       if (typeof e?.model?.id === "string") models.set(sessionID, e.model.id)
       const injection = pendingInjection.get(sessionID)
       if (injection && Array.isArray(e.system)) {
@@ -1214,10 +1230,11 @@ async function entireSetup(ctx: any) {
     }
   })
 
-  // Subagent call start. No child exists yet, so this records the start and
-  // arguments; subagent-start fires from the call's progress event.
+  // Any tool can change the repository. Order it after turn-start. For
+  // subagents record the arguments until progress identifies the child.
   await ctx.tool.hook("execute.before", async (e: any) => {
     try {
+      if (e?.sessionID) await ensureTurn(e.sessionID)
       if (e?.tool !== "subagent" && e?.tool !== "task") return
       if (!tracked(e.sessionID) || !e.id) return
       const key = callKey(e.sessionID, e.id)
@@ -1281,7 +1298,9 @@ async function entireSetup(ctx: any) {
         await start.done
         return
       }
-      await stopForegroundTask(key, payload)
+      const start = taskStarts.get(key)
+      if (!start) stoppedBeforeStart.add(key)
+      await within(stopTask(payload, start), v2HookTimeoutMs)
     } catch {
       // Silently ignore — plugin failures must not crash OpenCode
     }
@@ -1331,6 +1350,20 @@ async function entireSetup(ctx: any) {
     const data = event?.data ?? {}
     const sessionID: string | undefined = data.sessionID
     switch (type) {
+      case "session.inbox.enqueued": {
+        if (!sessionID || !sessions.has(sessionID) || !data.inboxID || data.item?.type !== "user") return
+        const text = data.item.payload?.text
+        if (typeof text !== "string") return
+        const prompts = pendingPrompts.get(sessionID) ?? new Map<string, string>()
+        prompts.set(data.inboxID, text)
+        pendingPrompts.set(sessionID, prompts)
+        return
+      }
+      case "session.inbox.delivered":
+      case "session.inbox.cancelled": {
+        if (sessionID) pendingPrompts.get(sessionID)?.delete(data.inboxID)
+        return
+      }
       case "session.tool.progress": {
         const childID = data.metadata?.sessionID
         if (!tracked(sessionID) || !data.id || typeof childID !== "string" || data.metadata?.status !== "running") return
@@ -1357,7 +1390,7 @@ async function entireSetup(ctx: any) {
         const payload = liveTasks.get(key)
         if (!payload) return
         liveTasks.delete(key)
-        await stopForegroundTask(key, payload)
+        void stopTask(payload, taskStarts.get(key))
         return
       }
       case "session.execution.started": {
@@ -1367,22 +1400,20 @@ async function entireSetup(ctx: any) {
           endedUnheld.delete(sessionID)
           return
         }
-        // An execution with no prompt: OpenCode delivering a background
-        // subagent's result. The session takes a turn on it, with no prompt.
-        if (!activeTurns.has(sessionID)) await startTurn(sessionID, "")
+        await startExecution(sessionID)
         return
       }
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted": {
         if (!tracked(sessionID)) return
+        if (type === "session.execution.interrupted") launcherInterrupted(sessionID)
         if (isChild(sessionID)) {
           busySessions.delete(sessionID)
           if (drainAtEnd.delete(sessionID) || type !== "session.execution.succeeded") drainBackgroundTasks(sessionID)
           else finishBackgroundTask(sessionID)
           return
         }
-        if (type === "session.execution.interrupted") launcherInterrupted(sessionID)
         endTurn(sessionID)
         return
       }

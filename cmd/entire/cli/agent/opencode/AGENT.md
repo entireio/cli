@@ -189,14 +189,18 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   asynchronous spawns with a timeout.
 - **Turns.** A turn is one execution. `turn-start` fires from the prompt hook
   when the session has no active turn; a prompt sent mid-turn joins it and is
-  read from the transcript. An execution with no prompt (a background result
-  delivered to the parent) starts a turn with no prompt. `turn-end` fires on
+  read from the transcript. If the prompt hook runs before the previous
+  execution's end reaches the plugin, the next execution recovers the text
+  from `session.inbox.enqueued`. Delivery or cancellation removes that inbox
+  ID, so a consumed steer cannot become a later turn's prompt. A background
+  result can start a turn with no prompt. The first context or tool hook
+  waits for the start or initiates it if the event is late. `turn-end` fires on
   `session.execution.{succeeded,failed,interrupted}`, compaction on
   `session.compaction.ended`, `session-end` on deletion or shutdown. Cleanup
   also waits for session ends already started by deletion. Both `shell` and
   its `bash` alias can publish an intent for the top-level session.
 - **Exit and order.** `opencode run --standalone` kills plugin cleanup about
-  3s after the turn. `turn-end`, `session-end`, compaction and held subagent
+  3s after the turn. `turn-end`, `session-end`, compaction and all subagent
   stops therefore run detached. They wait for earlier detached hooks in the
   session and any running session or turn start. If cleanup interrupts a
   prompt, only starts already sent receive matching ends. A closed session
@@ -206,8 +210,8 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   `turn-start` waits for outstanding hooks in its own session. Every
   subagent stop also waits for that call's `subagent-start`. The start
   runs in its own process group so it can finish during host shutdown.
-  A released background stop waits for the start PID in its own detached
-  process. Deletion and shutdown can immediately order `session-end` after it.
+  Each stop waits for the start PID in its own detached process. Deletion
+  and shutdown also stop announced calls whose failure is still queued.
   Cleanup waits up to 2.5s for the final hooks. A slower `turn-end` can still
   be running when the next `opencode run` starts. Prompts and events share a
   queue per top-level session. The prompt hook waits up to 60s for its place
@@ -223,8 +227,9 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   call once. The assistant message ID distinguishes reused call IDs when
   available. A background call returns at launch (`result.output.status: "running"`), often
   before its first progress update, so it is announced there and its stop is
-  held per child until the child's own execution ends (interrupt of the
-  launcher drains every held stop, as on 1.x).
+  held per child until the child's own execution ends. Interrupting a
+  launcher at any depth drains its idle children's stops immediately and
+  its busy children's stops when their executions end.
 - **Export.** `opencode session export --standalone <id>` (without
   `--standalone` it would start or attach to the shared service). The CLI
   picks the command from `opencode --version`; only a readable 0.x/1.x version

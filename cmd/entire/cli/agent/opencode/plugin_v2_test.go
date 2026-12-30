@@ -99,6 +99,11 @@ for (const step of steps) {
   if (step.context) await hooks["session.context"](step.context)
   if (step.wantSystem) deepStrictEqual(step.context.system, step.wantSystem)
   if (step.before) await hooks["tool.execute.before"](step.before)
+  if (step.wantHookNames) {
+    // Check at the awaited boundary, before the next step or plugin cleanup.
+    const log = readFileSync(process.env.HOOK_LOG, "utf8").trimEnd()
+    deepStrictEqual(log.split("\n").map(line => line.split("\t")[0]), step.wantHookNames)
+  }
   if (step.after) {
     // noWait: OpenCode keeps delivering events while this hook runs.
     const ran = hooks["tool.execute.after"](step.after)
@@ -204,7 +209,7 @@ func runPluginV2(t *testing.T, scenario map[string]any) []v2Hook {
 		"[ \"$3\" = turn-end ] && [ -n \"$SLOW_TURN_END\" ] && sleep 0.6\n" +
 		"sleep 0.05\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> \"$HOOK_LOG\"\n" +
 		`case "$3:$body" in
-  turn-start:*'"prompt":"with context"'*) echo '{"inject_context":"once"}' ;;
+  turn-start:*'"prompt":"with context"'*|turn-start:*'"prompt":""'*) echo '{"inject_context":"once"}' ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
@@ -290,6 +295,14 @@ func v2Event(eventType string, data map[string]any) map[string]any {
 
 func v2Execution(sessionID, outcome string) map[string]any {
 	return v2Event("session.execution."+outcome, map[string]any{"sessionID": sessionID})
+}
+
+func v2Inbox(action, text string) map[string]any {
+	data := map[string]any{"sessionID": "ses_a", "inboxID": "msg_" + text}
+	if action == "enqueued" {
+		data["item"] = map[string]any{"type": "user", "delivery": "steer", "payload": map[string]any{"text": text}}
+	}
+	return v2Event("session.inbox."+action, data)
 }
 
 // v2Shutdown is location.shutdown for dir; "$CWD" is the plugin's own
@@ -424,6 +437,32 @@ func TestPluginV2_PromptDuringTurnJoinsIt(t *testing.T) {
 	}
 }
 
+// The prompt hook runs before admission. The subscriber can still be waiting
+// for the previous execution's terminal event when the hook runs.
+func TestPluginV2_PromptOvertakesExecutionEnd(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+		v2Prompt("ses_a", "first"), v2Execution("ses_a", "started"),
+		v2Prompt("ses_a", "second"), v2Execution("ses_a", "succeeded"),
+		v2Inbox("enqueued", "second"), v2Execution("ses_a", "started"),
+		v2Inbox("delivered", "second"),
+		// Neither input consumed by this execution nor cancelled input
+		// should become the prompt of a later background-result execution.
+		v2Prompt("ses_a", "steer"), v2Inbox("enqueued", "steer"), v2Inbox("delivered", "steer"),
+		v2Prompt("ses_a", "cancel"), v2Inbox("enqueued", "cancel"), v2Inbox("cancelled", "cancel"),
+		v2Execution("ses_a", "succeeded"), v2Execution("ses_a", "started"), v2Execution("ses_a", "succeeded"),
+	})
+	var prompts []any
+	for _, h := range hooks {
+		if h.Name == "turn-start" {
+			prompts = append(prompts, h.Payload["prompt"])
+		}
+	}
+	if !slices.Equal(prompts, []any{"first", "second", ""}) {
+		t.Fatalf("turn-start prompts = %q, want first, second and an empty wake-up", prompts)
+	}
+}
+
 // Events reach every repository's plugin in the shared service; a session this
 // instance never saw in its prompt hook is someone else's.
 func TestPluginV2_IgnoresOtherSessions(t *testing.T) {
@@ -490,6 +529,39 @@ func TestPluginV2_InterruptedForegroundSubagent(t *testing.T) {
 	}
 }
 
+// Standalone cleanup can start while the stop is being sent, or before the
+// failure event has made it past a slow subagent-start.
+func TestPluginV2_ShutdownDuringForegroundStop(t *testing.T) {
+	t.Parallel()
+	failed := v2Event("session.tool.failed", map[string]any{"sessionID": "ses_a", "id": "call"})
+	failed["progressNoWait"] = true
+	for _, tc := range []struct {
+		name       string
+		last       map[string]any
+		delayStart int
+	}{
+		{"after", map[string]any{"noWait": true, "after": v2SubagentAfter("call", "completed")["after"]}, 0},
+		{"failed", failed, 0},
+		{"queued failure", failed, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hooks := runPluginV2(t, map[string]any{
+				"disposeDuring": "subagent-stop", "subagentStartSeconds": tc.delayStart,
+				"parents": parentsJSON(map[string]string{"ses_a": "", "ses_child": "ses_a"}),
+				"steps": []map[string]any{
+					v2Prompt("ses_a", "launch"), v2SubagentBefore("call", false), v2SubagentProgress("call"), tc.last,
+				},
+			})
+			want := []string{"session-start:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",
+				"subagent-stop:ses_a:call", "turn-end:ses_a", "session-end:ses_a"}
+			if got := hookStrings(hooks); !slices.Equal(got, want) {
+				t.Fatalf("hooks = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // Some providers reuse a call ID. Delayed progress and failure for the
 // preceding assistant message must leave the new call alone.
 func TestPluginV2_ReusedIDIgnoresOldToolEvents(t *testing.T) {
@@ -540,6 +612,57 @@ func TestPluginV2_BackgroundSubagent(t *testing.T) {
 	}
 	if hooks[5].Payload["prompt"] != "" {
 		t.Errorf("wake-up turn-start prompt = %v, want none", hooks[5].Payload["prompt"])
+	}
+}
+
+// A result can wake a session without a prompt. Its first model or tool
+// call must wait for the turn, even with a detached turn-end still running.
+func TestPluginV2_AwaitBackgroundStart(t *testing.T) {
+	t.Parallel()
+	context := map[string]any{"context": map[string]any{"sessionID": "ses_a", "system": []any{}},
+		"wantSystem": []map[string]string{{"type": "text", "text": "once"}}}
+	tool := map[string]any{"before": map[string]any{"sessionID": "ses_a", "tool": "shell", "id": "commit"}}
+	started := v2Execution("ses_a", "started")
+	started["progressNoWait"] = true
+	check := map[string]any{"wantHookNames": []string{"session-start", "turn-start", "turn-end", "turn-start"}}
+	for _, tc := range []struct {
+		name  string
+		steps []map[string]any
+	}{
+		{"context", []map[string]any{started, context, check}},
+		{"tool", []map[string]any{started, tool, check}},
+		{"context before event", []map[string]any{context, check, started}},
+		{"tool before event", []map[string]any{tool, check, started}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			steps := []map[string]any{v2Prompt("ses_a", "first"), v2Execution("ses_a", "succeeded")}
+			steps = append(steps, tc.steps...)
+			hooks := runPluginV2(t, map[string]any{
+				"parents": parentsJSON(map[string]string{"ses_a": ""}), "slowTurnEnd": true,
+				"steps": append(steps, v2Execution("ses_a", "succeeded")),
+			})
+			if len(hooks) != 6 || hooks[3].Payload["prompt"] != "" {
+				t.Fatalf("expected exactly one promptless wake-up, got %v", hookStrings(hooks))
+			}
+		})
+	}
+}
+
+// A nested launcher can be interrupted after a background launch but
+// before the grandchild runs. No execution end need follow for it.
+func TestPluginV2_InterruptedChildReleasesGrandchild(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2Scenario(t, map[string]string{"root": "", "ses_a": "root", "ses_child": "ses_a"}, []map[string]any{
+		v2Prompt("root", "delegate"), v2Prompt("ses_a", "launch"), v2Execution("ses_a", "started"),
+		v2SubagentBefore("nested", true), v2SubagentAfter("nested", "running"),
+		v2Execution("ses_a", "interrupted"), v2Execution("root", "succeeded"),
+		v2Prompt("root", "again"),
+	})
+	want := []string{"session-start:root", "turn-start:root", "subagent-start:root:nested", "subagent-stop:root:nested",
+		"turn-end:root", "turn-start:root", "turn-end:root", "session-end:root"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
 	}
 }
 
