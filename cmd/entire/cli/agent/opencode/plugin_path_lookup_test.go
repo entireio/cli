@@ -22,6 +22,7 @@ if (typeof plugin === "function") {
   await h.event({ event: { type: "session.created", properties: { info: { id: "s1" } } } })
   await h.event({ event: { type: "message.updated", properties: { info: { id: "m", sessionID: "s1", role: "user" } } } })
   await h.event({ event: { type: "session.status", properties: { status: { type: "busy" }, sessionID: "s1" } } })
+  await h["shell.env"]({ sessionID: "s1" }, { env: {} })
   await h.event({ event: { type: "session.status", properties: { status: { type: "idle" }, sessionID: "s1" } } })
 } else {
   const hooks = {}

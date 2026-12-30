@@ -68,7 +68,7 @@ func v1ChildCreated(childID, parentID string) map[string]any {
 func TestPlugin_ToolCallsCheckStillHere(t *testing.T) {
 	t.Parallel()
 	hooks := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
-		v1ParentUserMessage(), v1Busy("ses_parent"),
+		v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 		v1ToolAfter("ses_parent", "read"),
 		advance(stillHereCheckMs - 60_000),
 		v1ToolAfter("ses_parent", "grep"),
@@ -105,7 +105,7 @@ func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
 			t.Parallel()
 			all := runPluginV1Scenario(t, []map[string]any{
 				v1ChildCreated("ses_child", "ses_parent"),
-				v1ParentUserMessage(), v1Busy("ses_parent"),
+				v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 				advance(stillHereCheckMs + 60_000),
 				call,
 			})
@@ -122,7 +122,7 @@ func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
 func TestPlugin_IntentEchoIsNotThrottled(t *testing.T) {
 	t.Parallel()
 	all := runPluginV1Scenario(t, []map[string]any{
-		v1ParentUserMessage(), v1Busy("ses_parent"),
+		v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 		advance(stillHereCheckMs + 60_000),
 		v1BashAfter("ses_parent", intentEcho),
 		v1BashAfter("ses_parent", `echo "Entire-Session-Intent: ship the docs too"`),
@@ -167,7 +167,7 @@ func TestPlugin_SessionIntentIgnoresChildSession(t *testing.T) {
 func TestPlugin_ClockSetBackDoesNotHoldOffChecks(t *testing.T) {
 	t.Parallel()
 	v1 := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
-		v1ParentUserMessage(), v1Busy("ses_parent"),
+		v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 		setClockBack(60 * 60_000),
 		advance(stillHereCheckMs + 60_000),
 		v1ToolAfter("ses_parent", "read"),

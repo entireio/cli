@@ -189,7 +189,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
     started: boolean
     active: boolean
     seen: Set<string>
-    pending?: string
+    pending: string[]
     lookup?: Promise<void>
     prompts: Map<string, string>
     model: string
@@ -337,7 +337,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
   function sessionState(id: string, created = false): Session {
     const existing = sessions.get(id)
     if (existing) return existing
-    const state: Session = { started: false, active: false, seen: new Set(), prompts: new Map(), model: "", injection: null }
+    const state: Session = { started: false, active: false, seen: new Set(), pending: [], prompts: new Map(), model: "", injection: null }
     sessions.set(id, state)
     if (!created && typeof client?.session?.get === "function") {
       state.lookup = lookupParent(id, state).finally(() => { state.lookup = undefined })
@@ -350,20 +350,27 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
     if (sessions.size === 1) return sessions.keys().next().value
   }
 
-  // Saving messages also happens during forks and noReply requests. Start
-  // only on execution, with the last saved user message as OpenCode does.
-  async function startPending(sessionID: string) {
+  function clearPending(state: Session) {
+    for (const id of state.pending) state.prompts.delete(id)
+    state.pending.length = 0
+  }
+
+  // A shell reports busy before its own input exists. Wait for the busy
+  // execution's assistant to identify its parent, or take the latest saved
+  // message at an awaited model or tool hook if the event was missed.
+  async function startPending(sessionID: string, parentID?: string) {
     const state = sessions.get(sessionID)
     if (!state) return
     if (state.lookup) await state.lookup
-    if (sessions.get(sessionID) !== state || !state.pending || state.active) return
+    if (sessions.get(sessionID) !== state || state.active) return
+    const id = parentID ?? state.pending.at(-1)
+    if (!id || !state.pending.includes(id)) return
     if (!state.started) {
       state.started = true
       callHookSync("session-start", { session_id: sessionID })
     }
-    const prompt = state.prompts.get(state.pending) ?? ""
-    state.prompts.delete(state.pending)
-    state.pending = undefined
+    const prompt = state.prompts.get(id) ?? ""
+    clearPending(state)
     state.active = true
     stillHereChecks.set(sessionID, performance.now())
     fireTurnStart(sessionID, state, prompt)
@@ -515,7 +522,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
         part?.type === "text" && !part.synthetic && part.text ? [part.text] : []
       ).join("\n")
       const state = sessionState(sessionID)
-      if (prompt && (!state.seen.has(id) || state.pending === id)) state.prompts.set(id, prompt)
+      if (prompt && (!state.seen.has(id) || state.pending.includes(id))) state.prompts.set(id, prompt)
       if (state.lookup) await state.lookup
     },
     "experimental.chat.system.transform": async (input: { sessionID?: string }, output: { system: string[] }) => {
@@ -532,6 +539,10 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
         output.system.push(state.injection)
         state.injection = null
       }
+    },
+    // Direct shell commands can commit without going through tool.execute.
+    "shell.env": async input => {
+      if (input.sessionID && busySessions.has(input.sessionID)) await startPending(input.sessionID)
     },
     // Subagent call start. No child ID exists yet, so this only records the
     // time; subagent-start fires from the running task part below.
@@ -677,9 +688,8 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
             if (!info?.id || !sessionID) break
             const state = sessionState(sessionID)
             if (info.role === "assistant") {
-              // Shell executions may report busy before saving their input.
               // A copied assistant in a fork has no execution behind it.
-              if (state.pending && state.pending === info.parentID && busySessions.has(sessionID)) await startPending(sessionID)
+              if (info.parentID && busySessions.has(sessionID)) await startPending(sessionID, info.parentID)
               if (info.modelID) state.model = info.modelID
               break
             }
@@ -691,8 +701,10 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
               state.prompts.delete(info.id)
               break
             }
-            if (state.pending) state.prompts.delete(state.pending)
-            state.pending = info.id
+            // Before busy only the last saved message can run. While busy,
+            // queued prompts may precede the current assistant's first event.
+            if (!busySessions.has(sessionID)) clearPending(state)
+            state.pending.push(info.id)
             break
           }
 
@@ -704,7 +716,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
             const sessionID = part.sessionID ?? onlySession()
             if (!sessionID) break
             const state = sessions.get(sessionID)
-            if (!state || state.pending !== part.messageID || state.prompts.has(part.messageID)) break
+            if (!state?.pending.includes(part.messageID) || state.prompts.has(part.messageID)) break
             state.prompts.set(part.messageID, part.text)
             break
           }
@@ -714,13 +726,11 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
             // session.idle is deprecated and not reliably emitted in run mode.
             const sessionID = props?.sessionID ?? onlySession()
             if (!sessionID) break
-            if (props?.status?.type === "busy") {
-              await startPending(sessionID)
-              break
-            }
             if (props?.status?.type !== "idle") break
             const state = sessions.get(sessionID)
-            if (!state?.active) break
+            if (!state) break
+            clearPending(state)
+            if (!state.active) break
             state.active = false
             // Use sync variant: `opencode run` exits on the same idle event,
             // so an async hook would be killed before completing.

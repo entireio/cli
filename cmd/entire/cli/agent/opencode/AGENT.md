@@ -46,11 +46,13 @@ the user message. The plugin remembers the last saved prompt, excluding
 synthetic attachment contents. For event-only messages, it captures the
 first nonempty user text part.
 
-The plugin starts the turn synchronously on busy status, with the coding
-request or first tool as a fallback. A shell can report busy before its
-input, so the matching assistant message can start a busy turn too.
-Copying history during a fork or saving a `noReply` message alone leaves
-the turn inactive. A synthetic-only execution starts with an empty prompt.
+While busy, the assistant's parent ID identifies the executing message.
+The plugin starts the turn synchronously then, or at the first coding
+request, tool or direct shell hook if the event was missed. A shell can
+report busy before saving its own input, so busy alone starts no turn.
+Idle discards pending messages. Copying history during a fork or saving
+a `noReply` message alone leaves the turn inactive. A synthetic-only
+execution starts with an empty prompt.
 
 One turn lasts until the next idle status. Compaction, synthetic follow-ups
 and queued prompts join the active turn without resetting the baseline.

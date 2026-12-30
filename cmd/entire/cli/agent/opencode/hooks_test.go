@@ -489,6 +489,7 @@ await handlers.event({
 await handlers.event({
   event: { type: "session.status", properties: { status: { type: "busy" }, sessionID: "sess-canary" } },
 })
+await handlers["shell.env"]({ sessionID: "sess-canary" }, { env: {} })
 await handlers.event({
   event: {
     type: "session.status",

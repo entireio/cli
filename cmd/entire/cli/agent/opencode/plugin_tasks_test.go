@@ -41,6 +41,7 @@ for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
   if (step.chat) await handlers["chat.message"]?.(step.chat.input, step.chat.output)
+  if (step.shell) await handlers["shell.env"](step.shell, { env: {} })
   if (step.transform) {
     const system = step.system ?? ["Agent prompt\n<env>\n  Working directory: /project\n</env>"]
     const out = {system: [...system]}
