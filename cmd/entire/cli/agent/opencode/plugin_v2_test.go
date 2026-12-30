@@ -21,6 +21,7 @@ import (
 const pluginV2Driver = `
 import { pathToFileURL } from "node:url"
 import { readFileSync } from "node:fs"
+import { mock } from "node:test"
 
 // advanceMs steps move this clock forward.
 // wallMs steps move only the wall clock, as a system clock correction does.
@@ -68,7 +69,20 @@ const cleanup = await plugin.setup(ctx)
 for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
-  if (step.prompt) await hooks["session.prompt"](step.prompt)
+  if (step.expirePromptWait) {
+    // Advance only the new prompt's deadline. The earlier subagent hook
+    // is already running with a real timer and must still finish in order.
+    mock.timers.enable({ apis: ["setTimeout"] })
+    try {
+      const ran = hooks["session.prompt"](step.prompt)
+      mock.timers.tick(60_000)
+      await Promise.race([ran, new Promise((_, reject) => {
+        setImmediate(() => reject(new Error("prompt still blocked after 60 seconds")))
+      })])
+    } finally {
+      mock.timers.reset()
+    }
+  } else if (step.prompt) await hooks["session.prompt"](step.prompt)
   if (step.context) await hooks["session.context"](step.context)
   if (step.before) await hooks["tool.execute.before"](step.before)
   if (step.after) {
@@ -531,17 +545,37 @@ func TestPluginV2_FastForegroundSubagentStartsBeforeItStops(t *testing.T) {
 // behind a subagent start that outlasts the standalone cleanup budget.
 func TestPluginV2_PromptWaitsForQueuedTurnEnd(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		delay  int
+		expire bool
+	}{
+		{"past cleanup budget", 3, false},
+		{"past prompt deadline", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkV2QueuedPrompt(t, tc.delay, tc.expire)
+		})
+	}
+}
+
+func checkV2QueuedPrompt(t *testing.T, delay int, expire bool) {
+	t.Helper()
 	failed := v2Event("session.tool.failed", map[string]any{"sessionID": "ses_a", "id": "call"})
+	next := v2Prompt("ses_a", "next prompt")
+	next["expirePromptWait"] = expire
 	hooks := runPluginV2(t, map[string]any{
-		"subagentStartSeconds": 3,
+		"subagentStartSeconds": delay,
 		"parents":              parentsJSON(map[string]string{"ses_a": "", "ses_child": "ses_a"}),
 		"steps": []map[string]any{
 			v2Prompt("ses_a", "delegate"), v2SubagentBefore("call", false),
 			{"progressNoWait": true, "event": v2SubagentProgress("call")["event"]},
 			{"progressNoWait": true, "event": failed["event"]},
 			{"progressNoWait": true, "event": v2Execution("ses_a", "interrupted")["event"]},
-			v2Prompt("ses_a", "next prompt"),
-			v2Execution("ses_a", "started"), v2Execution("ses_a", "succeeded"),
+			next, v2Execution("ses_a", "started"),
+			// This prompt joins the new turn and waits for the queue to drain.
+			v2Prompt("ses_a", "additional context"), v2Execution("ses_a", "succeeded"),
 		},
 	})
 	want := []string{"session-start:ses_a", "turn-start:ses_a", "subagent-start:ses_a:call",

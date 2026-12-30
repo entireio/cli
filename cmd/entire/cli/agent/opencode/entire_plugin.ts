@@ -1159,12 +1159,13 @@ async function entireSetup(ctx: any) {
     const sessionID: string | undefined = e?.sessionID
     if (!sessionID || isChild(sessionID)) return
     const prompt = typeof e?.prompt?.text === "string" ? e.prompt.text : ""
-    // The standalone cleanup deadline does not apply to a live session.
     // Keep this prompt behind any queued end and ahead of later events.
-    await enqueue(sessionID, async () => {
+    // Bound the caller's wait, leaving the prompt queued if time runs out.
+    const queued = enqueue(sessionID, async () => {
       if ((await classify(sessionID)) !== "top" || activeTurns.has(sessionID) || abort.signal.aborted) return
       await startTurn(sessionID, prompt)
     })
+    await within(queued, v2HookTimeoutMs)
   })
 
   await ctx.session.hook("context", async (e: any) => {
