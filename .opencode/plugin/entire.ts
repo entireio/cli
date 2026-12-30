@@ -185,6 +185,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   // model and the one-time system injection all belong to one session.
   type Session = {
     started: boolean
+    active: boolean
     seen: Set<string>
     pending: Set<string>
     prompts: Map<string, string>
@@ -322,7 +323,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
   function sessionState(id: string): Session {
     let state = sessions.get(id)
     if (!state) {
-      state = { started: false, seen: new Set(), pending: new Set(), prompts: new Map(), model: "", injection: null }
+      state = { started: false, active: false, seen: new Set(), pending: new Set(), prompts: new Map(), model: "", injection: null }
       sessions.set(id, state)
     }
     return state
@@ -333,21 +334,22 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     if (sessions.size === 1) return sessions.keys().next().value
   }
 
-  // A synthetic-only message (for example a background result) is still a
-  // turn. If no user text arrived, start it before its first model or tool
-  // call, or before it ends. Start messages in order, even if their parts
-  // arrive out of order. While collecting text, stop at the first gap.
-  function flushPending(sessionID: string, options: { waitForText?: boolean; through?: string } = {}) {
+  // One turn lasts until idle. While parts are arriving, wait for the
+  // oldest message's text. At a work boundary take the first real prompt
+  // in message order, or start an entirely synthetic turn without one.
+  function flushPending(sessionID: string, options: { waitForText?: boolean } = {}) {
     const state = sessions.get(sessionID)
-    if (!state || (options.through && !state.pending.has(options.through))) return
+    if (!state || state.active || !state.pending.size) return
+    let prompt: string | undefined
     for (const id of state.pending) {
-      const prompt = state.prompts.get(id)
-      if (prompt === undefined && options.waitForText) break
-      state.pending.delete(id)
-      state.prompts.delete(id)
-      fireTurnStart(sessionID, state, prompt ?? "")
-      if (id === options.through) break
+      prompt = state.prompts.get(id)
+      if (prompt) break
+      if (options.waitForText) return
     }
+    for (const id of state.pending) state.prompts.delete(id)
+    state.pending.clear()
+    state.active = true
+    fireTurnStart(sessionID, state, prompt ?? "")
   }
 
   function endSession(sessionID: string) {
@@ -376,7 +378,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     if (!sessionID) return
     const key = callKey(sessionID, part.callID)
     const partKey = callKey(sessionID, part.id)
-    if (announcedTasks.has(key)) return
+    if (announcedTasks.has(key) || announcedTasks.has(partKey)) return
     announcedTasks.add(key)
     trackChild(part.state.metadata.sessionId, sessionID)
     // Without the before hook (the plugin loaded mid-call), the part's own
@@ -504,9 +506,14 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     "experimental.chat.system.transform": async (input: { sessionID?: string }, output: { system: string[] }) => {
       const sessionID = input?.sessionID ?? onlySession()
       if (!sessionID || parentOf.has(sessionID)) return
+      // OpenCode 1 passes only sessionID and model here. The concurrent
+      // title request can share both, but only the coding request includes
+      // the working directory block from SystemPrompt.environment.
+      if (!Array.isArray(output.system) ||
+          !output.system.some(s => typeof s === "string" && /^<env>\r?\n\s*Working directory: /m.test(s))) return
       flushPending(sessionID)
       const state = sessions.get(sessionID)
-      if (state?.injection && Array.isArray(output.system)) {
+      if (state?.injection) {
         output.system.push(state.injection)
         state.injection = null
       }
@@ -571,7 +578,6 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         trackChild(childID, input.sessionID)
         const startedAt = taskStartedAt.get(key) ?? 0
         taskStartedAt.delete(key)
-        if (!announced) stoppedBeforeStart.add(key)
         // A child's own task call (subagent_depth > 1) is recorded on the
         // top-level session: the child has no Entire session of its own.
         const payload = announced ?? {
@@ -583,9 +589,15 @@ const EntirePlugin: Plugin = async ({ directory }) => {
           started_at: startedAt,
         }
         if (output?.metadata?.background === true) {
+          // Launch can return before the running part. Announce now and
+          // deduplicate that part by callID or the command's part ID.
+          if (!announced && announcedTasks.has(key)) return
           backgroundTasks.set(childID, [...(backgroundTasks.get(childID) ?? []), payload])
+          announcedTasks.add(key)
+          if (!announced) callHookSync("subagent-start", payload)
           return
         }
+        if (!announced) stoppedBeforeStart.add(key)
         callHookSync("subagent-stop", payload)
       } catch {
         // Silently ignore — plugin failures must not crash OpenCode
@@ -646,14 +658,19 @@ const EntirePlugin: Plugin = async ({ directory }) => {
               callHookSync("session-start", { session_id: sessionID })
             }
             if (info.role === "assistant") {
-              // Old assistant messages can get new metadata. Only the
-              // referenced user message and its predecessors are ready.
-              if (info.parentID) flushPending(sessionID, { through: info.parentID })
+              // An update to an old assistant cannot start a new turn.
+              if (state.pending.has(info.parentID)) flushPending(sessionID)
               if (info.modelID) state.model = info.modelID
               break
             }
             if (info.role !== "user" || state.seen.has(info.id)) break
             state.seen.add(info.id)
+            // Compaction, command follow-ups and queued input also have
+            // the user role. Keep the current prompt and baseline intact.
+            if (state.active) {
+              state.prompts.delete(info.id)
+              break
+            }
             state.pending.add(info.id)
             stillHereChecks.set(sessionID, performance.now())
             flushPending(sessionID, { waitForText: true })
@@ -681,11 +698,13 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             const sessionID = props?.sessionID ?? onlySession()
             if (!sessionID) break
             flushPending(sessionID)
+            const state = sessions.get(sessionID)
+            if (state) state.active = false
             // Use sync variant: `opencode run` exits on the same idle event,
             // so an async hook would be killed before completing.
             callHookSync("turn-end", {
               session_id: sessionID,
-              model: sessions.get(sessionID)?.model ?? "",
+              model: state?.model ?? "",
             })
             break
           }

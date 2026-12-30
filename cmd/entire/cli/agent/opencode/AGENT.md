@@ -44,12 +44,20 @@ Each top-level session keeps its own message IDs, model and one-time context
 injection. `chat.message` provides the resolved parts before OpenCode saves
 the user message. At `message.updated` the plugin starts that turn synchronously
 with the user text, excluding synthetic parts such as attachment contents.
-When only events are available, the first nonempty user text part starts the
-pending turn. A synthetic-only turn starts with an empty prompt before model
-or tool work, idle or session end. Pending turns start in message order.
-An assistant update can start pending turns only through its own parent
-message. Each message starts at most one turn, including when OpenCode
-later updates its summary.
+When only events are available, wait for the first message's user text.
+Before model or tool work, idle or session end, use the earliest available
+prompt in message order. A synthetic-only turn starts with an empty prompt.
+An assistant update can start a turn only if its parent is pending.
+
+One turn lasts until the next idle status. Compaction, synthetic follow-ups
+and queued prompts join the active turn without resetting the baseline.
+Repeated metadata for those messages cannot start another turn after idle.
+
+The title agent may use the same session and model as the coding agent.
+OpenCode 1 omits the agent name from `experimental.chat.system.transform`.
+Only consume the injection for a system prompt containing the working
+directory block from `SystemPrompt.environment`. If another plugin removes
+that block, the context stays pending.
 
 Deletion ends only the named session. Instance disposal ends every remaining
 started session. A hook without a session ID can use the sole known session
@@ -76,8 +84,9 @@ late announcement is skipped. A call that fails before its child is bound
 was never announced and fires nothing.
 
 - **Background** (`background: true`, or promoted mid-run): `tool.execute.after`
-  returns at launch with `metadata.background`, so the stop is held per child
-  and fired on the child's idle. A `task_id` call that joins a running child
+  returns at launch with `metadata.background`. If the running part has yet
+  to arrive, announce the child at launch and ignore the late part.
+  Hold the stop until the child's idle. A `task_id` call that joins a running child
   queues behind it, and each idle after a busy period fires the oldest held
   stop. When the job ends (the synthetic `<task … state="completed|error">`
   result, or a `MessageAbortedError` for the child or its launcher), every

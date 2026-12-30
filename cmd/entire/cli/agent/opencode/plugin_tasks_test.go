@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // pluginTaskDriver loads the plugin under Node and replays a scenario of
@@ -34,9 +36,10 @@ for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
   if (step.wallMs) wallSkew += step.wallMs
   if (step.chat) await handlers["chat.message"]?.(step.chat.input, step.chat.output)
   if (step.transform) {
-    const out = {system: []}
+    const system = step.system ?? ["Agent prompt\n<env>\n  Working directory: /project\n</env>"]
+    const out = {system: [...system]}
     await handlers["experimental.chat.system.transform"](step.transform, out)
-    if (JSON.stringify(out.system) !== JSON.stringify(step.wantSystem)) {
+    if (JSON.stringify(out.system) !== JSON.stringify([...system, ...step.wantSystem])) {
       throw new Error("unexpected system context for " + step.transform.sessionID + ": " + JSON.stringify(out.system))
     }
   }
@@ -216,6 +219,32 @@ func sessionAborted(sessionID string) map[string]any {
 		"type":       "session.error",
 		"properties": map[string]any{"sessionID": sessionID, "error": map[string]any{"name": "MessageAbortedError"}},
 	}}
+}
+
+// Background launches can return before the first running event, including
+// command subtasks whose hook key is the part ID instead of the call ID.
+func TestPlugin_BackgroundLaunchBeforeRunning(t *testing.T) {
+	t.Parallel()
+	const parent, child = "ses_parent", "ses_child"
+	for _, key := range []string{"call", "part"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			launch := []map[string]any{before(parent, key), after(key, child, true)}
+			started := runPluginTaskScenario(t, launch)
+			require.Len(t, started, 1)
+			require.Equal(t, "subagent-start:"+key, started[0].key())
+			require.Equal(t, child, started[0].ChildID)
+			require.Equal(t, parent, started[0].SessionID)
+			require.Positive(t, started[0].StartedAt)
+
+			running := taskPart(parent, "part", "call", child, "running")
+			hooks := runPluginTaskScenario(t, append(launch, running, childStatus("busy"), childStatus("idle"), running))
+			require.Len(t, hooks, 2)
+			require.Equal(t, "subagent-start:"+key, hooks[0].key())
+			require.Equal(t, "subagent-stop:"+key, hooks[1].key())
+			require.Equal(t, hooks[0].StartedAt, hooks[1].StartedAt)
+		})
+	}
 }
 
 // TestPlugin_TaskStartAndStopPair pins that every subagent-start is matched by
