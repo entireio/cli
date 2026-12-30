@@ -67,6 +67,7 @@ if (reduced) {
   process.exit(0)
 }
 let cleanup = await plugin.setup(ctx)
+let pendingContext
 for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
@@ -96,6 +97,13 @@ for (const step of steps) {
       mock.timers.reset()
     }
   } else if (step.prompt) await hooks["session.prompt"](step.prompt)
+  if (step.contextNoWait) {
+    const input = step.contextNoWait
+    pendingContext = hooks["session.context"](input).then(() => structuredClone(input.system))
+    // The subscriber has not seen the inbox or execution start yet.
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  if (step.wantPendingContext) deepStrictEqual(await pendingContext, step.wantPendingContext)
   if (step.context) await hooks["session.context"](step.context)
   if (step.wantSystem) deepStrictEqual(step.context.system, step.wantSystem)
   if (step.before) await hooks["tool.execute.before"](step.before)
@@ -460,6 +468,50 @@ func TestPluginV2_PromptOvertakesExecutionEnd(t *testing.T) {
 	}
 	if !slices.Equal(prompts, []any{"first", "second", ""}) {
 		t.Fatalf("turn-start prompts = %q, want first, second and an empty wake-up", prompts)
+	}
+}
+
+// A prompt can overtake the old end, then its first context hook can
+// overtake both inbox admission and execution start on the event stream.
+func TestPluginV2_ContextOvertakesPromptAdmission(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"end before context", "end after context"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			end := v2Execution("ses_a", "succeeded")
+			context := map[string]any{"contextNoWait": map[string]any{"sessionID": "ses_a", "system": []any{}}}
+			first, second := end, context
+			if order == "end after context" {
+				first, second = context, end
+			}
+			hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+				v2Prompt("ses_a", "first"), v2Execution("ses_a", "started"),
+				v2Prompt("ses_a", "with context"), first, second,
+				v2Inbox("enqueued", "with context"), v2Execution("ses_a", "started"),
+				v2Inbox("delivered", "with context"),
+				{"wantPendingContext": []map[string]string{{"type": "text", "text": "once"}}},
+				v2Execution("ses_a", "succeeded"),
+			})
+			if len(hooks) != 6 || hooks[3].Payload["prompt"] != "with context" {
+				t.Fatalf("expected a single second turn with the accepted prompt, got %+v", hooks)
+			}
+		})
+	}
+}
+
+// If the prompt was never admitted, deletion must release a waiting hook
+// without starting a new turn or leaking session guidance.
+func TestPluginV2_DeleteDuringPromptAdmission(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+		v2Prompt("ses_a", "first"), v2Prompt("ses_a", "unconfirmed"), v2Execution("ses_a", "succeeded"),
+		{"contextNoWait": map[string]any{"sessionID": "ses_a", "system": []any{}}},
+		v2Event("session.deleted", map[string]any{"sessionID": "ses_a"}),
+		{"wantPendingContext": []any{}},
+	})
+	want := []string{"session-start:ses_a", "turn-start:ses_a", "turn-end:ses_a", "session-end:ses_a"}
+	if got := hookStrings(hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
 	}
 }
 

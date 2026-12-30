@@ -194,7 +194,9 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   from `session.inbox.enqueued`. Delivery or cancellation removes that inbox
   ID, so a consumed steer cannot become a later turn's prompt. A background
   result can start a turn with no prompt. The first context or tool hook
-  waits for the start or initiates it if the event is late. `turn-end` fires on
+  waits for the start or initiates it if the event is late. A hook that
+  overtakes a pending prompt waits outside the queue so the stream can
+  deliver the matching inbox event and the previous turn end. `turn-end` fires on
   `session.execution.{succeeded,failed,interrupted}`, compaction on
   `session.compaction.ended`, `session-end` on deletion or shutdown. Cleanup
   also waits for session ends already started by deletion. Both `shell` and

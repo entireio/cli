@@ -814,7 +814,7 @@ const EntirePlugin: Plugin = async ({ directory, client }) => {
 //     service. Hooks that must finish first (session-start, turn-start,
 //     subagent start/stop) are awaited asynchronous spawns with a timeout.
 //   - `opencode run --standalone` kills plugin cleanup about 3s after the
-//     turn ends, so turn-end, session-end and held subagent stops run detached
+//     turn ends, so turn-end, session-end and all subagent stops run detached
 //     and outlive it, each after the session's earlier detached hooks.
 // A turn is one execution: a prompt sent while one runs joins it, so turn-start
 // fires only when the session has no active turn (later prompts are read from
@@ -867,6 +867,10 @@ async function entireSetup(ctx: any) {
   // Accepted user prompts not yet delivered or cancelled, by inbox ID.
   // A prompt hook can run before we receive the previous execution's end.
   const pendingPrompts = new Map<string, Map<string, string>>()
+  // Prompt hooks that saw an active turn, before the stream tells us
+  // whether their input belongs to that turn or a later one.
+  type Admission = { ready: Promise<void>; release: () => void }
+  const admissions = new Map<string, Map<string, Admission>>()
   // Session -> model ID of its latest LLM call (from the context hook).
   const models = new Map<string, string>()
   // Session -> one-time context injection from turn-start, applied on the
@@ -1064,6 +1068,29 @@ async function entireSetup(ctx: any) {
     if (injected) pendingInjection.set(sessionID, injected)
   }
 
+  // Preparation can fail after the prompt hook. Retain only the ID until
+  // the matching inbox event, a fresh execution, closure or the deadline.
+  function expectAdmission(sessionID: string, messageID: string) {
+    const pending = admissions.get(sessionID) ?? new Map<string, Admission>()
+    if (pending.has(messageID)) return
+    let done!: () => void
+    const ready = new Promise<void>(resolve => { done = resolve })
+    const release = () => {
+      clearTimeout(timer)
+      pending.delete(messageID)
+      if (!pending.size) admissions.delete(sessionID)
+      done()
+    }
+    const timer = setTimeout(release, v2HookTimeoutMs)
+    timer.unref()
+    pending.set(messageID, { ready, release })
+    admissions.set(sessionID, pending)
+  }
+
+  function clearAdmissions(sessionID: string) {
+    for (const entry of admissions.get(sessionID)?.values() ?? []) entry.release()
+  }
+
   // Inbox admission and execution events arrive in order on the same
   // stream. Never carry a consumed steer into a background wake-up.
   async function startExecution(sessionID: string) {
@@ -1074,8 +1101,14 @@ async function entireSetup(ctx: any) {
   // The event stream does not hold up a model or tool call. Join a queued
   // start, or take its place if the awaited hook beats the start event.
   async function ensureTurn(sessionID: string) {
-    if (!sessions.has(sessionID) || (activeTurns.has(sessionID) && !eventQueues.has(sessionID))) return
-    await within(enqueue(sessionID, () => startExecution(sessionID)), v2HookTimeoutMs)
+    if (!sessions.has(sessionID)) return
+    const pending = admissions.get(sessionID)
+    if (!pending && activeTurns.has(sessionID) && !eventQueues.has(sessionID)) return
+    // Wait outside the queue so it can deliver the old end and the
+    // admission. A hook can beat both, even while the old turn looks active.
+    const start = () => enqueue(sessionID, () => startExecution(sessionID))
+    const ready = pending ? Promise.all([...pending.values()].map(p => p.ready)).then(start) : start()
+    await within(ready, v2HookTimeoutMs)
   }
 
   function endTurn(sessionID: string) {
@@ -1173,6 +1206,7 @@ async function entireSetup(ctx: any) {
       models.delete(id)
       pendingInjection.delete(id)
       pendingPrompts.delete(id)
+      clearAdmissions(id)
       parentOf.delete(id)
       busySessions.delete(id)
       drainAtEnd.delete(id)
@@ -1207,7 +1241,12 @@ async function entireSetup(ctx: any) {
     // Keep this prompt behind any queued end and ahead of later events.
     // Bound the caller's wait, leaving the prompt queued if time runs out.
     const queued = enqueue(sessionID, async () => {
-      if ((await classify(sessionID)) !== "top" || activeTurns.has(sessionID) || abort.signal.aborted) return
+      if ((await classify(sessionID)) !== "top" || abort.signal.aborted) return
+      if (activeTurns.has(sessionID)) {
+        if (e.messageID) expectAdmission(sessionID, e.messageID)
+        return
+      }
+      clearAdmissions(sessionID)
       await startTurn(sessionID, prompt)
     })
     await within(queued, v2HookTimeoutMs)
@@ -1351,7 +1390,9 @@ async function entireSetup(ctx: any) {
     const sessionID: string | undefined = data.sessionID
     switch (type) {
       case "session.inbox.enqueued": {
-        if (!sessionID || !sessions.has(sessionID) || !data.inboxID || data.item?.type !== "user") return
+        if (!sessionID || !sessions.has(sessionID) || !data.inboxID) return
+        admissions.get(sessionID)?.get(data.inboxID)?.release()
+        if (data.item?.type !== "user") return
         const text = data.item.payload?.text
         if (typeof text !== "string") return
         const prompts = pendingPrompts.get(sessionID) ?? new Map<string, string>()
@@ -1361,7 +1402,9 @@ async function entireSetup(ctx: any) {
       }
       case "session.inbox.delivered":
       case "session.inbox.cancelled": {
-        if (sessionID) pendingPrompts.get(sessionID)?.delete(data.inboxID)
+        if (!sessionID) return
+        admissions.get(sessionID)?.get(data.inboxID)?.release()
+        pendingPrompts.get(sessionID)?.delete(data.inboxID)
         return
       }
       case "session.tool.progress": {
@@ -1400,6 +1443,7 @@ async function entireSetup(ctx: any) {
           endedUnheld.delete(sessionID)
           return
         }
+        if (!activeTurns.has(sessionID)) clearAdmissions(sessionID)
         await startExecution(sessionID)
         return
       }
