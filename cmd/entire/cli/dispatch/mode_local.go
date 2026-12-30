@@ -200,7 +200,7 @@ func enumerateRepoCandidates(ctx context.Context, repoRoot string, opts Options,
 	for _, branch := range branches {
 		branchSet[branch] = struct{}{}
 	}
-	reachableCheckpointIDs := map[string]time.Time{}
+	reachableCheckpointIDs := map[string]trailerCommit{}
 	if opts.ImplicitCurrentBranch && !opts.AllBranches {
 		currentBranch := ""
 		if len(branches) > 0 {
@@ -276,14 +276,13 @@ func enumerateRepoCandidates(ctx context.Context, repoRoot string, opts Options,
 	// happen to be local we still prefer its richer session summary. Windowed
 	// by commit ("landed on branch") time, since a CheckpointSummary carries no
 	// CreatedAt of its own.
-	for idStr, commitTime := range reachableCheckpointIDs {
+	for idStr, commit := range reachableCheckpointIDs {
 		if _, ok := seen[idStr]; ok {
 			continue
 		}
-		if commitTime.Before(since) || !commitTime.Before(until) {
+		if commit.Before(since) || !commit.Before(until) {
 			continue
 		}
-		commitSubject := commitSubjectsByCheckpoint[idStr]
 
 		// Opportunistic local read for a richer title/branch — no fetcher is
 		// wired, so this never touches the network; a checkpoint absent locally
@@ -297,15 +296,15 @@ func enumerateRepoCandidates(ctx context.Context, repoRoot string, opts Options,
 			}
 		}
 
-		if strings.TrimSpace(localSummary) == "" && strings.TrimSpace(commitSubject) == "" {
+		if strings.TrimSpace(localSummary) == "" && commit.subject == "" {
 			continue
 		}
 		candidates = append(candidates, candidate{
 			CheckpointID:      idStr,
 			RepoFullName:      repoFullName,
 			Branch:            branch,
-			CreatedAt:         commitTime,
-			CommitSubject:     commitSubject,
+			CreatedAt:         commit.Time,
+			CommitSubject:     commit.subject,
 			LocalSummaryTitle: localSummary,
 		})
 		seen[idStr] = struct{}{}
@@ -348,10 +347,15 @@ func readLocalSummaryTitle(ctx context.Context, store checkpoint.PersistentStore
 	return strings.TrimSpace(metadata.Summary.Intent)
 }
 
-// reachableCheckpointIDsInRange maps each checkpoint ID referenced by a commit
-// trailer in revRange, within the window [since, until), to the most recent
-// referencing commit time *that falls inside the window*. The commit time is
-// the "landed on this branch" timestamp, used both for membership checks and to
+type trailerCommit struct {
+	time.Time
+
+	subject string
+}
+
+// reachableCheckpointIDsInRange maps each checkpoint ID to the time and
+// subject of its most recent referencing commit in revRange and [since, until).
+// The "landed on this branch" timestamp is used for membership checks and to
 // window checkpoints that are fetched on demand by ID (whose CheckpointSummary
 // carries no CreatedAt of its own).
 //
@@ -360,7 +364,7 @@ func readLocalSummaryTitle(ctx context.Context, store checkpoint.PersistentStore
 // its in-window time (and is therefore not dropped by the caller's window
 // check). git's --since/--until only bound the scan; the explicit in-loop check
 // is authoritative for the half-open [since, until) boundary.
-func reachableCheckpointIDsInRange(ctx context.Context, repoRoot, revRange string, since, until time.Time) (map[string]time.Time, error) {
+func reachableCheckpointIDsInRange(ctx context.Context, repoRoot, revRange string, since, until time.Time) (map[string]trailerCommit, error) {
 	cmd := exec.CommandContext(
 		ctx,
 		"git",
@@ -372,14 +376,14 @@ func reachableCheckpointIDsInRange(ctx context.Context, repoRoot, revRange strin
 		"--until="+until.UTC().Format(time.RFC3339),
 		"--grep",
 		"Entire-Checkpoint:",
-		"--format=%cI%x00%B%x00%x00",
+		"--format=%cI%x00%s%n%B%x00%x00",
 	)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("list HEAD checkpoint trailers: %w", err)
 	}
 
-	reachable := make(map[string]time.Time)
+	reachable := make(map[string]trailerCommit)
 	for _, record := range strings.Split(string(output), "\x00\x00") {
 		record = strings.TrimLeft(record, "\n")
 		parts := strings.SplitN(record, "\x00", 2)
@@ -393,10 +397,15 @@ func reachableCheckpointIDsInRange(ctx context.Context, repoRoot, revRange strin
 		if commitTime.Before(since) || !commitTime.Before(until) {
 			continue
 		}
-		for _, checkpointID := range trailers.ParseAllCheckpoints(parts[1]) {
+		subject, body, ok := strings.Cut(parts[1], "\n")
+		if !ok {
+			continue
+		}
+		commit := trailerCommit{Time: commitTime, subject: strings.TrimSpace(subject)}
+		for _, checkpointID := range trailers.ParseAllCheckpoints(body) {
 			idStr := checkpointID.String()
-			if existing, ok := reachable[idStr]; !ok || commitTime.After(existing) {
-				reachable[idStr] = commitTime
+			if existing, ok := reachable[idStr]; !ok || commit.After(existing.Time) {
+				reachable[idStr] = commit
 			}
 		}
 	}
