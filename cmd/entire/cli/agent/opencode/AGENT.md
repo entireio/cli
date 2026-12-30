@@ -194,9 +194,10 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   removes that inbox ID, so a consumed steer cannot become a later turn's
   prompt. A background result can start a turn with no prompt. The first
   context or tool hook waits for the start or initiates it if the event is
-  late. If it overtakes inbox admission, it gives the stream up to 500 ms
-  outside the queue to catch up. A failed preparation cannot hold up later
-  calls for the full hook timeout. `turn-end` fires on
+  late. A running turn's calls share one 500 ms wait for a pending input.
+  If the previous turn has ended, calls wait outside the queue for inbox
+  admission or the new execution, within the usual hook timeout. A missing
+  inbox event alone never proves a background wake-up. `turn-end` fires on
   `session.execution.{succeeded,failed,interrupted}`, compaction on
   `session.compaction.ended`, `session-end` on deletion or shutdown. Cleanup
   also waits for session ends already started by deletion. Both `shell` and

@@ -867,8 +867,11 @@ async function entireSetup(ctx: any) {
   // A prompt hook can run before we receive the previous execution's end.
   const pendingPrompts = new Map<string, Map<string, string>>()
   // Prompt IDs seen before OpenCode has finished preparing the input.
-  type Admission = { ready: Promise<void>; release: () => void }
+  type Admission = { ready: Promise<void>; release: () => void; grace?: Promise<void> }
   const admissions = new Map<string, Map<string, Admission>>()
+  // Keep the distinction between an overdue prompt and a background
+  // wake-up even after expiring the individual message IDs.
+  const unconfirmed = new Set<string>()
   // Session -> model ID of its latest LLM call (from the context hook).
   const models = new Map<string, string>()
   // Session -> one-time context injection from turn-start, applied on the
@@ -1080,15 +1083,22 @@ async function entireSetup(ctx: any) {
       if (!pending.size) admissions.delete(sessionID)
       done()
     }
-    // Bound retention even if the session never runs. No hook waits this long
-    // for an inbox event.
+    // Bound retention even if the session never runs. Expiry alone cannot
+    // confirm a promptless execution.
+    unconfirmed.add(sessionID)
     const timer = setTimeout(release, v2HookTimeoutMs)
     timer.unref()
     pending.set(messageID, { ready, release })
     admissions.set(sessionID, pending)
   }
 
+  function receivedInput(sessionID: string, inboxID: string) {
+    admissions.get(sessionID)?.get(inboxID)?.release()
+    if (!admissions.has(sessionID)) unconfirmed.delete(sessionID)
+  }
+
   function clearAdmissions(sessionID: string) {
+    unconfirmed.delete(sessionID)
     for (const entry of admissions.get(sessionID)?.values() ?? []) entry.release()
   }
 
@@ -1101,22 +1111,28 @@ async function entireSetup(ctx: any) {
     await startTurn(sessionID, prompt ?? "")
   }
 
+  async function joinExecution(sessionID: string) {
+    const pending = admissions.get(sessionID)
+    if (pending && activeTurns.has(sessionID)) {
+      // A rejected steer must not stall the running turn. All its calls
+      // share one short wait, without discarding an input still in transit.
+      await Promise.all([...pending.values()].map(p => p.grace ??= within(p.ready, v2AdmissionWaitMs)))
+      // An end received during that wait can still be queued.
+      await eventQueues.get(sessionID)
+    }
+    if (pending && !activeTurns.has(sessionID)) {
+      // With no active turn, wait for the admission or execution before
+      // choosing a prompt. The event queue must stay free to deliver both.
+      await Promise.all([...pending.values()].map(p => p.ready))
+    }
+    if (!sessions.has(sessionID) || (activeTurns.has(sessionID) && !eventQueues.has(sessionID))) return
+    await enqueue(sessionID, () => startExecution(sessionID, !!pending || unconfirmed.has(sessionID)))
+  }
+
   // The event stream does not hold up a model or tool call. Join a queued
   // start, or take its place if the awaited hook beats the start event.
   async function ensureTurn(sessionID: string) {
-    if (!sessions.has(sessionID)) return
-    const pending = admissions.get(sessionID)
-    // Wait outside the queue so it can deliver the old end and the
-    // admission. Retire only the IDs this call saw if preparation failed.
-    if (pending) {
-      const waiting = [...pending.values()]
-      await within(Promise.all(waiting.map(p => p.ready)), v2AdmissionWaitMs)
-      for (const entry of waiting) entry.release()
-    }
-    if (!sessions.has(sessionID) || (activeTurns.has(sessionID) && !eventQueues.has(sessionID))) return
-    // An unconfirmed prompt cannot supply the baseline for a new turn.
-    // Leave a promptless start to the execution event in this case.
-    await within(enqueue(sessionID, () => startExecution(sessionID, !!pending)), v2HookTimeoutMs)
+    if (sessions.has(sessionID)) await within(joinExecution(sessionID), v2HookTimeoutMs)
   }
 
   function endTurn(sessionID: string) {
@@ -1398,7 +1414,7 @@ async function entireSetup(ctx: any) {
     switch (type) {
       case "session.inbox.enqueued": {
         if (!sessionID || !sessions.has(sessionID) || !data.inboxID) return
-        admissions.get(sessionID)?.get(data.inboxID)?.release()
+        receivedInput(sessionID, data.inboxID)
         if (data.item?.type !== "user") return
         const text = data.item.payload?.text
         if (typeof text !== "string") return
@@ -1410,7 +1426,7 @@ async function entireSetup(ctx: any) {
       case "session.inbox.delivered":
       case "session.inbox.cancelled": {
         if (!sessionID) return
-        admissions.get(sessionID)?.get(data.inboxID)?.release()
+        receivedInput(sessionID, data.inboxID)
         pendingPrompts.get(sessionID)?.delete(data.inboxID)
         return
       }

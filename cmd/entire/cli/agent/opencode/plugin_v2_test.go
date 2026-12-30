@@ -67,6 +67,7 @@ if (reduced) {
 }
 let cleanup = await plugin.setup(ctx)
 let pendingContext
+let pendingTool
 function deliver(event) {
   return new Promise((resolve) => {
     handled = resolve
@@ -132,6 +133,15 @@ for (const step of steps) {
     // The subscriber has not seen the inbox or execution start yet.
     await new Promise(resolve => setImmediate(resolve))
   }
+  if (step.delayedTool) {
+    // Cross the short grace period for a rejected mid-turn prompt while
+    // the subscriber still has neither admission nor a new execution.
+    await new Promise(resolve => setTimeout(resolve, 750))
+    pendingTool = hooks["tool.execute.before"](step.delayedTool).then(() =>
+      readFileSync(process.env.HOOK_LOG, "utf8").trimEnd().split("\n").map(line => line.split("\t")[0]))
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  if (step.wantPendingTool) deepStrictEqual(await pendingTool, step.wantPendingTool)
   if (step.wantPendingContext) deepStrictEqual(await pendingContext, step.wantPendingContext)
   if (step.context) await hooks["session.context"](step.context)
   if (step.wantSystem) deepStrictEqual(step.context.system, step.wantSystem)
@@ -548,6 +558,26 @@ func TestPluginV2_ContextOvertakesPromptAdmission(t *testing.T) {
 				t.Fatalf("expected a single second turn with the accepted prompt, got %+v", hooks)
 			}
 		})
+	}
+}
+
+// A second awaited hook must not mistake an unconfirmed prompt for a
+// promptless execution after the active-turn grace period expires.
+func TestPluginV2_ToolOvertakesDelayedAdmission(t *testing.T) {
+	t.Parallel()
+	hooks := runPluginV2Scenario(t, map[string]string{"ses_a": ""}, []map[string]any{
+		v2Prompt("ses_a", "first"), v2PromptOnly("ses_a", "with context"),
+		{"contextNoWait": map[string]any{"sessionID": "ses_a", "system": []any{}}},
+		v2Execution("ses_a", "succeeded"),
+		{"delayedTool": map[string]any{"sessionID": "ses_a", "tool": "shell", "id": "commit"}},
+		v2Inbox("enqueued", "with context"), v2Execution("ses_a", "started"),
+		v2Inbox("delivered", "with context"),
+		{"wantPendingTool": []string{"session-start", "turn-start", "turn-end", "turn-start"},
+			"wantPendingContext": []map[string]string{{"type": "text", "text": "once"}}},
+		v2Execution("ses_a", "succeeded"),
+	})
+	if len(hooks) != 6 || hooks[3].Payload["prompt"] != "with context" {
+		t.Fatalf("expected one second turn with the admitted text, got %v", hookStrings(hooks))
 	}
 }
 
