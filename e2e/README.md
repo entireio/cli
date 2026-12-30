@@ -203,3 +203,11 @@ Separate legs per major version are the one exception. Each leg installs the lat
 Because each leg runs whatever its vendor ships that day, each leg gets only its own agent's credentials, and bootstraps only its own agent (`go run ./e2e/bootstrap <agent>`). A new agent's key goes into the `e2e.yml` Bootstrap agent and Run E2E Tests steps, gated on that agent's legs.
 
 The E2E workflow bootstraps agents before testing. `ci.yml` covers both checkpoint backends with the free canary on Linux, and runs the Vogon canary on Windows in three shards (`test-canary-windows` via `mise run test:ci:canary:shard -- <n> 3`; roger-roger stays Linux-only); `nightly-e2e.yml` checks the published nightly installation.
+
+### Empty and incomplete test selections
+
+The E2E mise tasks fail when the regex selects no top-level tests, and when a test starts but never reaches a terminal event. Reports are still written and show `NO TESTS RAN` or `INCOMPLETE`. Named tests that skip remain successful; a regex matching a parent but no subtests is not treated as an empty selection.
+
+The reporter's `-fail-on-incomplete` flag enables this exit status. Without it, the reporter still renders empty or incomplete event files for diagnosis. Only parent tests with a terminal pass, fail, or skip event count as completed, and a retry needs its own terminal event to count again. A run with both failures and incomplete tests reports `FAILED`, because the failure is the more actionable of the two.
+
+Nightly retains its existing report check because it runs the test tasks from the installed tag, which may predate this flag.
