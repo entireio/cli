@@ -23,6 +23,9 @@ func TestSkillNameForTelemetry(t *testing.T) {
 		// authored, so the leaf is arbitrary user text.
 		{"customer identifier under entire namespace", "entire:customer-acme-incident-123", "entire:unlisted"},
 		{"degenerate empty leaf", "entire:", "custom"},
+		{"renamed plugin skill", "entire-skills:search", "entire:search"},
+		{"unknown skill under renamed namespace", "entire-skills:customer-acme-incident-123", "entire:unlisted"},
+		{"degenerate empty leaf under renamed namespace", "entire-skills:", "custom"},
 		// Bare leaf names are deliberately NOT matched: /review is also a
 		// Claude Code built-in and /search could be any local skill, so
 		// matching them would overcount Entire adoption.
@@ -63,6 +66,7 @@ func TestSkillNameForTelemetry_NeverEmitsAnUnrecognizedName(t *testing.T) {
 		"", "entire", "entire:", "entire:search", "entire:secret-client-name",
 		"secret-client-name", "review", "Entire:search", "entire:entire:search",
 		"../../etc/passwd", "entire:../../etc/passwd", "skill:entire:search",
+		"entire-skills:search", "entire-skills:secret-client-name", "entire-skills:entire:search",
 	}
 	for _, in := range inputs {
 		got := skillNameForTelemetry(in)
