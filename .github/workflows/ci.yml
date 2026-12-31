@@ -12,15 +12,15 @@ permissions:
   contents: read
 
 jobs:
-  # `rest` runs every package that scripts/test-race.sh does not split; the
-  # numbered parts share the shards of those it does.
+  # The numbered parts share the shards of the packages scripts/test-race.sh
+  # splits, `transcript` runs that CPU-bound package, and `rest` all others.
   test-core:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [rest, 1/2, 2/2]
+        part: [rest, transcript, 1/2, 2/2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
