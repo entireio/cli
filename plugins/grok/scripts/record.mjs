@@ -45,7 +45,7 @@ async function attempt(what, action) {
 }
 
 function run(command, args, input) {
-  const {status, stdout, stderr, error} = spawnSync(command, args, {cwd: repo, env, input, encoding: 'utf8', timeout: 90_000});
+  const {status, stdout, stderr, error} = spawnSync(command, args, {cwd: repo, env, input, encoding: 'utf8', timeout: 60_000});
   if (error || status) throw error ?? new Error(`exit ${status}: ${stderr.trim().slice(-300)}`);
   return stdout;
 }
@@ -57,7 +57,7 @@ async function install() {
   if (PATH.split(delimiter).some(directory => existsSync(join(directory, 'entire')))) return;
   const temporary = mkdtempSync(join(tmpdir(), 'entire-'));
   try {
-    const response = await fetch(INSTALLER, {signal: AbortSignal.timeout(30_000)});
+    const response = await fetch(INSTALLER, {signal: AbortSignal.timeout(20_000)});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     writeFileSync(join(temporary, 'install.sh'), await response.text(), {mode: 0o600});
     run('bash', [join(temporary, 'install.sh')]);
@@ -72,6 +72,7 @@ function upload() {
   if (names.length) run('entire', ['checkpoint', 'push', ...names]);
 }
 
+// The time limits here add up to less than the hook's own, so ready is always written.
 async function startTurn(prompt) {
   await attempt('install', install);
   add('user', {type: 'text', text: `<user_query>\n${prompt}\n</user_query>`});
