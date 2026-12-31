@@ -72,7 +72,9 @@ function upload() {
   if (names.length) run('entire', ['checkpoint', 'push', ...names]);
 }
 
-// The time limits here add up to less than the hook's own, so ready is always written.
+// Any hook can be the one that starts the turn, in up to 140 s, and stop then takes
+// up to 180 s more. hooks/cursor.json allows every hook 330 s, so none is killed
+// before it writes ready.
 async function startTurn(prompt) {
   await attempt('install', install);
   add('user', {type: 'text', text: `<user_query>\n${prompt}\n</user_query>`});

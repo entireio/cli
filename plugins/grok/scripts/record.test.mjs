@@ -100,3 +100,7 @@ for (const [name, settings, fields] of [
     assert.equal(existsSync(s.transcript), false);
   });
 }
+
+test('gives every hook time for the slowest start and stop', () => {
+  for (const [name, [{timeout}]] of Object.entries(hooks)) assert.ok(timeout >= 330, `${name}: ${timeout}`);
+});
