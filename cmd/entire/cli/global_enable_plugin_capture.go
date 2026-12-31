@@ -70,12 +70,16 @@ func installGlobalCapture(cmd *cobra.Command, binary string, choices map[string]
 	return captureErr
 }
 
-func pluginReport(ctx context.Context, installer agent.UserHookInstaller, project bool) string {
-	if policy, ok := agent.AsPluginHookPolicy(installer); ok {
-		message, _ := policy.PluginCaptureReport(ctx, project)
-		return message
+func pluginReport(ctx context.Context, installer agent.UserHookInstaller, project bool) agent.PluginCaptureHealth {
+	policy, ok := agent.AsPluginHookPolicy(installer)
+	if !ok {
+		return agent.PluginCaptureHealth{}
 	}
-	return ""
+	health := policy.PluginCaptureReport(ctx, project)
+	if project && health.OwnsCapture && !pluginHookEligible(ctx, policy) {
+		return agent.PluginCaptureHealth{Message: fmt.Sprintf("%s plugin selected. Capture is not eligible in this checkout.", policy.Type())}
+	}
+	return health
 }
 
 func pluginCaptureReport(ctx context.Context, project bool) string {
@@ -89,12 +93,12 @@ func pluginCaptureStatus(ctx context.Context, project bool) (string, []string) {
 	}
 	var reports, recentAgents []string
 	for _, p := range pluginPolicies() {
-		report, recent := p.PluginCaptureReport(ctx, project)
-		if recent {
+		report := pluginReport(ctx, p, project)
+		if report.Recent {
 			recentAgents = append(recentAgents, string(p.Type()))
 		}
-		if report != "" {
-			reports = append(reports, report)
+		if report.Message != "" {
+			reports = append(reports, report.Message)
 		}
 	}
 	return strings.Join(reports, "\n"), recentAgents

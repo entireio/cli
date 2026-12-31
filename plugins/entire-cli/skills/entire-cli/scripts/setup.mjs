@@ -5,7 +5,7 @@ import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {join, basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {lstatSync, mkdirSync, mkdtempSync, rmdirSync, renameSync, rmSync,
+import {readdirSync, lstatSync, mkdirSync, mkdtempSync, rmdirSync, renameSync, rmSync,
   symlinkSync, writeFileSync, existsSync, readlinkSync} from 'node:fs';
 import {privateRoot, preferences} from './managed.mjs';
 import {discover} from './codex.mjs';
@@ -63,11 +63,13 @@ async function latest(signal, get) {
   return info.tag_name.slice(1);
 }
 
+const managedVersion = /^v\d+\.\d+\.\d+-[a-zA-Z0-9]{6}$/;
+
 function active(root) {
   const link = join(root, 'current');
   if (!lstatSync(link, {throwIfNoEntry: false})) return;
   const target = readlinkSync(link);
-  if (!/^v\d+\.\d+\.\d+-[a-zA-Z0-9]{6}$/.test(target) ||
+  if (!managedVersion.test(target) ||
       !lstatSync(join(root, target)).isDirectory()) throw Error('Unexpected managed binary path.');
   return target;
 }
@@ -131,11 +133,41 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
     symlinkSync(basename(stage), next);
     renameSync(next, bin);
     if (!pin) markChecked(root, basename(stage));
+    pruneReleases(root, current, basename(stage));
     return {version, bin};
   } catch (error) {
     rmSync(stage, {recursive: true, force: true});
     throw error;
   }
+}
+
+// Only prune published pairs. An installer staging a concurrent release
+// has no stamp yet. Preserve the previous pair for running processes.
+function pruneReleases(root, previous, current) {
+  if (!previous) return;
+  try {
+    // Pinned releases do not have an automatic update stamp.
+    if (!existsSync(join(root, 'checked-' + previous))) {
+      writeFileSync(join(root, 'retired-' + previous), '', {flag:'wx', mode:0o600});
+    }
+    for (const stamp of readdirSync(root)) {
+      const target = stamp.replace(/^(checked|retired)-/, '');
+      if (target === stamp || !managedVersion.test(target) || target === previous || target === current) continue;
+      const dir = join(root, target);
+      const marker = join(root, stamp);
+      const info = lstatSync(dir, {throwIfNoEntry:false});
+      if (!lstatSync(marker).isFile()) continue;
+      if (info) {
+        if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077)) continue;
+        const names = readdirSync(dir);
+        if (names.some(name => !binaries.includes(name) || !lstatSync(join(dir, name)).isFile())) continue;
+        if (active(root) !== current) return;
+        for (const name of names) rmSync(join(dir, name));
+        rmdirSync(dir);
+      }
+      rmSync(marker);
+    }
+  } catch { /* cleanup must never roll back a published release */ }
 }
 
 // A cache failure must not roll back a published release. Never open an

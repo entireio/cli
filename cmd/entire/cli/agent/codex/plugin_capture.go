@@ -126,7 +126,7 @@ func (*CodexAgent) SwitchCapture(ctx context.Context, mode string) error {
 	return nil
 }
 
-func notePluginRun(ctx context.Context) {
+func (*CodexAgent) NotePluginRun(ctx context.Context) {
 	now := time.Now().UTC()
 	p, err := ReadPluginProfile()
 	if err != nil || (!p.LastSeen.After(now) && now.Sub(p.LastSeen) < 24*time.Hour) {
@@ -161,26 +161,26 @@ func PluginDisabled() bool {
 }
 
 // PluginCaptureReport distinguishes selection from observed coverage.
-func (ag *CodexAgent) PluginCaptureReport(ctx context.Context, project bool) (message string, recent bool) {
+func (ag *CodexAgent) PluginCaptureReport(ctx context.Context, project bool) agent.PluginCaptureHealth {
 	profile, err := ReadPluginProfile()
 	if err != nil {
-		return "Codex capture preference unavailable. Check codex-plugin.json and run entire doctor.", false
+		return agent.PluginCaptureHealth{Message: "Codex capture preference unavailable. Check codex-plugin.json and run entire doctor."}
 	}
 	if profile.Mode != CapturePlugin {
-		return "", false
+		return agent.PluginCaptureHealth{}
 	}
 
 	if project && ag.ProjectHooksSupersede(ctx) {
-		return "Codex project hooks take precedence over the plugin.", false
+		return agent.PluginCaptureHealth{Message: "Codex project hooks take precedence over the plugin."}
 	}
 	if ag.InspectUserHooks(ctx).State != agent.UserHooksAbsent {
-		return "Codex plugin selected. Check user hooks and retry entire enable --global --codex-capture=plugin.", false
+		return agent.PluginCaptureHealth{Message: "Codex plugin selected. Check user hooks and retry entire enable --global --codex-capture=plugin."}
 	}
 	if PluginDisabled() {
-		return "Codex plugin selected but disabled in user settings. Enable Entire CLI and review /hooks, or run entire enable --global --codex-capture=hooks.", false
+		return agent.PluginCaptureHealth{Message: "Codex plugin selected but disabled in user settings. Enable Entire CLI and review /hooks, or run entire enable --global --codex-capture=hooks."}
 	}
 	health, recent := codexPluginHealth(profile, time.Now())
-	return "Codex plugin selected. " + health, recent
+	return agent.PluginCaptureHealth{Message: "Codex plugin selected. " + health, Recent: recent, OwnsCapture: true}
 }
 
 func codexPluginHealth(profile PluginProfile, now time.Time) (message string, recent bool) {

@@ -462,12 +462,20 @@ func PayloadSessionIDField(raw []byte) string {
 	return payload.SessionID
 }
 
+// PluginCaptureHealth distinguishes user hook ownership from observed activity.
+type PluginCaptureHealth struct {
+	Message     string
+	Recent      bool
+	OwnsCapture bool
+}
+
 // PluginHookPolicy lets an agent decide whether its bundled hook may
 // handle an event in an enabled checkout. A user rule is a trusted opt-in.
 type PluginHookPolicy interface {
 	UserHookInstaller
 	SwitchCapture(ctx context.Context, mode string) error
-	PluginCaptureReport(ctx context.Context, project bool) (message string, recent bool)
+	PluginCaptureReport(ctx context.Context, project bool) PluginCaptureHealth
+	NotePluginRun(ctx context.Context)
 	AllowPluginHook(ctx context.Context, userRule bool, getenv func(string) string) bool
 }
 

@@ -51,9 +51,11 @@ func checkUserLevelHooks(cmd *cobra.Command) {
 	rewriter := userHookRewriter()
 	installed := false
 	for _, installer := range userHookInstallers() {
-		if capture := pluginReport(ctx, installer, true); capture != "" {
-			fmt.Fprintln(w, capture)
-			continue
+		if capture := pluginReport(ctx, installer, true); capture.Message != "" {
+			fmt.Fprintln(w, capture.Message)
+			if capture.OwnsCapture {
+				continue
+			}
 		}
 		report := installer.InspectUserHooks(ctx)
 		writeUserHookReport(w, installer, report, rewriter)

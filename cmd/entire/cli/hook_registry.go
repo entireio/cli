@@ -259,16 +259,35 @@ func isPluginHook(cmd *cobra.Command) bool {
 }
 
 func allowPluginHook(ctx context.Context, name types.AgentName) bool {
+	policy := eligiblePluginPolicy(ctx, name)
+	if policy == nil {
+		return false
+	}
+	policy.NotePluginRun(ctx)
+	return true
+}
+
+func eligiblePluginPolicy(ctx context.Context, name types.AgentName) agent.PluginHookPolicy {
+	ag, err := agent.Get(name)
+	if err != nil {
+		return nil
+	}
+	policy, ok := agent.AsPluginHookPolicy(ag)
+	if !ok || !pluginHookEligible(ctx, policy) {
+		return nil
+	}
+	return policy
+}
+
+// pluginHookEligible is shared by dispatch and diagnostics. A status query
+// must never count as observing a hook.
+func pluginHookEligible(ctx context.Context, policy agent.PluginHookPolicy) bool {
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil || !settings.IsSetUpAndEnabled(ctx) {
 		return false
 	}
-	ag, err := agent.Get(name)
-	if err != nil {
-		return false
-	}
-	policy, ok := agent.AsPluginHookPolicy(ag)
-	return ok && policy.AllowPluginHook(ctx, settings.UserTierRepoRule(ctx, root).UserTierTurnsOn(), os.Getenv)
+	rule := settings.UserTierRepoRule(ctx, root)
+	return policy.AllowPluginHook(ctx, rule.UserTierTurnsOn(), os.Getenv)
 }
 
 // newAgentHookVerbCmdWithLogging creates a command for a specific hook verb with structured logging.

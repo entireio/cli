@@ -380,7 +380,7 @@ func TestPluginCaptureIsProfileLocal(t *testing.T) {
 	home := userCodexHome(t)
 	ctx := t.Context()
 	require.NoError(t, (&CodexAgent{}).SwitchCapture(ctx, CapturePlugin))
-	notePluginRun(ctx)
+	(&CodexAgent{}).NotePluginRun(ctx)
 	saved, err := ReadPluginProfile()
 	require.NoError(t, err)
 	require.Equal(t, CapturePlugin, saved.Mode)

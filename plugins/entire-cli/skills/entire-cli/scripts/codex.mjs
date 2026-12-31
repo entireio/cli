@@ -74,11 +74,19 @@ export function installed(env = process.env, cwd = process.cwd(), hook = false) 
   try {
     // The hidden hook query skips foreground hook repair. Older CLIs
     // reject the flag, so retain the trusted bootstrap binary on failure.
-    settings = hook ? {user_hooks_binary:JSON.parse(client(initial.binary, 400).run(['hooks','--print-binary']))}
-      : initial.json('status');
+    if (hook) {
+      const env = {...initial.binary.env, ENTIRE_CODEX_HOOK_PROBE:'1'};
+      const probe = client({...initial.binary, env}, 400);
+      settings = {user_hooks_binary:JSON.parse(probe.run(['hooks','--print-binary']))};
+    } else {
+      settings = initial.json('status');
+    }
   }
   catch { return initial; } // e.g. outside a checkout
   const pin = settings.user_hooks_binary;
+  // A negative preflight saves a second CLI start. Never cache eligibility
+  // across events: the user can switch modes or change hook ownership.
+  if (hook && pin === false) return null;
   if (typeof pin !== 'string' || !pin || settings.user_hooks_binary_problem) return initial;
   try {
     return selected(discover({...initial.binary.env, ENTIRE_CODEX_BIN: pin}, cwd));

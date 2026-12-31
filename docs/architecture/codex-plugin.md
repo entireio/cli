@@ -49,7 +49,10 @@ entries followed by the normal local install directory. It filters checkout
 entries and resolves symlinks. A discovered CLI reports user_hooks_binary
 through status JSON so the helper can select a healthy global pin. Hook
 processes instead call the hidden hooks --print-binary query, which skips
-foreground hook installation. If the query times out or the CLI predates
+foreground hook installation. For an adapter probe, the CLI can return
+JSON false to skip the second process when this checkout is ineligible.
+A different pinned executable decides for itself. The adapter does not
+cache pins or permissions across events. If the query times out or the CLI predates
 it, they retain the trusted bootstrap executable. An
 explicit override wins. A missing bootstrap CLI requires installation or
 an explicit path. The server never runs an installer on startup.
@@ -94,8 +97,11 @@ the same release code. Release downloads pass HTTPS_PROXY, ALL_PROXY,
 NO_PROXY and their lowercase forms to curl alongside a fixed PATH.
 Each origin supplies its own archive and checksums.
 A checksum mismatch is terminal. Only the two named binaries are extracted
-to new files, then a single symlink rename activates the pair. Previous
-versions remain for running processes. Repeat setup to refresh the release.
+to new files, then a single symlink rename activates the pair. The previous
+version remains available for running processes. After activation the
+installer prunes older stamped pairs in the private installation directory.
+It leaves unmarked stages and directories with unexpected files alone.
+Repeat setup to refresh the release.
 An existing external CLI is preserved. The managed directory is a fallback
 after PATH and the local installer directory. For pinned executables a
 private directory exposes only the selected CLI on the child PATH.
@@ -124,8 +130,12 @@ The server observes marker removal even with capture off.
 
 The plugin reports project agents and user hooks separately. Its combined
 `agents` list includes Codex when the CLI reports a recent plugin hook.
-Status JSON lists agents with recent, eligible plugin hooks in
-`recent_plugin_agents`. Older CLIs without this field still show their
+In repository status, `recent_plugin_agents` requires both a recent hook
+for this profile and eligibility in this checkout. The same opt-in,
+enablement and hook ownership checks apply during dispatch. Global status
+reports profile activity only. Neither establishes that a particular session
+was recorded. Checking status never refreshes the timestamp.
+Older CLIs without this field still show their
 health report but cannot establish plugin coverage from prose. Only project agents
 count toward the checkout-specific enablement check.
 

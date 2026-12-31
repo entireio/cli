@@ -424,7 +424,7 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 	name := string(installer.Type())
 	switch {
 	case result.ViaPlugin:
-		fmt.Fprintln(w, pluginReport(ctx, installer, true))
+		fmt.Fprintln(w, pluginReport(ctx, installer, true).Message)
 		return
 	case errors.Is(result.err, agent.ErrUserHooksNotInUse):
 		fmt.Fprintf(w, "%s is not set up here (%s not found); its hooks will be added the next time you run entire after it is.\n",

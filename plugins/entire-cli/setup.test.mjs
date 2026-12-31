@@ -112,7 +112,25 @@ test('managed pair survives a failed update and a pinned reinstallation', posix,
   assert.equal(readlinkSync(bin), first);
   assert.equal(readFileSync(join(bin, 'git-remote-entire'), 'utf8'), 'helper');
   await install(() => archive('entire', 'git-remote-entire'));
-  assert.notEqual(readlinkSync(bin), first);
+  const previous = readlinkSync(bin);
+  assert.notEqual(previous, first);
+  assert.ok(existsSync(join(root, first, 'entire')));
+  const fake = 'v1.2.0-abcdef';
+  symlinkSync(home, join(root, fake));
+  writeFileSync(join(root, 'checked-' + fake), '');
+  const extra = 'v1.2.0-abcxyz';
+  mkdirSync(join(root, extra), {mode:0o700});
+  writeFileSync(join(root, extra, 'keep'), '');
+  writeFileSync(join(root, 'checked-' + extra), '');
+  env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.5';
+  await install(() => archive('entire', 'git-remote-entire'));
+  assert.ok(!existsSync(join(root, first)));
+  assert.ok(!existsSync(join(root, 'retired-' + first)));
+  assert.ok(existsSync(join(root, previous, 'entire')));
+  assert.ok(existsSync(join(root, extra, 'keep')));
+  assert.equal(readlinkSync(join(root, fake)), home);
+  assert.ok(existsSync(join(home, 'entire')));
+  assert.ok(existsSync(join(bin, 'entire')));
 });
 
 test('unversioned setup uses stable metadata and validates GitHub fallback', posix, async t => {
@@ -169,6 +187,10 @@ test('cloud sessions reuse the checked pair and respect an explicit version chan
   assert.equal(installed(env, cwd).binary.env.ENTIRE_TOKEN_STORE, 'file');
   env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.4';
   assert.equal((await install()).version, '1.2.4');
+  assert.ok(existsSync(stamp));
+  env.ENTIRE_PLUGIN_CLI_VERSION = '1.2.5';
+  assert.equal((await install()).version, '1.2.5');
+  assert.ok(!existsSync(stamp));
 });
 
 test('all bundled hooks forward stdin without MCP and honor capture opt-out', posix, t => {
@@ -190,10 +212,21 @@ test('all bundled hooks forward stdin without MCP and honor capture opt-out', po
   mkdirSync(bin);
   env.PATH = bin;
   writeFileSync(join(bin, 'entire'), `#!${process.execPath}
+if (process.env.COUNT) {
+  require('node:fs').appendFileSync(process.env.COUNT, process.argv.slice(2).join(' ') + '\\n');
+  if (process.env.ENTIRE_CODEX_HOOK_PROBE === '1') {
+    console.log('false');
+    process.exit(0);
+  }
+}
 const input = require('node:fs').readFileSync(0, 'utf8');
 console.log(JSON.stringify({args:process.argv.slice(2), input}));
 if (process.env.FAIL) process.exitCode = 1;
 `, {mode:0o700});
+  env.COUNT = join(home, 'calls');
+  assert.equal(run('post-tool-use', '{}'), '');
+  assert.equal(readFileSync(env.COUNT, 'utf8'), 'hooks --print-binary\n');
+  delete env.COUNT;
   const expected = verb => ['hooks','codex','--plugin-capture','--scope=user/v1',verb];
   const {hooks} = JSON.parse(readFileSync(new URL('hooks/hooks.json', import.meta.url), 'utf8'));
   for (const [event, groups] of Object.entries(hooks)) {

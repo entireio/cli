@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -45,7 +46,14 @@ func newHooksCmd() *cobra.Command {
 				if report.problem != "" {
 					binary = ""
 				}
-				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(binary); err != nil {
+				// Only the Codex adapter understands a negative probe. An alternate
+				// pinned executable must decide eligibility for itself.
+				var result any = binary
+				if os.Getenv("ENTIRE_CODEX_HOOK_PROBE") == "1" && (binary == "" || isRunningBinary(binary)) &&
+					eligiblePluginPolicy(cmd.Context(), agent.AgentNameCodex) == nil {
+					result = false
+				}
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 					return fmt.Errorf("report hook binary: %w", err)
 				}
 				return nil

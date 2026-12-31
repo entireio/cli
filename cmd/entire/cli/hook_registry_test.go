@@ -540,10 +540,30 @@ func TestCodexPluginCaptureRequiresEnabledCheckoutAndOptIn(t *testing.T) {
 	t.Setenv("ENTIRE_CODEX_CAPTURE", "plugin")
 	require.False(t, allowPluginHook(t.Context(), agent.AgentNameCodex))
 	require.NoError(t, settings.Save(t.Context(), &settings.EntireSettings{Enabled: true}))
+	ag, err := agent.Get(agent.AgentNameCodex)
+	require.NoError(t, err)
+	policy, ok := agent.AsPluginHookPolicy(ag)
+	require.True(t, ok)
+	require.NoError(t, policy.SwitchCapture(t.Context(), "plugin"))
+	t.Setenv("ENTIRE_CODEX_HOOK_PROBE", "1")
+	probe := func() string {
+		cmd := newHooksCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--print-binary"})
+		require.NoError(t, cmd.ExecuteContext(t.Context()))
+		return strings.TrimSpace(out.String())
+	}
+	require.Equal(t, `""`, probe())
+	require.False(t, pluginReport(t.Context(), policy, true).Recent, "probes must not mark a hook seen")
 	require.True(t, allowPluginHook(t.Context(), agent.AgentNameCodex))
+	require.True(t, pluginReport(t.Context(), policy, true).Recent)
 	for _, mode := range []string{"", "off", "unknown"} {
 		t.Setenv("ENTIRE_CODEX_CAPTURE", mode)
 		require.False(t, allowPluginHook(t.Context(), agent.AgentNameCodex), "mode %q", mode)
+		require.False(t, pluginReport(t.Context(), policy, true).Recent)
+		require.Equal(t, "false", probe())
+		require.True(t, pluginReport(t.Context(), policy, false).Recent, "profile health is independent of this checkout")
 	}
 
 	t.Setenv("ENTIRE_CODEX_CAPTURE", "plugin")

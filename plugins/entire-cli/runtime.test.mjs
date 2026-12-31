@@ -283,3 +283,12 @@ console.log(JSON.stringify(process.env.PIN));
   rmSync(pin);
   assert.equal(installed({...env, PIN:pin}, cwd, true).binary.file, file);
 });
+
+test('negative hook probe skips dispatch and is rechecked on the next event', posix, t => {
+  const {env, cwd, file} = fixture(t).binary;
+  writeFileSync(file, `#!${process.execPath}
+if (process.env.ENTIRE_CODEX_HOOK_PROBE !== '1') process.exit(1);
+console.log(JSON.stringify(process.env.ALLOW ? '' : false));`);
+  assert.equal(installed(env, cwd, true), null);
+  assert.equal(installed({...env, ALLOW:'1'}, cwd, true).binary.file, file);
+});

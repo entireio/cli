@@ -296,7 +296,6 @@ func (*CodexAgent) AllowPluginHook(ctx context.Context, userRule bool, getenv fu
 	if err != nil || profile.Mode == CaptureHooks {
 		return false
 	}
-	notePluginRun(ctx)
 	mode := getenv(pluginCaptureEnv)
 	return (mode == "plugin" || (mode == "" && userRule)) && pluginHooksAvailable(ctx)
 }

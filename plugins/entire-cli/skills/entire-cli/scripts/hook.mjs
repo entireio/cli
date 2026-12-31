@@ -35,7 +35,9 @@ async function run(verb) {
   if (env.ENTIRE_CODEX_CAPTURE === 'off') return;
   // Never turn a workspace executable into a trusted hook. The CLI handles
   // eligibility, project/user hook precedence and stdin parsing.
-  const {binary} = installed(env, cwd, true);
+  const cli = installed(env, cwd, true);
+  if (!cli) return;
+  const {binary} = cli;
   const child = spawnSync(binary.file, ['hooks', 'codex', '--plugin-capture', '--scope=user/v1', verb],
     {cwd, env:binary.env, stdio:[input ? 'pipe' : 'inherit', 'pipe', 'ignore'], input,
       timeout:verb === 'session-end' ? 2100 : 27000, maxBuffer:1024 * 1024});
