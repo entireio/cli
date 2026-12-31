@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"slices"
@@ -106,7 +107,7 @@ func (c *ClaudeCodeAgent) InstallHooks(ctx context.Context, force bool) (int, er
 	if err != nil {
 		return 0, err
 	}
-	return installHooksIn(cfg, force, projectHookCommands, true)
+	return installHooksIn(cfg, force, projectHookCommands, true, os.Stderr)
 }
 
 // claudeSettingsFile is the read/write surface installHooksIn needs, so the
@@ -121,14 +122,19 @@ type claudeSettingsFile interface {
 // projectHookCommands for a project file, the --scope'd and possibly pinned
 // userHookCommands for the user-level one. scrubDenyRule drops the retired metadata deny
 // rule, which only a project install ever wrote; the user-level file leaves
-// permissions alone, since a rule there is the user's own.
-func installHooksIn(cfg claudeSettingsFile, force bool, cmds hookCommands, scrubDenyRule bool) (int, error) {
+// permissions alone, since a rule there is the user's own. warnings is stderr
+// for project installs, or nil for the user-level merge.
+func installHooksIn(cfg claudeSettingsFile, force bool, cmds hookCommands, scrubDenyRule bool, warnings io.Writer) (int, error) {
 	rawSettings, rawHooks, rawPermissions, err := loadRawClaudeSettingsForInstall(cfg)
 	if err != nil {
 		return 0, err
 	}
 
-	count, staleDropped, timeoutsSet := installHookEntries(rawHooks, force, cmds)
+	var unreadable []string
+	lists := parseClaudeHookLists(rawHooks, cmds, func(hookType string) {
+		unreadable = append(unreadable, hookType)
+	})
+	count, staleDropped, timeoutsSet := mergeHookEntries(rawHooks, force, cmds, lists)
 
 	// Unconditional, like the stale-hook migration in installHookEntries: a
 	// plain `entire enable` must drop the retired metadata deny rule, not just
@@ -149,11 +155,21 @@ func installHooksIn(cfg claudeSettingsFile, force bool, cmds hookCommands, scrub
 		return 0, nil // All hooks and permissions already installed
 	}
 
+	warnUnreadableHookGroups(warnings, cfg.Path(), unreadable)
 	if err := writeClaudeSettingsFile(cfg, rawSettings, rawHooks, rawPermissions); err != nil {
 		return 0, err
 	}
 
 	return count, nil
+}
+
+func warnUnreadableHookGroups(w io.Writer, path string, hookTypes []string) {
+	if w == nil {
+		return
+	}
+	for _, hookType := range hookTypes {
+		fmt.Fprintf(w, "[entire] Warning: could not read Claude Code hook group %q in %q. Continuing installation may replace entries in this group.\n", hookType, path)
+	}
 }
 
 // HasStaleManagedHooks implements agent.StaleHookReporter: whether a plain
@@ -455,7 +471,10 @@ func EntireHookCommands() map[string][]string {
 // gained a timeout (see the staleDropped comment at its InstallHooks call site
 // for why either forces a write on its own).
 func installHookEntries(rawHooks map[string]json.RawMessage, force bool, cmds hookCommands) (count int, staleDropped, timeoutsSet bool) {
-	lists := parseClaudeHookLists(rawHooks, cmds)
+	return mergeHookEntries(rawHooks, force, cmds, parseClaudeHookLists(rawHooks, cmds, nil))
+}
+
+func mergeHookEntries(rawHooks map[string]json.RawMessage, force bool, cmds hookCommands, lists *claudeHookLists) (count int, staleDropped, timeoutsSet bool) {
 
 	// If force is true, remove all existing Entire hooks first
 	if force {
@@ -496,11 +515,14 @@ type claudeHookLists struct {
 }
 
 // parseClaudeHookLists parses the hook types Entire installs into out of
-// rawHooks; cmds names the simple hooks (see installHooksIn). A hook type
-// that does not parse is left empty, as the install has always done.
-func parseClaudeHookLists(rawHooks map[string]json.RawMessage, cmds hookCommands) *claudeHookLists {
+// rawHooks; cmds names the simple hooks (see installHooksIn). The legacy
+// install still uses the decoded result on error. onUnreadable, if set,
+// observes the group name without exposing the data or changing the merge.
+func parseClaudeHookLists(rawHooks map[string]json.RawMessage, cmds hookCommands, onUnreadable func(string)) *claudeHookLists {
 	lists, _ := parseClaudeHookListsWith(rawHooks, cmds, func(rawHooks map[string]json.RawMessage, hookType string, target *[]ClaudeHookMatcher) error { //nolint:errcheck // the lenient parser never returns an error
-		parseHookType(rawHooks, hookType, target)
+		if err := parseHookTypeStrict(rawHooks, hookType, target); err != nil && onUnreadable != nil {
+			onUnreadable(hookType)
+		}
 		return nil
 	})
 	return lists

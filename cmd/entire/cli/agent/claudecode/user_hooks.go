@@ -76,7 +76,7 @@ func userSettingsFile() (agent.MergedUserFile, error) {
 				return nil, 0, err
 			}
 			f := &memSettingsFile{path: path, data: data, exists: exists}
-			n, err := installHooksIn(f, false, cmds, false)
+			n, err := installHooksIn(f, false, cmds, false, nil)
 			if err != nil || f.out == nil {
 				return nil, 0, err
 			}

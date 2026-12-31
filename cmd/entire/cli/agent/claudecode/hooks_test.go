@@ -24,6 +24,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProjectInstallHookWarning(t *testing.T) {
+	const settingsPath = ".claude/settings.json"
+	var out bytes.Buffer
+	report := func(hookType string) { warnUnreadableHookGroups(&out, settingsPath, []string{hookType}) }
+
+	rawHooks := map[string]json.RawMessage{
+		"Stop":         []byte(`{"note":"fixture text should not be printed"}`),
+		"PreToolUse":   []byte(`[false]`),
+		"SessionStart": []byte(`[{"hooks":[{"type":"command","command":"echo existing"}]}]`),
+		"Notification": []byte(`{"notManaged":true}`),
+	}
+	parseClaudeHookLists(rawHooks, projectHookCommands, report)
+	require.Equal(t,
+		"[entire] Warning: could not read Claude Code hook group \"PreToolUse\" in \".claude/settings.json\". Continuing installation may replace entries in this group.\n"+
+			"[entire] Warning: could not read Claude Code hook group \"Stop\" in \".claude/settings.json\". Continuing installation may replace entries in this group.\n",
+		out.String())
+
+	out.Reset()
+	parseClaudeHookLists(map[string]json.RawMessage{"Stop": rawHooks["SessionStart"]}, projectHookCommands, report)
+	require.Empty(t, out.String())
+}
+
 // TestInstallHooks_DoesNotAddDenyRule pins the retirement: a fresh install must
 // leave no metadata deny rule behind. See agent.MetadataDenyRule for why.
 func TestInstallHooks_DoesNotAddDenyRule(t *testing.T) {
