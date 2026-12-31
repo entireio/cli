@@ -190,7 +190,7 @@ Where the anchor lands: each agent stores the injected context right after the t
 
 `State.CheckpointIDs` lists every checkpoint the session contributed to, oldest first. Session metadata stored with the session log will carry it, and each checkpoint's session metadata records the entry before it as `previous_checkpoint_id` (see the session-level `metadata.json` below). A reader takes a checkpoint's part of the session log as everything after the previous checkpoint's last turn, up to its own last turn, both found through the turn anchors above. `TurnCheckpointIDs` and `LastCheckpointID` cannot serve: the first is cleared at turn end and at every prompt, the second at every prompt and on carry-forward, and amend and attach rely on that meaning.
 
-What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import adds an imported session's turns, in order, to the list its imported state already has. Import leaves out a session with a live state (hooks or `session attach` made it): its first checkpoint stores its transcript from the start, so turns from before Entire saw it are kept there, and imported turns in its list would name a checkpoint of a later turn as an earlier turn's previous one, or overlap the turn still running. A session that never makes a checkpoint (it changes no file) becomes importable once its state expires, a week after it ends. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it. A cross-repository marker (see [commits in other repositories](#commits-in-other-repositories-global-enable)) appends to no list: it belongs to a session homed in another repository, so it joins none of this repository's sessions, the home's state is never written, and it records no `previous_checkpoint_id` (a later CLI may record the session's previous checkpoint on markers).
+What appends: every condensation that writes the session into a checkpoint (`CondenseSession`, so post-commit, condense-by-ID from doctor and the sweep, and session-end eager condensation), including each contributing session of a multi-session checkpoint and a crash retry that finds the checkpoint already written. A snapshot (`entire checkpoint create`) saves nothing else back to the state but does append its ID. `session attach` appends the checkpoint it writes or joins, and agent import adds an imported session's turns, in order, to the list its imported state already has. Import leaves out a session with a live state (hooks or `session attach` made it): its first checkpoint stores its transcript from the start, so turns from before Entire saw it are kept there, and imported turns in its list would name a checkpoint of a later turn as an earlier turn's previous one, or overlap the turn still running. A session that never makes a checkpoint (it changes no file) becomes importable once its state expires, a week after it ends. An ID already listed keeps its place: an amend restoring the trailer, a second condensation into the same checkpoint, or a retry neither repeats nor moves it. A cross-repository marker (see [commits in other repositories](#commits-in-other-repositories-global-enable)) appends to no list: it belongs to a session from outside this repository (homed in another, or in none), so it joins none of this repository's sessions, the home's state is never written, and it records no `previous_checkpoint_id` (a later CLI may record the session's previous checkpoint on markers).
 
 What never clears it: turn start, turn end (including finalize), carry-forward and amend. Paths that copy or move state keep it as the agent session's own history:
 
@@ -546,27 +546,45 @@ other repository's own git hooks; nothing scans for it later.
   owner's other pointers whose session ended. Pointers of exited owners are dropped at the next turn
   start; `entire disable --global` removes them all.
 - **Gate**: the committing repository B links only when `global_enable` is on
-  and B's settings record it (`settings.IsSetUpAndEnabled`), and only when no
-  session of B whose owner is an ancestor of the committing process made the
-  commit (`ownedByRepoSession`): B's own sessions keep the normal path, so a
-  commit never gets two links.
-- **Evidence** (`selectCrossRepoPointer`, derived from `newCommitProvenance` but stricter):
-  only a pointer whose owner is an ancestor of the committing process counts;
-  a caller-session variable (`agent.CallerSessionEnvVars()`) alone may be
-  inherited from an outer agent. When a caller-session variable is present,
-  only the ancestor pointers it names count and they must name one session; a
-  variable naming no ancestor pointer leaves the commit unlinked (no
-  fallback), and so does another session's owner nearer the commit than the
-  claimed one (a nested agent inheriting its parent's variable). Without one,
-  pointers of owners that host the user's terminals (IDE-hosted agents) do not
-  count, and the rest must name one session; when they share one owner, only
-  its active sessions count. Any ambiguity leaves the commit unlinked.
-  Known limit: a nested agent that writes no pointer but inherits an outer
-  agent's variable links to the outer session. Where `proclive` cannot walk
-  ancestry (Windows), nothing is an ancestor, so nothing links.
-- **Storage**: prepare-commit-msg stamps a trailer; post-commit writes a marker
-  checkpoint on B's checkpoint ref with `CrossRepoMarker{CommitSHA, Repo,
-  HomeRepoID, SessionID, Agent}` and no transcript, prompts or tokens. The home
+  and B's settings record it (`settings.IsSetUpAndEnabled`).
+- **Claimed sessions** (`crossRepoCommitSources`, `resolveClaims`): every
+  session an agent names in the committing process's environment
+  (`agent.CallerSessionCandidates`) links when it is known, so nested agents
+  each get theirs. A session with live state in B takes the normal path; one a
+  pointer names, whose home still holds it, gets a marker; one with a session
+  ref in the personal store (see [sessions started outside a
+  repository](#sessions-started-outside-a-repository-global-enable)) gets a
+  marker with no home; any other ID is skipped. No ancestry is checked, no turn
+  needs to be in progress and no session's age matters: an agent's commits
+  happen during its turns, and commits from a session's own background jobs
+  are its work. Known limit: a process an agent started and handed back to
+  the user (a tmux server or an editor launched from the agent's shell) keeps
+  the variable, so the user's commits there link to that session.
+- **Unclaimed** (`selectCrossRepoPointer`): for agents that publish no
+  variable, and for a commit whose variables name only sessions Entire does
+  not know, none of them live in B (an OpenCode subagent names its own
+  session, which Entire tracks under its parent). Ancestry never finds a
+  homeless session: nothing records its agent process. Only a pointer whose owner is an ancestor of the committing
+  process counts; pointers of owners that host the user's terminals
+  (IDE-hosted agents) do not; the rest must name one session; when they share
+  one owner, only its active sessions count. Any ambiguity leaves the commit
+  unlinked. Where `proclive` cannot walk ancestry (Windows), nothing links
+  this way.
+- **With B's own sessions**: when one of B's sessions also made the commit (a
+  variable names it, or its owner is an ancestor: `localSessionMakesCommit`),
+  claimed sessions from outside B share the commit: the normal path stamps
+  the trailer and condenses B's sessions, and the markers go under the same
+  trailer. If the normal path stamps nothing (B's sessions have no new
+  content), a trailer is stamped for the markers alone, unless the user
+  declined the link at the prompt. A session ancestry picked is dropped
+  instead: ancestry cannot tell it from B's own.
+- **Storage**: prepare-commit-msg stamps a trailer and records the sessions it
+  resolved with it (`stampedSessions.CrossRepo`); post-commit writes, from that
+  record, one marker session per session on B's checkpoint ref with
+  `CrossRepoMarker{CommitSHA, Repo, HomeRepoID, SessionID, Agent}` and no
+  transcript, prompts or tokens. A checkpoint holds one slot per session, so
+  several markers, and B's own sessions, share one trailer. `HomeRepoID` is
+  omitted for a session started outside any repository. The home
   repository A is read only (`LoadReadOnly`, common dir resolved with
   `gitdir.CommonDirForPath`, which strips an inherited `GIT_DIR`) and never
   written. Repository names come from `publicRepoKey`: the normalized origin,
@@ -575,7 +593,9 @@ other repository's own git hooks; nothing scans for it later.
   a private A's name. The hash is unkeyed: anyone who guesses A's name can
   confirm it, and no command maps the ID back, so it obscures rather than
   hides. `entire checkpoint explain`
-  shows the marker: the session ID and the home's `HomeRepoID`, not its name.
+  shows the marker: the session ID and the home's `HomeRepoID`, not its name,
+  or, with no home, that the session's log is only in its owner's personal
+  store (`cross_repo_note` in `--json`).
 - **Gap**: a repository that never had Entire's git hooks (no session there and
   no `entire enable`) has nothing to run at commit time, so its commits are not
   linked until it has hooks.
@@ -583,39 +603,28 @@ other repository's own git hooks; nothing scans for it later.
 #### Sessions started outside a repository (global enable)
 
 An agent started in a folder that is not a git repository has no session
-state. Its agent hooks record a **homeless pointer**, and each turn end and
-session end stores the session as a **session ref** in the local personal
-store; nothing links its commits yet.
+state. From its session start on, each lifecycle hook stores the session as a
+**session ref** in the local personal store; that ref is the session's only
+record, and a commit links to the session by it (see [commits in other
+repositories](#commits-in-other-repositories-global-enable)).
 
-- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
-  without `global_enable`, for an agent that publishes no session ID
-  (`agent.CallerSessionIdentifier`), for any hook other than session start,
-  turn start, turn end and session end (it stops after parsing), when a
-  `repos` rule turns the start directory off, under an org rule
-  (`record_orgs`, or an invalid one) unless a folder rule turns the start
-  directory on, or when `proclive` cannot identify the agent process. Logs go to
-  `userdirs.CacheRoot()/logs/homeless/`, never the start directory.
-- **Pointer** (`RecordHomelessOwner`): session start, turn start, turn end and
-  session end write it; session end sets `ended`, which stays set until a
-  session start (resume). It is the homed pointer with
-  `worktree: ""`, `updated_at`, `started_at` and `ended`. `started_at` is set
-  by the session's first event and kept by every later one (a resume
-  included): it is the session ref's `started_at`.
-- **Directory**: `userdirs.ConfigRoot()/session-owners-homeless/`, apart from
-  `session-owners/`, whose files v0.13.7 and older rewrite with their older
-  struct. `entire disable --global` removes both.
-- **GC** (session start and end, at most 256 files per pass): removes pointers
-  of ended sessions (`ended` or owner exited; a newer session of the same owner
-  ends nothing, since one process can run several) and pointers untouched for
-  30 days. Files in this directory that hold no pointer are removed after 30
-  days too. GC judges pointers unlocked, then removes each under the
-  directory's `.lock` only if it still holds the state judged, so a pointer
-  rewritten meanwhile (a resume) stays; without the lock it removes nothing.
-  Writers update pointers under the same lock, waiting at most 2 s and then
-  writing without it.
+- **Gate** (`recordHomelessHook`, before any other work): nothing on Windows
+  (not supported yet), without `global_enable`, for an agent that publishes no
+  session ID (`agent.CallerSessionIdentifier`: no commit could name the
+  session), for any hook other than session start, turn start, turn end and
+  session end (it stops after parsing), when a `repos` rule turns the start
+  directory off, or under an org rule (`record_orgs`, or an invalid one)
+  unless a folder rule turns the start directory on. A ref therefore exists
+  only for a session whose start folder the rules record, which is what lets
+  a commit trust it. Logs go to `userdirs.CacheRoot()/logs/homeless/`, never
+  the start directory.
+- **Legacy pointers**: binaries before session refs recorded these sessions as
+  pointers under `userdirs.ConfigRoot()/session-owners-homeless/`. Nothing
+  reads them; a session start outside a repository removes the directory, and
+  so does `entire disable --global`.
 - **Session ref** (`strategy.WriteSessionRefFor`, tree in
-  `checkpoint/session_tree.go`): turn end and session end start the detached
-  `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
+  `checkpoint/session_tree.go`): session start, turn start, turn end and
+  session end start the detached `entire __session_ref` child (`execx.SpawnDetachedEnv`, in the store's
   directory, without repository selectors; its argv holds paths and IDs only)
   and make no git call themselves. The child writes
   `refs/entire/sessions/<shard>/<hash>/<logID>` in the bare repository
@@ -635,8 +644,15 @@ store; nothing links its commits yet.
   `log_id`, `revision`, start and update times, prompt count, token usage,
   `ended`, CLI version, redaction rule-set fingerprint, and the stored
   redacted transcript's `prefix_sha256` and `lines`), `prompt.txt` and
-  `transcript/NNNNNN.jsonl`. `started_at` is the first write's start time,
-  so a reader lists a month from it, not from the ref name. While the stored
+  `transcript/NNNNNN.jsonl`. `started_at` is the first write's start time
+  (the hook's), so a reader lists a month from it, not from the ref name. A
+  session start or turn start whose transcript cannot be read yet (the agent
+  has not written it) still writes the ref, holding metadata and an empty
+  `prompt.txt` only (`lines: 0`), so a commit in the session's first turn
+  finds it; on a ref that has a transcript such a write keeps the stored
+  transcript, prompt, turns and tokens. A turn end or session end without a
+  transcript writes nothing. Since the child is detached, a commit made in
+  the instant before its first write finishes is not linked. While the stored
   prefix still matches under the same rule set, a write appends the new lines
   as one chunk; a changed prefix (a regenerated transcript), a new rule set
   or 256 chunks rewrites them all and increments `revision`.
@@ -644,20 +660,22 @@ store; nothing links its commits yet.
   so the ref only fast-forwards, under the checkpoint refs' writer lock and
   compare-and-swap retry. Runs for one session are serialized, and a run that
   finds another already waiting leaves the write to it, so the latest turn
-  wins; an `ended` run queues behind the waiter instead. A turn-end run
-  waits at most 50 s for the run before it; an `ended` run waits as long as
-  its child's budget allows (twice a turn-end child's 2 min, so it outlasts
-  every run queued before it and still has time to write), since giving up
-  would leave the session open without its last turn. `ended` is the
-  pointer's sticky flag as the write reads it under the run lock (the child's
-  argv names the pointer by session ID and agent process), since children take
-  that lock in any order: a turn end landing after the session end keeps it, a
-  resume reopens it, and a pointer collected since counts as ended.
+  wins; a session start or session end run queues behind the waiter instead,
+  since it changes `ended`. A turn run waits at most 50 s for the run before
+  it; a session start or end run waits as long as its child's budget allows
+  (twice a turn child's 2 min, so it outlasts every run queued before it and
+  still has time to write), since giving up would leave the session open
+  without its last turn. `ended` follows the events: a session end sets it, a
+  session start (a resume) clears it, and a turn keeps the stored value, so a
+  turn's write that lands after the session end's (children take the run lock
+  in any order) keeps the session ended.
   The child then runs `git gc --auto` on the store. No repository-scoped
   command touches the store (`clean --all` included); `entire doctor` reports
   it and `entire personal-repo reset` removes it.
 - **Upload** (`strategy/personal_store_upload.go`, `entire personal-repo`):
-  each write queues its ref in the store's own push queue, retrying a failed
+  each write queues its ref in the store's own push queue (a ref that holds no
+  transcript yet waits for a write that adds one, so a session that never got
+  a turn is not uploaded), retrying a failed
   enqueue twice (a ref missing from the queue is not uploaded until its
   session is written again). With the
   user-level `personal_store` setting naming an Entire repository

@@ -21,11 +21,9 @@ var (
 	ownerC = proclive.Identity{PID: 103, Start: "c", Host: "h"}
 )
 
-// evidence builds commit evidence: env session IDs and the owners' ancestry
-// depths.
-func evidence(env []string, depths map[proclive.Identity]int) crossRepoEvidence {
+// evidence builds commit evidence from the owners' ancestry depths.
+func evidence(depths map[proclive.Identity]int) crossRepoEvidence {
 	return crossRepoEvidence{
-		envSessionIDs: env,
 		depth: func(id proclive.Identity) int {
 			if d, ok := depths[id]; ok {
 				return d
@@ -35,6 +33,8 @@ func evidence(env []string, depths map[proclive.Identity]int) crossRepoEvidence 
 	}
 }
 
+// With no agent naming a session in the environment, ancestry picks the
+// session, and only when it names one.
 func TestSelectCrossRepoPointer(t *testing.T) {
 	t.Parallel()
 	pa := crossRepoPointer{SessionID: "sa", Owner: ownerA}
@@ -46,27 +46,14 @@ func TestSelectCrossRepoPointer(t *testing.T) {
 		ev       crossRepoEvidence
 		want     string
 	}{
-		"no pointers":                       {nil, evidence([]string{"sa"}, nil), ""},
-		"env picks among ancestor sessions": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, both), "sb"},
-		// An outer agent's variable inherited by a process it did not spawn.
-		"env session not an ancestor is ignored": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, nil), ""},
-		// The variable names a session with no ancestor pointer: no fallback
-		// to the one ancestor pointer there is.
-		"env naming no ancestor does not fall back": {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, map[proclive.Identity]int{ownerA: 1}), ""},
-		"env naming no pointer does not fall back":  {[]crossRepoPointer{pa}, evidence([]string{"zz"}, map[proclive.Identity]int{ownerA: 0}), ""},
-		"env names no pointer":                      {[]crossRepoPointer{pa}, evidence([]string{"zz"}, nil), ""},
-		"single ancestor links":                     {[]crossRepoPointer{pa, pb}, evidence(nil, map[proclive.Identity]int{ownerB: 0}), "sb"},
-		"ambiguous ancestry is unlinked":            {[]crossRepoPointer{pa, pb}, evidence(nil, both), ""},
-		"ambiguous env is unlinked":                 {[]crossRepoPointer{pa, pb}, evidence([]string{"sa", "sb"}, both), ""},
-		// Claude (sa, outer) runs OpenCode (sb, nearer), which inherits
-		// Claude's variable: the claim is not evidence for sa.
-		"env claim with a nearer owner is unlinked": {[]crossRepoPointer{pa, pb}, evidence([]string{"sa"}, both), ""},
-		"env claim nearest owner links":             {[]crossRepoPointer{pa, pb}, evidence([]string{"sb"}, both), "sb"},
+		"no pointers":                    {nil, evidence(nil), ""},
+		"no ancestor is unlinked":        {[]crossRepoPointer{pa, pb}, evidence(nil), ""},
+		"single ancestor links":          {[]crossRepoPointer{pa, pb}, evidence(map[proclive.Identity]int{ownerB: 0}), "sb"},
+		"ambiguous ancestry is unlinked": {[]crossRepoPointer{pa, pb}, evidence(both), ""},
 		// An IDE owner also runs the user's terminals: ancestry alone proves
-		// nothing for it, but its own variable does.
-		"unclaimed IDE owner is unlinked":             {[]crossRepoPointer{ide}, evidence(nil, map[proclive.Identity]int{ownerC: 2}), ""},
-		"IDE ancestor leaves a nearer agent linkable": {[]crossRepoPointer{ide, pb}, evidence(nil, map[proclive.Identity]int{ownerC: 2, ownerB: 0}), "sb"},
-		"claimed IDE session links":                   {[]crossRepoPointer{ide}, evidence([]string{"sc"}, map[proclive.Identity]int{ownerC: 2}), "sc"},
+		// nothing for it.
+		"IDE owner is unlinked":                       {[]crossRepoPointer{ide}, evidence(map[proclive.Identity]int{ownerC: 2}), ""},
+		"IDE ancestor leaves a nearer agent linkable": {[]crossRepoPointer{ide, pb}, evidence(map[proclive.Identity]int{ownerC: 2, ownerB: 0}), "sb"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -107,7 +94,7 @@ func TestSelectCrossRepoPointer_SharedOwner(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ev := evidence(nil, tc.depths)
+			ev := evidence(tc.depths)
 			ev.active = tc.active
 			got := selectCrossRepoPointer(tc.pointers, ev)
 			switch {

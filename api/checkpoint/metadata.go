@@ -751,10 +751,13 @@ type CodeLearning struct {
 	Finding string `json:"finding"`            // What was learned
 }
 
-// CrossRepoMarker marks a checkpoint that records only that an agent session
-// homed in another repository made a commit here (global enable). The
-// session's transcript, prompts and tokens stay in its home repository's
-// checkpoints; the home repository is never written from here.
+// CrossRepoMarker marks a checkpoint session that records only that an agent
+// session from outside this repository made a commit here (global enable):
+// one homed in another repository, or one started outside any. The session's
+// transcript, prompts and tokens stay in its home repository's checkpoints,
+// or in its owner's personal store; neither is written from here. A
+// checkpoint may hold several markers, and this repository's own sessions,
+// under one trailer.
 type CrossRepoMarker struct {
 	// CommitSHA is the commit in this repository.
 	CommitSHA string `json:"commit_sha"`
@@ -765,7 +768,8 @@ type CrossRepoMarker struct {
 	// a hash of its key (normalized origin, else directory name), so a public
 	// repository's pushed marker does not spell out a private home's name.
 	// Unkeyed: it obscures, and a guessed name can be confirmed against it.
-	HomeRepoID string `json:"home_repo_id"`
+	// Omitted when the session started outside any repository.
+	HomeRepoID string `json:"home_repo_id,omitempty"`
 	// SessionID and Agent identify the home session.
 	SessionID string          `json:"session_id"`
 	Agent     types.AgentType `json:"agent,omitempty"`

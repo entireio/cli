@@ -115,7 +115,7 @@ func TestWriteCrossRepoMarker_RecordsItsCommit(t *testing.T) {
 	commit, err := repo.CommitObject(head.Hash())
 	require.NoError(t, err)
 
-	home := &SessionState{SessionID: "home-session", WorktreePath: t.TempDir()}
+	home := &crossRepoSource{SessionID: "home-session", HomeWorktree: t.TempDir()}
 	require.NoError(t, s.writeCrossRepoMarker(ctx, repo, cpID, home, commit, dir))
 
 	store, err := s.getPersistentStore(ctx, repo)

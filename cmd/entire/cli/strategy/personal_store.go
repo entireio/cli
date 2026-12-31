@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +26,6 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
-	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/transcript/imageextract"
 	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -34,13 +34,18 @@ import (
 )
 
 // The personal store. A session started outside any repository has no
-// repository to keep its transcript in, so at each turn end and session end
-// its agent hook starts a detached child that writes the session's ref
+// repository to keep its transcript in, so at its session start, each turn
+// start and turn end, and its session end, its agent hook starts a detached
+// child that writes the session's ref
 // (checkpoint.WriteSessionRef) to a bare repository under the per-user data
 // directory: <data>/personal/sessions.git. The ref holds the transcript
 // redacted with the repository-independent rule set (the built-ins plus
 // user_redaction.all), and queues the ref for upload to the personal
-// repository (personal_store_upload.go). It is per user, so no
+// repository (personal_store_upload.go). The ref is also how a commit hook
+// finds the session (homelessSessionRefsFor): its existence means the session
+// started in a folder the user's recording rules record. A ref written before
+// the agent has a transcript (at session start) holds metadata only and is
+// not queued for upload. It is per user, so no
 // repository-scoped command deletes it: `entire doctor` reports where it is
 // and `entire personal-repo reset` removes it.
 //
@@ -71,6 +76,30 @@ const personalLocksDir = "locks"
 // last turn.
 var sessionRefLockTimeout = 50 * time.Second
 
+// SessionRefEvent is the lifecycle event a session ref write follows.
+type SessionRefEvent string
+
+const (
+	SessionRefSessionStart SessionRefEvent = "session-start"
+	SessionRefTurnStart    SessionRefEvent = "turn-start"
+	SessionRefTurnEnd      SessionRefEvent = "turn-end"
+	SessionRefSessionEnd   SessionRefEvent = "session-end"
+)
+
+// starts reports whether e precedes the turn's work: the agent may have no
+// transcript yet, so the write may hold metadata only.
+func (e SessionRefEvent) starts() bool {
+	return e == SessionRefSessionStart || e == SessionRefTurnStart
+}
+
+// queues reports whether a run for e waits behind a run already waiting
+// rather than leaving the write to it: a session start (a resume) and a
+// session end change the ref's ended flag, which the waiter, perhaps
+// spawned for an earlier event, would not.
+func (e SessionRefEvent) queues() bool {
+	return e == SessionRefSessionStart || e == SessionRefSessionEnd
+}
+
 // SessionRefRequest is what the detached child needs to write a session's
 // ref. Paths and IDs only: the child reads everything else itself.
 type SessionRefRequest struct {
@@ -84,16 +113,12 @@ type SessionRefRequest struct {
 	TranscriptPath string
 	// StartDir is the directory the session started in.
 	StartDir string
-	// StartedAt is the session's start (its homeless pointer's): the
-	// metadata's started_at when the session has no ref yet.
+	// StartedAt is the hook's time: the metadata's started_at when the
+	// session has no ref yet (the first write's stays).
 	StartedAt time.Time
-	// Ended is the pointer's sticky flag when the hook ran. With Owner set,
-	// the write takes the pointer's flag as it is under the run lock instead
-	// (homelessSessionEnded): children take that lock in any order.
-	Ended bool
-	// Owner is the agent process (proclive.ResolveOwner): with SessionID it
-	// names the session's homeless pointer.
-	Owner proclive.Identity
+	// Event is the hook's lifecycle event. A session start clears the ref's
+	// ended flag (a resume), a session end sets it, and a turn keeps it.
+	Event SessionRefEvent
 }
 
 // PersonalStoreDir returns the personal store's directory, created (0700):
@@ -157,8 +182,7 @@ func personalStorePath() (string, error) {
 // rule unloaded or a scanner failing, it writes nothing. Runs for one session
 // are serialized, and a run that finds another already waiting returns
 // without writing: the waiter reads the transcript later, so the latest turn
-// wins. An ended run waits its turn instead: the waiter may predate the
-// session end and would leave the session open.
+// wins. A session start or end waits its turn instead (SessionRefEvent.queues).
 func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error) {
 	if err := validation.ValidateSessionID(req.SessionID); err != nil {
 		return false, err //nolint:wrapcheck // names the session ID
@@ -179,14 +203,11 @@ func WriteSessionRefFor(ctx context.Context, req SessionRefRequest) (bool, error
 	if err != nil {
 		return false, err //nolint:wrapcheck // names the agent or session ID
 	}
-	release, ok, err := lockSessionRef(ctx, key, req.Ended)
+	release, ok, err := lockSessionRef(ctx, key, req.Event.queues())
 	if err != nil || !ok {
 		return false, err
 	}
 	defer release()
-	if ended, ok := homelessSessionEnded(req.SessionID, req.Owner); ok {
-		req.Ended = ended
-	}
 	return writeSessionRef(ctx, req)
 }
 
@@ -254,8 +275,14 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, fmt.Errorf("agent: %w", err)
 	}
 	raw, err := readSessionTranscript(ctx, ag, req)
-	if err != nil {
+	if err != nil && !req.Event.starts() {
 		return false, err
+	}
+	// Before the turn's work the agent may have no transcript yet: the ref
+	// is still written, so a commit in the session's first turn finds it.
+	metadataOnly := err != nil
+	if metadataOnly {
+		logging.Debug(ctx, "writing a session ref without a transcript", slog.String("error", err.Error()))
 	}
 	repo, dir, err := openPersonalStore(ctx)
 	if err != nil {
@@ -263,26 +290,29 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 	}
 	defer repo.Close()
 	ctx = gitrepo.WithExplicitGitDir(ctx, dir)
-	// Sanitize, then drop images (redaction cannot see into them), then
-	// redact. The prefix cache lives in the store's own directory.
-	content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(ag.Type(), raw))
-	redacted, err := cpkg.RedactTranscriptCached(ctx, repo, req.SessionID, content, redactSessionJSONLBytes)
-	if err != nil {
-		return false, fmt.Errorf("redact the transcript: %w", err)
-	}
-	prompts := sessionPrompts(ctx, ag, content)
 	// Under the session's run lock (WriteSessionRefFor), so the logID a
 	// first write mints is the one its ref is written under.
 	ref, logID, err := cpkg.ResolveSessionRef(ctx, dir, req.Agent, req.SessionID)
 	if err != nil {
 		return false, err //nolint:wrapcheck // checkpoint names the step
 	}
-	wrote, err := cpkg.WriteSessionRef(ctx, repo, ref, cpkg.SessionRefContent{
+	c := cpkg.SessionRefContent{
 		SessionID: req.SessionID, Agent: ag.Type(), AgentName: req.Agent, LogID: logID,
-		StartedAt: req.StartedAt, Ended: req.Ended,
-		Turns: len(prompts), TokenUsage: agent.CalculateTokenUsage(ctx, ag, content, 0, ""),
-		Prompt: cpkg.RedactedJoinedPrompts(prompts), Transcript: redacted,
-	})
+		StartedAt: req.StartedAt, Ended: req.Event == SessionRefSessionEnd,
+		EndedFromTip: req.Event != SessionRefSessionStart && req.Event != SessionRefSessionEnd,
+		MetadataOnly: metadataOnly,
+	}
+	if !metadataOnly {
+		// Sanitize, then drop images (redaction cannot see into them), then
+		// redact. The prefix cache lives in the store's own directory.
+		content := imageextract.DropImages(cpkg.SanitizeTranscriptForAgentType(ag.Type(), raw))
+		if c.Transcript, err = cpkg.RedactTranscriptCached(ctx, repo, req.SessionID, content, redactSessionJSONLBytes); err != nil {
+			return false, fmt.Errorf("redact the transcript: %w", err)
+		}
+		prompts := sessionPrompts(ctx, ag, content)
+		c.Turns, c.TokenUsage, c.Prompt = len(prompts), agent.CalculateTokenUsage(ctx, ag, content, 0, ""), cpkg.RedactedJoinedPrompts(prompts)
+	}
+	wrote, err := cpkg.WriteSessionRef(ctx, repo, ref, c)
 	if err != nil {
 		return false, fmt.Errorf("write the session ref: %w", err)
 	}
@@ -290,7 +320,59 @@ func writeSessionRef(ctx context.Context, req SessionRefRequest) (bool, error) {
 		return false, nil
 	}
 	gcPersonalStore(ctx, dir)
+	// A ref with no transcript yet waits for one before it is uploaded, so
+	// a session that never got a turn is not.
+	if metadataOnly && !cpkg.SessionRefHasTranscript(repo, ref) {
+		return true, nil
+	}
 	return true, enqueueWrittenSessionRef(ctx, repo, ref)
+}
+
+// homelessSessionRefsFor reports, by checkpoint.SessionRefKey, which of
+// claims have a session ref in the personal store: sessions started outside
+// any repository, in a folder the user's recording rules record (the hook
+// writes a ref only then). One for-each-ref names every claim's ref
+// directory; a missing store runs no git at all. Best effort: a failure finds
+// none.
+func homelessSessionRefsFor(ctx context.Context, claims []agent.CallerSessionCandidate) map[string]bool {
+	keys := make(map[string]string, len(claims)) // ref directory -> session key
+	for _, c := range claims {
+		key, err := cpkg.SessionRefKey(c.AgentName, c.SessionID)
+		if err != nil {
+			continue
+		}
+		if refDir, err := cpkg.SessionRefDir(c.AgentName, c.SessionID); err == nil {
+			keys[refDir] = key
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	root, err := openPersonalStoreDir(false)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	if info, err := osroot.LstatNoSymlinks(root, personalStoreRepo); err != nil || !info.IsDir() {
+		return nil
+	}
+	dir := filepath.Join(root.Name(), personalStoreRepo)
+	refs, err := gitrepo.ListRefs(gitrepo.WithExplicitGitDir(ctx, dir), dir, slices.Collect(maps.Keys(keys))...)
+	if err != nil {
+		logging.Debug(ctx, "could not look up session refs in the personal store", slog.String("error", err.Error()))
+		return nil
+	}
+	found := make(map[string]bool)
+	for name := range refs {
+		if !cpkg.IsSessionRefName(name) {
+			continue
+		}
+		refDir := name.String()[:strings.LastIndexByte(name.String(), '/')+1]
+		if key, ok := keys[refDir]; ok {
+			found[key] = true
+		}
+	}
+	return found
 }
 
 // readSessionTranscript reads req's transcript through ag's session store

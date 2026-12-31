@@ -139,6 +139,9 @@ func callerSessionIDFromEnv(name string) (string, bool) {
 type CallerSessionCandidate struct {
 	SessionID string
 	AgentType types.AgentType
+	// AgentName is the agent's registry name: with SessionID it keys the
+	// session's ref in the personal store (checkpoint.SessionRefKey).
+	AgentName types.AgentName
 }
 
 // CallerSessionCandidates returns every registered agent's claim about which
@@ -161,6 +164,7 @@ func CallerSessionCandidates() []CallerSessionCandidate {
 		candidates = append(candidates, CallerSessionCandidate{
 			SessionID: id,
 			AgentType: a.agent.Type(),
+			AgentName: a.agent.Name(),
 		})
 	}
 	return candidates

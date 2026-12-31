@@ -27,9 +27,9 @@ func TestAgentStamps_RecordAndTake(t *testing.T) {
 	recordAgentStamp(ctx, first, "sess-1")
 	recordAgentStamp(ctx, second, "sess-2")
 
-	_, stamps := takeStampRecords(ctx)
+	_, stamps, _ := takeStampRecords(ctx)
 	assert.Equal(t, map[id.CheckpointID]string{first: "sess-1", second: "sess-2"}, stamps)
-	_, stamps = takeStampRecords(ctx)
+	_, stamps, _ = takeStampRecords(ctx)
 	assert.Empty(t, stamps, "taking consumes the record")
 }
 
@@ -41,7 +41,7 @@ func TestAgentStamps_KeepLinkedSessionsOfTheSameTrailer(t *testing.T) {
 	require.True(t, recordStampedTrailer(withLinkedSessions(context.Background(), []string{"sess-1", "sess-2"}), cpID))
 	recordAgentStamp(context.Background(), cpID, "sess-1")
 
-	linked, stamps := takeStampRecords(context.Background())
+	linked, stamps, _ := takeStampRecords(context.Background())
 	assert.Equal(t, map[id.CheckpointID][]string{cpID: {"sess-1", "sess-2"}}, linked)
 	assert.Equal(t, map[id.CheckpointID]string{cpID: "sess-1"}, stamps)
 }
@@ -51,7 +51,7 @@ func TestAgentStamps_UnreadableRecordIsEmpty(t *testing.T) {
 	t.Chdir(dir)
 	testutil.WriteFile(t, filepath.Join(dir, ".git"), stampedSessionsFile, "not json")
 
-	_, stamps := takeStampRecords(context.Background())
+	_, stamps, _ := takeStampRecords(context.Background())
 	assert.Empty(t, stamps)
 }
 

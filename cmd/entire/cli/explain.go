@@ -2050,14 +2050,23 @@ func formatCheckpointOutput(ctx context.Context, summary *checkpoint.CheckpointS
 	return sb.String()
 }
 
+// homelessMarkerNote explains a cross-repository marker with no home: its
+// session started outside any repository, so no repository stores its log
+// (only its owner's personal store does).
+const homelessMarkerNote = "session started outside a repository; its log is not stored in this repository (only in its owner's personal store)"
+
 // formatCrossRepoLine describes a cross-repository marker (global enable):
-// the commit here was made by a session whose log is in another repository.
-// Every field comes from checkpoint metadata a remote can supply, so all are
-// sanitized for the terminal.
+// the commit here was made by a session whose log is in another repository,
+// or in none. Every field comes from checkpoint metadata a remote can supply,
+// so all are sanitized for the terminal.
 func formatCrossRepoLine(meta checkpoint.Metadata) string {
 	m := meta.CrossRepo
 	if m == nil {
 		return ""
+	}
+	if m.HomeRepoID == "" {
+		return fmt.Sprintf("Linked commit %s; session %s: %s\n",
+			tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), homelessMarkerNote)
 	}
 	return fmt.Sprintf("Linked commit %s; session %s's log is in another repository (id %s)\n",
 		tuiutil.SanitizeDisplayText(m.CommitSHA), tuiutil.SanitizeDisplayText(m.SessionID), tuiutil.SanitizeDisplayText(m.HomeRepoID))

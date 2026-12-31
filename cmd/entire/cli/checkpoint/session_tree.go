@@ -24,7 +24,8 @@ import (
 )
 
 // Session refs: the personal store's record of a session started outside any
-// repository, one ref per session and writer:
+// repository, one ref per session and writer, written from the session's
+// start on:
 //
 //	refs/entire/sessions/<shard>/<hash>/<logID>
 //
@@ -40,6 +41,10 @@ import (
 //	metadata.json              SessionRefMetadata
 //	prompt.txt                 the session's prompts, redacted
 //	transcript/NNNNNN.jsonl    the redacted transcript, in order
+//
+// A ref written before the agent has a transcript (a session start) holds the
+// metadata and an empty prompt.txt only; its first write with a transcript
+// adds the chunks.
 //
 // Each write appends the lines added since the last one as a new chunk while
 // the stored prefix still matches; a changed prefix, a new redaction rule set
@@ -103,8 +108,16 @@ type SessionRefContent struct {
 	Turns      int
 	TokenUsage *types.TokenUsage
 	Ended      bool
-	Prompt     string
-	Transcript redact.RedactedBytes
+	// EndedFromTip keeps the stored ended flag; Ended then applies only to a
+	// ref with none yet. Hooks run in separate processes, so a turn's write
+	// can land after the session end's: only a session start or end sets it.
+	EndedFromTip bool
+	// MetadataOnly writes no transcript: the stored transcript, prompt,
+	// turns and token usage stay (none for a new ref). Prompt, Turns,
+	// TokenUsage, Transcript and Ruleset are ignored.
+	MetadataOnly bool
+	Prompt       string
+	Transcript   redact.RedactedBytes
 	// Ruleset defaults to the configured redaction rules' fingerprint.
 	Ruleset string
 	// Now is the write time; zero means time.Now.
@@ -127,9 +140,10 @@ func SessionRefKey(agentName types.AgentName, sessionID string) (string, error) 
 	return string(agentName) + ":" + sessionID, nil
 }
 
-// sessionRefDir is the key's ref directory, refs/entire/sessions/<shard>/<hash>/,
-// under which every writer's ref for the session lies.
-func sessionRefDir(agentName types.AgentName, sessionID string) (string, error) {
+// SessionRefDir is the key's ref directory, refs/entire/sessions/<shard>/<hash>/,
+// under which every writer's ref for the session lies: a for-each-ref pattern
+// that finds the session's ref without knowing its logID.
+func SessionRefDir(agentName types.AgentName, sessionID string) (string, error) {
 	key, err := SessionRefKey(agentName, sessionID)
 	if err != nil {
 		return "", err
@@ -141,7 +155,7 @@ func sessionRefDir(agentName types.AgentName, sessionID string) (string, error) 
 // SessionRefName is the ref of the session's writer logID, a canonical
 // (uppercase) ULID.
 func SessionRefName(agentName types.AgentName, sessionID, logID string) (plumbing.ReferenceName, error) {
-	dir, err := sessionRefDir(agentName, sessionID)
+	dir, err := SessionRefDir(agentName, sessionID)
 	if err != nil {
 		return "", err
 	}
@@ -184,7 +198,7 @@ func isLowerHex(s string) bool {
 // ref leaves nothing behind. Callers serialize runs for one session, so two
 // refs never appear; if they did, the lowest is taken.
 func ResolveSessionRef(ctx context.Context, repoPath string, agentName types.AgentName, sessionID string) (plumbing.ReferenceName, string, error) {
-	dir, err := sessionRefDir(agentName, sessionID)
+	dir, err := SessionRefDir(agentName, sessionID)
 	if err != nil {
 		return "", "", err
 	}
@@ -218,7 +232,7 @@ func WriteSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.Ref
 	if want != ref {
 		return false, fmt.Errorf("session content for %s written to %s", want, ref)
 	}
-	if len(c.Transcript.Bytes()) == 0 {
+	if len(c.Transcript.Bytes()) == 0 && !c.MetadataOnly {
 		return false, errors.New("empty transcript")
 	}
 	var wrote bool
@@ -236,18 +250,23 @@ func WriteSessionRef(ctx context.Context, repo *git.Repository, ref plumbing.Ref
 // buildSessionCommit builds c's commit on ref's current tip and returns it
 // with that tip; the tip itself when the tree would not change.
 func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, c SessionRefContent) (commit, parent plumbing.Hash, err error) {
+	tip, err := readSessionTip(repo, ref)
+	if err != nil {
+		return plumbing.ZeroHash, plumbing.ZeroHash, err
+	}
+	if c.MetadataOnly {
+		c = keepStoredContent(c, tip)
+	}
 	data := c.Transcript.Bytes()
 	ruleset := c.Ruleset
 	if ruleset == "" {
 		ruleset = redactionFingerprint()
 	}
-	tip, err := readSessionTip(repo, ref)
-	if err != nil {
-		return plumbing.ZeroHash, plumbing.ZeroHash, err
-	}
-	chunks, rewrote, err := sessionChunks(repo, tip, data, ruleset)
-	if err != nil {
-		return plumbing.ZeroHash, plumbing.ZeroHash, err
+	chunks, rewrote := tip.chunks, false
+	if !c.MetadataOnly {
+		if chunks, rewrote, err = sessionChunks(repo, tip, data, ruleset); err != nil {
+			return plumbing.ZeroHash, plumbing.ZeroHash, err
+		}
 	}
 	// The first write's start time stays: a resume recorded after its
 	// pointer was collected starts again.
@@ -259,11 +278,22 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 	if rewrote {
 		revision++
 	}
+	ended := c.Ended
+	if c.EndedFromTip && !tip.commit.IsZero() {
+		ended = tip.meta.Ended
+	}
 	meta := SessionRefMetadata{
 		SessionID: c.SessionID, Agent: c.Agent, EntireSessionID: string(c.AgentName) + ":" + c.SessionID,
 		LogID: c.LogID, Revision: revision, StartedAt: started.UTC(), UpdatedAt: tip.meta.UpdatedAt,
-		Turns: c.Turns, TokenUsage: c.TokenUsage, Ended: c.Ended, CLIVersion: versioninfo.Version,
+		Turns: c.Turns, TokenUsage: c.TokenUsage, Ended: ended, CLIVersion: versioninfo.Version,
 		RedactionRuleset: ruleset, PrefixSHA256: hashBytes(data), Lines: countLines(data),
+	}
+	if c.MetadataOnly {
+		// The stored transcript stays as it is described.
+		meta.PrefixSHA256, meta.Lines = tip.meta.PrefixSHA256, tip.meta.Lines
+		if tip.commit.IsZero() {
+			meta.PrefixSHA256 = hashBytes(nil)
+		}
 	}
 	tree, err := buildSessionTree(ctx, repo, meta, c.Prompt, chunks)
 	if err != nil {
@@ -285,10 +315,26 @@ func buildSessionCommit(ctx context.Context, repo *git.Repository, ref plumbing.
 	return commit, tip.commit, err
 }
 
+// keepStoredContent fills a metadata-only write c with what tip stores: its
+// prompt, turns, token usage and rule set (none for a new ref).
+func keepStoredContent(c SessionRefContent, tip sessionTip) SessionRefContent {
+	c.Prompt, c.Turns, c.TokenUsage, c.Ruleset = tip.prompt, tip.meta.Turns, tip.meta.TokenUsage, tip.meta.RedactionRuleset
+	c.Transcript = redact.RedactedBytes{}
+	return c
+}
+
+// SessionRefHasTranscript reports whether ref's tip in repo stores any
+// transcript: false for a ref written before the agent had one, or none.
+func SessionRefHasTranscript(repo *git.Repository, ref plumbing.ReferenceName) bool {
+	tip, err := readSessionTip(repo, ref)
+	return err == nil && len(tip.chunks) > 0
+}
+
 // sessionTip is a session ref's current state; zero when it has none.
 type sessionTip struct {
 	commit, tree plumbing.Hash
 	meta         SessionRefMetadata
+	prompt       string
 	chunks       []object.TreeEntry
 }
 
@@ -314,6 +360,11 @@ func readSessionTip(repo *git.Repository, ref plumbing.ReferenceName) (sessionTi
 	if f, err := tree.File(sessionMetadataFile); err == nil {
 		if raw, err := f.Contents(); err == nil {
 			_ = json.Unmarshal([]byte(raw), &tip.meta) //nolint:errcheck // a zero metadata rewrites
+		}
+	}
+	if f, err := tree.File(sessionPromptFile); err == nil {
+		if raw, err := f.Contents(); err == nil {
+			tip.prompt = raw
 		}
 	}
 	if sub, err := tree.Tree(sessionTranscriptDir); err == nil {
