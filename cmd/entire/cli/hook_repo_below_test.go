@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/paths"
@@ -17,8 +21,8 @@ import (
 )
 
 const (
-	externalAgentsOn  = `{"enabled":true,"external_agents":true}`
-	devinCloudPayload = `{"session_id":"devin-ccf794c6d08d4868afed1de0a458d51e"}`
+	externalAgentsOn = `{"enabled":true,"external_agents":true}`
+	devinCloudInput  = `{"session_id":"devin-ccf794c6d08d4868afed1de0a458d51e"}`
 )
 
 // newRepoBelow makes parent/name a repository, set up with the given local
@@ -45,6 +49,8 @@ func TestEnterRepoBelow(t *testing.T) {
 		args  []string
 		stdin string
 		want  string // below parent
+		// others are the repositories the hook also runs in.
+		others []string
 	}{
 		"the only repository": {
 			setup: func(t *testing.T, p string) { t.Helper(); newRepoBelow(t, p, "app", externalAgentsOn) },
@@ -61,12 +67,16 @@ func TestEnterRepoBelow(t *testing.T) {
 			},
 			want: "app",
 		},
-		"two to choose from": {
+		"several": {
 			setup: func(t *testing.T, p string) {
 				t.Helper()
 				newRepoBelow(t, p, "app", externalAgentsOn)
+				newRepoBelow(t, p, "off", `{"enabled":false,"external_agents":true}`)
 				newRepoBelow(t, p, "web", externalAgentsOn)
+				newRepoBelow(t, p, "zoo", externalAgentsOn)
 			},
+			want:   "app",
+			others: []string{"web", "zoo"},
 		},
 		"none": {setup: func(*testing.T, string) {}},
 		"a grant that is committed": {
@@ -133,8 +143,18 @@ func TestEnterRepoBelow(t *testing.T) {
 			}
 			stdin := tc.stdin
 			if stdin == "" {
-				stdin = devinCloudPayload
+				stdin = devinCloudInput
 			}
+			var mu sync.Mutex
+			var others []string
+			stubRunHookInRepo(t, func(dir string, gotArgs []string, in []byte) error {
+				mu.Lock()
+				defer mu.Unlock()
+				assert.Equal(t, append([]string{"hooks"}, args...), gotArgs)
+				assert.JSONEq(t, stdin, string(in))
+				others = append(others, filepath.Base(dir))
+				return nil
+			})
 			cmd := newHooksCmd()
 			cmd.SetContext(context.Background())
 			cmd.SetIn(strings.NewReader(stdin))
@@ -142,8 +162,41 @@ func TestEnterRepoBelow(t *testing.T) {
 			cwd, err := os.Getwd()
 			require.NoError(t, err)
 			require.True(t, sameDirectory(cwd, filepath.Join(parent, tc.want)), "ended up in %s", cwd)
+			assert.ElementsMatch(t, tc.others, others)
 		})
 	}
+}
+
+func stubRunHookInRepo(t *testing.T, run func(dir string, args []string, stdin []byte) error) {
+	t.Helper()
+	saved := runHookInRepo
+	t.Cleanup(func() { runHookInRepo = saved })
+	runHookInRepo = func(_ context.Context, dir string, args []string, stdin []byte) ([]byte, error) {
+		return nil, run(dir, args, stdin)
+	}
+}
+
+// A repository where the hook fails must not cost the others theirs. Uses
+// t.Chdir — do NOT add t.Parallel().
+func TestEnterRepoBelow_FailureElsewhereIsReported(t *testing.T) {
+	gitenv.IsolateRepository(t)
+	parent := t.TempDir()
+	app := newRepoBelow(t, parent, "app", externalAgentsOn)
+	newRepoBelow(t, parent, "web", externalAgentsOn)
+	t.Chdir(parent)
+	paths.ClearWorktreeRootCache()
+	stubRunHookInRepo(t, func(string, []string, []byte) error { return errors.New("web is broken") })
+
+	cmd := newHooksCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetIn(strings.NewReader(devinCloudInput))
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
+	require.NoError(t, enterRepoBelow(cmd, []string{"devin", "stop"}))
+	assert.Contains(t, stderr.String(), "web is broken")
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.True(t, sameDirectory(cwd, app), "ended up in %s", cwd)
 }
 
 // Only the hooks Devin fires for itself move. Uses t.Chdir — do NOT add t.Parallel().
@@ -158,7 +211,7 @@ func TestEnterRepoBelow_OtherCommandsStay(t *testing.T) {
 	require.NoError(t, err)
 	for _, cmd := range []*cobra.Command{builtin, {Use: "status"}} {
 		cmd.SetContext(context.Background())
-		cmd.SetIn(strings.NewReader(devinCloudPayload))
+		cmd.SetIn(strings.NewReader(devinCloudInput))
 		require.NoError(t, enterRepoBelow(cmd, []string{"devin", "stop"}))
 		cwd, err := os.Getwd()
 		require.NoError(t, err)
@@ -177,7 +230,7 @@ func TestHooksCmd_ExternalAgentHookFiredAboveItsRepository(t *testing.T) {
 	paths.ClearWorktreeRootCache()
 
 	cmd := NewRootCmd()
-	cmd.SetIn(strings.NewReader(devinCloudPayload))
+	cmd.SetIn(strings.NewReader(devinCloudInput))
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"hooks", "devin", "stop"})
