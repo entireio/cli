@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -56,12 +57,41 @@ func TestGrokPlugin_MarketplaceMatchesManifest(t *testing.T) {
 	}
 }
 
+// The grok.com marketplace, which serves Grok Bot, reads its own manifests.
+// They describe the same plugin, without the hooks: those are for Grok Build.
+func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
+	t.Parallel()
+	read := func(path string) map[string]any {
+		var out map[string]any
+		if err := json.Unmarshal([]byte(readGrokPluginFile(t, path)), &out); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return out
+	}
+	want := read(filepath.Join(grokPluginDir, "plugin.json"))
+	got := read(filepath.Join(grokPluginDir, ".cursor-plugin", "plugin.json"))
+	want["mcpServers"] = "./.mcp.json"
+	want["hooks"] = map[string]any{"hooks": map[string]any{}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("web manifest = %v, want %v", got, want)
+	}
+	plugins, ok := read("../.cursor-plugin/marketplace.json")["plugins"].([]any)
+	entry := map[string]any{"name": want["name"], "source": "plugins/grok", "description": want["description"]}
+	if !ok || !reflect.DeepEqual(plugins, []any{entry}) {
+		t.Errorf("web marketplace plugins = %v, want %v", plugins, entry)
+	}
+	servers := map[string]any{"entire": map[string]any{"type": "http", "url": "https://mcp.entire.com/mcp"}}
+	if mcp := read(filepath.Join(grokPluginDir, ".mcp.json")); !reflect.DeepEqual(mcp["mcpServers"], servers) {
+		t.Errorf("MCP servers = %v, want %v", mcp["mcpServers"], servers)
+	}
+}
+
 // xAI's marketplace reviews what a plugin can run. This one runs only its
 // streaming script, and never pipes a download into a shell.
 func TestGrokPlugin_Files(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		"README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
+		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
 		"scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
 	}
 	pipedDownload := regexp.MustCompile(`(curl|wget|irm)\b[^\n]*\|`)

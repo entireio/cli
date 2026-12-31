@@ -1,6 +1,6 @@
 ---
-description: Entire CLI - status, help, login, logout, setup, enable, stream, or any other Entire request
-argument-hint: "[status | help | login | logout | setup | enable | stream | stream status | stream off | <request>]"
+description: Entire CLI - status, help, login, logout, setup, enable, stream, connect, or any other Entire request
+argument-hint: "[status | help | login | logout | setup | enable | stream | stream status | stream off | connect | <request>]"
 disable-model-invocation: true
 ---
 
@@ -15,4 +15,5 @@ First check that the CLI is there with `command -v entire` (`where.exe entire` o
 - **`login`**: follow "Logging in" in the skill. Typing this is the user's request to log in.
 - **`logout`**: run `entire logout`, then check `entire auth status --json`.
 - **`stream`, `stream status`, `stream off`**: follow "Streaming a session" in the skill.
+- **`connect`**: follow "The hosted Entire server" in the skill to tell the user how to connect it. This does not need the CLI.
 - **anything else**: treat it as a request about Entire and work it out with `entire agent-help`.

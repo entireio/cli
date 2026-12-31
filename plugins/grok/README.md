@@ -1,4 +1,4 @@
-# Entire CLI plugin for Grok Build
+# Entire CLI plugin for Grok
 
 Use the [Entire CLI](https://github.com/entireio/cli) from Grok Build. Entire records your coding agent sessions with the commits they produce, and hosts git repositories.
 
@@ -21,16 +21,23 @@ Then start a new Grok session and run `/entire`. If you do not have the CLI, `/e
 | `/entire login`, `/entire logout` | Log in with a code in your browser, or log out |
 | `/entire stream` | Show this session live on Entire, after you approve |
 | `/entire stream status`, `/entire stream off` | Check or stop it |
+| `/entire connect` | Show how to connect Entire's hosted server (optional) |
 | `/entire help` | List these and the CLI's own commands |
 | `/entire <anything else>` | Ask for anything Entire can do, in your own words |
 
 The `entire-cli` skill does the same when you ask in plain language. It teaches Grok to read the installed CLI's help instead of guessing, and to leave account, access and deletion commands to you.
 
+## The hosted server
+
+The plugin includes Entire's MCP server, `https://mcp.entire.com/mcp`, for trails, changes, findings and history. It is optional and does nothing until you connect it: open `/mcps`, expand `Plugin: entire-cli` with Enter, select `entire` and press `i`. It has its own browser login, separate from the CLI's. Grok keeps that login.
+
+In Grok Bot, the hosted server is the main way to use Entire. Recording and streaming need Grok Build.
+
 ## What it runs, and where it connects
 
-Installing the plugin records nothing and uploads nothing. It has instructions and one script, [`scripts/stream.mjs`](scripts/stream.mjs), for live streaming. There are no MCP servers or binaries.
+Installing the plugin records nothing and uploads nothing. It has instructions and one script, [`scripts/stream.mjs`](scripts/stream.mjs), for live streaming. There are no binaries. Grok contacts the hosted server at the start of each session, and sends it requests only once you connect it. You can turn it off in `/mcps`.
 
-- Before each shell command, a hook checks whether it would start a stream. If so, Grok asks you first, even if it normally runs commands without asking. The prompt says which session, account, repository and redaction rules. Your approval counts once. If Grok is set to approve everything, the hook refuses instead.
+- Before each shell or `monitor` command, a hook checks whether it would start a stream. If so, Grok asks you first, even if it normally runs commands without asking. The prompt says which session, account, repository and redaction rules. Your approval counts once. If Grok is set to approve everything, the hook refuses instead.
 - When a session ends, a hook stops its stream.
 - The script needs Node.js 20 or later. Without it, streaming is refused and everything else works. Streaming from inside Grok is for macOS and Linux.
 - The CLI is installed by Homebrew after you agree, or by you with [Entire's installer](https://docs.entire.com/installation).
