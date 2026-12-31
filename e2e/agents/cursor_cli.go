@@ -113,8 +113,8 @@ func cursorConfigDir() (string, error) {
 // that the user declined the switch to the Grok Build CLI; it is what
 // `cursor-agent update --channel cursor` writes. Cursor is moving accounts to
 // Grok Build: for an account the rollout covers, the Cursor CLI downloads Grok
-// Build at startup, repoints `agent` at it and hands the session over. Its own
-// guard against doing that on CI reads the CI variables the harness withholds
+// Build at startup, repoints `agent` and `cursor-agent` at it and hands the
+// session over. Its own guard against doing that on CI reads the CI variables the harness withholds
 // from agents (harnessOnlyEnv), and each session's fresh config directory looks
 // like a user who was never asked, so without this file every session switches.
 // This runner covers the Cursor CLI; Grok Build has another TUI, another

@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// The opt-out is what keeps `agent` the Cursor CLI on an account Cursor is
-// moving to Grok Build; Cursor only checks that the file exists, in the
+// The opt-out is what keeps `cursor-agent` the Cursor CLI on an account Cursor
+// is moving to Grok Build; Cursor only checks that the file exists, in the
 // "cursor" folder of XDG_CONFIG_HOME.
 func TestCursorConfigDir_SeedsGrokSwitchOptOut(t *testing.T) {
 	t.Parallel()
