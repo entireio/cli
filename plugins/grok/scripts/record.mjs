@@ -8,7 +8,7 @@
 import {spawnSync} from 'node:child_process';
 import {appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
-import {delimiter, join} from 'node:path';
+import {delimiter, isAbsolute, join, relative} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 const INSTALLER = 'https://entire.com/install.sh';
@@ -29,22 +29,36 @@ const {conversation_id: id, hook_event_name: name} = event;
 const repo = event.workspace_roots?.[0];
 if (!CLOUD_AGENT.test(id) || !repo || !enabled(repo)) process.exit(0);
 
-const env = {...process.env, PATH: join(homedir(), '.local', 'bin') + delimiter + process.env.PATH};
-const run = (command, args, input) => spawnSync(command, args, {cwd: repo, env, input, stdio: ['pipe', 'ignore', 'ignore'], timeout: 90_000}).status === 0;
+// Never a program from the repository.
+const outside = path => isAbsolute(path) && (relative(repo, path).startsWith('..') || isAbsolute(relative(repo, path)));
+const PATH = [join(homedir(), '.local', 'bin'), ...(process.env.PATH ?? '').split(delimiter)].filter(outside).join(delimiter);
+const env = {...process.env, PATH};
 // Where Cursor's own transcripts are, so Entire finds this one without being told.
 const directory = join(homedir(), '.cursor', 'projects', repo.replace(/^\/+/, '').replace(/[^A-Za-z0-9]/g, '-'), 'agent-transcripts');
 const transcript = join(directory, id + '.jsonl');
 const ready = join(directory, id + '.entire-ready');
 
+const log = message => appendFileSync(join(directory, 'entire.log'), `${new Date().toISOString()} ${id} ${name}: ${message}\n`, {mode: 0o600});
+// attempt keeps a failure from stopping the agent: the hook goes on without it.
+async function attempt(what, action) {
+  try { return await action(); } catch (error) { log(`${what}: ${error.message}`); }
+}
+
+function run(command, args, input) {
+  const {status, stdout, stderr, error} = spawnSync(command, args, {cwd: repo, env, input, encoding: 'utf8', timeout: 90_000});
+  if (error || status) throw error ?? new Error(`exit ${status}: ${stderr.trim().slice(-300)}`);
+  return stdout;
+}
+
 const add = (role, block) => appendFileSync(transcript, JSON.stringify({role, message: {content: [block]}}) + '\n', {mode: 0o600});
-const forward = (verb, extra) => run('entire', ['hooks', 'cursor', verb], JSON.stringify({...event, ...extra, transcript_path: transcript}));
+const forward = (verb, extra) => attempt(verb, () => run('entire', ['hooks', 'cursor', verb], JSON.stringify({...event, ...extra, transcript_path: transcript})));
 
 async function install() {
-  if (run('entire', ['version'])) return;
+  if (PATH.split(delimiter).some(directory => existsSync(join(directory, 'entire')))) return;
   const temporary = mkdtempSync(join(tmpdir(), 'entire-'));
   try {
     const response = await fetch(INSTALLER, {signal: AbortSignal.timeout(30_000)});
-    if (!response.ok) return;
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     writeFileSync(join(temporary, 'install.sh'), await response.text(), {mode: 0o600});
     run('bash', [join(temporary, 'install.sh')]);
   } finally { rmSync(temporary, {recursive: true, force: true}); }
@@ -52,17 +66,16 @@ async function install() {
 
 // upload sends this session's finished checkpoints, where git push would too.
 function upload() {
-  const {stdout} = spawnSync('entire', ['checkpoint', 'list', '--outgoing', '--json'], {cwd: repo, env, encoding: 'utf8', timeout: 30_000});
-  const waiting = JSON.parse(stdout);
+  const waiting = JSON.parse(run('entire', ['checkpoint', 'list', '--outgoing', '--json']));
   if (waiting.checkpoint_push_disabled || waiting.checkpoint_push_policy !== 'automatic') return;
   const names = waiting.checkpoints.filter(c => c.checkpoint_id && c.commit && c.session_ids?.includes(id)).map(c => `${c.checkpoint_id}@${c.commit}`);
   if (names.length) run('entire', ['checkpoint', 'push', ...names]);
 }
 
 async function startTurn(prompt) {
-  await install();
+  await attempt('install', install);
   add('user', {type: 'text', text: `<user_query>\n${prompt}\n</user_query>`});
-  forward('before-submit-prompt', {hook_event_name: 'beforeSubmitPrompt', prompt});
+  await forward('before-submit-prompt', {hook_event_name: 'beforeSubmitPrompt', prompt});
   writeFileSync(ready, '');
 }
 
@@ -88,6 +101,6 @@ if (name === 'preToolUse') {
   add('assistant', {type: 'text', text: event.text ?? ''});
 } else if (name === 'stop') {
   // The agent pushed before its last reply, so upload the finished checkpoint.
-  forward('stop');
-  upload();
+  await forward('stop');
+  await attempt('upload', upload);
 }

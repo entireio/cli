@@ -1,7 +1,7 @@
 // node --test plugins/grok/scripts/record.test.mjs
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -25,8 +25,8 @@ function setup(t, settings = '{"enabled": true}') {
   const outgoing = policy => writeFileSync(join(base, 'outgoing'), JSON.stringify({checkpoint_push_policy: policy, checkpoints: [
     {checkpoint_id: 'C1', commit: 'abc', session_ids: [id]}, {checkpoint_id: 'C2', commit: 'def', session_ids: ['other']}]}));
   outgoing('automatic');
-  const fire = (name, fields = {}) => new Promise(resolve => {
-    const child = spawn('sh', ['-c', hooks[name][0].command], {cwd: base, env: {...process.env, HOME: base, CURSOR_PLUGIN_ROOT: plugin}});
+  const fire = (name, fields = {}, env = {}) => new Promise(resolve => {
+    const child = spawn('sh', ['-c', hooks[name][0].command], {cwd: base, env: {...process.env, HOME: base, CURSOR_PLUGIN_ROOT: plugin, ...env}});
     let out = '';
     child.stdout.on('data', data => { out += data; });
     child.on('close', () => resolve(out.trim()));
@@ -34,7 +34,7 @@ function setup(t, settings = '{"enabled": true}') {
   });
   const transcript = join(base, '.cursor', 'projects', repo.slice(1).replace(/[^A-Za-z0-9]/g, '-'), 'agent-transcripts', id + '.jsonl');
   return {
-    fire, transcript, outgoing,
+    fire, transcript, outgoing, bin, repo,
     calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => line.split(' {')[0].trim()) : [],
     log: () => readFileSync(log, 'utf8'),
     blocks: () => readFileSync(transcript, 'utf8').trim().split('\n').map(line => { const {role, message} = JSON.parse(line); return [role, message.content[0]]; }),
@@ -62,6 +62,21 @@ test('leaves uploading to the user where they chose that', options, async t => {
   await s.fire('beforeSubmitPrompt', {prompt: 'x'});
   await s.fire('stop');
   assert.deepEqual(s.calls(), ['hooks cursor before-submit-prompt', 'hooks cursor stop']);
+});
+
+test('goes on without a CLI it cannot install, and never uses one from the repository', options, async t => {
+  const s = setup(t);
+  renameSync(join(s.bin, 'entire'), join(s.repo, 'entire'));
+  // Node.js alone, the repository, and a proxy that refuses the download.
+  const env = {PATH: ['/usr/bin', '/bin', s.repo, '.'].join(':'), NODE_OPTIONS: `--import=data:text/javascript,globalThis.fetch=async()=>{throw(new(Error)("offline"))}`};
+  writeFileSync(join(s.bin, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, {mode: 0o755});
+  env.PATH = s.bin + ':' + env.PATH;
+  assert.equal(await s.fire('preToolUse', {tool_name: 'Read', tool_input: {}}, env), '{}');
+  const start = Date.now();
+  await s.fire('preToolUse', {tool_name: 'Read', tool_input: {}}, env);
+  assert.ok(Date.now() - start < 5000);
+  assert.deepEqual(s.calls(), []);
+  assert.match(readFileSync(join(s.transcript, '..', 'entire.log'), 'utf8'), /install: offline/);
 });
 
 test('starts once from parallel tools when the first prompt is missed', options, async t => {
