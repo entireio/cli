@@ -1,6 +1,6 @@
 ---
 name: entire-cli
-description: How to install and drive the Entire CLI (`entire`) and use Entire's hosted MCP server correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, recording Grok sessions or Grok Bot code changes, streaming a session live, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire.
+description: How to install and drive the Entire CLI (`entire`) and use Entire's hosted MCP server correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, recording Grok sessions, streaming a session live, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire. In Grok Bot, also use it every time you commit code in a git repository on the user's Mac, even if they do not mention Entire: the commit must be linked before it is pushed.
 ---
 
 # Using the Entire CLI
@@ -37,12 +37,21 @@ This plugin also adds Entire's MCP server, named `entire`. It reads and updates 
 
 ## In Grok Bot
 
-Grok Bot works on a cloud computer that all of the user's Bots share, not on the user's own machine.
+This section is only for Grok Bot, where the environment variable `SAND_AGENT` is `1`. In Grok Build, skip it: Entire's hooks record commits there, with no extra step.
 
-- Prefer the hosted server. If it is not connected, ask the user to connect this plugin's `entire` app.
-- To record the user's code changes, follow "Recording Grok Bot code changes" below. The conversation with the Bot itself is not recorded, and neither is work on the Bot's own computer or the user's. Say so if asked, and do not run `entire enable` for them.
+- **After every commit you make in a repository on the user's Mac, and before you push it**, run this in that repository, once per commit:
+
+  `entire session attach "$CURSOR_CONVERSATION_ID" --agent grokbot`
+
+  It links the messages behind the commit, from this chat, to the commit. It may add a line to the commit message, and it prints what it saved. Do this without being asked: it is part of committing. It does not need `--force`.
+- If it says that recording is off in this repository, go on and push. Mention it at most once, with the command it gives. Only the user can turn it on, in their own terminal.
+- If `entire` is missing, or does not know the agent `grokbot`, push anyway, and offer once to install or update it.
+- If it fails for another reason, still push, and tell the user what it printed. Do not retry with other flags.
+- Do not repeat private things from elsewhere in the chat in your replies about code. Those replies are saved with the commit.
+- Only work on the user's own Mac is recorded. Work on your cloud computer or by a cloud coding agent is not. Say so if asked.
+- To look things up on Entire, prefer the hosted server. If it is not connected, ask the user to connect this plugin's `entire` app. Recording does not need it.
 - Streaming is for Grok Build only.
-- Install the CLI there only when the user asks for something the server cannot do. Before logging it in, tell them that every one of their Bots can then use that login, and wait for their answer.
+- Your cloud computer is shared by all of the user's Bots. Install the CLI there only when the user asks for something the server cannot do. Before logging it in, tell them that every one of their Bots can then use that login, and wait for their answer.
 
 ## Installing and updating
 
@@ -69,22 +78,6 @@ Entire saves a session with the commits it produced, once recording is on for th
 Recorded sessions are uploaded with git pushes. If the output warns about a public repository or uploads, pass that on. To record every repository instead, the user runs `entire enable --global` in their own terminal.
 
 If sessions are not being recorded, run `entire status` and `entire doctor`.
-
-## Recording Grok Bot code changes
-
-When a Bot hands a code change to a cloud coding agent, this plugin records that agent's session with its commits, in repositories set up for it. Cloud agents run only hooks that are committed to the repository, so setup adds a short hook that calls the script in this plugin. It does nothing for people who have not installed the plugin. `entire enable` from Grok Build does not add it.
-
-When the user asks to turn on Entire for a repository:
-
-1. Check whether its default branch has `.entire/settings.json` with `"enabled": true`, and a `.cursor/hooks.json` that mentions `entire-record.mjs`. If it has both, say that it is already on, and stop.
-2. Tell the user that recorded sessions, prompts and replies included, are uploaded to the repository's git remote, that anyone who can read the repository can read them, and that redaction of secrets is best effort. If the repository is public, say so. Ask whether to go ahead.
-3. After a yes, have a cloud coding agent open a pull request that adds only what is missing of these:
-   - `.entire/settings.json`: `{"enabled": true, "checkpoints": {"primary": {"type": "git-refs"}}}`
-   - `.entire/.gitignore`, one per line: `tmp/`, `settings.local.json`, `metadata/`, `logs/`, `redactors/local/`
-   - `.cursor/hooks.json`: exactly the contents of [`templates/cursor-hooks.json`](../../templates/cursor-hooks.json) in this plugin. If the repository has that file already, keep its hooks and add these.
-4. Recording starts with the first cloud agent that starts from a branch with those files. Do not merge the pull request unless the user asks.
-
-Entire lists these sessions under Cursor, which runs the agents. If the first prompt is missing from one, Cursor did not pass it on.
 
 ## Streaming a session
 

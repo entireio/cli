@@ -8,12 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/entireio/cli/cmd/entire/cli/agent/cursor"
 )
 
 const grokPluginDir = "../plugins/grok"
@@ -90,14 +87,12 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 }
 
 // xAI's marketplace reviews what a plugin can run. This one runs only its
-// two scripts, and never pipes a download into a shell. One download does run:
-// entire-record.mjs saves and runs Entire's installer on a cloud agent's machine.
+// one script, and never pipes a download into a shell.
 func TestGrokPlugin_Files(t *testing.T) {
 	t.Parallel()
 	want := []string{
 		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
-		"scripts/entire-record.mjs", "scripts/entire-record.test.mjs", "scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
-		"templates/cursor-hooks.json",
+		"scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
 	}
 	pipedDownload := regexp.MustCompile(`(curl|wget|irm)\b[^\n]*\|`)
 	var got []string
@@ -124,49 +119,7 @@ func TestGrokPlugin_Files(t *testing.T) {
 	}
 }
 
-// entire-record.mjs writes a transcript where, and as, the Cursor integration reads one.
-func TestGrokPlugin_RecordedTranscript(t *testing.T) {
-	t.Parallel()
-	node, err := exec.LookPath("node")
-	if err != nil || runtime.GOOS == "windows" {
-		t.Skip("needs node; cloud agents run Linux")
-	}
-	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "my.repo")
-	bin := filepath.Join(home, ".local", "bin")
-	for _, dir := range []string{bin, filepath.Join(repo, ".entire")} {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(bin, "entire"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".entire", "settings.json"), []byte(`{"enabled": true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const id = "bc-2f1d5baa-ecf5-5af5-8363-fec9d14920d5"
-	edited := filepath.Join(repo, "a.js")
-	payload, err := json.Marshal(map[string]any{
-		"conversation_id": id, "hook_event_name": "preToolUse", "workspace_roots": []string{repo},
-		"tool_name": "Write", "tool_input": map[string]string{"file_path": edited, "content": "x"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), node, filepath.Join(grokPluginDir, "scripts", "entire-record.mjs"))
-	cmd.Env = append(os.Environ(), "HOME="+home)
-	cmd.Stdin = strings.NewReader(string(payload))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	path := filepath.Join(home, ".cursor", "projects", cursor.SanitizePathForCursor(repo), "agent-transcripts", id+".jsonl")
-	files, _, err := (&cursor.CursorAgent{}).ExtractModifiedFilesFromOffset(t.Context(), path, 0)
-	if err != nil || !slices.Equal(files, []string{edited}) {
-		t.Errorf("modified files = %v, %v, want %s", files, err, edited)
-	}
-}
-
-// The scripts' own tests, where Node.js and ps are installed.
+// The script's own tests, where Node.js and ps are installed.
 func TestGrokPlugin_Scripts(t *testing.T) {
 	t.Parallel()
 	node, err := exec.LookPath("node")
@@ -177,7 +130,7 @@ func TestGrokPlugin_Scripts(t *testing.T) {
 		t.Skip("ps is not installed")
 	}
 	out, err := exec.CommandContext(t.Context(), node, "--test",
-		filepath.Join(grokPluginDir, "scripts", "entire-record.test.mjs"), filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
+		filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
 	if err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}

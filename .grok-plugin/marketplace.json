@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "entire-cli",
-      "description": "Install and use the Entire CLI from Grok: record Grok Build sessions and Grok Bot code changes with your commits, stream Grok Build sessions live, and work with Entire-hosted repositories, projects, trails and checkpoints. Trails and history also work through Entire's hosted MCP server.",
+      "description": "Install and use the Entire CLI from Grok: record Grok Build sessions and Grok Bot chats with the commits they produce, stream Grok Build sessions live, and work with Entire-hosted repositories, projects, trails and checkpoints. Trails and history also work through Entire's hosted MCP server.",
       "category": "development",
       "source": { "type": "local", "path": "./plugins/grok" },
       "homepage": "https://entire.com",
