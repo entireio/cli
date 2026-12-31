@@ -55,12 +55,14 @@ func TestCompact_CodexDesktop(t *testing.T) {
 	}
 }
 
-func TestCodexCustomOutputText_Shapes(t *testing.T) {
+func TestCodexToolOutputText_Shapes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, output, want string }{
 		{"string", `"plain"`, "plain"},
 		{"object", `{"type":"text","text":"plain"}`, "plain"},
 		{"array", `[{"type":"text","text":"one"},{"type":"text","text":""},{"type":"text","text":"two"}]`, "one\n\ntwo"},
+		{"input text", `{"type":"input_text","text":"plain"}`, "plain"},
+		{"chunks", `[{"type":"input_text","text":"one"},{"type":"reasoning","text":"PRIVATE"},{"type":"input_text","text":"two"}]`, "onetwo"},
 		{"non-text object", `{"type":"image","text":"PRIVATE"}`, ""},
 		{"untyped object", `{"text":"PRIVATE"}`, ""},
 		{"empty array", `[]`, ""},
@@ -70,7 +72,7 @@ func TestCodexCustomOutputText_Shapes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := codexCustomOutputText(json.RawMessage(`{"output":` + tc.output + `}`))
+			got := codexToolOutputText(json.RawMessage(`{"output":`+tc.output+`}`), codexTypeCustomToolCallOutput)
 			if got != tc.want {
 				t.Errorf("output = %q, want %q", got, tc.want)
 			}

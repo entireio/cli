@@ -1209,10 +1209,12 @@ func agentCommitFilesTouched(recorded []string, committedFiles, credited map[str
 }
 
 // sessionHasEvidenceOfWork returns true when the session looks like a real
-// participant — either it produced a readable transcript or a prior SaveStep
-// recorded a checkpoint (StepCount > 0). False means the session was likely
-// registered but never did anything; treating such a session as the author of
-// the committed files would attribute another session's work to it.
+// participant — it produced a readable transcript, a prior SaveStep recorded a
+// checkpoint (StepCount > 0), or it has a transcript that was refused for its
+// format (without files, only a session the fast path stamped the commit for
+// gets here with one; see skipIfNothingToCondense). False means the session
+// was likely registered but never did anything; treating such a session as the
+// author of the committed files would attribute another session's work to it.
 // Task records deliberately do NOT count here: a record-bearing session may
 // have touched no files at all (read-only subagent), so letting records
 // qualify the session for the committed-files fallback would be the exact
@@ -1221,7 +1223,7 @@ func sessionHasEvidenceOfWork(sessionData *ExtractedSessionData, state *SessionS
 	if len(sessionData.Transcript) > 0 {
 		return true
 	}
-	return state != nil && state.StepCount > 0
+	return state != nil && (state.StepCount > 0 || state.TranscriptRefused)
 }
 
 // sliceByAgentMetric scopes a transcript through the agent's own offset metric
@@ -1618,6 +1620,10 @@ func committedFilesExcludingMetadata(committedFiles map[string]struct{}) []strin
 // transcript is prepared first (OpenCode creates it lazily via `opencode
 // export`).
 //
+// Bytes the agent refuses (agent.TranscriptFormatChecker) are never returned.
+// The hooks refuse such a file themselves; this covers a path or stored copy
+// recorded before they did, and marks the session refused (refuseTranscript).
+//
 // storedRoot is the .entire root holding the stored copy (storedSessionRoot),
 // resolved once per condensation; nil means there is none to read.
 func condensationTranscript(ctx context.Context, ag agent.Agent, state *SessionState, storedRoot *os.Root) (data []byte, path string) {
@@ -1627,14 +1633,37 @@ func condensationTranscript(ctx context.Context, ag agent.Agent, state *SessionS
 		}
 		if transcriptPath, err := resolveTranscriptPath(state); err == nil {
 			if live, readErr := agent.ReadTranscriptFile(transcriptPath); readErr == nil && len(live) > 0 {
-				return live, transcriptPath
+				if !refuseTranscript(ctx, ag, state, live, transcriptPath) {
+					return live, transcriptPath
+				}
 			}
 		}
 	}
 	if storedRoot == nil {
 		return nil, ""
 	}
-	return readStoredTranscriptIn(storedRoot, state.SessionID), ""
+	stored := readStoredTranscriptIn(storedRoot, state.SessionID)
+	if refuseTranscript(ctx, ag, state, stored, "") {
+		return nil, ""
+	}
+	return stored, ""
+}
+
+// refuseTranscript reports whether data is not in ag's transcript format. If so
+// it logs why and marks the session refused in state, dropping the recorded
+// path; the agent's next hook naming a usable file ends that. path is where
+// data was read from, "" for the stored copy.
+func refuseTranscript(ctx context.Context, ag agent.Agent, state *SessionState, data []byte, path string) bool {
+	err := agent.CheckTranscriptFormat(ag, data)
+	if err == nil {
+		return false
+	}
+	logging.Warn(logging.WithComponent(ctx, "checkpoint"), "refusing transcript in another format",
+		slog.String("session_id", state.SessionID),
+		slog.String("transcript_path", path),
+		slog.String("reason", err.Error()))
+	state.TranscriptPath, state.TranscriptRefused = "", true
+	return true
 }
 
 // extractSessionData extracts what a condensation stores for a session: its
@@ -1659,6 +1688,8 @@ func condensationTranscript(ctx context.Context, ag agent.Agent, state *SessionS
 //     missing transcript will not appear: degrade likewise. Erroring here made
 //     the zombie sweep retry such a session at every session start until it
 //     aged out.
+//   - A refused transcript (State.TranscriptRefused) will not become readable:
+//     degrade likewise.
 //   - Anything else is treated as a transient race (the file exists but the
 //     write has not landed): error, leaving session state untouched for the
 //     next commit. That commit gets a new checkpoint ID, so this applies only
@@ -1681,13 +1712,13 @@ func (s *ManualCommitStrategy) extractSessionDataFrom(ctx context.Context, ag ag
 	if len(transcript) == 0 {
 		_, lateWriter := agent.AsLateTranscriptWriter(ag)
 		switch {
-		case state.TranscriptPath == "":
+		case state.TranscriptPath == "" && !state.TranscriptRefused:
 			logging.Debug(logCtx, "no transcript path and no stored transcript, returning empty session data",
 				slog.String("session_id", state.SessionID),
 				slog.String("agent_type", string(state.AgentType)),
 			)
 			return &ExtractedSessionData{FilesTouched: state.FilesTouched}, nil
-		case lateWriter || state.StepCount > 0 || state.IsEnded() || stampedFor:
+		case state.TranscriptRefused || lateWriter || state.StepCount > 0 || state.IsEnded() || stampedFor:
 			logging.Warn(logCtx, "transcript unavailable at condensation, degrading to files/prompt-only checkpoint",
 				slog.String("session_id", state.SessionID),
 				slog.Int("step_count", state.StepCount))
