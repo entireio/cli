@@ -129,6 +129,8 @@ func (s *Store) Write(_ context.Context, req cp.WriteRequest) error {
 		return s.backfillTranscript(cp.UpdateOptions(r))
 	case cp.SessionSummary:
 		return s.writeSessionSummary(r)
+	case cp.SessionLateUsage:
+		return s.addLateUsage(r)
 	case cp.Tasks:
 		return s.writeCheckpointTasks(r)
 	default:
@@ -186,11 +188,6 @@ func (s *Store) backfillTranscript(opts cp.UpdateOptions) error {
 	if idx < 0 {
 		return fmt.Errorf("fsstore: cannot backfill transcript for unknown session %q in %s", opts.SessionID, opts.CheckpointID)
 	}
-	if opts.LateTokenUsage != nil {
-		checkpoint.AddLateTokenUsage(&sc.Sessions[idx].Metadata, opts)
-		recomputeSummary(sc)
-		return s.save(sc)
-	}
 	// Replace semantics, but do not clobber sibling fields (matches the git
 	// store's stop-time transcript backfill).
 	if counts := opts.Transcript.Counts(); counts != nil || !bytes.Equal(sc.Sessions[idx].Transcript, opts.Transcript.Bytes()) {
@@ -201,6 +198,23 @@ func (s *Store) backfillTranscript(opts cp.UpdateOptions) error {
 	if len(opts.SkillEvents) > 0 {
 		sc.Sessions[idx].Metadata.SkillEvents = opts.SkillEvents
 	}
+	return s.save(sc)
+}
+
+func (s *Store) addLateUsage(r cp.SessionLateUsage) error {
+	sc, err := s.load(r.CheckpointID)
+	if err != nil {
+		return err
+	}
+	if sc == nil {
+		return fmt.Errorf("fsstore: cannot add token usage to unknown checkpoint %s", r.CheckpointID)
+	}
+	idx := sessionIndexByID(sc.Sessions, r.SessionID)
+	if idx < 0 {
+		return fmt.Errorf("fsstore: cannot add token usage to unknown session %q in %s", r.SessionID, r.CheckpointID)
+	}
+	checkpoint.AddLateUsage(&sc.Sessions[idx].Metadata, r)
+	recomputeSummary(sc)
 	return s.save(sc)
 }
 

@@ -23,7 +23,6 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
-	"github.com/entireio/cli/cmd/entire/cli/agent/grok"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
@@ -3799,7 +3798,7 @@ func (s *ManualCommitStrategy) startTurnOnExistingState(ctx context.Context, rep
 		state.LastPrompt = truncatePromptForStorage(userPrompt)
 	}
 	if transcriptPath != "" && state.TranscriptPath != transcriptPath {
-		if grok.LeavesHistory(state.TranscriptPath, transcriptPath) {
+		if ag, agErr := agent.GetByAgentType(resolvedAgentType); agErr == nil && agent.TranscriptMoved(ag, state.TranscriptPath, transcriptPath) {
 			restartTranscriptOffsets(ctx, state, transcriptPath)
 		}
 		state.TranscriptPath = transcriptPath

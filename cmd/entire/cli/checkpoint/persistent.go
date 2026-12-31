@@ -308,37 +308,41 @@ func (s *treeWriter) applySummaryBackfill(ctx context.Context, existing *object.
 	return subtree, existingMetadata.SessionID, nil
 }
 
+// openForBackfill reads an existing checkpoint's files, root summary and session
+// folders. Returns ErrCheckpointNotFound when it has no sessions yet.
+func (s *treeWriter) openForBackfill(existing *object.Tree, basePath string) (map[string]object.TreeEntry, *CheckpointSummary, []string, error) {
+	entries, err := s.flattenExisting(existing, basePath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	entry, exists := entries[checkpointSubtreePath(basePath, paths.MetadataFileName)]
+	if !exists {
+		return nil, nil, nil, ErrCheckpointNotFound
+	}
+	summary, err := s.readSummaryFromBlob(entry.Hash)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read checkpoint summary: %w", err)
+	}
+	if len(summary.Sessions) == 0 {
+		return nil, nil, nil, ErrCheckpointNotFound
+	}
+	folders, err := requireSessionFolders(summary)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return entries, summary, folders, nil
+}
+
 // applyTranscriptBackfill replaces a session's transcript, prompts, and skill
 // events on the checkpoint's current subtree, returning the new subtree hash.
 // Returns ErrCheckpointNotFound when the checkpoint has no sessions yet.
 func (s *treeWriter) applyTranscriptBackfill(ctx context.Context, opts UpdateOptions, existing *object.Tree, basePath string) (plumbing.Hash, error) {
-	entries, err := s.flattenExisting(existing, basePath)
+	entries, checkpointSummary, folders, err := s.openForBackfill(existing, basePath)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
-
 	rootMetadataPath := checkpointSubtreePath(basePath, paths.MetadataFileName)
-	entry, exists := entries[rootMetadataPath]
-	if !exists {
-		return plumbing.ZeroHash, ErrCheckpointNotFound
-	}
-
-	checkpointSummary, err := s.readSummaryFromBlob(entry.Hash)
-	if err != nil {
-		return plumbing.ZeroHash, fmt.Errorf("failed to read checkpoint summary: %w", err)
-	}
-	if len(checkpointSummary.Sessions) == 0 {
-		return plumbing.ZeroHash, ErrCheckpointNotFound
-	}
-
-	folders, err := requireSessionFolders(checkpointSummary)
-	if err != nil {
-		return plumbing.ZeroHash, err
-	}
 	sessionIndex, sessionMeta := s.findBackfillSession(ctx, opts, basePath, folders, entries)
-	if opts.LateTokenUsage != nil {
-		return s.addLateTokenUsage(ctx, opts, basePath, folders, sessionIndex, sessionMeta, checkpointSummary, entries)
-	}
 	sessionDir := checkpointSubtreePath(basePath, folders[sessionIndex])
 
 	// Replace transcript (full replace, not append).
@@ -459,16 +463,19 @@ func (s *treeWriter) replaceSummary(summary *CheckpointSummary, rootMetadataPath
 	return nil
 }
 
-// addLateTokenUsage applies UpdateOptions.LateTokenUsage to one session and the
-// checkpoint's total, returning the new subtree hash. sessionMeta is what
-// findBackfillSession found, which can be another session's.
-func (s *treeWriter) addLateTokenUsage(ctx context.Context, opts UpdateOptions, basePath string, folders []string, sessionIndex int, sessionMeta *Metadata, summary *CheckpointSummary, entries map[string]object.TreeEntry) (plumbing.Hash, error) {
-	if sessionMeta == nil || sessionMeta.SessionID != opts.SessionID {
-		return plumbing.ZeroHash, fmt.Errorf("checkpoint %s has no session %s to add token usage to", opts.CheckpointID, opts.SessionID)
+// applyLateUsage adds usage to one session and the checkpoint's total, returning
+// the new subtree hash.
+func (s *treeWriter) applyLateUsage(ctx context.Context, existing *object.Tree, basePath string, req SessionLateUsage) (plumbing.Hash, error) {
+	entries, summary, folders, err := s.openForBackfill(existing, basePath)
+	if err != nil {
+		return plumbing.ZeroHash, err
 	}
-	sessionDir := checkpointSubtreePath(basePath, folders[sessionIndex])
-	if err := s.updateSessionMetadata(sessionDir, entries, func(metadata *Metadata) {
-		AddLateTokenUsage(metadata, opts)
+	index, meta := s.findBackfillSession(ctx, UpdateOptions{CheckpointID: req.CheckpointID, SessionID: req.SessionID}, basePath, folders, entries)
+	if meta == nil || meta.SessionID != req.SessionID {
+		return plumbing.ZeroHash, fmt.Errorf("checkpoint %s has no session %s to add token usage to", req.CheckpointID, req.SessionID)
+	}
+	if err := s.updateSessionMetadata(checkpointSubtreePath(basePath, folders[index]), entries, func(metadata *Metadata) {
+		AddLateUsage(metadata, req)
 	}); err != nil {
 		return plumbing.ZeroHash, fmt.Errorf("failed to add token usage: %w", err)
 	}
@@ -483,13 +490,13 @@ func (s *treeWriter) addLateTokenUsage(ctx context.Context, opts UpdateOptions, 
 	return s.buildCheckpointSubtree(ctx, entries, basePath)
 }
 
-// AddLateTokenUsage applies UpdateOptions.LateTokenUsage to a session's metadata.
-func AddLateTokenUsage(metadata *Metadata, opts UpdateOptions) {
-	if opts.SessionTokenUsage != nil && reflect.DeepEqual(metadata.SessionTokenUsage, opts.SessionTokenUsage) {
+// AddLateUsage applies a SessionLateUsage to its session's metadata.
+func AddLateUsage(metadata *Metadata, req SessionLateUsage) {
+	if req.SessionTotal != nil && reflect.DeepEqual(metadata.SessionTokenUsage, req.SessionTotal) {
 		return
 	}
-	metadata.TokenUsage = types.AddTokenUsage(metadata.TokenUsage, opts.LateTokenUsage)
-	metadata.SessionTokenUsage = opts.SessionTokenUsage
+	metadata.TokenUsage = types.AddTokenUsage(metadata.TokenUsage, req.Usage)
+	metadata.SessionTokenUsage = req.SessionTotal
 }
 
 // findBackfillSession returns the position of the session with opts.SessionID
@@ -1955,6 +1962,23 @@ func (s *GitStore) backfillSummary(ctx context.Context, checkpointID id.Checkpoi
 // backfillTasks adds subagent task records to an existing checkpoint.
 // Returns ErrCheckpointNotFound if the checkpoint doesn't exist.
 func (s *GitStore) backfillTasks(ctx context.Context, req Tasks) error {
+	return s.backfill(ctx, req.CheckpointID, fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID),
+		func(existing *object.Tree, basePath string) (plumbing.Hash, error) {
+			return s.applyTasksBackfill(ctx, existing, basePath, req.Tasks)
+		})
+}
+
+// backfillLateUsage adds token usage to a session of an existing checkpoint.
+// Returns ErrCheckpointNotFound if the checkpoint doesn't exist.
+func (s *GitStore) backfillLateUsage(ctx context.Context, req SessionLateUsage) error {
+	return s.backfill(ctx, req.CheckpointID, fmt.Sprintf("Add token usage to checkpoint %s", req.CheckpointID),
+		func(existing *object.Tree, basePath string) (plumbing.Hash, error) {
+			return s.applyLateUsage(ctx, existing, basePath, req)
+		})
+}
+
+// backfill commits what apply makes of an existing checkpoint's subtree.
+func (s *GitStore) backfill(ctx context.Context, checkpointID id.CheckpointID, commitMsg string, apply func(existing *object.Tree, basePath string) (plumbing.Hash, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err //nolint:wrapcheck // Propagating context cancellation
 	}
@@ -1965,22 +1989,21 @@ func (s *GitStore) backfillTasks(ctx context.Context, req Tasks) error {
 	}
 
 	return s.updatePrimaryRef(ctx, func(parentHash, rootTreeHash plumbing.Hash) (plumbing.Hash, error) {
-		existing, err := s.subtreeObjAt(rootTreeHash, req.CheckpointID.Path())
+		existing, err := s.subtreeObjAt(rootTreeHash, checkpointID.Path())
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}
-		checkpointSubtree, err := s.applyTasksBackfill(ctx, existing, req.CheckpointID.Path()+"/", req.Tasks)
+		checkpointSubtree, err := apply(existing, checkpointID.Path()+"/")
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}
 
-		newTreeHash, err := s.spliceCheckpointSubtree(rootTreeHash, req.CheckpointID, checkpointSubtree)
+		newTreeHash, err := s.spliceCheckpointSubtree(rootTreeHash, checkpointID, checkpointSubtree)
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}
 
 		authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
-		commitMsg := fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID)
 		return CreateCommit(ctx, s.repo, newTreeHash, parentHash, commitMsg, authorName, authorEmail)
 	})
 }

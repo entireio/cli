@@ -93,6 +93,8 @@ Writes go through the request union rather than per-operation methods, so a mirr
 // Condensation, stop-time transcript backfill, async summary
 stores.Persistent.Write(ctx, checkpoint.Session{CheckpointID: id, /* ... */})
 stores.Persistent.Write(ctx, checkpoint.SessionSummary{CheckpointID: id, Summary: s})
+// Token usage the agent wrote only after the checkpoint
+stores.Persistent.Write(ctx, checkpoint.SessionLateUsage{CheckpointID: id, SessionID: sid, Usage: u, SessionTotal: t})
 ```
 
 `Session`/`SessionTranscript` are defined types over the option structs (`WriteOptions`/`UpdateOptions`).

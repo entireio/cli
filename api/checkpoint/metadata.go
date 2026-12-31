@@ -357,14 +357,6 @@ type UpdateOptions struct {
 	// SkillEvents replaces the session metadata skill_events when non-empty.
 	SkillEvents []types.SkillEvent
 
-	// LateTokenUsage is added to the session's TokenUsage: usage the agent wrote
-	// only after the checkpoint. Set with SessionTokenUsage, which replaces the
-	// stored running total. Everything else in the update is ignored. A
-	// checkpoint that already holds that total is left as it is, so a repeated
-	// write adds nothing.
-	LateTokenUsage    *types.TokenUsage
-	SessionTokenUsage *types.TokenUsage
-
 	// PrecomputedBlobs, if non-nil, provides chunk blob hashes and the
 	// content-hash blob hash computed once for this transcript. When set,
 	// transcript backfill skips the per-call ChunkTranscript + zlib work and

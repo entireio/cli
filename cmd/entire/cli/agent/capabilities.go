@@ -393,6 +393,13 @@ func WritesUsageAfterTurnEnd(ag Agent) bool {
 	return ok && writer.WritesUsageAfterTurnEnd()
 }
 
+// TranscriptMoved reports whether a session of ag moves from one transcript file
+// to another with other lines. Built-in only: external agents keep one file.
+func TranscriptMoved(ag Agent, from, to string) bool {
+	mover, ok := builtinCapability[TranscriptMover](ag)
+	return ok && mover.TranscriptMoved(from, to)
+}
+
 // AsSessionBaseDirProvider returns the agent as SessionBaseDirProvider if it implements
 // the interface. No capability declaration is needed since this is a built-in-only feature
 // (external agents use the agent binary's own session resolution).

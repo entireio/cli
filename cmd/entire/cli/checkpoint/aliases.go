@@ -51,11 +51,13 @@ type (
 	Writer                 = apicheckpoint.Writer
 	WriteRequest           = apicheckpoint.WriteRequest
 	// Write request union: session-level (Session, ReservedSession,
-	// SessionTranscript, SessionSummary) and checkpoint-level (Tasks).
+	// SessionTranscript, SessionSummary, SessionLateUsage) and checkpoint-level
+	// (Tasks).
 	Session           = apicheckpoint.Session
 	ReservedSession   = apicheckpoint.ReservedSession
 	SessionTranscript = apicheckpoint.SessionTranscript
 	SessionSummary    = apicheckpoint.SessionSummary
+	SessionLateUsage  = apicheckpoint.SessionLateUsage
 	Tasks             = apicheckpoint.Tasks
 )
 

@@ -823,6 +823,14 @@ type LateUsageWriter interface {
 	WritesUsageAfterTurnEnd() bool
 }
 
+// TranscriptMover is implemented by agents whose open sessions can move to a
+// transcript file with other lines, so offsets into the old one mean nothing in
+// the new one.
+type TranscriptMover interface {
+	Agent
+	TranscriptMoved(from, to string) bool
+}
+
 // SubagentAwareExtractor provides methods for extracting files and tokens including subagents.
 // Agents that support spawning subagents (like Claude Code's Task tool) should implement this
 // to ensure subagent contributions are included in checkpoints.

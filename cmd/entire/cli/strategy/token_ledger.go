@@ -132,12 +132,12 @@ func (s *ManualCommitStrategy) addLateUsage(ctx context.Context, state *SessionS
 	if err != nil {
 		return fmt.Errorf("open checkpoint store: %w", err)
 	}
-	if err := stores.Persistent.Write(ctx, checkpoint.SessionTranscript(checkpoint.UpdateOptions{
-		CheckpointID:      cpID,
-		SessionID:         state.SessionID,
-		LateTokenUsage:    state.TokenLedger.Pending(),
-		SessionTokenUsage: SessionTokenUsage(state),
-	})); err != nil {
+	if err := stores.Persistent.Write(ctx, checkpoint.SessionLateUsage{
+		CheckpointID: cpID,
+		SessionID:    state.SessionID,
+		Usage:        state.TokenLedger.Pending(),
+		SessionTotal: SessionTokenUsage(state),
+	}); err != nil {
 		return fmt.Errorf("update checkpoint: %w", err)
 	}
 	return nil

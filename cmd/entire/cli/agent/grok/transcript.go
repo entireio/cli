@@ -166,11 +166,11 @@ func (g *GrokAgent) ExtractModel(transcriptData []byte) (string, error) {
 	return model, nil
 }
 
-// LeavesHistory reports whether a session moves from the chat_history.jsonl the
+// TranscriptMoved reports whether a session moves from the chat_history.jsonl the
 // external entire-agent-grok plugin tracked to updates.jsonl, as one that was
 // open when this agent replaced the plugin does. Line offsets in one file mean
 // nothing in the other.
-func LeavesHistory(from, to string) bool {
+func (g *GrokAgent) TranscriptMoved(from, to string) bool {
 	return filepath.Base(from) == historyFileName && filepath.Base(to) == transcriptFileName
 }
 

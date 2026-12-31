@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 )
 
@@ -74,8 +75,9 @@ type PersistentStore interface {
 // unexported isWriteRequest marker. A store dispatches on the concrete type; a
 // mirror/fan-out store forwards the same value to each backend's Write.
 //
-// Four requests are session-level (Session, ReservedSession,
-// SessionTranscript, SessionSummary); Tasks is checkpoint-level.
+// Five requests are session-level (Session, ReservedSession,
+// SessionTranscript, SessionSummary, SessionLateUsage); Tasks is
+// checkpoint-level.
 // Adding a write operation is a new request type plus one dispatch case in every
 // backend. The Store interface stays unchanged, so seam tests must exercise the
 // full union because Go does not exhaustively check type switches.
@@ -103,6 +105,18 @@ type SessionSummary struct {
 	Summary      *Summary
 }
 
+// SessionLateUsage adds token usage the agent wrote only after the checkpoint
+// to a session already in it. A session that already records SessionTotal is
+// left as it is, so a repeated write adds nothing. (session-level)
+type SessionLateUsage struct {
+	CheckpointID id.CheckpointID
+	SessionID    string
+	// Usage is added to the session's TokenUsage.
+	Usage *types.TokenUsage
+	// SessionTotal replaces the session's SessionTokenUsage.
+	SessionTotal *types.TokenUsage
+}
+
 // Tasks adds subagent task records to an existing checkpoint without
 // touching its sessions, replacing any stored task with the same tool use ID.
 // A foreground subagent that commits its own work finishes after that commit's
@@ -118,6 +132,7 @@ func (Session) isWriteRequest()           {}
 func (ReservedSession) isWriteRequest()   {}
 func (SessionTranscript) isWriteRequest() {}
 func (SessionSummary) isWriteRequest()    {}
+func (SessionLateUsage) isWriteRequest()  {}
 func (Tasks) isWriteRequest()             {}
 
 // Writer is the persistent-store write surface: a single Write that accepts any

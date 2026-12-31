@@ -119,9 +119,26 @@ func TestGrok_LateUsageReachesTheTurnsCheckpoint(t *testing.T) {
 		require.Equal(t, 20, input(third))
 		require.Equal(t, 3, input(fourth))
 
+		// A checkpoint that is gone cannot take its turn's usage, so the next
+		// checkpoint does, once.
+		before := gitOutput(t, env.RepoDir, "for-each-ref", "--format=%(objectname)", "refs/heads/"+paths.MetadataBranchName)
+		start("lost.txt")
+		lost := commit("lost.txt")
+		if backend == StoreGitBranch {
+			gitOutput(t, env.RepoDir, "update-ref", "refs/heads/"+paths.MetadataBranchName, strings.TrimSpace(before))
+		} else {
+			gitOutput(t, env.RepoDir, "update-ref", "-d", checkpointRefPrefix+lost[len(lost)-2:]+"/"+lost)
+		}
+		end(50)
+		start("next.txt")
+		next := commit("next.txt")
+		require.Equal(t, 50, input(next))
+		end(5)
+
 		// Nothing follows the last turn but the user amending its commit and the
 		// session's end, sent twice.
 		start("e.txt")
+		require.Equal(t, 55, input(next))
 		fifth := commit("e.txt")
 		end(7)
 		env.WriteFile("e.txt", "amended\n")
