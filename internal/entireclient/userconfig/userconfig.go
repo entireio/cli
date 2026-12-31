@@ -1,4 +1,4 @@
-// Package userconfig reads the per-user config.json.
+// Package userconfig manages the per-user config.json.
 package userconfig
 
 import (
@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -109,4 +110,42 @@ func parse(data []byte) (Config, error) {
 
 func badConfig(err error) error {
 	return fmt.Errorf("%w %s: %w; fix or remove it", ErrBadConfig, FilePath(), err)
+}
+
+// RememberFileStore persists an explicit login choice. Never replace a
+// configured keyring or silently repair a malformed configuration.
+func RememberFileStore() error {
+	root, err := userdirs.ConfigRoot()
+	if err != nil {
+		return fmt.Errorf("open CLI configuration: %w", err)
+	}
+	data, err := osroot.ReadFileNoFollow(root, FileName)
+	if errors.Is(err, fs.ErrNotExist) {
+		data = []byte("{}")
+	} else if err != nil {
+		return badConfig(err)
+	}
+	cfg, err := parse(data)
+	if err != nil {
+		return err
+	}
+	if cfg.TokenStore == TokenStoreKeyring {
+		return errors.New("keyring already configured, leaving config.json unchanged")
+	}
+	if cfg.TokenStore == TokenStoreFile {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields == nil {
+		return badConfig(errors.New("expected an object"))
+	}
+	fields[tokenStoreKey] = json.RawMessage(`"file"`)
+	data, err = jsonutil.MarshalIndentWithNewline(fields, "", "  ")
+	if err == nil {
+		err = jsonutil.WriteFileAtomicIn(root, FileName, data, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("save file token store: %w", err)
+	}
+	return nil
 }

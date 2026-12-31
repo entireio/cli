@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -26,7 +28,38 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const pluginHookProbeEnv = "ENTIRE_PLUGIN_HOOK_PROBE"
+
+func printHookBinary(cmd *cobra.Command, stored bool) error {
+	var result any
+	if stored {
+		// Cleanup must preserve even an unhealthy pin. Never use this for dispatch.
+		pin, err := agent.UserHookBinary()
+		if err != nil {
+			return fmt.Errorf("read stored hook binary: %w", err)
+		}
+		result = pin
+	} else {
+		report := inspectHookBinary(cmd.Context(), false)
+		binary := report.binary
+		if report.problem != "" {
+			binary = ""
+		}
+		result = binary
+		// An alternate pinned executable must decide eligibility for itself.
+		probe := types.AgentName(os.Getenv(pluginHookProbeEnv))
+		if probe != "" && (binary == "" || isRunningBinary(binary)) && eligiblePluginPolicy(cmd.Context(), probe) == nil {
+			result = false
+		}
+	}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
+		return fmt.Errorf("report hook binary: %w", err)
+	}
+	return nil
+}
+
 func newHooksCmd() *cobra.Command {
+	var printBinary, printStoredBinary bool
 	cmd := &cobra.Command{
 		Use:    "hooks",
 		Short:  "Hook handlers",
@@ -37,6 +70,9 @@ func newHooksCmd() *cobra.Command {
 		// it falls back to this RunE with args ["my-ext-agent", "stop"].
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 && (printBinary || printStoredBinary) {
+				return printHookBinary(cmd, printStoredBinary)
+			}
 			if len(args) < 2 {
 				return cmd.Help()
 			}
@@ -69,6 +105,9 @@ func newHooksCmd() *cobra.Command {
 
 	// Hook commands in an agent's user-level config say so, for
 	// userScopeStepsAside. Hidden: only Entire's installers write it.
+	cmd.Flags().BoolVar(&printStoredBinary, "print-stored-binary", false, "Print the stored user hook pin for managed release retention only")
+	cmd.Flags().BoolVar(&printBinary, "print-binary", false, "Print the pinned user hook executable as JSON without installing hooks")
+	cmd.MarkFlagsMutuallyExclusive("print-binary", "print-stored-binary")
 	cmd.PersistentFlags().String(hooksScopeFlag, "", "where the hook command is configured (user-level hooks set user/v<N>)")
 	_ = cmd.PersistentFlags().MarkHidden(hooksScopeFlag) //nolint:errcheck // the flag was just defined
 

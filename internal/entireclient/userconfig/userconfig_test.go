@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/entireio/cli/cmd/entire/cli/osroot"
 )
 
 func TestLoad(t *testing.T) {
@@ -59,5 +61,30 @@ func TestLoad(t *testing.T) {
 				t.Errorf("Load() = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRememberFileStore(t *testing.T) {
+	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Cleanup(osroot.ResetShared)
+	for _, raw := range []string{`{"token_store":"keyring"}`, `{"unknown":true}`, "null"} {
+		if err := os.WriteFile(FilePath(), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if RememberFileStore() == nil {
+			t.Fatal("unexpected overwrite")
+		}
+		if got, err := os.ReadFile(FilePath()); err != nil || string(got) != raw {
+			t.Fatal("changed existing config")
+		}
+	}
+	if err := os.WriteFile(FilePath(), []byte(`{"no_auto_update":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RememberFileStore(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(); err != nil || !cfg.NoAutoUpdate || cfg.TokenStore != TokenStoreFile {
+		t.Fatalf("%+v %v", cfg, err)
 	}
 }

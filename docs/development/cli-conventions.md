@@ -1064,6 +1064,12 @@ intent current. Command details come from `entire agent-help trail`; the
 injection retains auto-detected repository context without listing unrelated
 checkpoint or setup workflows.
 
+Repository and project hosting classify each descendant separately. Reads
+such as listing repositories are read-only. Creating a repository, cloning
+one or adding a local remote requires a task. Destructive and access changes
+remain user-owned. Keep the subtree classification tests in sync when
+adding verbs. These labels apply to all agents using the installed CLI.
+
 #### Where agent-facing text goes
 
 | What you have | Where it goes |

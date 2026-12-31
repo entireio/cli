@@ -126,7 +126,18 @@ func (c *CodexAgent) EnsureUserHooks(ctx context.Context, wanted func(context.Co
 	if err != nil {
 		return agent.UserHookInstall{}, err
 	}
-	return file.Ensure(ctx, wanted) //nolint:wrapcheck // names the file or its lock
+	profile, err := ReadPluginProfile()
+	if err != nil {
+		return agent.UserHookInstall{}, err
+	}
+	if profile.Mode == CapturePlugin {
+		return agent.UserHookInstall{ViaPlugin: true, Path: file.Path}, nil
+	}
+	stillWanted := func(ctx context.Context) bool {
+		current, readErr := ReadPluginProfile()
+		return readErr == nil && current.Mode != CapturePlugin && (wanted == nil || wanted(ctx))
+	}
+	return file.Ensure(ctx, stillWanted) //nolint:wrapcheck // names the file or its lock
 }
 
 // RemoveUserHooks implements agent.UserHookInstaller.
@@ -275,4 +286,40 @@ func (c *CodexAgent) ProjectHooksSupersede(ctx context.Context) bool {
 // HookSessionID returns the session_id a hook payload names.
 func (*CodexAgent) HookSessionID(raw []byte) string {
 	return agent.PayloadSessionIDField(raw)
+}
+
+const pluginCaptureEnv = "ENTIRE_CODEX_CAPTURE"
+
+// AllowPluginHook checks the Codex opt-in before inspecting hook files.
+func (*CodexAgent) AllowPluginHook(ctx context.Context, userRule bool, getenv func(string) string) bool {
+	profile, err := ReadPluginProfile()
+	if err != nil || profile.Mode == CaptureHooks {
+		return false
+	}
+	mode := getenv(pluginCaptureEnv)
+	return (mode == "plugin" || (mode == "" && userRule)) && pluginHooksAvailable(ctx)
+}
+
+// pluginHooksAvailable reports that neither settings layer owns capture.
+// Never fill gaps in an incomplete or unapproved hook set: that could
+// silently bypass a trust decision, or record the same prompt twice.
+func pluginHooksAvailable(ctx context.Context) bool {
+	user, err := userHooksFile(ctx)
+	if err != nil || user.Inspect().State != agent.UserHooksAbsent {
+		return false
+	}
+	discovery := ResolveHookDiscovery(ctx)
+	if discovery.State != HookDiscoveryResolved {
+		return false
+	}
+	free := func(file HookConfigInspection) bool {
+		return file.State == HookFileAbsent || file.State == HookFileUserOnly
+	}
+	if !free(inspectDiscoveredHookConfigLightweight(discovery.DiscoveredHooks)) {
+		return false
+	}
+	// Linked worktrees can have a different local and discovered target.
+	local, err := resolveWorktreeHooksPath(discovery.worktreeRoot)
+	return err == nil && (local.Path() == discovery.DiscoveredHooks.Path() ||
+		free(inspectWorktreeHookConfigLightweight(local)))
 }

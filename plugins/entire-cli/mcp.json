@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "entire": {
+      "type": "streamable-http",
+      "url": "https://mcp.entire.com/mcp"
+    },
+    "entire-cli": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/skills/entire-cli/scripts/server.mjs"]
+    }
+  }
+}

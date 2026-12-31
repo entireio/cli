@@ -1412,3 +1412,87 @@ func TestEnableLocal_KeepsTheExactOffEntry(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, s.Enabled, "this worktree is on through its local file")
 }
+
+func TestCodexPluginGlobalSwitch(t *testing.T) {
+	homes := isolateAgentUserHomes(t)
+	require.NoError(t, os.MkdirAll(homes.codex, 0o750))
+	hooks := filepath.Join(homes.codex, "hooks.json")
+	t.Setenv("ENTIRE_CODEX_CAPTURE", "")
+	_, _, _, out, err := runGlobalCmd(t, true, "", "enable", "--global", "--yes")
+	require.NoError(t, err, out)
+	require.FileExists(t, hooks)
+	originalHooks, err := os.ReadFile(hooks)
+	require.NoError(t, err)
+	run := func(args ...string) string {
+		root := NewRootCmd()
+		var buf bytes.Buffer
+		root.SetOut(&buf)
+		root.SetErr(&buf)
+		root.SetArgs(args)
+		require.NoError(t, root.Execute(), buf.String())
+		return buf.String()
+	}
+	require.Contains(t, run("enable", "--global", "--yes", "--codex-capture=plugin"), "No plugin hook seen")
+	require.NoFileExists(t, hooks)
+	var binary string
+	require.NoError(t, json.Unmarshal([]byte(run("hooks", "--print-binary")), &binary))
+	require.NotEmpty(t, binary)
+	require.NoFileExists(t, hooks)
+	require.Contains(t, run("agent", "list"), "Codex plugin selected")
+	require.Contains(t, run("status", "--json"), "plugin_capture")
+	require.Contains(t, run("status", "--global", "--json"), "plugin_capture")
+	require.True(t, allowPluginHook(t.Context(), agent.AgentNameCodex))
+	require.Contains(t, run("status", "--json"), "recent_plugin_agents")
+	t.Setenv("ENTIRE_CODEX_CAPTURE", "off")
+	require.NotContains(t, run("status", "--json"), "recent_plugin_agents")
+	t.Setenv("ENTIRE_CODEX_CAPTURE", "")
+	cmd, doctor := newTestCmd(t)
+	checkUserLevelHooks(cmd)
+	require.NotContains(t, doctor.String(), "Codex user-level hooks: MISSING")
+	require.NoError(t, os.WriteFile(hooks, originalHooks, 0o600))
+	doctor.Reset()
+	checkUserLevelHooks(cmd)
+	require.Contains(t, doctor.String(), "Check user hooks")
+	require.Contains(t, doctor.String(), "Codex user-level hooks: INSTALLED")
+	profile := filepath.Join(os.Getenv(userdirs.EnvConfigDir), "codex-plugin.json")
+	saved, err := os.ReadFile(profile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(profile, []byte("{"), 0o600))
+	doctor.Reset()
+	checkUserLevelHooks(cmd)
+	require.Contains(t, doctor.String(), "preference unavailable")
+	require.Contains(t, doctor.String(), "Codex user-level hooks: INSTALLED")
+	require.NoError(t, os.WriteFile(profile, saved, 0o600))
+	require.NoError(t, os.Remove(hooks))
+	require.NoError(t, os.WriteFile(filepath.Join(homes.codex, "config.toml"), []byte("[plugins.\"entire-cli@entire-cli\"]\nenabled=false\n"), 0o600))
+	require.Contains(t, run("agent", "list"), "disabled in user settings")
+	require.NoFileExists(t, hooks)
+	run("enable", "--global", "--yes")
+	require.NoFileExists(t, hooks)
+	run("enable", "--global", "--yes", "--codex-capture=hooks")
+	require.FileExists(t, hooks)
+	require.NotContains(t, run("agent", "list"), "Codex plugin selected")
+}
+
+func TestHookBinaryQueryRejectsUnhealthyPins(t *testing.T) {
+	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
+	pin := pinUserHooksForTest(t)
+	query := func(flag string) string {
+		cmd := newHooksCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetArgs([]string{flag})
+		require.NoError(t, cmd.ExecuteContext(t.Context()))
+		var path string
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &path))
+		return path
+	}
+	require.Equal(t, pin, query("--print-binary"))
+	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{temp: []string{filepath.Dir(pin)}} }
+	require.Empty(t, query("--print-binary"))
+	require.Equal(t, pin, query("--print-stored-binary"))
+	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{} }
+	require.NoError(t, os.Remove(pin))
+	require.Empty(t, query("--print-binary"))
+	require.Equal(t, pin, query("--print-stored-binary"))
+}

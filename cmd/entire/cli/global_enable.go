@@ -42,7 +42,11 @@ const (
 // set up the repository it runs in; the hooks do that the first time an agent
 // runs there.
 func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) error {
-	if err := rejectFlagsWithGlobal(cmd, "yes", flagRecordOrg, flagRecordAll, flagCheckpointBackend); err != nil {
+	if err := rejectFlagsWithGlobal(cmd, globalEnableFlags()...); err != nil {
+		return err
+	}
+	choices, err := captureChoices(cmd)
+	if err != nil {
 		return err
 	}
 	// Resolved before the disclosure so a bad value agrees to nothing.
@@ -148,12 +152,10 @@ func runEnableGlobal(cmd *cobra.Command, yes bool, checkpointBackend string) err
 
 	fmt.Fprintf(w, "Agents' user-level hooks run %s; run `entire enable --global` from another entire to switch.\n", binary)
 
-	installUserHooks(ctx, userHooksStillWanted(binary), func(installer agent.UserHookInstaller, result userHookInstallResult) {
-		reportUserHookInstall(cmd, installer, result)
-	})
+	captureErr := installGlobalCapture(cmd, binary, choices)
 	writeGlobalEnableCoverage(ctx, w)
 	writeRecordingRule(w, settings.LoadRecordingRule(ctx), false)
-	return ruleErr
+	return errors.Join(ruleErr, captureErr)
 }
 
 // chooseRecordingRule sets which repositories global enable records: --org
@@ -421,6 +423,9 @@ func reportUserHookInstall(cmd *cobra.Command, installer agent.UserHookInstaller
 	w := cmd.OutOrStdout()
 	name := string(installer.Type())
 	switch {
+	case result.ViaPlugin:
+		fmt.Fprintln(w, pluginReport(ctx, installer, true).Message)
+		return
 	case errors.Is(result.err, agent.ErrUserHooksNotInUse):
 		fmt.Fprintf(w, "%s is not set up here (%s not found); its hooks will be added the next time you run entire after it is.\n",
 			name, agent.UserHooksMissingDir(result.err))
@@ -447,6 +452,12 @@ func runEnableGlobalOr(global, yes *bool, checkpointBackend *string, run func(*c
 	return func(cmd *cobra.Command, args []string) error {
 		if *global {
 			return runEnableGlobal(cmd, *yes, *checkpointBackend)
+		}
+		for _, policy := range pluginPolicies() {
+			flag := captureFlag(policy)
+			if cmd.Flags().Changed(flag) {
+				return fmt.Errorf("--%s requires --global", flag)
+			}
 		}
 		if cmd.Flags().Changed(flagRecordOrg) || cmd.Flags().Changed(flagRecordAll) {
 			cmd.SilenceUsage = true

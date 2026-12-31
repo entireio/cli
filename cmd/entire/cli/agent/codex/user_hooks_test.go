@@ -360,3 +360,39 @@ func TestUserHooks_WindowsFormNeedsEntireExe(t *testing.T) {
 	require.ErrorContains(t, err, "entire.exe")
 	assert.NoFileExists(t, filepath.Join(home, HooksFileName))
 }
+
+func TestPluginCaptureYieldsToInstalledHooks(t *testing.T) {
+	t.Cleanup(osroot.ResetShared)
+	userCodexHome(t)
+	root := filepath.Join(t.TempDir(), "repo")
+	projectWithEntireHooks(t, root)
+	ctx := t.Context()
+	ag := &CodexAgent{}
+	assert.False(t, pluginHooksAvailable(ctx), "even untrusted project hooks take precedence")
+	require.NoError(t, ag.UninstallHooks(ctx))
+	assert.True(t, pluginHooksAvailable(ctx))
+	_, err := ag.EnsureUserHooks(ctx, nil)
+	require.NoError(t, err)
+	assert.False(t, pluginHooksAvailable(ctx), "user hooks take precedence")
+}
+
+func TestPluginCaptureIsProfileLocal(t *testing.T) {
+	home := userCodexHome(t)
+	ctx := t.Context()
+	require.NoError(t, (&CodexAgent{}).SwitchCapture(ctx, CapturePlugin))
+	(&CodexAgent{}).NotePluginRun(ctx)
+	saved, err := ReadPluginProfile()
+	require.NoError(t, err)
+	require.Equal(t, CapturePlugin, saved.Mode)
+	require.False(t, saved.LastSeen.IsZero())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	other, err := ReadPluginProfile()
+	require.NoError(t, err)
+	require.Empty(t, other.Mode)
+	t.Setenv("CODEX_HOME", home)
+	require.NoError(t, (&CodexAgent{}).SwitchCapture(ctx, CaptureHooks))
+	restored, err := ReadPluginProfile()
+	require.NoError(t, err)
+	require.Equal(t, CaptureHooks, restored.Mode)
+	require.Equal(t, saved.LastSeen, restored.LastSeen)
+}

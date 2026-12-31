@@ -22,6 +22,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/internal/coreapi"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
+	"github.com/entireio/cli/internal/entireclient/userconfig"
 	"github.com/entireio/cli/internal/procsignal"
 	"github.com/spf13/cobra"
 )
@@ -166,21 +167,36 @@ type browserAuthFlow interface {
 }
 
 func newLoginCmd() *cobra.Command {
+	return newLoginCmdWithRunner(runLoginCommand)
+}
+
+func newLoginCmdWithRunner(run func(context.Context, io.Writer, io.Writer, string, bool, bool) error) *cobra.Command {
 	var (
 		insecureHTTPAuth bool
 		useDevice        bool
+		remember         bool
 		server           string
 	)
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Log in to Entire",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runLoginCommand(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), server, insecureHTTPAuth, useDevice)
+			if remember && os.Getenv(tokenstore.BackendEnvVar) != userconfig.TokenStoreFile {
+				return errors.New("--remember-file-store requires ENTIRE_TOKEN_STORE=file")
+			}
+			if err := run(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), server, insecureHTTPAuth, useDevice); err != nil || !remember {
+				return err
+			}
+			if err := userconfig.RememberFileStore(); err != nil {
+				return fmt.Errorf("login succeeded but file preference was not saved: %w", err)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&server, "server", api.DefaultAuthBaseURL,
 		"login server to authenticate against (rarely needed; the default serves all standard accounts)")
 	addInsecureHTTPAuthFlag(cmd, &insecureHTTPAuth)
+	cmd.Flags().BoolVar(&remember, "remember-file-store", false, "With ENTIRE_TOKEN_STORE=file, keep using disk storage for future CLI sessions after sign-in")
 	cmd.Flags().BoolVar(&useDevice, "device", false, "Use the device-code flow (enter a code in your browser) instead of the default browser redirect")
 	return cmd
 }

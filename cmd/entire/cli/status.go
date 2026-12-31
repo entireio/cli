@@ -345,21 +345,7 @@ func formatSettingsStatusShort(ctx context.Context, s *EntireSettings, sty statu
 
 	// Show enabled agents
 	if s.Enabled {
-		agents := resolveStatusAgents(ctx)
-		if len(agents.project) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  Agents · "))
-
-			b.WriteString(strings.Join(agents.project, ", "))
-		}
-		if len(agents.userLevel) > 0 {
-			writeUserLevelHooksLine(ctx, &b, agents.userLevel, sty)
-		}
-		if len(agents.shadowed) > 0 {
-			b.WriteString("\n")
-			b.WriteString(sty.render(sty.dim, "  Project hooks take over from user-level hooks · "))
-			b.WriteString(strings.Join(agents.shadowed, ", "))
-		}
+		writeCaptureScopes(ctx, &b, sty)
 
 		// Warn when installed hooks are out of date. Status stays read-only and
 		// points to doctor rather than `entire enable --force`: doctor offers to
@@ -1415,6 +1401,10 @@ type statusJSON struct {
 	// NotRecordedReason is why the developer's own user settings leave this
 	// repository unrecorded (org rule, or a repos entry or folder rule).
 	NotRecordedReason string `json:"not_recorded_reason,omitempty"`
+	// Plugin selection and recent activity are distinct from installed user hooks.
+	PluginCapture      string   `json:"plugin_capture,omitempty"`
+	RecentPluginAgents []string `json:"recent_plugin_agents,omitempty"`
+
 	// UserHooks lists the agents whose Entire hooks are installed in their
 	// user-level config (global enable on).
 	UserHooks []string `json:"user_hooks,omitempty"`
@@ -1741,9 +1731,10 @@ func fillStatusAgentsJSON(ctx context.Context, s *EntireSettings, result *status
 	if len(agents.project) > 0 {
 		result.Agents = agents.project
 	}
+	result.PluginCapture, result.RecentPluginAgents = pluginCaptureStatus(ctx, true)
 	result.UserHooks = agents.userLevel
 	result.UserHooksShadowed = agents.shadowed
-	if len(agents.userLevel) > 0 {
+	if len(agents.userLevel) > 0 || result.PluginCapture != "" {
 		binary := inspectHookBinary(ctx, false)
 		result.UserHooksBinary = binary.binary
 		result.UserHooksBinaryProblem = binary.problem
@@ -1765,6 +1756,9 @@ func userSettingsErrorText(ctx context.Context) string {
 type globalStatusJSON struct {
 	settings.RecordingRule
 
+	PluginCapture      string   `json:"plugin_capture,omitempty"`
+	RecentPluginAgents []string `json:"recent_plugin_agents,omitempty"`
+
 	UserHooks         []string `json:"user_hooks"`
 	UserSettingsError string   `json:"user_settings_error,omitempty"`
 }
@@ -1779,6 +1773,7 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		UserSettingsError: userSettingsErrorText(ctx),
 	}
 	if result.GlobalEnable {
+		result.PluginCapture, result.RecentPluginAgents = pluginCaptureStatus(ctx, false)
 		result.UserHooks = append(result.UserHooks, agentDisplayNames(resolveAgentHookScopes(ctx).userLevel)...)
 	}
 	if jsonOutput {
@@ -1791,12 +1786,39 @@ func runStatusGlobal(ctx context.Context, w io.Writer, jsonOutput bool) error {
 		fmt.Fprintln(w, "Global enable: off (run `entire enable --global` to record every repository you work in)")
 	} else {
 		fmt.Fprintln(w, "Global enable: on")
-		if len(result.UserHooks) == 0 {
+		if result.PluginCapture != "" {
+			fmt.Fprintln(w, result.PluginCapture)
+		}
+		switch {
+		case len(result.UserHooks) == 0 && result.PluginCapture != "":
+			fmt.Fprintln(w, "No other user-level hooks installed.")
+		case len(result.UserHooks) == 0:
 			fmt.Fprintln(w, "User-level hooks: not installed yet")
-		} else {
+		default:
 			fmt.Fprintf(w, "User-level hooks: %s\n", strings.Join(result.UserHooks, ", "))
 		}
 	}
 	writeRecordingRule(w, result.RecordingRule, true)
 	return nil
+}
+
+func writeCaptureScopes(ctx context.Context, b *strings.Builder, sty statusStyles) {
+	if report := pluginCaptureReport(ctx, true); report != "" {
+		b.WriteString("\n  " + report)
+	}
+	agents := resolveStatusAgents(ctx)
+	if len(agents.project) > 0 {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.dim, "  Agents · "))
+
+		b.WriteString(strings.Join(agents.project, ", "))
+	}
+	if len(agents.userLevel) > 0 {
+		writeUserLevelHooksLine(ctx, b, agents.userLevel, sty)
+	}
+	if len(agents.shadowed) > 0 {
+		b.WriteString("\n")
+		b.WriteString(sty.render(sty.dim, "  Project hooks take over from user-level hooks · "))
+		b.WriteString(strings.Join(agents.shadowed, ", "))
+	}
 }

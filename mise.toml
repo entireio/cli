@@ -1,4 +1,5 @@
 [tools]
+node = '24.22.0'
 # Please also keep the version aligned in the go.mod file
 go = { version = '1.27.5', postinstall = "go install github.com/go-delve/delve/cmd/dlv@latest && go install gotest.tools/gotestsum@latest" }
 golangci-lint = '2.15.0'
@@ -21,7 +22,12 @@ run = "gotestsum --format pkgname --format-icons text --format-hide-empty-pkg --
 description = "Run integration tests"
 run = "gotestsum --format testname --format-icons text --hide-summary skipped -- -tags=integration ./cmd/entire/cli/integration_test/... ./cmd/entire/cli/auth/..."
 
+[tasks."test:codex-plugin"]
+description = "Test the Codex marketplace package and local MCP runtime"
+run = "node --test plugins/entire-cli/*.test.mjs"
+
 [tasks."test:ci"]
+depends = ["test:codex-plugin"]
 description = "Run all tests (unit + integration + E2E canary) with race detection"
 run = """
 go test -tags=integration -race ./...
