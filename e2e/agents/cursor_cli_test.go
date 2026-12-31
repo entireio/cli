@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,5 +33,72 @@ func TestCursorConfigDir_SeedsGrokSwitchOptOut(t *testing.T) {
 	}
 	if optOut.Schema != 1 || optOut.OptedOutAt == "" {
 		t.Errorf("opt-out = %s, want schema 1 and an optedOutAt time", data)
+	}
+}
+
+// cursorTrustPane is the Cursor CLI's workspace trust dialog, as
+// 2026.12.29-c9d2c23 draws it.
+const cursorTrustPane = `  ⚠ Workspace Trust Required
+
+  Cursor Agent can execute code and access files in this directory.
+
+  Do you trust the contents of this directory?
+
+    /tmp/e2e-repo-2431192950
+
+  ▶ [a] Trust this workspace
+    [q] Quit
+
+  Use arrow keys to navigate, Enter to select, or press the key shown`
+
+// grokTrustPane is what the nightly smoke test captured once Cursor had
+// switched the CI account: Grok Build 2.0.31's folder-trust dialog.
+const grokTrustPane = `   master /tmp/e2e-repo-2431192950
+
+                  Do you trust the contents of this directory?
+                            /tmp/e2e-repo-2431192950
+
+            Grok Build may run or modify contents in this directory,
+                             posing security risks.
+
+                         Yes, proceed                 y
+                         No, quit                     n
+
+                                                  Grok Build  2.0.31 [unified]`
+
+func TestCursorStartupScreen(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		pane       string
+		wantAccept bool
+		wantErr    error
+	}{
+		{name: "cursor trust dialog", pane: cursorTrustPane, wantAccept: true},
+		{name: "cursor prompt, already trusted", pane: "  → Plan, search, build anything\n\n  / commands"},
+		{name: "grok build trust dialog", pane: grokTrustPane, wantErr: errCursorIsGrokBuild},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			accept, err := cursorStartupScreen(tt.pane)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if accept != tt.wantAccept {
+				t.Errorf("acceptTrust = %v, want %v", accept, tt.wantAccept)
+			}
+		})
+	}
+}
+
+// Starting Grok Build again cannot help, so the scenario must not be retried.
+func TestCursorCLI_GrokBuildIsNotTransient(t *testing.T) {
+	t.Parallel()
+
+	if (&CursorCLI{}).IsTransientError(Output{Stdout: grokTrustPane, ExitCode: -1}, errCursorIsGrokBuild) {
+		t.Error("errCursorIsGrokBuild is treated as transient")
 	}
 }

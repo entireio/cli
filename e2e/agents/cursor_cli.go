@@ -297,13 +297,25 @@ func (a *CursorCLI) acceptTrustDialogIfNeeded(s *TmuxSession) error {
 	if err != nil {
 		return fmt.Errorf("waiting for trust dialog or prompt: %w", err)
 	}
-	if strings.Contains(content, grokBuildBanner) {
-		return errCursorIsGrokBuild
+	acceptTrust, err := cursorStartupScreen(content)
+	if err != nil {
+		return err
 	}
-	if strings.Contains(content, "Trust this workspace") {
+	if acceptTrust {
 		if err := s.SendKeys("a"); err != nil {
 			return fmt.Errorf("accepting trust dialog: %w", err)
 		}
 	}
 	return nil
+}
+
+// cursorStartupScreen reads the first screen `cursor-agent` shows: whether it
+// is the Cursor CLI's workspace trust dialog, which the runner accepts, or
+// Grok Build, which it must not answer: Grok's folder-trust dialog also asks
+// "Do you trust the contents of this directory?".
+func cursorStartupScreen(content string) (acceptTrust bool, err error) {
+	if strings.Contains(content, grokBuildBanner) {
+		return false, errCursorIsGrokBuild
+	}
+	return strings.Contains(content, "Trust this workspace"), nil
 }
