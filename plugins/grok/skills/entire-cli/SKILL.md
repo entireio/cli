@@ -72,15 +72,16 @@ If sessions are not being recorded, run `entire status` and `entire doctor`.
 
 ## Recording Grok Bot code changes
 
-When a Bot hands a code change to a cloud coding agent, this plugin's hooks record that agent's session with its commits, in repositories where Entire is on. That is one committed file, the same one `entire enable` writes, so a repository already enabled from Grok Build needs nothing more.
+When a Bot hands a code change to a cloud coding agent, this plugin records that agent's session with its commits, in repositories set up for it. Cloud agents run only hooks that are committed to the repository, so setup adds a short hook that calls the script in this plugin. It does nothing for people who have not installed the plugin. `entire enable` from Grok Build does not add it.
 
 When the user asks to turn on Entire for a repository:
 
-1. Check whether its default branch has `.entire/settings.json` with `"enabled": true`. If so, say that it is already on, and stop.
+1. Check whether its default branch has `.entire/settings.json` with `"enabled": true`, and a `.cursor/hooks.json` that mentions `entire-record.mjs`. If it has both, say that it is already on, and stop.
 2. Tell the user that recorded sessions, prompts and replies included, are uploaded to the repository's git remote, that anyone who can read the repository can read them, and that redaction of secrets is best effort. If the repository is public, say so. Ask whether to go ahead.
-3. After a yes, have a cloud coding agent open a pull request that adds only these two files:
+3. After a yes, have a cloud coding agent open a pull request that adds only what is missing of these:
    - `.entire/settings.json`: `{"enabled": true, "checkpoints": {"primary": {"type": "git-refs"}}}`
    - `.entire/.gitignore`, one per line: `tmp/`, `settings.local.json`, `metadata/`, `logs/`, `redactors/local/`
+   - `.cursor/hooks.json`: exactly the contents of [`templates/cursor-hooks.json`](../../templates/cursor-hooks.json) in this plugin. If the repository has that file already, keep its hooks and add these.
 4. Recording starts with the first cloud agent that starts from a branch with those files. Do not merge the pull request unless the user asks.
 
 Entire lists these sessions under Cursor, which runs the agents. If the first prompt is missing from one, Cursor did not pass it on.

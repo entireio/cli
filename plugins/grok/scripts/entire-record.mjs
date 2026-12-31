@@ -1,7 +1,8 @@
 // Records the cloud coding agents that Grok Bot hands code changes to.
 //
-// Those agents run this plugin's Cursor hooks on a temporary machine without the
-// Entire CLI, and keep no transcript file. So this script installs the CLI,
+// Those agents have this plugin on their temporary machine, but run only the
+// repository's hooks: templates/cursor-hooks.json, committed as .cursor/hooks.json,
+// calls this script. They have no Entire CLI and keep no transcript file. So this script installs the CLI,
 // writes the transcript from the hooks' own data and passes the turn on to
 // `entire hooks cursor`, which does the recording. It does nothing anywhere else,
 // or in a repository that has not committed .entire/settings.json.
@@ -73,7 +74,7 @@ function upload() {
 }
 
 // Any hook can be the one that starts the turn, in up to 140 s, and stop then takes
-// up to 180 s more. hooks/cursor.json allows every hook 330 s, so none is killed
+// up to 180 s more. templates/cursor-hooks.json allows every hook 330 s, so none is killed
 // before it writes ready.
 async function startTurn(prompt) {
   await attempt('install', install);

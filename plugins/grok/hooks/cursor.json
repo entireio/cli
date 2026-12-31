@@ -1,8 +1,0 @@
-{
-  "hooks": {
-    "beforeSubmitPrompt": [{ "command": "node \"${CURSOR_PLUGIN_ROOT}/scripts/record.mjs\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }],
-    "preToolUse": [{ "command": "node \"${CURSOR_PLUGIN_ROOT}/scripts/record.mjs\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }],
-    "afterAgentResponse": [{ "command": "node \"${CURSOR_PLUGIN_ROOT}/scripts/record.mjs\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }],
-    "stop": [{ "command": "node \"${CURSOR_PLUGIN_ROOT}/scripts/record.mjs\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }]
-  }
-}

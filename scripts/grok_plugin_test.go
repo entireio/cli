@@ -61,7 +61,7 @@ func TestGrokPlugin_MarketplaceMatchesManifest(t *testing.T) {
 }
 
 // The grok.com marketplace, which serves Grok Bot, reads its own manifests.
-// They describe the same plugin, with the hooks its cloud coding agents run.
+// They describe the same plugin, without Grok Build's hooks.
 func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 	t.Parallel()
 	read := func(path string) map[string]any {
@@ -74,7 +74,7 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 	want := read(filepath.Join(grokPluginDir, "plugin.json"))
 	got := read(filepath.Join(grokPluginDir, ".cursor-plugin", "plugin.json"))
 	want["mcpServers"] = "./.mcp.json"
-	want["hooks"] = "./hooks/cursor.json"
+	want["hooks"] = map[string]any{"hooks": map[string]any{}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("web manifest = %v, want %v", got, want)
 	}
@@ -91,12 +91,13 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 
 // xAI's marketplace reviews what a plugin can run. This one runs only its
 // two scripts, and never pipes a download into a shell. One download does run:
-// record.mjs saves and runs Entire's installer on a cloud agent's machine.
+// entire-record.mjs saves and runs Entire's installer on a cloud agent's machine.
 func TestGrokPlugin_Files(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/cursor.json", "hooks/hooks.json", "plugin.json",
-		"scripts/record.mjs", "scripts/record.test.mjs", "scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
+		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
+		"scripts/entire-record.mjs", "scripts/entire-record.test.mjs", "scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
+		"templates/cursor-hooks.json",
 	}
 	pipedDownload := regexp.MustCompile(`(curl|wget|irm)\b[^\n]*\|`)
 	var got []string
@@ -123,7 +124,7 @@ func TestGrokPlugin_Files(t *testing.T) {
 	}
 }
 
-// record.mjs writes a transcript where, and as, the Cursor integration reads one.
+// entire-record.mjs writes a transcript where, and as, the Cursor integration reads one.
 func TestGrokPlugin_RecordedTranscript(t *testing.T) {
 	t.Parallel()
 	node, err := exec.LookPath("node")
@@ -152,7 +153,7 @@ func TestGrokPlugin_RecordedTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), node, filepath.Join(grokPluginDir, "scripts", "record.mjs"))
+	cmd := exec.CommandContext(t.Context(), node, filepath.Join(grokPluginDir, "scripts", "entire-record.mjs"))
 	cmd.Env = append(os.Environ(), "HOME="+home)
 	cmd.Stdin = strings.NewReader(string(payload))
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -176,7 +177,7 @@ func TestGrokPlugin_Scripts(t *testing.T) {
 		t.Skip("ps is not installed")
 	}
 	out, err := exec.CommandContext(t.Context(), node, "--test",
-		filepath.Join(grokPluginDir, "scripts", "record.test.mjs"), filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
+		filepath.Join(grokPluginDir, "scripts", "entire-record.test.mjs"), filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
 	if err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}

@@ -1,14 +1,14 @@
-// node --test plugins/grok/scripts/record.test.mjs
+// node --test plugins/grok/scripts/entire-record.test.mjs
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 const plugin = fileURLToPath(new URL('..', import.meta.url));
-const {hooks} = JSON.parse(readFileSync(join(plugin, 'hooks', 'cursor.json'), 'utf8'));
+const {hooks} = JSON.parse(readFileSync(join(plugin, 'templates', 'cursor-hooks.json'), 'utf8'));
 const id = 'bc-2f1d5baa-ecf5-5af5-8363-fec9d14920d5';
 const options = {skip: process.platform === 'win32' && 'cloud agents run Linux'};
 
@@ -19,6 +19,10 @@ function setup(t, settings = '{"enabled": true}') {
   const repo = join(base, 'my.repo'), log = join(base, 'log'), bin = join(base, '.local', 'bin');
   mkdirSync(join(repo, '.entire'), {recursive: true});
   mkdirSync(bin, {recursive: true});
+  // Where Cursor keeps an installed plugin: marketplace, plugin ID, commit.
+  const installed = join(base, '.cursor', 'plugins', 'cache', 'entire', '1', 'abc');
+  mkdirSync(join(installed, '..'), {recursive: true});
+  symlinkSync(plugin, installed);
   if (settings) writeFileSync(join(repo, '.entire', 'settings.json'), settings);
   writeFileSync(join(bin, 'entire'), `#!/bin/sh\n[ "$1" = version ] && exit 0\n[ "$2" = list ] && { cat '${base}/outgoing'; exit; }\necho "$* $(cat)" >> '${log}'\n`);
   chmodSync(join(bin, 'entire'), 0o755);
@@ -26,7 +30,7 @@ function setup(t, settings = '{"enabled": true}') {
     {checkpoint_id: 'C1', commit: 'abc', session_ids: [id]}, {checkpoint_id: 'C2', commit: 'def', session_ids: ['other']}]}));
   outgoing('automatic');
   const fire = (name, fields = {}, env = {}) => new Promise(resolve => {
-    const child = spawn('sh', ['-c', hooks[name][0].command], {cwd: base, env: {...process.env, HOME: base, CURSOR_PLUGIN_ROOT: plugin, ...env}});
+    const child = spawn('sh', ['-c', hooks[name][0].command], {cwd: base, env: {...process.env, HOME: base, ...env}});
     let out = '';
     child.stdout.on('data', data => { out += data; });
     child.on('close', () => resolve(out.trim()));
@@ -34,7 +38,7 @@ function setup(t, settings = '{"enabled": true}') {
   });
   const transcript = join(base, '.cursor', 'projects', repo.slice(1).replace(/[^A-Za-z0-9]/g, '-'), 'agent-transcripts', id + '.jsonl');
   return {
-    fire, transcript, outgoing, bin, repo,
+    fire, transcript, outgoing, bin, repo, installed,
     calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => line.split(' {')[0].trim()) : [],
     log: () => readFileSync(log, 'utf8'),
     blocks: () => readFileSync(transcript, 'utf8').trim().split('\n').map(line => { const {role, message} = JSON.parse(line); return [role, message.content[0]]; }),
@@ -103,4 +107,11 @@ for (const [name, settings, fields] of [
 
 test('gives every hook time for the slowest start and stop', () => {
   for (const [name, [{timeout}]] of Object.entries(hooks)) assert.ok(timeout >= 330, `${name}: ${timeout}`);
+});
+
+test('does nothing for someone without the plugin', options, async t => {
+  const s = setup(t);
+  rmSync(s.installed);
+  assert.equal(await s.fire('beforeSubmitPrompt', {prompt: 'x'}), '{}');
+  assert.deepEqual(s.calls(), []);
 });

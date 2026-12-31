@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [{ "command": "f=$(ls -t \"$HOME\"/.cursor/plugins/cache/*/*/*/scripts/entire-record.mjs 2>/dev/null | head -n 1); [ -n \"$f\" ] && node \"$f\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }],
+    "preToolUse": [{ "command": "f=$(ls -t \"$HOME\"/.cursor/plugins/cache/*/*/*/scripts/entire-record.mjs 2>/dev/null | head -n 1); [ -n \"$f\" ] && node \"$f\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }],
+    "afterAgentResponse": [{ "command": "f=$(ls -t \"$HOME\"/.cursor/plugins/cache/*/*/*/scripts/entire-record.mjs 2>/dev/null | head -n 1); [ -n \"$f\" ] && node \"$f\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }],
+    "stop": [{ "command": "f=$(ls -t \"$HOME\"/.cursor/plugins/cache/*/*/*/scripts/entire-record.mjs 2>/dev/null | head -n 1); [ -n \"$f\" ] && node \"$f\" >/dev/null 2>&1; echo '{}'", "timeout": 330 }]
+  }
+}

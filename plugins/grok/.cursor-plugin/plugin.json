@@ -11,5 +11,7 @@
   "license": "MIT",
   "keywords": ["entire", "entire cli", "entire checkpoints", "entire trails"],
   "mcpServers": "./.mcp.json",
-  "hooks": "./hooks/cursor.json"
+  "hooks": {
+    "hooks": {}
+  }
 }

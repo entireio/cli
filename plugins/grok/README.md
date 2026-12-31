@@ -35,16 +35,16 @@ In Grok Bot, the hosted server is the main way to use Entire. When you connect i
 
 ## Recording in Grok Bot
 
-Ask your Bot to turn on Entire for a repository. After you agree, it opens a pull request that adds `.entire/settings.json`, the same file `/entire enable` adds from Grok Build. Once that is merged, the code changes your Bot hands to a cloud coding agent are recorded with their commits. Your conversation with the Bot is not recorded, and neither is work on the Bot's own computer or yours. Entire lists these sessions under Cursor, which runs the agents.
+Ask your Bot to turn on Entire for a repository. After you agree, it opens a pull request that adds `.entire/settings.json`, the same file `/entire enable` adds from Grok Build, and a short hook in `.cursor/hooks.json` that calls this plugin. Once that is merged, the code changes your Bot hands to a cloud coding agent are recorded with their commits. The hook does nothing for people who have not installed the plugin. Your conversation with the Bot is not recorded, and neither is work on the Bot's own computer or yours. Entire lists these sessions under Cursor, which runs the agents.
 
 ## What it runs, and where it connects
 
-Installing the plugin records nothing and uploads nothing. It has instructions and two scripts: [`scripts/stream.mjs`](scripts/stream.mjs) for live streaming in Grok Build, and [`scripts/record.mjs`](scripts/record.mjs) for recording Grok Bot's cloud coding agents. There are no binaries. Grok contacts the hosted server at the start of each session, and sends it requests only once you connect it. You can turn it off in `/mcps`.
+Installing the plugin records nothing and uploads nothing. It has instructions and two scripts: [`scripts/stream.mjs`](scripts/stream.mjs) for live streaming in Grok Build, and [`scripts/entire-record.mjs`](scripts/entire-record.mjs) for recording Grok Bot's cloud coding agents. There are no binaries. Grok contacts the hosted server at the start of each session, and sends it requests only once you connect it. You can turn it off in `/mcps`.
 
 - Before each shell or `monitor` command, a hook checks whether it would start a stream. If so, Grok asks you first, even if it normally runs commands without asking. The prompt says which session, account, repository and redaction rules. Your approval counts once. If Grok is set to approve everything, the hook refuses instead.
 - When a session ends, a hook stops its stream.
 - The script needs Node.js 20 or later. Without it, streaming is refused and everything else works. Streaming from inside Grok is for macOS and Linux.
-- On a cloud coding agent's temporary machine, in a repository where Entire is on (a teammate may have turned it on), hooks download and run [Entire's installer](https://entire.com/install.sh) if the CLI is missing, pass the agent's prompts, tool calls and replies to the CLI, and upload the checkpoint to the repository's git remote. Anywhere else those hooks do nothing.
+- On a cloud coding agent's temporary machine, in a repository set up for it (a teammate may have done that), the repository's hook runs this plugin's script. It downloads and runs [Entire's installer](https://entire.com/install.sh) if the CLI is missing, passes the agent's prompts, tool calls and replies to the CLI, and uploads the checkpoint to the repository's git remote. Anywhere else it does nothing.
 - On your own machine, the CLI is installed by Homebrew after you agree, or by you with [Entire's installer](https://docs.entire.com/installation).
 - `/entire enable` adds hooks to `.grok/hooks/entire.json` in your repository. Grok runs them only once you trust the folder with `/hooks-trust`. Recorded sessions are uploaded when you push. See [Security and privacy](../../docs/security-and-privacy.md).
 - The CLI connects to `entire.io`, `entire.com` and their subdomains, and to your git remotes. The login stays in your system keyring, or in a file if you choose that.
