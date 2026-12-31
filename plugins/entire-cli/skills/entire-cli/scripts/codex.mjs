@@ -75,7 +75,7 @@ export function installed(env = process.env, cwd = process.cwd(), hook = false) 
     // The hidden hook query skips foreground hook repair. Older CLIs
     // reject the flag, so retain the trusted bootstrap binary on failure.
     if (hook) {
-      const env = {...initial.binary.env, ENTIRE_CODEX_HOOK_PROBE:'1'};
+      const env = {...initial.binary.env, ENTIRE_PLUGIN_HOOK_PROBE:'codex'};
       const probe = client({...initial.binary, env}, 400);
       settings = {user_hooks_binary:JSON.parse(probe.run(['hooks','--print-binary']))};
     } else {

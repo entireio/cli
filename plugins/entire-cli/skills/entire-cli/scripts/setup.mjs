@@ -1,11 +1,11 @@
 // Install a pair of verified release binaries in a private, plugin-owned
 // directory. Never update a PATH install or write shell startup files.
-import {execFile} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
-import {join, basename} from 'node:path';
+import {join, basename, dirname, isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {readdirSync, lstatSync, mkdirSync, mkdtempSync, rmdirSync, renameSync, rmSync,
+import {realpathSync, readdirSync, lstatSync, mkdirSync, mkdtempSync, rmdirSync, renameSync, rmSync,
   symlinkSync, writeFileSync, existsSync, readlinkSync} from 'node:fs';
 import {privateRoot, preferences} from './managed.mjs';
 import {discover} from './codex.mjs';
@@ -133,7 +133,7 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
     symlinkSync(basename(stage), next);
     renameSync(next, bin);
     if (!pin) markChecked(root, basename(stage));
-    pruneReleases(root, current, basename(stage));
+    pruneReleases(root, current, basename(stage), env, cwd);
     return {version, bin};
   } catch (error) {
     rmSync(stage, {recursive: true, force: true});
@@ -143,17 +143,28 @@ export async function setup(env, cwd, approve, signal, fetchRelease = release, g
 
 // Only prune published pairs. An installer staging a concurrent release
 // has no stamp yet. Preserve the previous pair for running processes.
-function pruneReleases(root, previous, current) {
+function pruneReleases(root, previous, current, env, cwd) {
   if (!previous) return;
   try {
     // Pinned releases do not have an automatic update stamp.
     if (!existsSync(join(root, 'checked-' + previous))) {
       writeFileSync(join(root, 'retired-' + previous), '', {flag:'wx', mode:0o600});
     }
+    // Query the newly verified CLI without hook repair. Unsupported queries,
+    // unreadable pins and unresolved links leave the old releases intact.
+    const pin = JSON.parse(execFileSync(join(root, current, 'entire'),
+      ['hooks', '--print-stored-binary'], {env, cwd, timeout:3000, maxBuffer:65536,
+        stdio:['ignore', 'pipe', 'ignore'], encoding:'utf8'}));
+    if (typeof pin !== 'string' || (pin && !isAbsolute(pin))) return;
+    const keep = new Set();
+    if (pin) keep.add(dirname(realpathSync(pin)));
+    const selected = join(root, 'selected');
+    if (lstatSync(selected, {throwIfNoEntry:false})) keep.add(dirname(realpathSync(selected)));
     for (const stamp of readdirSync(root)) {
       const target = stamp.replace(/^(checked|retired)-/, '');
       if (target === stamp || !managedVersion.test(target) || target === previous || target === current) continue;
       const dir = join(root, target);
+      if (keep.has(dir)) continue;
       const marker = join(root, stamp);
       const info = lstatSync(dir, {throwIfNoEntry:false});
       if (!lstatSync(marker).isFile()) continue;

@@ -545,7 +545,7 @@ func TestCodexPluginCaptureRequiresEnabledCheckoutAndOptIn(t *testing.T) {
 	policy, ok := agent.AsPluginHookPolicy(ag)
 	require.True(t, ok)
 	require.NoError(t, policy.SwitchCapture(t.Context(), "plugin"))
-	t.Setenv("ENTIRE_CODEX_HOOK_PROBE", "1")
+	t.Setenv(pluginHookProbeEnv, string(agent.AgentNameCodex))
 	probe := func() string {
 		cmd := newHooksCmd()
 		var out bytes.Buffer

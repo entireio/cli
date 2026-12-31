@@ -1477,20 +1477,22 @@ func TestCodexPluginGlobalSwitch(t *testing.T) {
 func TestHookBinaryQueryRejectsUnhealthyPins(t *testing.T) {
 	t.Setenv(userdirs.EnvConfigDir, t.TempDir())
 	pin := pinUserHooksForTest(t)
-	query := func() string {
+	query := func(flag string) string {
 		cmd := newHooksCmd()
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
-		cmd.SetArgs([]string{"--print-binary"})
+		cmd.SetArgs([]string{flag})
 		require.NoError(t, cmd.ExecuteContext(t.Context()))
 		var path string
 		require.NoError(t, json.Unmarshal(buf.Bytes(), &path))
 		return path
 	}
-	require.Equal(t, pin, query())
+	require.Equal(t, pin, query("--print-binary"))
 	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{temp: []string{filepath.Dir(pin)}} }
-	require.Empty(t, query())
+	require.Empty(t, query("--print-binary"))
+	require.Equal(t, pin, query("--print-stored-binary"))
 	hookBinaryPlacesNow = func() hookBinaryPlaces { return hookBinaryPlaces{} }
 	require.NoError(t, os.Remove(pin))
-	require.Empty(t, query())
+	require.Empty(t, query("--print-binary"))
+	require.Equal(t, pin, query("--print-stored-binary"))
 }

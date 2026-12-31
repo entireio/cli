@@ -96,9 +96,17 @@ test('cancel, bad pins and symlinked destinations never download', posix, async 
   await assert.rejects(setup(env, cwd, fail, signal, fail), /Unsafe/);
 });
 
+const managedCLI = `#!/bin/sh
+if [ "$2" = "--print-stored-binary" ]; then
+  echo '""'
+else
+  echo '{}'
+fi
+`;
+
 test('managed pair survives a failed update and a pinned reinstallation', posix, async t => {
   const {home, cwd, env, root} = fixture(t);
-  writeFileSync(join(home, 'entire'), '#!/bin/sh\necho "{}"\n');
+  writeFileSync(join(home, 'entire'), managedCLI);
   writeFileSync(join(home, 'git-remote-entire'), 'helper');
   const archive = (...files) => execFileSync('/usr/bin/tar', ['-czf', '-', ...files], {cwd: home, env: {PATH: '/usr/bin:/bin'}});
   const install = fetch => setup(env, cwd, () => true, signal, fetch);
@@ -133,6 +141,46 @@ test('managed pair survives a failed update and a pinned reinstallation', posix,
   assert.ok(existsSync(join(bin, 'entire')));
 });
 
+test('cleanup preserves releases referenced by a CLI pin or selection and fails closed', posix, async t => {
+  const {home, cwd, env, root} = fixture(t);
+  writeFileSync(join(home, 'entire'), `#!${process.execPath}
+if (process.argv[3] !== '--print-stored-binary' || process.env.FAIL) process.exit(1);
+console.log(JSON.stringify(process.env.TEST_PIN || ''));`);
+  writeFileSync(join(home, 'git-remote-entire'), 'helper');
+  const data = execFileSync('/usr/bin/tar', ['-czf', '-', 'entire', 'git-remote-entire'], {cwd:home});
+  const install = async version => {
+    env.ENTIRE_PLUGIN_CLI_VERSION = version;
+    const {bin} = await setup(env, cwd, () => true, signal, () => data);
+    return join(root, readlinkSync(bin), 'entire');
+  };
+  const pinned = await install('1.0.0');
+  env.TEST_PIN = pinned;
+  const selected = await install('1.0.1');
+  const third = await install('1.0.2');
+  assert.ok(existsSync(pinned));
+  symlinkSync(selected, join(root, 'selected'));
+  // A selection arriving during an update must also survive cleanup.
+  const update = version => {
+    env.ENTIRE_PLUGIN_CLI_VERSION = version;
+    const link = join(root, 'selected');
+    rmSync(link);
+    return setup(env, cwd, () => true, signal, () => {
+      symlinkSync(selected, link);
+      return data;
+    });
+  };
+  await update('1.0.3');
+  assert.ok(existsSync(selected));
+  env.FAIL = '1';
+  await update('1.0.4');
+  assert.ok(existsSync(third));
+  delete env.FAIL;
+  await update('1.0.5');
+  assert.ok(!existsSync(third));
+  assert.ok(existsSync(pinned));
+  assert.ok(existsSync(selected));
+});
+
 test('unversioned setup uses stable metadata and validates GitHub fallback', posix, async t => {
   const {env, cwd} = fixture(t);
   delete env.ENTIRE_PLUGIN_CLI_VERSION;
@@ -163,7 +211,7 @@ test('cloud sessions reuse the checked pair and respect an explicit version chan
   delete env.ENTIRE_PLUGIN_CLI_VERSION;
   delete env.ENTIRE_TOKEN_STORE;
   env.ENTIRE_CODEX_CLOUD = '1';
-  writeFileSync(join(home, 'entire'), '#!/bin/sh\necho "{}"\n');
+  writeFileSync(join(home, 'entire'), managedCLI);
   writeFileSync(join(home, 'git-remote-entire'), 'helper');
   const archive = execFileSync('/usr/bin/tar', ['-czf', '-', 'entire', 'git-remote-entire'],
     {cwd:home, env:{PATH:'/usr/bin:/bin'}});
@@ -214,7 +262,7 @@ test('all bundled hooks forward stdin without MCP and honor capture opt-out', po
   writeFileSync(join(bin, 'entire'), `#!${process.execPath}
 if (process.env.COUNT) {
   require('node:fs').appendFileSync(process.env.COUNT, process.argv.slice(2).join(' ') + '\\n');
-  if (process.env.ENTIRE_CODEX_HOOK_PROBE === '1') {
+  if (process.env.ENTIRE_PLUGIN_HOOK_PROBE === 'codex') {
     console.log('false');
     process.exit(0);
   }

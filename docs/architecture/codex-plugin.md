@@ -100,7 +100,9 @@ A checksum mismatch is terminal. Only the two named binaries are extracted
 to new files, then a single symlink rename activates the pair. The previous
 version remains available for running processes. After activation the
 installer prunes older stamped pairs in the private installation directory.
-It leaves unmarked stages and directories with unexpected files alone.
+It retains selected binaries, saved user-hook pins, unmarked stages and
+directories with unexpected files. If the new CLI cannot report its stored
+pin with `hooks --print-stored-binary`, cleanup skips deletion.
 Repeat setup to refresh the release.
 An existing external CLI is preserved. The managed directory is a fallback
 after PATH and the local installer directory. For pinned executables a
