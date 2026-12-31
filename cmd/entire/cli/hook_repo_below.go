@@ -1,14 +1,19 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/spf13/cobra"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/settings"
 )
@@ -17,26 +22,37 @@ import (
 // external agents itself, as the command enterRepoBelow may move.
 const externalHookAnnotation = "entire_external_agent_hook"
 
-// enterRepoBelow moves an external agent's hook that fired outside any
+// devinCloudSessionID matches the IDs of Devin's cloud sessions. Sessions on a
+// developer's machine have names made of words, such as snowy-efraasia.
+var devinCloudSessionID = regexp.MustCompile(`^devin-[0-9a-f]{32}$`)
+
+// enterRepoBelow moves a hook of a Devin cloud session that fired outside any
 // repository into the repository directly below, if exactly one there has
 // Entire enabled with external agents.
 //
-// Devin's cloud sessions clone into ~/repos/<name> and run every hook in
-// ~/repos. External agents are only loaded where a repository's settings allow
-// them, so without this such a hook fails as an unknown agent and the session
-// is never recorded.
+// Devin's cloud clones into ~/repos/<name> and runs every hook in ~/repos.
+// External agents are only loaded where a repository's settings allow them, so
+// without this such a hook fails as an unknown agent and the session is never
+// recorded.
 //
-// With several such repositories the hook stays where it is: a prompt does not
-// say which one it is about, and guessing would put a session in the wrong
-// repository. Like followSessionHome, it changes the process directory and runs
-// before the `.entire` check, which then validates the repository's `.entire`.
-// The error is failing to return from a directory it did not settle on.
+// It covers only cloud sessions, whose machine is set up for the repositories
+// they work on. On a developer's machine a session started in a folder of
+// repositories may be about anything, and must not end up in the one that has
+// Entire. With several such repositories the hook stays where it is: a prompt
+// does not say which one it is about.
+//
+// Like followSessionHome, it changes the process directory and runs before the
+// `.entire` check, which then validates the repository's `.entire`. The error
+// is failing to return from a directory it did not settle on.
 func enterRepoBelow(cmd *cobra.Command, args []string) error {
-	if cmd.Annotations[externalHookAnnotation] != agentHookEnabled || len(args) < 2 {
+	if cmd.Annotations[externalHookAnnotation] != agentHookEnabled || len(args) < 2 || types.AgentName(args[0]) != devinAgentName {
 		return nil
 	}
 	ctx := cmd.Context()
 	if _, err := paths.WorktreeRoot(ctx); !errors.Is(err, paths.ErrNotARepository) {
+		return nil
+	}
+	if !isDevinCloudHook(cmd) {
 		return nil
 	}
 	from, err := os.Getwd() //nolint:forbidigo // the hook's directory is not in a repository
@@ -70,6 +86,20 @@ func enterRepoBelow(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("could not return to %s after looking for a repository below it", from)
 	}
 	return nil
+}
+
+// isDevinCloudHook reports whether the hook's payload names a cloud session. The
+// payload stays readable for the handler.
+func isDevinCloudHook(cmd *cobra.Command) bool {
+	raw, err := agent.ReadHookInputRaw(cmd.InOrStdin())
+	cmd.SetIn(bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	var payload struct {
+		SessionID string `json:"session_id"`
+	}
+	return json.Unmarshal(raw, &payload) == nil && devinCloudSessionID.MatchString(payload.SessionID)
 }
 
 // holdsEntireRepo cheaply rules out directories that are not the top of a

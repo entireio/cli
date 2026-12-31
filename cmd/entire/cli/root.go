@@ -164,8 +164,8 @@ func NewRootCmd() *cobra.Command {
 		// read config.json, the flag, and the saved logins in the user's config
 		// dir, and followSessionHome reads session state in the git common dir
 		// and moves an agent hook into its session's home worktree, whose
-		// `.entire` the check then validates. enterRepoBelow moves an external
-		// agent's hook the same way, and applies the check itself to each
+		// `.entire` the check then validates. enterRepoBelow moves a hook of
+		// a Devin cloud session the same way, and applies the check itself to each
 		// repository whose settings it reads. ensureGlobalEnableHooks, which
 		// writes only the agents' user-level config dirs, runs right after the
 		// check, before the early return for exempt commands.

@@ -16,7 +16,10 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 )
 
-const externalAgentsOn = `{"enabled":true,"external_agents":true}`
+const (
+	externalAgentsOn  = `{"enabled":true,"external_agents":true}`
+	devinCloudPayload = `{"session_id":"devin-ccf794c6d08d4868afed1de0a458d51e"}`
+)
 
 // newRepoBelow makes parent/name a repository, set up with the given local
 // settings unless they are empty.
@@ -40,6 +43,7 @@ func TestEnterRepoBelow(t *testing.T) {
 		setup func(t *testing.T, parent string)
 		from  string // below parent
 		args  []string
+		stdin string
 		want  string // below parent
 	}{
 		"the only repository": {
@@ -102,6 +106,18 @@ func TestEnterRepoBelow(t *testing.T) {
 			setup: func(t *testing.T, p string) { t.Helper(); newRepoBelow(t, p, "app", externalAgentsOn) },
 			args:  []string{"devin"},
 		},
+		"another external agent": {
+			setup: func(t *testing.T, p string) { t.Helper(); newRepoBelow(t, p, "app", externalAgentsOn) },
+			args:  []string{"other", "stop"},
+		},
+		"a session on a developer's machine": {
+			setup: func(t *testing.T, p string) { t.Helper(); newRepoBelow(t, p, "app", externalAgentsOn) },
+			stdin: `{"session_id":"snowy-efraasia"}`,
+		},
+		"no payload": {
+			setup: func(t *testing.T, p string) { t.Helper(); newRepoBelow(t, p, "app", externalAgentsOn) },
+			stdin: " ",
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -115,8 +131,13 @@ func TestEnterRepoBelow(t *testing.T) {
 			if args == nil {
 				args = devinStop
 			}
+			stdin := tc.stdin
+			if stdin == "" {
+				stdin = devinCloudPayload
+			}
 			cmd := newHooksCmd()
 			cmd.SetContext(context.Background())
+			cmd.SetIn(strings.NewReader(stdin))
 			require.NoError(t, enterRepoBelow(cmd, args))
 			cwd, err := os.Getwd()
 			require.NoError(t, err)
@@ -125,7 +146,7 @@ func TestEnterRepoBelow(t *testing.T) {
 	}
 }
 
-// Only the hooks of external agents move. Uses t.Chdir — do NOT add t.Parallel().
+// Only the hooks Devin fires for itself move. Uses t.Chdir — do NOT add t.Parallel().
 func TestEnterRepoBelow_OtherCommandsStay(t *testing.T) {
 	gitenv.IsolateRepository(t)
 	parent := t.TempDir()
@@ -137,6 +158,7 @@ func TestEnterRepoBelow_OtherCommandsStay(t *testing.T) {
 	require.NoError(t, err)
 	for _, cmd := range []*cobra.Command{builtin, {Use: "status"}} {
 		cmd.SetContext(context.Background())
+		cmd.SetIn(strings.NewReader(devinCloudPayload))
 		require.NoError(t, enterRepoBelow(cmd, []string{"devin", "stop"}))
 		cwd, err := os.Getwd()
 		require.NoError(t, err)
@@ -155,7 +177,7 @@ func TestHooksCmd_ExternalAgentHookFiredAboveItsRepository(t *testing.T) {
 	paths.ClearWorktreeRootCache()
 
 	cmd := NewRootCmd()
-	cmd.SetIn(strings.NewReader(`{"session_id":"s"}`))
+	cmd.SetIn(strings.NewReader(devinCloudPayload))
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"hooks", "devin", "stop"})
