@@ -23,8 +23,15 @@ func init() {
 }
 
 // CursorCLI implements the E2E Agent interface for the Cursor Agent CLI binary.
-// The CLI binary is called "agent" and uses Cursor's hooks system via
-// .cursor/hooks.json. It maps to the same Entire agent as Cursor IDE ("cursor").
+// It uses Cursor's hooks system via .cursor/hooks.json and maps to the same
+// Entire agent as Cursor IDE ("cursor").
+//
+// Cursor installs its CLI as "agent" and, under its older name, "cursor-agent".
+// The runner starts "cursor-agent" because Grok Build's installer links an
+// "agent" too: it always takes that name, but "cursor-agent" only when nothing
+// has it, and Cursor's installer replaces both. So where both CLIs are
+// installed, as in the nightly smoke job, "agent" is whichever was installed
+// last and "cursor-agent" is the Cursor CLI in either order.
 //
 // All E2E interactions use interactive (tmux) mode so that the full hook
 // lifecycle fires (sessionStart, beforeSubmitPrompt, stop, sessionEnd).
@@ -32,7 +39,7 @@ func init() {
 type CursorCLI struct{}
 
 func (a *CursorCLI) Name() string               { return "cursor-cli" }
-func (a *CursorCLI) Binary() string             { return "agent" }
+func (a *CursorCLI) Binary() string             { return "cursor-agent" }
 func (a *CursorCLI) EntireAgent() string        { return "cursor" }
 func (a *CursorCLI) TimeoutMultiplier() float64 { return 1.5 }
 
@@ -81,7 +88,8 @@ func (a *CursorCLI) Bootstrap() error {
 // Cursor CLI. Each session gets its own XDG_CONFIG_HOME so that parallel tests
 // don't race on the shared ~/.config/cursor/cli-config.json file.
 // The directory is pre-seeded with an empty cli-config.json to avoid the
-// atomic temp-file rename that triggers the ENOENT race.
+// atomic temp-file rename that triggers the ENOENT race, and with Cursor's
+// Grok Build opt-out (see cursorGrokSwitchOptOut).
 func cursorConfigDir() (string, error) {
 	tmp, err := os.MkdirTemp("", "cursor-e2e-config-*")
 	if err != nil {
@@ -94,8 +102,37 @@ func cursorConfigDir() (string, error) {
 	if err := os.WriteFile(filepath.Join(cursorDir, "cli-config.json"), []byte("{}"), 0o644); err != nil {
 		return "", fmt.Errorf("seed cli-config.json: %w", err)
 	}
+	optOut := `{"schema":1,"optedOutAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(cursorDir, cursorGrokSwitchOptOut), []byte(optOut), 0o644); err != nil {
+		return "", fmt.Errorf("seed %s: %w", cursorGrokSwitchOptOut, err)
+	}
 	return tmp, nil
 }
+
+// cursorGrokSwitchOptOut is the file in Cursor's config directory that records
+// that the user declined the switch to the Grok Build CLI; it is what
+// `cursor-agent update --channel cursor` writes. Cursor is moving accounts to
+// Grok Build: for an account the rollout covers, the Cursor CLI downloads Grok
+// Build at startup, repoints `agent` at it and hands the session over. Its own
+// guard against doing that on CI reads the CI variables the harness withholds
+// from agents (harnessOnlyEnv), and each session's fresh config directory looks
+// like a user who was never asked, so without this file every session switches.
+// This runner covers the Cursor CLI; Grok Build has another TUI, another
+// transcript format, and by default does not run Cursor's hook entries.
+const cursorGrokSwitchOptOut = "grok-switch-opt-out.json"
+
+// grokBuildBanner is text every Grok Build screen shows, its folder-trust
+// dialog included, and no Cursor CLI screen does.
+const grokBuildBanner = "Grok Build"
+
+// errCursorIsGrokBuild reports that `cursor-agent` started Grok Build. It is
+// not transient: this machine already switched, or has Grok Build without the
+// Cursor CLI, or Cursor stopped honoring the opt-out, which is how this leg
+// shows that the Cursor CLI is gone.
+var errCursorIsGrokBuild = errors.New("`cursor-agent` started the Grok Build CLI, not the Cursor CLI: " +
+	"install the Cursor CLI if it is missing, or " +
+	"switch back with `cursor-agent update --channel cursor`; " +
+	"if that no longer works, Cursor has retired its own CLI and this runner with it")
 
 func (a *CursorCLI) RunPrompt(ctx context.Context, dir string, prompt string, opts ...Option) (Output, error) {
 	cfg := &runConfig{}
@@ -256,9 +293,12 @@ func (a *CursorCLI) acceptTrustDialogIfNeeded(s *TmuxSession) error {
 	// Race: either the trust dialog or the input prompt will appear first.
 	// Use a short timeout to check for the trust dialog without blocking
 	// too long if the workspace is already trusted.
-	content, err := s.WaitFor(`Trust this workspace|`+a.PromptPattern(), 45*time.Second)
+	content, err := s.WaitFor(`Trust this workspace|`+grokBuildBanner+`|`+a.PromptPattern(), 45*time.Second)
 	if err != nil {
 		return fmt.Errorf("waiting for trust dialog or prompt: %w", err)
+	}
+	if strings.Contains(content, grokBuildBanner) {
+		return errCursorIsGrokBuild
 	}
 	if strings.Contains(content, "Trust this workspace") {
 		if err := s.SendKeys("a"); err != nil {
