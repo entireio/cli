@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,20 +95,24 @@ func TestUserHookBinary_FailedRepinLeavesNoStalePathFile(t *testing.T) {
 }
 
 // CLIs before the shell form, or an older one re-pinning or clearing, touch
-// only the JSON record; syncing brings the shell form back in line with it.
+// only the JSON record; syncing brings the shell form back in line with it,
+// and leaves it no older than the record, since the scripts ignore it beside
+// a newer one.
 func TestUserHookBinary_SyncPathFile(t *testing.T) {
 	t.Parallel()
 	current := filepath.Join(t.TempDir(), "current", "entire")
 	stale := filepath.Join(t.TempDir(), "stale", "entire")
 	for name, tc := range map[string]struct {
 		json, path string // "" for no file
+		jsonNewer  bool   // the JSON record's mtime is later than the shell form's
 		want       string // the shell form after the sync, "" for none
 	}{
-		"re-pinned by an older CLI":      {json: current, path: stale, want: current},
-		"cleared by an older CLI":        {path: stale},
-		"pinned before the shell form":   {json: current, want: current},
-		"already in sync":                {json: current, path: current, want: current},
-		"nothing pinned, nothing to fix": {},
+		"re-pinned by an older CLI":             {json: current, path: stale, want: current},
+		"same binary re-pinned by an older CLI": {json: current, path: current, jsonNewer: true, want: current},
+		"cleared by an older CLI":               {path: stale},
+		"pinned before the shell form":          {json: current, want: current},
+		"already in sync":                       {json: current, path: current, want: current},
+		"nothing pinned, nothing to fix":        {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -118,6 +123,10 @@ func TestUserHookBinary_SyncPathFile(t *testing.T) {
 			if tc.path != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, userHookBinaryPathFile), []byte(tc.path+"\n"), 0o600))
 			}
+			if tc.jsonNewer {
+				old := time.Now().Add(-time.Hour)
+				require.NoError(t, os.Chtimes(filepath.Join(dir, userHookBinaryPathFile), old, old))
+			}
 			require.NoError(t, testState(dir).syncBinaryPathFile(context.Background()))
 			data, err := os.ReadFile(filepath.Join(dir, userHookBinaryPathFile))
 			if tc.want == "" {
@@ -126,6 +135,11 @@ func TestUserHookBinary_SyncPathFile(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want+"\n", string(data))
+			record, err := os.Stat(filepath.Join(dir, userHookBinaryFile))
+			require.NoError(t, err)
+			line, err := os.Stat(filepath.Join(dir, userHookBinaryPathFile))
+			require.NoError(t, err)
+			assert.False(t, record.ModTime().After(line.ModTime()), "shell form older than the JSON record, so the scripts ignore it")
 		})
 	}
 }

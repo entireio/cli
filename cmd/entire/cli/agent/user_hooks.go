@@ -523,8 +523,8 @@ func writeUserHookBinaryPathFile(root *os.Root, binary string) error {
 }
 
 // syncBinaryPathFile brings the shell form of the pin in line with the JSON
-// record: written when it is missing or names another binary, removed when
-// there is no JSON record. CLIs before the shell form, and a failed write,
+// record: written when it is missing, names another binary or is older than
+// the record, removed when there is no JSON record. CLIs before the shell form, and a failed write,
 // leave it behind or out of date; the scripts read it only beside a JSON
 // record that is not newer, and this restores it for them (on Windows the
 // scripts cannot read the JSON at all).
@@ -558,8 +558,11 @@ func (s userHookState) syncBinaryPathFile(ctx context.Context) error {
 }
 
 // binaryPathFileInSync reports, without the lock, whether the shell form of
-// the pin already matches the JSON record (both absent counts). Any error
-// reads as not in sync, so syncBinaryPathFile looks again under the lock.
+// the pin already matches the JSON record (both absent counts). Matching
+// means the same binary and a shell form no older than the record: the
+// scripts ignore one beside a newer record, which is what an older CLI
+// re-pinning the same binary leaves. Any error reads as not in sync, so
+// syncBinaryPathFile looks again under the lock.
 func (s userHookState) binaryPathFileInSync() bool {
 	root, err := s.root(false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -576,7 +579,15 @@ func (s userHookState) binaryPathFileInSync() bool {
 	if binary == "" {
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	return err == nil && string(data) == binary+"\n"
+	if err != nil || string(data) != binary+"\n" {
+		return false
+	}
+	record, err := root.Lstat(userHookBinaryFile)
+	if err != nil {
+		return false
+	}
+	line, err := root.Lstat(userHookBinaryPathFile)
+	return err == nil && !record.ModTime().After(line.ModTime())
 }
 
 // removeUserHookBinaryRecord removes both forms of the pin: the shell form
