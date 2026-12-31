@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -121,9 +122,12 @@ func cursorConfigDir() (string, error) {
 // transcript format, and by default does not run Cursor's hook entries.
 const cursorGrokSwitchOptOut = "grok-switch-opt-out.json"
 
-// grokBuildBanner is text every Grok Build screen shows, its folder-trust
-// dialog included, and no Cursor CLI screen does.
-const grokBuildBanner = "Grok Build"
+// grokBuildBanner matches the name and version Grok Build shows on its start
+// screens, its folder-trust dialog included. The name alone is not enough: the
+// Cursor CLI's own start screen has the tip "Cursor CLI is now Grok Build!".
+const grokBuildBanner = `Grok Build\s+\d+\.\d+`
+
+var grokBuildBannerPattern = regexp.MustCompile(grokBuildBanner)
 
 // errCursorIsGrokBuild reports that `cursor-agent` started Grok Build. It is
 // not transient: this machine already switched, or has Grok Build without the
@@ -314,7 +318,7 @@ func (a *CursorCLI) acceptTrustDialogIfNeeded(s *TmuxSession) error {
 // Grok Build, which it must not answer: Grok's folder-trust dialog also asks
 // "Do you trust the contents of this directory?".
 func cursorStartupScreen(content string) (acceptTrust bool, err error) {
-	if strings.Contains(content, grokBuildBanner) {
+	if grokBuildBannerPattern.MatchString(content) {
 		return false, errCursorIsGrokBuild
 	}
 	return strings.Contains(content, "Trust this workspace"), nil

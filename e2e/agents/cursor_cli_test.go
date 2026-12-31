@@ -66,6 +66,18 @@ const grokTrustPane = `   master /tmp/e2e-repo-2431192950
 
                                                   Grok Build  2.0.31 [unified]`
 
+// cursorGrokTipPane is the Cursor CLI's start screen in an already trusted
+// workspace, as 2026.12.29-c9d2c23 draws it on an account offered the switch.
+const cursorGrokTipPane = `  Cursor Agent
+  v2026.12.29-c9d2c23
+
+  Tip: Cursor CLI is now Grok Build! Run ` + "`cursor-agent update`" + ` to switch.
+
+  → Plan, search, build anything
+
+  Auto Balance                                                  Run Everything
+  /tmp/e2e-repo-2522410282 · master`
+
 func TestCursorStartupScreen(t *testing.T) {
 	t.Parallel()
 
@@ -77,6 +89,7 @@ func TestCursorStartupScreen(t *testing.T) {
 	}{
 		{name: "cursor trust dialog", pane: cursorTrustPane, wantAccept: true},
 		{name: "cursor prompt, already trusted", pane: "  → Plan, search, build anything\n\n  / commands"},
+		{name: "cursor prompt with the switch tip", pane: cursorGrokTipPane},
 		{name: "grok build trust dialog", pane: grokTrustPane, wantErr: errCursorIsGrokBuild},
 	}
 	for _, tt := range tests {
