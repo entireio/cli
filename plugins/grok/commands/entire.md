@@ -1,6 +1,6 @@
 ---
-description: Entire CLI - status, help, login, logout, setup, enable, or any other Entire request
-argument-hint: "[status | help | login | logout | setup | enable | <request>]"
+description: Entire CLI - status, help, login, logout, setup, enable, stream, or any other Entire request
+argument-hint: "[status | help | login | logout | setup | enable | stream | stream status | stream off | <request>]"
 disable-model-invocation: true
 ---
 
@@ -14,4 +14,5 @@ First check that the CLI is there with `command -v entire` (`where.exe entire` o
 - **`enable`**: follow "Recording Grok sessions" in the skill. Typing this is the user's request to enable this repository.
 - **`login`**: follow "Logging in" in the skill. Typing this is the user's request to log in.
 - **`logout`**: run `entire logout`, then check `entire auth status --json`.
+- **`stream`, `stream status`, `stream off`**: follow "Streaming a session" in the skill.
 - **anything else**: treat it as a request about Entire and work it out with `entire agent-help`.

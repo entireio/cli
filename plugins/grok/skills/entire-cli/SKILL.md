@@ -1,6 +1,6 @@
 ---
 name: entire-cli
-description: How to install and drive the Entire CLI (`entire`) correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, recording Grok sessions, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire.
+description: How to install and drive the Entire CLI (`entire`) correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, recording Grok sessions, streaming a session live, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire.
 ---
 
 # Using the Entire CLI
@@ -49,6 +49,20 @@ Entire saves a session with the commits it produced, once recording is on for th
 Recorded sessions are uploaded with git pushes. If the output warns about a public repository or uploads, pass that on. To record every repository instead, the user runs `entire enable --global` in their own terminal.
 
 If sessions are not being recorded, run `entire status` and `entire doctor`.
+
+## Streaming a session
+
+Streaming shows this Grok session live on Entire while it runs, earlier messages included. Start it only when the user asks for it in this conversation. Run exactly one of these, alone and unchanged, `grok:this-session` included. This plugin fills in the session and checks the login, the repository and the installed versions, so do not check them or read `agent-help` first:
+
+- start: `entire stream attach --detach grok:this-session`
+- status: `entire stream status grok:this-session`
+- stop: `entire stream stop grok:this-session`
+
+Before a start, Grok asks the user to approve what is shared, as whom, where and with which redaction rules. Give the user the link it prints. If they decline, stop there. If it is refused, pass on the reason and any command it gives for the user's own terminal. Never look for another way to start a stream.
+
+- If the stream plugin is missing or too old, offer `entire plugin install stream` or `entire plugin upgrade stream`.
+- If the output says that `this-session` is not a session ID, this plugin's hooks did not run. They need Node.js 20 or later on `PATH` and a trusted plugin (`/plugins`).
+- Streaming stops when the session ends. It is separate from recording.
 
 ## Logging in
 

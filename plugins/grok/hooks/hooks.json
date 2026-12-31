@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/scripts/stream.mjs\" hook; exit 0", "timeout": 30 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/scripts/stream.mjs\" session-end; exit 0" }
+        ]
+      }
+    ]
+  }
+}

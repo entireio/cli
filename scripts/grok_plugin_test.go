@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -55,11 +56,14 @@ func TestGrokPlugin_MarketplaceMatchesManifest(t *testing.T) {
 	}
 }
 
-// xAI's marketplace reviews what a plugin can run. This one is instructions
-// only, and never pipes a download into a shell.
-func TestGrokPlugin_ShipsOnlyInstructions(t *testing.T) {
+// xAI's marketplace reviews what a plugin can run. This one runs only its
+// streaming script, and never pipes a download into a shell.
+func TestGrokPlugin_Files(t *testing.T) {
 	t.Parallel()
-	want := []string{"README.md", "commands/entire.md", "plugin.json", "skills/entire-cli/SKILL.md"}
+	want := []string{
+		"README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
+		"scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
+	}
 	pipedDownload := regexp.MustCompile(`(curl|wget|irm)\b[^\n]*\|`)
 	var got []string
 	err := filepath.WalkDir(grokPluginDir, func(path string, d fs.DirEntry, err error) error {
@@ -82,6 +86,19 @@ func TestGrokPlugin_ShipsOnlyInstructions(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("plugin files = %v, want %v", got, want)
+	}
+}
+
+// The streaming script's own tests, where Node.js is installed.
+func TestGrokPlugin_StreamScript(t *testing.T) {
+	t.Parallel()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	out, err := exec.CommandContext(t.Context(), node, "--test", filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
+	if err != nil {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 
