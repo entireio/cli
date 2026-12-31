@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|monitor",
         "hooks": [
           { "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/scripts/stream.mjs\" hook; exit 0", "timeout": 30 }
         ]

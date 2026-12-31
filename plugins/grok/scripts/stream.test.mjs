@@ -88,6 +88,16 @@ test('other commands are left alone and direct starts are refused', {skip}, t =>
   }
 });
 
+test('a stream cannot start from the monitor tool', {skip}, t => {
+  const s = setup(t);
+  for (const command of [START, 'entire stream attach grok:' + id]) {
+    assert.equal(s.hook({toolName: 'monitor', toolInput: {command}})?.decision, 'deny', command);
+  }
+  assert.equal(s.hook({toolName: 'monitor', toolInput: {command: 'tail -f log'}}), undefined);
+  const {hooks} = JSON.parse(readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8'));
+  assert.deepEqual(hooks.PreToolUse.map(group => group.matcher), ['Bash|monitor']);
+});
+
 test('the question says what is shared, and nothing starts without an answer', {skip}, t => {
   const s = setup(t);
   const {permissionDecision, permissionDecisionReason: question, updatedInput} = s.hook().hookSpecificOutput;

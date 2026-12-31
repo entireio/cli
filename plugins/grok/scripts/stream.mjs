@@ -148,6 +148,7 @@ function hook(event, data) {
   const command = event.toolInput?.command;
   if (typeof command !== 'string') return undefined;
   const action = COMMANDS[command.trim()];
+  if (action && event.toolName === 'monitor') return {decision: 'deny', reason: 'Not run: use the shell tool for this command, not monitor.'};
   if (!action) {
     return DIRECT.test(command) && !MENTION.test(command) ? {decision: 'deny', reason: 'Not run: streaming from Grok needs the user\'s approval. Follow "Streaming a session" in the entire-cli skill.'} : undefined;
   }
