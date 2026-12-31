@@ -54,4 +54,6 @@ go test ./scripts -run GrokPlugin
 node --test plugins/grok/scripts/stream.test.mjs
 ```
 
+Grok Build reads `.grok-plugin/marketplace.json` and `plugin.json`. The grok.com marketplace, which serves Grok Bot, uses Cursor's format: `.cursor-plugin/marketplace.json` at the repository root and `.cursor-plugin/plugin.json` here. A plugin for Cursor itself would be another entry in that root file.
+
 MIT licensed, like the rest of this repository.
