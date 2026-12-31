@@ -137,7 +137,7 @@ func TestGrokPlugin_RecordedTranscript(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(bin, "entire"), []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // a fake CLI has to be executable
+	if err := os.WriteFile(filepath.Join(bin, "entire"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, ".entire", "settings.json"), []byte(`{"enabled": true}`), 0o600); err != nil {
