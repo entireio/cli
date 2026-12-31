@@ -1579,12 +1579,21 @@ test("a hand-off the person did not make vouches for nothing", async ($, on) => 
 
 // ---- /entire logout -------------------------------------------------------
 
-test("/entire logout runs entire logout and shows what it said", async ($, on) => {
+test("/entire logout runs entire logout and says it ended the logins on other machines too", async ($, on) => {
   const w = world(on, []);
-  w.answers["logout"] = { stdout: "Logged out.\n" };
+  w.answers["logout"] = { stdout: "Logged out of 1 saved login(s).\n" };
 
-  expect((await entire($, "logout")).text).toBe("Logged out.");
+  expect((await entire($, "logout")).text).toBe(
+    "Logged out of 1 saved login(s).\nThis also ended your Entire CLI logins on other machines; browser sessions stay signed in.",
+  );
   expect(w.runs.map((r) => r.argv)).toEqual([["entire", "logout"]]);
+});
+
+test("/entire logout with nothing to log out shows only what the CLI said", async ($, on) => {
+  const w = world(on, []);
+  w.answers["logout"] = { stdout: "Not logged in.\n" };
+
+  expect((await entire($, "logout")).text).toBe("Not logged in.");
 });
 
 test("/entire logout reports a failure", async ($, on) => {

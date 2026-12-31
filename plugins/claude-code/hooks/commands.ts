@@ -34,7 +34,7 @@ export async function helpCommand($: EngineInterface, ctx: Ctx): Promise<string>
   const lines = [
     "Entire plugin commands:",
     "- `/entire` or `/entire status`: login state and `entire status` for this repository",
-    "- `/entire login`: log in to Entire with a device code (`/entire logout` to log out)",
+    "- `/entire login`: log in to Entire with a device code (`/entire logout` to log out, which also ends your Entire CLI logins on other machines)",
     "- `/entire stream`: stream this session live to Entire (`/entire stream off`, `/entire stream status`)",
     "- `/entire help`: this help and the Entire CLI's command map",
     "- `/entire <request>`: ask Claude to do it with the Entire CLI (for example `/entire create a repo for this project`)",
@@ -49,7 +49,10 @@ export async function helpCommand($: EngineInterface, ctx: Ctx): Promise<string>
 /**
  * `/entire logout`: first stops a pending `/entire login` (its code could
  * otherwise still be approved, logging the person back in) and any login
- * still being set up, then runs `entire logout`.
+ * still being set up, then runs `entire logout`. When it logged something
+ * out, the answer adds what the CLI does not say: the logout ended the
+ * account's CLI logins on other machines too, such as the person's laptop
+ * when they log out of a cloud session.
  */
 export async function logoutCommand($: EngineInterface, ctx: Ctx): Promise<string> {
   const cancelled = (await cancelLogin(ctx)) ? "Cancelled the pending `/entire login`.\n" : "";
@@ -58,8 +61,16 @@ export async function logoutCommand($: EngineInterface, ctx: Ctx): Promise<strin
   if (ran.error !== undefined) return cancelled + couldNotRun(ctx.bin, ran.error);
   const out = outputOf(ran);
   if (ran.exitCode !== 0) return `${cancelled}\`entire logout\` failed (exit ${ran.exitCode})${out ? `:\n${out}` : "."}`;
-  return cancelled + (out || "Logged out of Entire.");
+  const scope = LOGGED_OUT.test(out) ? `\n${LOGOUT_SCOPE}` : "";
+  return cancelled + (out || "Logged out of Entire.") + scope;
 }
+
+/** What `entire logout` prints when it removed at least one saved login. */
+const LOGGED_OUT = /^Logged out of \d+ saved login/m;
+
+/** The scope `entire logout` has and does not print. */
+const LOGOUT_SCOPE =
+  "This also ended your Entire CLI logins on other machines; browser sessions stay signed in.";
 
 /**
  * The prompt that hands `/entire <args>` to Claude. The person's own request

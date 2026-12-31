@@ -8,7 +8,8 @@
 //     <URL>
 //   (blank line)
 //   Waiting for approval… (no newline)
-// then polls for up to 15 minutes and exits 0 on success.
+// then polls until the code expires and exits 0 on success. The login
+// server's expires_in sets that (about 10 minutes); the CLI caps it at 15.
 //
 // Where the login is kept matters before the child starts: the CLI defaults
 // to the OS keyring with no fallback, and a keyring write only fails after

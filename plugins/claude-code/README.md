@@ -36,7 +36,7 @@ If Claude Code cannot find `entire` on its `PATH` (common in the desktop app), s
 | `/entire status` | Same as bare `/entire` |
 | `/entire help` | List the `/entire` subcommands and the CLI's command map (`entire agent-help`) |
 | `/entire login` | Log in with a device code: open the URL shown and enter the code |
-| `/entire logout` | Log out of Entire (cancels a pending `/entire login` first) |
+| `/entire logout` | Log out of Entire (cancels a pending `/entire login` first). This also ends your Entire CLI logins on other machines; browser sessions stay signed in |
 | `/entire stream` | Start streaming this session live to Entire (needs the CLI's stream plugin: `entire plugin install stream`) |
 | `/entire stream off` | Stop streaming (the session stays resumable) |
 | `/entire stream status` | Show whether this session is streaming |

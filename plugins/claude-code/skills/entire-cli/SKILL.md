@@ -41,7 +41,7 @@ Read `entire agent-help repo <subcommand>` and `entire agent-help project <subco
 ## Logging in
 
 - Logging in is the user's action. Ask them to run `/entire login`. It uses the device-code flow: they open a URL and enter a code. Where `/entire login` is not available, `/entire:login` does the same.
-- If the user explicitly asks you to log them in, never run `entire login` in the foreground: it blocks for up to 15 minutes waiting for approval. Run `entire login --device` in the background, read its output for `Device code:` and the URL after `Login URL:`, show both, then wait for it to exit.
+- If the user explicitly asks you to log them in, never run `entire login` in the foreground: it blocks waiting for approval until the code expires, usually after about 10 minutes. Run `entire login --device` in the background, read its output for `Device code:` and the URL after `Login URL:`, show both, then wait for it to exit.
 - Check the current state with `entire auth status --json` and read its `logged_in` field: it exits 0 when logged out. A non-zero exit with an `error` field means the check itself failed (for example, the server could not be reached), not that the user is logged out: report the error.
 - In a Claude Code cloud session (claude.ai/code), Entire's domains (`entire.io`, `entire.com` and their subdomains) must be allowed in the environment's network settings, or every Entire API call fails with a proxy error such as `CONNECT tunnel failed, response 403`. Tell the user that instead of retrying.
 - When `ENTIRE_TOKEN` is set in the environment, it overrides every saved login.
