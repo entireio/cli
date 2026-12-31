@@ -1,6 +1,6 @@
 ---
 name: entire-cli
-description: How to install and drive the Entire CLI (`entire`) and use Entire's hosted MCP server correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, recording Grok sessions, streaming a session live, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire.
+description: How to install and drive the Entire CLI (`entire`) and use Entire's hosted MCP server correctly. Use whenever the user mentions Entire, the entire CLI, checkpoints, trails, Entire sessions, recording Grok sessions or Grok Bot code changes, streaming a session live, Entire-hosted git repositories, `entire://` remotes or git-remote-entire, creating, cloning, mirroring or publishing a repository on Entire, Entire projects, or logging in to Entire.
 ---
 
 # Using the Entire CLI
@@ -29,7 +29,7 @@ The one exception: when the user explicitly asked for that exact action in this 
 This plugin also adds Entire's MCP server, named `entire`. It reads and updates what is on Entire: trails, changes, findings, checkpoints and history. It is optional, and the CLI can do the same work.
 
 - Use the CLI when it is installed and logged in. Use the server when it is connected and the CLI is missing, logged out or not able to do the task. Never ask for a second login when one of them already works.
-- Only the CLI can record sessions, stream, set up a repository, or see local checkpoints and uncommitted work. A connected server says nothing about any of these.
+- The server cannot record sessions, stream, set up a repository, or see local checkpoints and uncommitted work. A connected server says nothing about any of these.
 - Connecting is the user's action. In Grok Build they open `/mcps`, expand `Plugin: entire-cli` with Enter, select `entire`, press `i` and approve in the browser. This is separate from `entire login`: logging in or out of one does not change the other, and the accounts can differ. Never pass a CLI token to the server.
 - Before changing anything through the server, check the account with `entire_context`, and say so if it is not the one the CLI uses.
 - The audience labels above apply to the server's tools too. Approve, merge, delete or change access only when the user asked for exactly that. Never use the server to get around a CLI refusal, or the other way round.
@@ -40,7 +40,8 @@ This plugin also adds Entire's MCP server, named `entire`. It reads and updates 
 Grok Bot works on a cloud computer that all of the user's Bots share, not on the user's own machine.
 
 - Prefer the hosted server. If it is not connected, ask the user to connect this plugin's `entire` app.
-- Recording and streaming are for Grok Build. Say so if asked, and do not run `entire enable` or `entire stream` for a Bot conversation.
+- To record the user's code changes, follow "Recording Grok Bot code changes" below. The conversation with the Bot itself is not recorded, and neither is work on the Bot's own computer or the user's. Say so if asked, and do not run `entire enable` for them.
+- Streaming is for Grok Build only.
 - Install the CLI there only when the user asks for something the server cannot do. Before logging it in, tell them that every one of their Bots can then use that login, and wait for their answer.
 
 ## Installing and updating
@@ -68,6 +69,21 @@ Entire saves a session with the commits it produced, once recording is on for th
 Recorded sessions are uploaded with git pushes. If the output warns about a public repository or uploads, pass that on. To record every repository instead, the user runs `entire enable --global` in their own terminal.
 
 If sessions are not being recorded, run `entire status` and `entire doctor`.
+
+## Recording Grok Bot code changes
+
+When a Bot hands a code change to a cloud coding agent, this plugin's hooks record that agent's session with its commits, in repositories where Entire is on. That is one committed file, the same one `entire enable` writes, so a repository already enabled from Grok Build needs nothing more.
+
+When the user asks to turn on Entire for a repository:
+
+1. Check whether its default branch has `.entire/settings.json` with `"enabled": true`. If so, say that it is already on, and stop.
+2. Tell the user that recorded sessions, prompts and replies included, are uploaded to the repository's git remote, that anyone who can read the repository can read them, and that redaction of secrets is best effort. If the repository is public, say so. Ask whether to go ahead.
+3. After a yes, have a cloud coding agent open a pull request that adds only these two files:
+   - `.entire/settings.json`: `{"enabled": true, "checkpoints": {"primary": {"type": "git-refs"}}}`
+   - `.entire/.gitignore`, one per line: `tmp/`, `settings.local.json`, `metadata/`, `logs/`, `redactors/local/`
+4. Recording starts with the first cloud agent that starts from a branch with those files. Do not merge the pull request unless the user asks.
+
+Entire lists these sessions under Cursor, which runs the agents. If the first prompt is missing from one, Cursor did not pass it on.
 
 ## Streaming a session
 

@@ -11,7 +11,7 @@ First check that the CLI is there with `command -v entire` (`where.exe entire` o
 - **nothing, or `status`**: run `entire status` and `entire auth status --json`. Report recording and login separately, in a few lines, with the next step if either is off. Outside a git repository, report only the login.
 - **`help`**: list the words on this page with a short description of each, then what `entire agent-help` lists.
 - **`setup`**: follow "Installing and updating" in the skill, then report status.
-- **`enable`**: follow "Recording Grok sessions" in the skill. Typing this is the user's request to enable this repository.
+- **`enable`**: follow "Recording Grok sessions" in the skill, or in Grok Bot follow "Recording Grok Bot code changes" in the skill. Typing this is the user's request to enable this repository.
 - **`login`**: follow "Logging in" in the skill. Typing this is the user's request to log in.
 - **`logout`**: say that this logs out every saved login and ends its CLI sessions on their other machines too, ask whether to go ahead, and wait for the answer. Typing this is not that answer, and if nobody can answer, do not run it. Only after a yes, run `entire logout`, then check `entire auth status --json`.
 - **`stream`, `stream status`, `stream off`**: follow "Streaming a session" in the skill.

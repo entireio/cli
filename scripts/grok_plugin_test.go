@@ -58,7 +58,7 @@ func TestGrokPlugin_MarketplaceMatchesManifest(t *testing.T) {
 }
 
 // The grok.com marketplace, which serves Grok Bot, reads its own manifests.
-// They describe the same plugin, without the hooks: those are for Grok Build.
+// They describe the same plugin, with the hooks its cloud coding agents run.
 func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 	t.Parallel()
 	read := func(path string) map[string]any {
@@ -71,7 +71,7 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 	want := read(filepath.Join(grokPluginDir, "plugin.json"))
 	got := read(filepath.Join(grokPluginDir, ".cursor-plugin", "plugin.json"))
 	want["mcpServers"] = "./.mcp.json"
-	want["hooks"] = map[string]any{"hooks": map[string]any{}}
+	want["hooks"] = "./hooks/cursor.json"
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("web manifest = %v, want %v", got, want)
 	}
@@ -87,12 +87,12 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 }
 
 // xAI's marketplace reviews what a plugin can run. This one runs only its
-// streaming script, and never pipes a download into a shell.
+// two scripts, and never pipes a download into a shell.
 func TestGrokPlugin_Files(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
-		"scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
+		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/cursor.json", "hooks/hooks.json", "plugin.json",
+		"scripts/record.mjs", "scripts/record.test.mjs", "scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
 	}
 	pipedDownload := regexp.MustCompile(`(curl|wget|irm)\b[^\n]*\|`)
 	var got []string
@@ -119,8 +119,8 @@ func TestGrokPlugin_Files(t *testing.T) {
 	}
 }
 
-// The streaming script's own tests, where Node.js and ps are installed.
-func TestGrokPlugin_StreamScript(t *testing.T) {
+// The scripts' own tests, where Node.js and ps are installed.
+func TestGrokPlugin_Scripts(t *testing.T) {
 	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -129,7 +129,8 @@ func TestGrokPlugin_StreamScript(t *testing.T) {
 	if _, err := exec.LookPath("ps"); err != nil {
 		t.Skip("ps is not installed")
 	}
-	out, err := exec.CommandContext(t.Context(), node, "--test", filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), node, "--test",
+		filepath.Join(grokPluginDir, "scripts", "record.test.mjs"), filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
 	if err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}
