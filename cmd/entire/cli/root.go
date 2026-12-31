@@ -166,7 +166,10 @@ func NewRootCmd() *cobra.Command {
 		// and moves an agent hook into its session's home worktree, whose
 		// `.entire` the check then validates. enterRepoBelow moves a hook of
 		// a Devin cloud session the same way, and applies the check itself to each
-		// repository whose settings it reads. ensureGlobalEnableHooks, which
+		// repository whose settings it reads. For the other repositories that hook
+		// is about, it runs one process each. Those do write under their
+		// repository's `.entire`, but only after passing this same check there; this
+		// process still touches none before its own. ensureGlobalEnableHooks, which
 		// writes only the agents' user-level config dirs, runs right after the
 		// check, before the early return for exempt commands.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
