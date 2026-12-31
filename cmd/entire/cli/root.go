@@ -164,12 +164,14 @@ func NewRootCmd() *cobra.Command {
 		// read config.json, the flag, and the saved logins in the user's config
 		// dir, and followSessionHome reads session state in the git common dir
 		// and moves an agent hook into its session's home worktree, whose
-		// `.entire` the check then validates. ensureGlobalEnableHooks, which
+		// `.entire` the check then validates. enterRepoBelow moves an external
+		// agent's hook the same way, and applies the check itself to each
+		// repository whose settings it reads. ensureGlobalEnableHooks, which
 		// writes only the agents' user-level config dirs, runs right after the
 		// check, before the early return for exempt commands.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SetContext(gitremote.WithResolutionCache(cmd.Context()))
 			if isShellCompletion(cmd) || isBareHelpOnlyGroup(cmd) {
 				return nil
@@ -181,6 +183,9 @@ func NewRootCmd() *cobra.Command {
 				return err
 			}
 			if err := followSessionHome(cmd); err != nil {
+				return err
+			}
+			if err := enterRepoBelow(cmd, args); err != nil {
 				return err
 			}
 			safe, err := checkEntireDirBeforeRun(cmd)

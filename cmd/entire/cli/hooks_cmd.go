@@ -35,6 +35,8 @@ func newHooksCmd() *cobra.Command {
 		Short:  "Hook handlers",
 		Long:   "Commands called by hooks. These are internal and not for direct user use.",
 		Hidden: true, // Internal command, not for direct user use
+		// Not inherited: it covers only the hooks this command's RunE handles.
+		Annotations: map[string]string{externalHookAnnotation: agentHookEnabled},
 		// RunE handles external agent hooks that aren't registered as subcommands.
 		// When Cobra can't match a subcommand (e.g., "entire hooks my-ext-agent stop"),
 		// it falls back to this RunE with args ["my-ext-agent", "stop"].
