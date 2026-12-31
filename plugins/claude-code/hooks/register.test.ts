@@ -1584,9 +1584,23 @@ test("/entire logout runs entire logout and says it ended the logins on other ma
   w.answers["logout"] = { stdout: "Logged out of 1 saved login(s).\n" };
 
   expect((await entire($, "logout")).text).toBe(
-    "Logged out of 1 saved login(s).\nThis also ended your Entire CLI logins on other machines; browser sessions stay signed in.",
+    "Logged out of 1 saved login(s).\n`entire logout` also ends your Entire CLI logins on other machines, not just this one; browser sessions stay signed in.",
   );
   expect(w.runs.map((r) => r.argv)).toEqual([["entire", "logout"]]);
+});
+
+test("/entire logout leaves out the other-machines note when the server-side revoke failed", async ($, on) => {
+  const w = world(on, []);
+  w.answers["logout"] = {
+    stdout: "Logged out of 1 saved login(s).\n",
+    stderr: 'Warning: server-side session revocation failed for "uk": revoke cli sessions: 503\n',
+  };
+
+  const text = (await entire($, "logout")).text;
+  expect(text).toBe(
+    'Logged out of 1 saved login(s).\nWarning: server-side session revocation failed for "uk": revoke cli sessions: 503',
+  );
+  expect(text).not.toMatch(/other machines/);
 });
 
 test("/entire logout with nothing to log out shows only what the CLI said", async ($, on) => {
