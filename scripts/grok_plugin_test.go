@@ -89,12 +89,15 @@ func TestGrokPlugin_Files(t *testing.T) {
 	}
 }
 
-// The streaming script's own tests, where Node.js is installed.
+// The streaming script's own tests, where Node.js and ps are installed.
 func TestGrokPlugin_StreamScript(t *testing.T) {
 	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
+	}
+	if _, err := exec.LookPath("ps"); err != nil {
+		t.Skip("ps is not installed")
 	}
 	out, err := exec.CommandContext(t.Context(), node, "--test", filepath.Join(grokPluginDir, "scripts", "stream.test.mjs")).CombinedOutput()
 	if err != nil {

@@ -18,8 +18,12 @@ const COMMANDS = {
   'entire stream status grok:this-session': 'status',
   'entire stream stop grok:this-session': 'stop',
 };
-// A command that starts a stream another way, at the start of a shell command.
-const DIRECT = /(?:^|[;&|(\n])\s*(?:\S*[\\/])?entire(?:\.exe)?\s+stream\s+(?:attach|claude|codex|cursor|droid|grok|opencode|pi)(?::\S+)?(?!\S)(?![^;&|\n]*\s(?:-h|--help)\b)/;
+// A command that starts a stream another way, wherever it is in the command:
+// after a wrapper, in quotes, with options. This keeps Grok from skipping the
+// question by accident or by a simple variation; it is not a sandbox.
+const DIRECT = /(?<![\w.-])(?:entire(?:\.exe)?["']?(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+["']?stream|entire-stream(?:\.exe)?)["']?(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+["']?(?:attach|claude|codex|cursor|droid|grok|opencode|pi)(?![\w.-])(?![^;&|\n]*\s(?:-h|--help)\b)/;
+// A single command that only prints or searches text.
+const MENTION = /^\s*(?:echo|printf|grep|rg|git\s+(?:commit|log|grep))\s[^;&|`$()<>\n]*$/;
 const SESSION = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const APPROVAL_MS = 5 * 60 * 1000;
 // Settings that would send the stream elsewhere, as someone else or less redacted
@@ -56,7 +60,14 @@ function running(data, id) {
   const starter = readJSON(streamFile(data, id));
   if (!starter) return undefined;
   const stream = readJSON(workerFile(data, id)) ?? starter;
-  return alive(stream.pid) ? stream : undefined;
+  return alive(stream.pid) && isOurs(stream.pid, id) ? stream : undefined;
+}
+
+// Whether process pid is this script working for session id, not a later
+// process that was given the same number.
+function isOurs(pid, id) {
+  const {stdout} = spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], {encoding: 'utf8'});
+  return !stdout || stdout.includes(id);
 }
 
 function inside(root, path) {
@@ -138,7 +149,7 @@ function hook(event, data) {
   if (typeof command !== 'string') return undefined;
   const action = COMMANDS[command.trim()];
   if (!action) {
-    return DIRECT.test(command) ? {decision: 'deny', reason: 'Not run: streaming from Grok needs the user\'s approval. Follow "Streaming a session" in the entire-cli skill.'} : undefined;
+    return DIRECT.test(command) && !MENTION.test(command) ? {decision: 'deny', reason: 'Not run: streaming from Grok needs the user\'s approval. Follow "Streaming a session" in the entire-cli skill.'} : undefined;
   }
   const id = event.sessionId;
   try {
@@ -168,11 +179,15 @@ function hook(event, data) {
 
 // The Grok process this command runs under: its end stops the stream too.
 function grokProcess() {
-  const table = spawnSync('ps', ['-axo', 'pid=,ppid=,comm='], {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}).stdout || '';
+  // On Linux comm is a thread's name, which a program can change.
+  const column = process.platform === 'linux' ? 'args=' : 'comm=';
+  const table = spawnSync('ps', ['-axo', 'pid=,ppid=,' + column], {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}).stdout || '';
   const processes = new Map(table.split('\n').map(line => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
     .map(([, pid, parent, name]) => [Number(pid), {parent: Number(parent), name}]));
   for (let pid = process.ppid; processes.has(pid); pid = processes.get(pid).parent) {
-    if (/^grok/.test(processes.get(pid).name.split('/').pop())) return pid;
+    const {name} = processes.get(pid);
+    const program = column === 'args=' ? name.split(' ')[0] : name;
+    if (/^(?:grok|gork$|agent$)/.test(program.split('/').pop())) return pid; // the names Grok installs
   }
   return undefined;
 }

@@ -71,16 +71,19 @@ esac
 }
 
 async function until(condition) {
-  for (let i = 0; i < 80 && !condition(); i++) await sleep(100);
+  for (let i = 0; i < 250 && !condition(); i++) await sleep(100);
   assert.ok(condition());
 }
 
 test('other commands are left alone and direct starts are refused', {skip}, t => {
   const s = setup(t);
-  for (const command of ['git status', 'entire status', 'entire stream list --live', 'entire stream attach -h', 'echo "entire stream attach"']) {
+  for (const command of ['git status', 'entire status', 'entire stream list --live', 'entire stream attach -h', 'echo "entire stream attach"',
+    'git commit -m "Document entire stream attach"', 'cd entire-stream-grok && go test ./...', 'entire --context x stream list']) {
     assert.equal(s.hook({toolInput: {command}}), undefined, command);
   }
-  for (const command of ['entire stream attach grok:' + id, 'cd x && entire stream attach', '/opt/bin/entire stream grok', 'entire stream claude:abc', START + ' --context other']) {
+  for (const command of ['entire stream attach grok:' + id, 'cd x && entire stream attach', '/opt/bin/entire stream grok', 'entire stream claude:abc', START + ' --context other',
+    'env entire stream attach grok:' + id, 'FOO=1 entire stream claude', 'nohup entire stream codex', '"entire" stream attach', `sh -c 'entire stream attach grok:${id}'`,
+    'entire --context x stream attach', 'entire stream --context x attach', 'entire-stream attach grok:' + id, 'echo $(entire stream attach)', 'echo x | xargs entire stream attach']) {
     assert.equal(s.hook({toolInput: {command}})?.decision, 'deny', command);
   }
 });
@@ -128,6 +131,13 @@ test('the end of the session, or of Grok, stops the stream', {skip}, async t => 
   const {quit} = await s.grok(s.hookCommand(START));
   quit();
   await until(() => s.log() === 'started\nstopped\n'.repeat(2));
+});
+
+test('a process that took over the number of a stream is not one', {skip}, t => {
+  const s = setup(t);
+  mkdirSync(s.data);
+  writeFileSync(join(s.data, id + '.stream.json'), JSON.stringify({pid: process.pid}));
+  assert.equal(s.hook().hookSpecificOutput.permissionDecision, 'ask');
 });
 
 test('a change after the question, or an ended session, needs a new approval', {skip}, async t => {
