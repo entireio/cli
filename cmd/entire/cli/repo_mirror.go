@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/internal/coreapi"
@@ -196,6 +195,9 @@ type repoDirRow struct {
 	// record, since the /repos placements do not carry it); the directory
 	// never sets it, so `mirror list --json` rows omit the key.
 	SyncBlock *mirrorSyncBlock `json:"syncBlock,omitempty"`
+	// candidate marks an onboarding candidate row, which is not a repository
+	// yet; --mirrored drops these and --available keeps only these.
+	candidate bool
 }
 
 // visibilityOf renders a wire visibility string as the tri-state Private field:
@@ -251,7 +253,7 @@ func repoDirClusters(r repoDirRow) string {
 }
 
 func repoDirCells(r repoDirRow) []string {
-	return []string{r.Repo, orDash(repoDirClusters(r)), visibilityDisplay(r.Private), r.Status, orDash(r.Access)}
+	return []string{r.Repo, orDash(repoDirClusters(r)), visibilityDisplay(r.Private), orDash(r.Status), orDash(r.Access)}
 }
 
 // repoDirCellsStyled wraps repoDirCells with trail-list-style cell coloring:
@@ -381,6 +383,13 @@ func clusterHostBySlug(clusters []coreapi.Cluster) map[string]string {
 // provider matches neither known value falls into no forge's view rather than
 // silently into both.
 func buildRepoDir(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string, forge string) []repoDirRow {
+	return buildRepoDirRows(entries, hostBySlug, forge, false)
+}
+
+// buildRepoDirRows is buildRepoDir; keepUnplaced also keeps a repository
+// with no placement yet (still provisioning, or failed before one), as
+// `repo list` must: it lists repositories, not clone sources.
+func buildRepoDirRows(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string, forge string, keepUnplaced bool) []repoDirRow {
 	var rows []repoDirRow
 	for _, e := range entries {
 		if !entryServesForge(e, forge) {
@@ -397,7 +406,7 @@ func buildRepoDir(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string
 			if cand.Onboardable {
 				status = "available"
 			}
-			rows = append(rows, repoDirRow{Repo: qualifyRepoRef(entryForge, name), Private: private, Status: status, Access: string(cand.Access)})
+			rows = append(rows, repoDirRow{Repo: qualifyRepoRef(entryForge, name), Private: private, Status: status, Access: string(cand.Access), candidate: true})
 			continue
 		}
 		owner, repo, _ := strings.Cut(name, "/")
@@ -423,7 +432,7 @@ func buildRepoDir(entries []coreapi.RepoIndexEntry, hostBySlug map[string]string
 				CloneURL:     clone,
 			})
 		}
-		if len(placements) == 0 {
+		if len(placements) == 0 && !keepUnplaced {
 			continue // an onboarded repo with nowhere to clone from is not a row
 		}
 		rows = append(rows, repoDirRow{Repo: qualifyRepoRef(entryForge, name), Private: private, Status: sharedPlacementStatus(placements), Placements: placements})
@@ -474,32 +483,16 @@ func sortRepoDir(rows []repoDirRow, spec string) error {
 // accepts. A value copied from the NAME column, or read out of --json, is then
 // a reference rather than something to prepend a forge to by hand.
 func qualifyRepoRef(forge, ownerRepo string) string {
-	return "/" + forge + "/" + ownerRepo
+	return forge + "/" + ownerRepo
 }
 
-// forgeOfEntry reads which forge backs a directory entry. `provider` is the
-// field that answers it ("github" | "entire"), but it is optional and open on
-// the client (normalize.go strips its enum), so an entry that omits it falls
-// back to its placements' `mirror` flag — which agrees with provider on every
-// row of the live index, GitHub repos marking every placement true and native
-// repos every placement false.
-//
-// The flag is the FALLBACK and not the primary signal on purpose:
-// cell_fanout.go documents that `mirror` must never decide which placement
-// routes a repo, and keying the common path on it would invite exactly that
-// confusion. An entry with neither signal yields "" — a row in no forge's view,
-// rather than one bucketed into whichever is tested first.
-// It also reports whether `provider` is what answered. That matters to the
-// caller: the placement filter below may only be applied when it did NOT, since
-// the flag would then be both the classifier and the filter.
+// forgeOfEntry reads which forge backs a directory entry, and reports whether
+// `provider` answered. An empty provider falls back to the placements'
+// `mirror` flag. The caller applies its placement filter only when provider
+// answered, so the flag is never both classifier and filter.
 func forgeOfEntry(e coreapi.RepoIndexEntry) (forge string, fromProvider bool) {
-	// Get, not Or(""): an ABSENT provider is "the server did not say" and falls
-	// through to the flag below, while a provider this build does not know is a
-	// definite answer of "neither of ours". Collapsing the two let a future
-	// forge's repo be classified by its placement flag and rendered with a
-	// fabricated /gh/ clone URL pointing nowhere.
-	if provider, ok := e.Provider.Get(); ok {
-		switch provider {
+	if e.Provider != "" {
+		switch e.Provider {
 		case repoProviderGitHub:
 			return mirrorCloneForge, true
 		case repoProviderEntire:
@@ -604,44 +597,10 @@ func filterByName[T any](items []T, nameOf func(T) string, substr string) []T {
 // → pickRegions for add, chooseMirrorRemoveRegions → pickRemoveRegions for remove.
 const defaultClusterHost = "aws-us-east-2.entire.io"
 
-// clusterHostLabelRe matches one DNS label: alphanumeric, internal hyphens
-// allowed, no leading/trailing hyphen.
-var clusterHostLabelRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
-
 // validateClusterHost rejects a cluster host that is anything other than a
-// bare DNS name or IP with an optional :port. The host is concatenated as
-// "https://"+host into the clone URL and the STS audience
-// (entireclient/repocreds), so a value carrying URL metacharacters can redirect
-// the request — and the repo-scoped basic-auth token it carries — somewhere
-// other than the intended cluster. Classic case:
-// `aws-us-east-2.entire.io@evil.com`, which Go's URL parser reads as
-// host=evil.com with the real cluster demoted to userinfo, leaking the token
-// to evil.com. We parse the host the same way the rest of the code does and
-// require it to round-trip to a bare host with no userinfo, path, query, or
-// fragment, then confirm the hostname is a valid IP or DNS name. This is
-// cheap client-side defense-in-depth and doesn't depend on the server's STS
-// invalid_target canonicalization catching the trick.
+// bare DNS name or IP with an optional :port; see gitremote.ValidateClusterHost.
 func validateClusterHost(host string) error {
-	if strings.TrimSpace(host) == "" {
-		return errors.New("cluster host is empty")
-	}
-	u, err := url.Parse("https://" + host)
-	if err != nil {
-		return fmt.Errorf("%q is not a valid host", host)
-	}
-	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Host != host {
-		return fmt.Errorf("%q must be a bare host[:port] (no scheme, userinfo, path, query, or fragment)", host)
-	}
-	hostname := u.Hostname()
-	if net.ParseIP(hostname) != nil {
-		return nil
-	}
-	for _, label := range strings.Split(hostname, ".") {
-		if !clusterHostLabelRe.MatchString(label) {
-			return fmt.Errorf("%q is not a valid DNS name or IP", host)
-		}
-	}
-	return nil
+	return gitremote.ValidateClusterHost(host) //nolint:wrapcheck // the error names the host and what is wrong with it
 }
 
 // newRepoMirrorCmd is the `entire repo mirror` subtree: manage EntireDB
@@ -681,17 +640,20 @@ func newRepoMirrorAddCmd() *cobra.Command {
 			"When --cluster is omitted, an interactive terminal offers the " +
 			"available clusters as a multi-select; non-interactive runs default to " +
 			defaultClusterHost + ".\n\n" +
-			"With an /et/ ref, places replicas of an Entire-native repo and waits " +
+			"With an et/ ref, places replicas of an Entire-native repo and waits " +
 			"for each to be seeded. A native mirror goes in a region other than the " +
 			"repo's own, so only those clusters are offered and --cluster has no " +
 			"default there: non-interactive runs must name one.\n\n" +
 			"Every cluster is attempted: one that fails does not stop the others, " +
-			"and the command exits non-zero naming the ones that did.\n\n" + mirrorRepoRefHelp,
+			"and the command exits non-zero naming the ones that did. A GitHub " +
+			"mirror whose initial clone is still running when --timeout passes " +
+			"is reported as still syncing, not as a failure: the clone carries on " +
+			"in the background, and `entire repo view <repo>` shows when it lands.\n\n" + mirrorRepoRefHelp,
 		Example: "  entire repo mirror add\n" +
-			"  entire repo mirror add /gh/octocat/hello-world\n" +
-			"  entire repo mirror add /gh/octocat/hello-world --cluster aws-us-east-2.entire.io\n" +
-			"  entire repo mirror add /gh/octocat/hello-world --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io\n" +
-			"  entire repo mirror add /et/acme/web --cluster aws-eu-central-1.entire.io",
+			"  entire repo mirror add gh/octocat/hello-world\n" +
+			"  entire repo mirror add gh/octocat/hello-world --cluster aws-us-east-2.entire.io\n" +
+			"  entire repo mirror add gh/octocat/hello-world --cluster aws-us-east-2.entire.io,aws-eu-central-1.entire.io\n" +
+			"  entire repo mirror add et/acme/web --cluster aws-eu-central-1.entire.io",
 		Args: cobra.MaximumNArgs(1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			// Preserve zero as an unbounded wait for existing callers.
@@ -704,7 +666,7 @@ func newRepoMirrorAddCmd() *cobra.Command {
 			if len(args) == 0 {
 				if cmd.Flags().Changed("cluster") {
 					cmd.SilenceUsage = true
-					return errors.New("--cluster requires <repo>; for example: entire repo mirror add /gh/owner/repo --cluster aws-us-east-2.entire.io")
+					return errors.New("--cluster requires <repo>; for example: entire repo mirror add gh/owner/repo --cluster aws-us-east-2.entire.io")
 				}
 				return runMirrorAddWizard(cmd, opts)
 			}
@@ -728,9 +690,10 @@ func newRepoMirrorAddCmd() *cobra.Command {
 // is keyed by, so the two forges take one spelling from the user.
 func runMirrorAdd(cmd *cobra.Command, repoRef string, clusterHosts []string, opts mirrorAddOptions) error {
 	cmd.SilenceUsage = true
-	ref, err := parseMirrorRepoRef(repoRef)
+	tr := newTypedRef(repoRef)
+	ref, err := parseMirrorRepoRef(tr.canon)
 	if err != nil {
-		return err
+		return tr.wrapErr(err)
 	}
 	for _, host := range clusterHosts {
 		if err := validateClusterHost(host); err != nil {
@@ -919,22 +882,40 @@ type repoDirLocalFilters struct {
 	privateSet, private                  bool
 	mirroredOnly, availableOnly          bool
 	sortSpec                             string
+	// serverOrder skips the sort: `repo list` page mode keeps the server's
+	// order, so pages join up and match the --project path.
+	serverOrder bool
+}
+
+// filterRepoDirByName applies --name. A value that opens with a forge token
+// (gh/acme, or /gh/acme as NAME used to print it) says where the ref starts,
+// so it matches a prefix of NAME: as a substring, gh/acme would also match
+// gh/xgh/acme-api and et/high/acme. Any other value is a substring of NAME
+// with a leading slash added, which is how NAME used to print: a slash-led
+// value such as /gh or /web keeps matching where a segment starts.
+func filterRepoDirByName(rows []repoDirRow, name string) []repoDirRow {
+	// Lowered first: the match ignores case, so the forge check must too.
+	prefix := strings.ToLower(trimRefPrefix(name))
+	if !declaresForge(prefix, mirrorCloneForge) && !declaresForge(prefix, nativeCloneForge) {
+		return filterByName(rows, func(r repoDirRow) string { return "/" + r.Repo }, name)
+	}
+	return slices.DeleteFunc(rows, func(r repoDirRow) bool {
+		return !strings.HasPrefix(strings.ToLower(r.Repo), prefix)
+	})
 }
 
 // applyRepoDirLocal runs the client-side filter/sort pipeline
 // over rows. The server cannot filter or sort the directory, so this applies
 // only to the rows the caller fetched.
 func applyRepoDirLocal(f repoDirLocalFilters, rows []repoDirRow) ([]repoDirRow, error) {
-	// A mirror row is one with placements; a candidate row has none (its
-	// Access/availability came from the entry's .Candidate). The two type
-	// filters are mutually exclusive at the flag layer.
+	// The two type filters are mutually exclusive at the flag layer.
 	if f.mirroredOnly {
-		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return len(r.Placements) == 0 })
+		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return r.candidate })
 	}
 	if f.availableOnly {
-		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return len(r.Placements) > 0 })
+		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool { return !r.candidate })
 	}
-	rows = filterByName(rows, func(r repoDirRow) string { return r.Repo }, f.name)
+	rows = filterRepoDirByName(rows, f.name)
 	if f.owner != "" {
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool {
 			return !strings.EqualFold(mirrorRefOwner(r.Repo), f.owner)
@@ -981,6 +962,9 @@ func applyRepoDirLocal(f repoDirLocalFilters, rows []repoDirRow) ([]repoDirRow, 
 		rows = slices.DeleteFunc(rows, func(r repoDirRow) bool {
 			return r.Private == nil || *r.Private != f.private
 		})
+	}
+	if f.serverOrder {
+		return rows, nil
 	}
 	if err := sortRepoDir(rows, f.sortSpec); err != nil {
 		return nil, err
@@ -1073,6 +1057,9 @@ type repoMirrorListOpts struct {
 	pageToken string
 	noPager   bool
 	all       bool
+	// repoList is `repo list`'s use of this listing: repositories only,
+	// unplaced ones included, and no ACCESS column (it describes candidates).
+	repoList bool
 }
 
 // runRepoMirrorList owns the shared frame of both list modes: the styled
@@ -1087,6 +1074,13 @@ func runRepoMirrorList(cmd *cobra.Command, o repoMirrorListOpts) error {
 	st := newStatusStyles(cmd.OutOrStdout())
 	headers := styledHeaders(st, columnHeaders(repoDirColumns))
 	cells := repoDirCellsStyled(st)
+	if o.repoList {
+		// ACCESS describes onboarding candidates only, which `repo list`
+		// drops, so it would dash on every row.
+		headers = headers[:len(headers)-1]
+		withAccess := cells
+		cells = func(r repoDirRow) []string { c := withAccess(r); return c[:len(c)-1] }
+	}
 	// The client-side pipeline is shared by both modes: every filter and the
 	// sort run over whatever rows the server round-trip(s) yielded — the
 	// fetched window in walk mode, one page in page mode. listedAny records
@@ -1105,10 +1099,10 @@ func runRepoMirrorList(cmd *cobra.Command, o repoMirrorListOpts) error {
 	// The hint names the shape of the refs in the table it follows, so copying
 	// a NAME cell into it actually works. Under --forge all both shapes are
 	// present, so it names the column instead of picking one.
-	detailRef := "/" + o.forge + "/<owner>/<repo>"
+	detailRef := o.forge + "/<owner>/<repo>"
 	switch o.forge {
 	case nativeCloneForge:
-		detailRef = "/" + nativeCloneForge + "/<project>/<repo>"
+		detailRef = nativeCloneForge + "/<project>/<repo>"
 	case forgeFilterAll:
 		detailRef = "<name from the NAME column>"
 	}
@@ -1158,11 +1152,16 @@ func runRepoMirrorListPage(cmd *cobra.Command, o repoMirrorListOpts, headers []s
 		if out.Truncated && next == "" {
 			warnRepoDirTruncated(cmd)
 		}
-		rows, err := applyLocal(buildRepoDir(out.Repos, hostBySlug, o.forge))
+		rows, err := applyLocal(buildRepoDirRows(out.Repos, hostBySlug, o.forge, o.repoList))
 		if err != nil {
 			return err
 		}
-		return renderCoreListPage(cmd, "No repos found.", headers, cells, rows, next)
+		empty := "No repos found."
+		if next != "" {
+			// The filters ran over this page only; later pages may match.
+			empty = "No repos on this page."
+		}
+		return renderCoreListPage(cmd, empty, headers, cells, rows, next)
 	})
 }
 
@@ -1213,15 +1212,21 @@ func runRepoMirrorListWalk(cmd *cobra.Command, o repoMirrorListOpts, headers []s
 			// Deliberate client behavior with an escape hatch, and a script
 			// acting on silently partial data is the worst outcome — so it
 			// prints for --json too (stderr never corrupts the stdout JSON).
-			fmt.Fprintf(cmd.ErrOrStderr(),
-				"Note: the repo directory has more entries; results were computed from the first %d fetched.\n"+
-					"All filters and --sort are local to that window — pass --all to fetch the complete directory.\n",
-				len(repos))
+			if o.repoList {
+				fmt.Fprintf(cmd.ErrOrStderr(),
+					"Note: you can see more repositories; showing those in the first %d directory entries fetched — pass --all to fetch everything.\n",
+					len(repos))
+			} else {
+				fmt.Fprintf(cmd.ErrOrStderr(),
+					"Note: the repo directory has more entries; results were computed from the first %d fetched.\n"+
+						"All filters and --sort are local to that window — pass --all to fetch the complete directory.\n",
+					len(repos))
+			}
 		}
 		if truncated {
 			warnRepoDirTruncated(cmd)
 		}
-		rows, err := applyLocal(buildRepoDir(repos, hostBySlug, o.forge))
+		rows, err := applyLocal(buildRepoDirRows(repos, hostBySlug, o.forge, o.repoList))
 		if err != nil {
 			return nil, err
 		}
@@ -1249,7 +1254,7 @@ func newRepoMirrorListCmd() *cobra.Command {
 			"(one row per repo, with the clusters it is mirrored on and the clone " +
 			"status) and GitHub repos you could onboard (access, availability). " +
 			"Sparse cells show '-'. Per-cluster detail and clone URLs: " +
-			"`entire repo view /gh/<owner>/<repo>`.\n\n" +
+			"`entire repo view gh/<owner>/<repo>`.\n\n" +
 			"GitHub is the default view. Pass --forge " + nativeCloneForge + " for " +
 			"Entire-native repos and where each is placed, or --forge " + forgeFilterAll +
 			" for both in one table; the NAME column always prints the " +
@@ -1297,7 +1302,7 @@ func newRepoMirrorListCmd() *cobra.Command {
 	// server-side implementation must leave the group.
 	cmd.Flags().StringVar(&cluster, "cluster", "", "Keep only repos mirrored on this cluster, by public host as `entire cluster list` prints it (drops onboardable candidates)")
 	cmd.Flags().StringVar(&owner, "owner", "", "Filter by upstream owner login")
-	cmd.Flags().StringVar(&name, "name", "", "Filter by substring of the NAME column, e.g. acme/web or /gh/acme (case-insensitive)")
+	cmd.Flags().StringVar(&name, "name", "", "Filter by the NAME column (case-insensitive): a value starting with gh/ or et/ matches from the start, e.g. gh/acme; any other matches anywhere, e.g. acme/web")
 	cmd.Flags().StringVar(&status, "status", "", "Filter by exact STATUS (mirrors: ready/processing/failed/suspended, matching any of a repo's placements; candidates: available/owner-only)")
 	cmd.Flags().StringVar(&access, "access", "", "Filter by exact ACCESS (candidates only: read/write/admin)")
 	cmd.Flags().BoolVar(&private, "private", false, "Filter by visibility: --private for private only, --private=false for public only (omit for all)")
@@ -1600,7 +1605,7 @@ func parseEntireCloneURL(raw string) (clusterHost string, ref mirrorRepoRef, err
 // accepted — the parser reports what was wrong inside the URL and this says
 // what the verb takes.
 func badRepoRefErr(err error) error {
-	return fmt.Errorf("%w; pass /%s/<project>/<repo>, /%s/<owner>/<repo>, or a clone URL (entire://<cluster>/<forge>/<a>/<b>)",
+	return fmt.Errorf("%w; pass %s/<project>/<repo>, %s/<owner>/<repo>, or a clone URL (entire://<cluster>/<forge>/<a>/<b>)",
 		err, nativeCloneForge, mirrorCloneForge)
 }
 
@@ -1619,12 +1624,12 @@ func newRepoMirrorRemoveCmd() *cobra.Command {
 			"There is no default: which clusters a repo is on is a property of the " +
 			"repo, so guessing one would delete a copy you never named. " +
 			"Non-interactive runs must name them.\n\n" +
-			"An /et/ repo's own primary cluster is listed but never removable: " +
+			"An et/ repo's own primary cluster is listed but never removable: " +
 			"dropping that is `entire repo delete`. Native teardown is " +
 			"asynchronous, so the command waits for each placement to disappear.\n\n" + mirrorRepoRefHelp,
-		Example: "  entire repo mirror remove /gh/octocat/hello-world\n" +
-			"  entire repo mirror remove /gh/octocat/hello-world --cluster aws-eu-central-1.entire.io\n" +
-			"  entire repo mirror remove /et/acme/web --cluster aws-eu-central-1.entire.io,aws-ap-south-1.entire.io",
+		Example: "  entire repo mirror remove gh/octocat/hello-world\n" +
+			"  entire repo mirror remove gh/octocat/hello-world --cluster aws-eu-central-1.entire.io\n" +
+			"  entire repo mirror remove et/acme/web --cluster aws-eu-central-1.entire.io,aws-ap-south-1.entire.io",
 		Args: cobra.ExactArgs(1),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			// Zero is an unbounded wait, matching `add`.

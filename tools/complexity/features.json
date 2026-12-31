@@ -117,14 +117,7 @@
    "area": "command",
    "paths": [
     "cmd/entire/cli/review_*.go",
-    "cmd/entire/cli/review/"
-   ]
-  },
-  {
-   "name": "cmd:experts",
-   "area": "command",
-   "paths": [
-    "cmd/entire/cli/experts_*.go",
+    "cmd/entire/cli/review/",
     "cmd/entire/cli/provenance/"
    ]
   },
@@ -212,12 +205,11 @@
    ]
   },
   {
-   "name": "cmd:agent-help-mcp",
+   "name": "cmd:agent-help",
    "area": "command",
    "paths": [
     "cmd/entire/cli/agent_help_*.go",
-    "cmd/entire/cli/setup_agent_help_skill.go",
-    "cmd/entire/cli/mcp.go"
+    "cmd/entire/cli/setup_agent_help_skill.go"
    ]
   },
   {

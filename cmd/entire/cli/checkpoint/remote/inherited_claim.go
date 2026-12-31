@@ -16,13 +16,6 @@ import (
 // later.
 var claimRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 
-// claimNestedRepoPattern is claimRepoPattern for GitLab, whose projects can sit
-// in nested groups (group/subgroup/project). The alphabet is the same, so the
-// shell-safety argument above holds unchanged; only the segment count differs.
-// The owner compared by the ownership vote is the first segment on both sides
-// (CheckpointRemoteConfig.Owner, gitremote's splitOwnerRepo).
-var claimNestedRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`)
-
 // ClaimCheckpointRemoteFlagValue returns the validated `provider:repo` value for
 // `entire enable --checkpoint-remote`, or empty when the configured entry is not
 // something that flag would accept. The single source of truth for both the
@@ -42,12 +35,18 @@ func ClaimCheckpointRemoteFlagValue(config *settings.CheckpointRemoteConfig) str
 	repo := strings.TrimSpace(config.Repo)
 	switch provider := strings.ToLower(strings.TrimSpace(config.Provider)); provider {
 	case ProviderGitHub:
-		if !claimRepoPattern.MatchString(repo) {
+		if !claimRepoPattern.MatchString(repo) || !settings.ValidCheckpointRepo(repo) {
 			return ""
 		}
 		return provider + ":" + repo
 	case ProviderGitLab:
-		if !claimNestedRepoPattern.MatchString(repo) {
+		// GitLab projects can sit in nested groups (group/subgroup/project).
+		// settings.ValidCheckpointRepo has the same alphabet as
+		// claimRepoPattern, so the shell-safety argument above holds; only the
+		// segment count differs. The owner compared by the ownership vote is
+		// the first segment on both sides (CheckpointRemoteConfig.Owner,
+		// gitremote's splitOwnerRepo).
+		if !settings.ValidCheckpointRepo(repo) {
 			return ""
 		}
 		return provider + ":" + repo

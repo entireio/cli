@@ -474,7 +474,7 @@ func restoredPromptPreview(sessionAgent agent.Agent, promptContent string, trans
 	if !ok || len(transcript) == 0 {
 		return ""
 	}
-	prompts, err := extractPromptsFromTranscriptBytes(extractor, transcript)
+	prompts, err := extractPromptsFromTranscriptBytes(extractor, "", transcript)
 	if err != nil || len(prompts) == 0 {
 		return ""
 	}
@@ -503,8 +503,11 @@ func FirstDisplayPrompt(prompts []string) string {
 	return ""
 }
 
-func extractPromptsFromTranscriptBytes(extractor agent.PromptExtractor, transcript []byte) ([]string, error) {
-	tmp, err := os.CreateTemp("", "entire-restored-transcript-*.jsonl")
+// extractPromptsFromTranscriptBytes runs extractor's file-based prompt
+// extraction over transcript, through a temporary file in dir (the system
+// temporary directory when dir is "") that it removes again.
+func extractPromptsFromTranscriptBytes(extractor agent.PromptExtractor, dir string, transcript []byte) ([]string, error) {
+	tmp, err := os.CreateTemp(dir, "entire-restored-transcript-*.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("create temporary transcript: %w", err)
 	}

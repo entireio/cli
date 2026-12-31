@@ -52,6 +52,17 @@ func assertMissing(t *testing.T, path string) {
 	}
 }
 
+// TestIsolatedHomeEnv_PinsGeminiHome: an inherited GEMINI_HOME would send agy
+// back to the user's home, so the isolated env names the isolated one.
+func TestIsolatedHomeEnv_PinsGeminiHome(t *testing.T) {
+	t.Parallel()
+	home, env := prepareTestHome(t, newTestTextGenerationAuth(t))
+	want := "GEMINI_HOME=" + filepath.Join(home, ".gemini")
+	if !slices.Contains(env, want) {
+		t.Fatalf("env = %v, want %s", env, want)
+	}
+}
+
 func TestIsolatedHomeEnv_OnlyCarriesAuthentication(t *testing.T) {
 	t.Parallel()
 	auth := newTestTextGenerationAuth(t)
@@ -183,6 +194,7 @@ func TestLinkLoginKeychain_OnlyLinksTheFixtureFile(t *testing.T) {
 func TestResolveTextGenerationAuth_RefusedConfigDoesNotFallBack(t *testing.T) {
 	auth := newTestTextGenerationAuth(t)
 	t.Setenv("HOME", auth.userHome)
+	t.Setenv("GEMINI_HOME", "")
 	t.Setenv("USERPROFILE", auth.userHome)
 	t.Setenv(configDirEnv, "relative-config")
 	t.Setenv(adcCredentialsEnvVar, "")
@@ -247,6 +259,7 @@ func TestIsolatedHomeEnv_IgnoresAmbientCredentialSources(t *testing.T) {
 	// may be discovered when the caller injects independent empty sources.
 	ambient := newTestTextGenerationAuth(t)
 	t.Setenv("HOME", ambient.userHome)
+	t.Setenv("GEMINI_HOME", "")
 	t.Setenv("USERPROFILE", ambient.userHome)
 	t.Setenv(configDirEnv, ambient.configDir)
 	t.Setenv(adcCredentialsEnvVar, ambient.adcCredentials)

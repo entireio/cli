@@ -10,12 +10,12 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/entireio/cli/e2e/agents"
 	"github.com/entireio/cli/e2e/entire"
 	"github.com/entireio/cli/e2e/testutil"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 func TestMain(m *testing.M) {
@@ -43,6 +43,7 @@ func TestMain(m *testing.M) {
 	// fallback cannot protect it).
 	os.Setenv("ENTIRE_CONFIG_DIR", filepath.Join(runDir, "entire-config"))
 	os.Setenv("XDG_CACHE_HOME", filepath.Join(runDir, "entire-cache"))
+	os.Setenv("ENTIRE_DATA_DIR", filepath.Join(runDir, "entire-data"))
 
 	// And clear the agents' caller-session variables. E2E is usually run from
 	// inside an agent, which publishes its session ID into this process's

@@ -2,7 +2,11 @@ package checkpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	git "github.com/go-git/go-git/v6"
@@ -11,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
+	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/redact"
 )
@@ -789,4 +794,72 @@ func TestGitRefsStore_EnqueuesAfterCancellationFollowingCAS(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, refs, refName,
 		"a successful CAS must still be queued when cancellation follows it")
+}
+
+// TestGitRefsStore_UnfetchableMetadataIsNotAbsence: a checkpoint whose ref and
+// tree are local but whose metadata.json blob is missing and cannot be fetched
+// still exists, so Read must report its data as unavailable, never as absent.
+// Not parallel: FetchingTree reads blobs through `git cat-file` in the process
+// working directory.
+func TestGitRefsStore_UnfetchableMetadataIsNotAbsence(t *testing.T) {
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	testutil.WriteFile(t, dir, "README.md", "# test")
+	testutil.GitAdd(t, dir, "README.md")
+	testutil.GitCommit(t, dir, "init")
+	t.Chdir(dir)
+
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	cid := id.MustCheckpointID(routingSampleULID)
+	refsWrite(t, newGitRefsStore(repo), cid, "sess-1", "transcript")
+
+	ref, err := repo.Reference(mustRefName(t, cid), true)
+	require.NoError(t, err)
+	commit, err := repo.CommitObject(ref.Hash())
+	require.NoError(t, err)
+	tree, err := commit.Tree()
+	require.NoError(t, err)
+	entry, err := tree.FindEntry(paths.MetadataFileName)
+	require.NoError(t, err)
+	blob := entry.Hash.String()
+	require.NoError(t, os.Remove(filepath.Join(dir, ".git", "objects", blob[:2], blob[2:])))
+
+	for name, fetch := range map[string]BlobFetchFunc{
+		"no fetcher": nil,
+		"fetch fails": func(context.Context, []plumbing.Hash) error {
+			return errors.New("no remote has the object")
+		},
+	} {
+		// A fresh handle, so go-git's object cache cannot serve the deleted blob.
+		reopened, err := git.PlainOpen(dir)
+		require.NoError(t, err)
+		store := newGitRefsStore(reopened)
+		store.SetBlobFetcher(fetch)
+
+		summary, err := store.Read(context.Background(), cid)
+		require.ErrorIs(t, err, ErrCheckpointDataUnavailable, name)
+		require.NotErrorIs(t, err, ErrCheckpointNotFound, name)
+		require.Nil(t, summary, name)
+	}
+}
+
+// TestGitRefsStore_RefWithoutMetadataReadsAsAbsent: a checkpoint tree that
+// does not list metadata.json at all has no checkpoint to read, which stays
+// the (nil, nil) absence signal.
+func TestGitRefsStore_RefWithoutMetadataReadsAsAbsent(t *testing.T) {
+	t.Parallel()
+	store := newRefsStore(t)
+	cid := id.MustCheckpointID(routingSampleULID)
+	wt, err := store.repo.Worktree()
+	require.NoError(t, err)
+	dir := wt.Filesystem().Root()
+
+	emptyTree := strings.TrimSpace(testutil.RunGit(t, dir, "mktree"))
+	commit := strings.TrimSpace(testutil.RunGit(t, dir, "commit-tree", emptyTree, "-m", "no metadata"))
+	testutil.RunGit(t, dir, "update-ref", mustRefName(t, cid).String(), commit)
+
+	summary, err := store.Read(context.Background(), cid)
+	require.NoError(t, err)
+	require.Nil(t, summary)
 }

@@ -36,7 +36,7 @@ func listCheckpointRepoIndex(ctx context.Context) ([]coreapi.RepoIndexEntry, err
 			return nil, "", fmt.Errorf("list checkpoint repos: %w", err)
 		}
 		next := out.NextPageToken.Or("")
-		if (out.Truncated && next == "") || out.CandidatesIncomplete.Or(false) {
+		if (out.Truncated && next == "") || out.CandidatesIncomplete {
 			truncated = true
 		}
 		return out.Repos, next, nil

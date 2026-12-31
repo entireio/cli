@@ -28,19 +28,25 @@ type CapabilityDeclarer interface {
 //   - ChildSessionSubagents
 //   - ContextInjector
 //   - EffectiveHookDiagnostics
+//   - EventHookSuperseder
 //   - HomeLayoutProvider
 //   - HomeScopedInventoryExtractor
 //   - HookConfigLocator
 //   - HookFreshness
 //   - HookTimeoutRepairer
+//   - IDEHostedAgent
 //   - InventoryAwareExtractor
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
+//   - MissingHookInstaller
 //   - ModelExtractor
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
 //   - PermissionConfigOwner
+//   - ProjectCopySuperseder
+//   - PromptRepeatReporter
 //   - ProtectedFilesProvider
+//   - RequiredHooksReporter
 //   - RestoredSessionPathResolver
 //   - SessionBaseDirProvider
 //   - SessionEndBudgeter
@@ -54,9 +60,13 @@ type CapabilityDeclarer interface {
 //   - TaskTranscriptMatcher
 //   - ToolInvocationScanner
 //   - TranscriptFetcher
+//   - TranscriptFormatChecker
 //   - TranscriptSanitizer
+//   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
+//   - TurnSessionIntentReader (refuses CapabilityDeclarer agents)
 //   - UsageCounterSource (refuses CapabilityDeclarer agents)
+//   - UserHookInstaller
 //
 // Their As* helpers resolve through builtinCapability, or through
 // nonDeclarerCapability for the entries marked as refusing CapabilityDeclarer
@@ -143,6 +153,12 @@ func AsHookTimeoutRepairer(ag Agent) (HookTimeoutRepairer, bool) {
 	return builtinCapability[HookTimeoutRepairer](ag)
 }
 
+// AsMissingHookInstaller returns the agent as MissingHookInstaller if it can
+// add absent hooks without touching the rest of its config. Built-in only.
+func AsMissingHookInstaller(ag Agent) (MissingHookInstaller, bool) {
+	return builtinCapability[MissingHookInstaller](ag)
+}
+
 // AsEffectiveHookDiagnostics returns the agent as EffectiveHookDiagnostics if
 // it owns diagnostics for its effective hook configuration.
 func AsEffectiveHookDiagnostics(ag Agent) (EffectiveHookDiagnostics, bool) {
@@ -219,6 +235,22 @@ func SanitizeTranscriptForStorage(ag Agent, data []byte) []byte {
 		return data
 	}
 	return sanitized
+}
+
+// AsTranscriptFormatChecker returns the agent as TranscriptFormatChecker if it
+// implements the interface. Built-in only, like TranscriptSanitizer.
+func AsTranscriptFormatChecker(ag Agent) (TranscriptFormatChecker, bool) {
+	return builtinCapability[TranscriptFormatChecker](ag)
+}
+
+// CheckTranscriptFormat returns why data must not be stored as a transcript of
+// ag, or nil for an agent that does not check.
+func CheckTranscriptFormat(ag Agent, data []byte) error {
+	c, ok := AsTranscriptFormatChecker(ag)
+	if !ok {
+		return nil
+	}
+	return c.CheckTranscriptFormat(data) //nolint:wrapcheck // the error is the agent's stated reason
 }
 
 // AsTranscriptFetcher returns the agent as TranscriptFetcher if it implements
@@ -392,4 +424,12 @@ func AsSessionEndBudgeter(ag Agent) (SessionEndBudgeter, bool) {
 // process, and the external-agent protocol carries no host hook timeout.
 func AsTurnEndHookTimeouter(ag Agent) (TurnEndHookTimeouter, bool) {
 	return builtinCapability[TurnEndHookTimeouter](ag)
+}
+
+// AsTurnSessionIntentReader returns the agent as TurnSessionIntentReader if it
+// implements the interface. External agents are refused: Entire cannot check
+// that their transcript matches what their hook records, and the reader
+// publishes what it returns.
+func AsTurnSessionIntentReader(ag Agent) (TurnSessionIntentReader, bool) {
+	return nonDeclarerCapability[TurnSessionIntentReader](ag)
 }

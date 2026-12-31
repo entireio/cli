@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 // TestMain builds the CLI binary once before running all tests.
@@ -49,8 +49,12 @@ func TestMain(m *testing.M) {
 	// inherited GIT_CONFIG_* env; it proxies transport only (not url.insteadOf, which
 	// would corrupt origin-URL forge detection) and leaves loopback servers untouched.
 	isolation := map[string]string{
-		"ENTIRE_CONFIG_DIR":           filepath.Join(tmpDir, "entire-config"),
-		"XDG_CACHE_HOME":              filepath.Join(tmpDir, "entire-cache"),
+		"ENTIRE_CONFIG_DIR": filepath.Join(tmpDir, "entire-config"),
+		"XDG_CACHE_HOME":    filepath.Join(tmpDir, "entire-cache"),
+		"ENTIRE_DATA_DIR":   filepath.Join(tmpDir, "entire-data"),
+		// A user-tier global_enable makes the binary install hooks into
+		// the user-level Claude settings; never let that reach ~/.claude.
+		"CLAUDE_CONFIG_DIR":           filepath.Join(tmpDir, "claude-config"),
 		"ENTIRE_TOKEN_STORE":          "file",
 		"ENTIRE_TOKEN_STORE_PATH":     filepath.Join(tmpDir, "entire-tokens.json"),
 		"ENTIRE_TEST_AUTH_STORE_FILE": filepath.Join(tmpDir, "entire-auth-tokens.json"),
@@ -61,6 +65,9 @@ func TestMain(m *testing.M) {
 		// security allowlist should not be widened for test convenience.
 		// testing.Testing() is false in the spawned binary, so it is told here.
 		"ENTIRE_TEST_ALLOW_FILE_REMOTES": "1",
+		// Run inside a Claude Code cloud session, a git-refs settings block
+		// would resolve to the v1 branch. Tests opt in through ExtraEnv.
+		"CLAUDE_CODE_REMOTE": "",
 	}
 	for k, v := range isolation {
 		if err := os.Setenv(k, v); err != nil {

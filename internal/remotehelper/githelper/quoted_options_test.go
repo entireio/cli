@@ -44,8 +44,8 @@ func TestGitPush_ForceWithLease_QuotedRefNames(t *testing.T) {
 			t.Run("protocol v"+strconv.Itoa(protocolVersion)+" quotePath="+quotePath, func(t *testing.T) {
 				server, bare := gitBackendServer(t)
 				dir, run := newRealGitRepo(t)
-				const scheme = "entiretest"
-				path := helperStub(t, scheme, server.URL, protocolVersion)
+				const scheme = helperStubScheme
+				path := helperStub(t, server.URL, protocolVersion)
 				run("remote", "add", "origin", scheme+"://host/et/owner/repo")
 
 				for _, branch := range branches {
@@ -111,8 +111,8 @@ func TestGitPush_PushOptionQuoting(t *testing.T) {
 				runGit(t, "-C", bare, "config", "core.hooksPath", hooks)
 
 				dir, run := newRealGitRepo(t)
-				const scheme = "entiretest"
-				path := helperStub(t, scheme, server.URL, protocolVersion)
+				const scheme = helperStubScheme
+				path := helperStub(t, server.URL, protocolVersion)
 				run("remote", "add", "origin", scheme+"://host/et/owner/repo")
 				run("commit", "-q", "--allow-empty", "-m", "one")
 

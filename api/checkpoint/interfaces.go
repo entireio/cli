@@ -23,6 +23,21 @@ type SessionReader interface {
 	ReadSessionMetadataAndPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (*Metadata, string, error)
 }
 
+// SessionsMetadataReader reads every session's metadata in sessions[] order in
+// one pass over the checkpoint, rather than one ReadSessionMetadata call per
+// session.
+type SessionsMetadataReader interface {
+	ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error)
+}
+
+// SessionMetadataResult is one session's metadata from ReadSessionsMetadata,
+// or the error that kept it from being read. One unreadable session does not
+// fail the others.
+type SessionMetadataResult struct {
+	Metadata *Metadata
+	Err      error
+}
+
 // TaskReader provides read access to the subagent task records a checkpoint
 // carries at tasks/<tool_use_id>/ (task.json plus an optional
 // agent-<agent_id>.jsonl transcript).
@@ -49,6 +64,7 @@ type TaskReader interface {
 type PersistentStore interface {
 	CheckpointReader
 	SessionReader
+	SessionsMetadataReader
 	TaskReader
 	Writer
 }

@@ -115,7 +115,7 @@ func TestRepoView_AuthoritativeSnapshot(t *testing.T) {
 // Not parallel: runCoreCmd replaces the shared client constructor.
 func TestRepoView_ReasonFollowsTheAuthoritativeState(t *testing.T) {
 	repoJSON := func(state, reason string) string {
-		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","state":%q,"provisionReason":%q}`,
+		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","state":%q,"provisionReason":%q}`,
 			testDeleteULID, testProjectULID, state, reason)
 	}
 	for _, tc := range []struct {
@@ -180,14 +180,14 @@ func TestRepoView_ReasonFollowsTheAuthoritativeState(t *testing.T) {
 func TestRepoView_BeforeThePrimaryIsPlaced(t *testing.T) {
 	// No clusterSlug, no path: only what the schema makes required, plus the
 	// state. Both fields are optional on the wire for exactly this reason.
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	t.Run("the resolution's full name stands in until the repo has a path", func(t *testing.T) {
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, "/et/acme/web")
 		require.NoError(t, err)
-		requireOrder(t, out, "Name:", "/et/acme/web", "Visibility:", "Private")
+		requireOrder(t, out, "Name:", "et/acme/web", "Visibility:", "Private")
 		require.Contains(t, out, "No cluster holds this repository yet.")
 		require.NotContains(t, out, "Not mirrored on any cluster",
 			"a repo Entire holds a record for is not a GitHub upstream")
@@ -206,7 +206,7 @@ func TestRepoView_BeforeThePrimaryIsPlaced(t *testing.T) {
 		require.NoError(t, err)
 		var row repoDirRow
 		require.NoError(t, json.Unmarshal([]byte(out), &row))
-		require.Equal(t, "/et/acme/web", row.Repo)
+		require.Equal(t, "et/acme/web", row.Repo)
 		require.Equal(t, "acme", row.Project, "the resolved full name is the only place the project NAME appears")
 		require.Empty(t, row.Placements)
 	})
@@ -223,7 +223,7 @@ func TestRepoView_BeforeThePrimaryIsPlaced(t *testing.T) {
 // Not parallel: runCoreCmd replaces the shared client constructor.
 func TestRepoView_UnplacedRepoStatesItsLifecycle(t *testing.T) {
 	body := func(state, extra string) string {
-		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":%q%s}`,
+		return fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":%q%s}`,
 			testDeleteULID, testProjectULID, state, extra)
 	}
 
@@ -281,7 +281,7 @@ func TestRepoView_UnplacedRepoStatesItsLifecycle(t *testing.T) {
 //
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoView_AnInterruptedReadinessReadIsNotSwallowed(t *testing.T) {
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -339,7 +339,7 @@ func TestRepoView_AnInterruptedReadinessReadIsNotSwallowed(t *testing.T) {
 // Not parallel: runCoreCmd replaces the shared client constructor.
 func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	t.Run("the record's own fields survive", func(t *testing.T) {
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private","capabilities":{"canManage":true,"canPush":true,"canPull":false}}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private","objectFormat":"sha256","capabilities":{"canManage":true,"canPush":true,"canPull":false}}`,
 			testDeleteULID, testProjectULID)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -351,10 +351,11 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 		require.Equal(t, testProjectULID, got["owningProjectId"], "a ULID, where .project carries the mutable name")
 		require.Equal(t, "entire", got["provider"])
 		require.Equal(t, "web", got["name"])
+		require.Equal(t, "sha256", got["objectFormat"], "the object format the text view leaves out")
 		require.Equal(t, map[string]any{"canManage": true, "canPush": true, "canPull": false}, got["capabilities"],
 			"the permissions answer nothing else in this command gives")
 		// And the view's own keys alongside, under the spellings mirror list uses.
-		require.Equal(t, "/et/acme/web", got["repo"])
+		require.Equal(t, "et/acme/web", got["repo"])
 		require.Equal(t, true, got["private"])
 		require.Equal(t, "/et/acme/web", got["path"], "the server's key too, so create and view agree")
 	})
@@ -365,7 +366,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	// dropped rather than surfacing under the same name in a different shape.
 	t.Run("the record's own placements never surface in the server's shape", func(t *testing.T) {
 		serverList := `,"placements":[{"id":"01PLACEMENT","cell":"cell-a","clusterSlug":"us","jurisdiction":"us","mirror":false,"status":"ready"}]`
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"%s}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"%s}`,
 			testDeleteULID, testProjectULID, serverList)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -387,7 +388,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	t.Run("the record's placements are dropped when the view has none", func(t *testing.T) {
 		// No clusterSlug, so the view builds no rows — but the record still
 		// carries a list, which must not be what a consumer reads.
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning","placements":[{"id":"01PLACEMENT","cell":"cell-a","clusterSlug":"us","jurisdiction":"us","mirror":false,"status":"ready"}]}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning","placements":[{"id":"01PLACEMENT","cell":"cell-a","clusterSlug":"us","jurisdiction":"us","mirror":false,"status":"ready"}]}`,
 			testDeleteULID, testProjectULID)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -400,7 +401,7 @@ func TestRepoView_JSONIsTheRecordPlusTheView(t *testing.T) {
 	})
 
 	t.Run("placements is omitted when nothing holds the repo", func(t *testing.T) {
-		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","state":"provisioning"}`,
+		body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","state":"provisioning"}`,
 			testDeleteULID, testProjectULID)
 		srv, _ := serveRepoView(t, body, nil)
 		out, _, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath, "--json")
@@ -437,7 +438,7 @@ func TestRepoView_AuthoritativeRefusesAStatelessAnswer(t *testing.T) {
 	srv, _ = serveRepoView(t, stateless, nil)
 	out, stderr, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath)
 	require.NoError(t, err, "without the flag an unreadable state dashes the cell, it does not sink the view")
-	require.Contains(t, out, testNativeRepoPath)
+	require.Contains(t, out, strings.TrimPrefix(testNativeRepoPath, "/"))
 	// Dashed AND disclosed. A read that succeeds without answering leaves the
 	// same empty cell as one that fails, and is the harder of the two to
 	// diagnose precisely because nothing visibly went wrong — so it is not the
@@ -454,7 +455,7 @@ func TestRepoView_AuthoritativeRefusesAStatelessAnswer(t *testing.T) {
 //
 // Not parallel: swaps the package-level activeCoreClient seam.
 func TestRepoView_ACancelledCommandDoesNotPrintAWonRace(t *testing.T) {
-	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
+	body := fmt.Sprintf(`{"id":%q,"name":"web","owningProjectId":%q,"capabilities":{"canManage":true,"canPush":true,"canPull":true},"provider":"entire","path":"/et/acme/web","clusterSlug":"us","state":"active","visibility":"private"}`,
 		testDeleteULID, testProjectULID)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -514,8 +515,8 @@ func TestRepoView_GitHubIgnoredFlagNote(t *testing.T) {
 				assert.NoError(t, printJSON(w, &coreapi.ListReposOutputBody{
 					Repos: []coreapi.RepoIndexEntry{{
 						ID: "01R", Name: "hello", FullName: "octocat/hello",
-						Org:      coreapi.NewOptString("octocat"),
-						Provider: coreapi.NewOptString(repoProviderGitHub), Visibility: "public",
+						Org:      "octocat",
+						Provider: repoProviderGitHub, Visibility: "public",
 						Jurisdiction: "us", Cell: "c", ClusterSlug: "us",
 					}},
 				}))
@@ -565,7 +566,7 @@ func TestRepoCreateReadinessFlags(t *testing.T) {
 				if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+testProjectULID {
 					// The one lookup made when nothing else names the new repo.
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"id":%q,"name":"acme","ownerType":"org","ownerId":"o","region":"us","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":false,"canManageAccess":false,"canManageTrails":false}}`, testProjectULID)
+					fmt.Fprintf(w, `{"id":%q,"name":"acme","ownerType":"org","provider":"entire","ownerId":"o","region":"us","createdAt":"2026-01-01T00:00:00Z","capabilities":{"canCreateRepository":true,"canDelete":false,"canManageAccess":false,"canManageTrails":false,"canManagePlugins":false}}`, testProjectULID)
 					return
 				}
 				if r.Method != http.MethodPost {
@@ -696,7 +697,7 @@ func TestRepoCreateReadinessResults(t *testing.T) {
 				if tc.wantErr {
 					require.Error(t, err)
 					require.Contains(t, stderr, "creation succeeded")
-					require.Contains(t, stderr, "repo view /et/project/web",
+					require.Contains(t, stderr, "repo view et/project/web",
 						"the hint must name a ref `repo view` accepts, and a ULID is not one")
 					require.Contains(t, stderr, "support")
 					require.Contains(t, stderr, "--authoritative")
@@ -725,7 +726,7 @@ func TestRepoCreateReadinessResults(t *testing.T) {
 				if asJSON {
 					require.Contains(t, out, testDeleteULID)
 				} else {
-					require.Contains(t, out, "✓ Created repo /et/project/web")
+					require.Contains(t, out, "✓ Created repo et/project/web")
 				}
 				require.Contains(t, out, "entire://cell.example/et/project/web")
 				require.EqualValues(t, 1, posts.Load())
@@ -998,7 +999,7 @@ func TestReportRepoCreationWithoutAPath(t *testing.T) {
 
 		require.Error(t, reportRepoCreation(cmd, result, "", false, errors.New("readiness unconfirmed")))
 
-		require.Contains(t, stderr.String(), "entire repo view /et/acme/web",
+		require.Contains(t, stderr.String(), "entire repo view et/acme/web",
 			"the path is a ref the verb takes, so the hint is worth printing")
 	})
 }
@@ -1163,7 +1164,7 @@ func TestRepoViewAuthoritativeFlag(t *testing.T) {
 			srv, _ := serveRepoView(t, repoBody, fail)
 			out, stderr, err := runCoreCmd(t, newRepoViewCmd, srv.URL, testNativeRepoPath)
 			require.NoError(t, err, "a failed readiness read must not sink the view")
-			require.Contains(t, out, "/et/acme/web")
+			require.Contains(t, out, "et/acme/web")
 			require.Contains(t, stderr, "could not confirm provisioning state")
 			// The --authoritative recovery hint stays out of the flagless path:
 			// it tells the reader to drop a flag they never passed.
@@ -1179,7 +1180,7 @@ func TestRepoViewAuthoritativeFlag(t *testing.T) {
 			// The server's own message reaches the user either way.
 			require.Contains(t, stderr, "repository read failed")
 			if tc.hint {
-				require.Contains(t, stderr, "entire repo view "+testNativeRepoPath+" without --authoritative")
+				require.Contains(t, stderr, "entire repo view "+strings.TrimPrefix(testNativeRepoPath, "/")+" without --authoritative")
 				require.NotContains(t, stderr, "without a readiness check",
 					"the read is unconditional now, so dropping the flag skips nothing — it only changes the failure from an error to a warning")
 			} else {

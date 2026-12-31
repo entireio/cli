@@ -197,8 +197,11 @@ func TrackCommandDetached(cmd *cobra.Command, agent string, isEntireEnabled bool
 }
 
 // BuildPluginEventPayload deliberately omits plugin args/flags — only the
-// allowlisted plugin name is recorded. Returns nil on failure.
-func BuildPluginEventPayload(pluginName string, isEntireEnabled bool, version string) *EventPayload {
+// allowlisted plugin name and its installed version are recorded.
+// pluginVersion is the installed tag; it is omitted from the payload when
+// empty (a local-dev or PATH install has no manifest to read it from), so a
+// missing version is never confused with a real one. Returns nil on failure.
+func BuildPluginEventPayload(pluginName, pluginVersion string, isEntireEnabled bool, version string) *EventPayload {
 	if pluginName == "" {
 		return nil
 	}
@@ -216,6 +219,9 @@ func BuildPluginEventPayload(pluginName string, isEntireEnabled bool, version st
 		"os":              runtime.GOOS,
 		"arch":            runtime.GOARCH,
 	}
+	if pluginVersion != "" {
+		properties["plugin_version"] = pluginVersion
+	}
 
 	return &EventPayload{
 		Event:      "cli_plugin_executed",
@@ -227,12 +233,12 @@ func BuildPluginEventPayload(pluginName string, isEntireEnabled bool, version st
 
 // TrackPluginDetached records a plugin invocation. Call sites must gate
 // on the plugin allowlist — this function does no name filtering itself.
-func TrackPluginDetached(pluginName string, isEntireEnabled bool, version string) {
+func TrackPluginDetached(pluginName, pluginVersion string, isEntireEnabled bool, version string) {
 	if IsEnvOptedOut() {
 		return
 	}
 
-	payload := BuildPluginEventPayload(pluginName, isEntireEnabled, version)
+	payload := BuildPluginEventPayload(pluginName, pluginVersion, isEntireEnabled, version)
 	if payload == nil {
 		return
 	}
@@ -240,6 +246,78 @@ func TrackPluginDetached(pluginName string, isEntireEnabled bool, version string
 	if payloadJSON, err := json.Marshal(payload); err == nil {
 		spawnDetachedAnalytics(string(payloadJSON))
 	}
+}
+
+// PluginInstall is the content-free view of one completed plugin install:
+// which allowlisted plugin landed, at which version, and how it got there.
+// Never a repository URL, path, or index location — those can name a private
+// fork or a user's directory layout.
+type PluginInstall struct {
+	// Name is the allowlisted plugin name (e.g. "graph").
+	Name string
+	// Version is the installed tag (e.g. "v0.3.1"). Empty for a local path
+	// install, which has no tag; the property is then omitted.
+	Version string
+	// PreviousVersion is the tag an upgrade replaced. Empty otherwise; the
+	// property is then omitted.
+	PreviousVersion string
+	// Method is how the install was requested: "index", "url", "path",
+	// "on_demand", "dependency", or "upgrade".
+	Method string
+}
+
+// BuildPluginInstallPayload constructs the telemetry payload for one plugin
+// install. Exported for testing. Returns nil if the payload cannot be built.
+func BuildPluginInstallPayload(inst PluginInstall, isEntireEnabled bool, version string) *EventPayload {
+	if inst.Name == "" {
+		return nil
+	}
+
+	machineID, err := telemetryMachineID()
+	if err != nil {
+		return nil
+	}
+
+	properties := map[string]any{
+		"plugin":          inst.Name,
+		"install_method":  inst.Method,
+		"isEntireEnabled": isEntireEnabled,
+		"cli_version":     version,
+		"os":              runtime.GOOS,
+		"arch":            runtime.GOARCH,
+	}
+	// Omitted, not empty, when unknown — see PluginInstall.
+	if inst.Version != "" {
+		properties["plugin_version"] = inst.Version
+	}
+	if inst.PreviousVersion != "" {
+		properties["previous_plugin_version"] = inst.PreviousVersion
+	}
+
+	return &EventPayload{
+		Event:      "cli_plugin_installed",
+		DistinctID: machineID,
+		Properties: properties,
+		Timestamp:  time.Now(),
+	}
+}
+
+// TrackPluginInstallsDetached records plugin installs, batched into as few
+// detached sends as the size budget allows. Like TrackPluginDetached, it does
+// no name filtering and only honors the env opt-out itself — call sites must
+// gate on the plugin allowlist and the user's opt-in telemetry setting.
+func TrackPluginInstallsDetached(installs []PluginInstall, isEntireEnabled bool, version string) {
+	if IsEnvOptedOut() || len(installs) == 0 {
+		return
+	}
+
+	payloads := make([]*EventPayload, 0, len(installs))
+	for _, inst := range installs {
+		if payload := BuildPluginInstallPayload(inst, isEntireEnabled, version); payload != nil {
+			payloads = append(payloads, payload)
+		}
+	}
+	spawnDetachedAnalyticsBatch(payloads)
 }
 
 // SkillInvocation is the content-free view of one recorded skill event: which

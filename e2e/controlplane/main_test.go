@@ -66,6 +66,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("ENTIRE_TOKEN_STORE_PATH", filepath.Join(stateDir, "tokens.json"))
 	os.Setenv("ENTIRE_CONFIG_DIR", filepath.Join(stateDir, "entire-config"))
 	os.Setenv("XDG_CACHE_HOME", filepath.Join(stateDir, "entire-cache"))
+	os.Setenv("ENTIRE_DATA_DIR", filepath.Join(stateDir, "entire-data"))
 	// ENTIRE_TOKEN's presence alone switches the CLI to token mode, and a set
 	// ENTIRE_AUTH_BASE_URL (retired) fails every command.
 	for _, name := range []string{"ENTIRE_TOKEN", "ENTIRE_CONTEXT", "ENTIRE_AUTH_BASE_URL"} {
@@ -94,7 +95,7 @@ func TestMain(m *testing.M) {
 	gitenv.IsolateMain()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	err = deviceLogin(ctx, stateDir, username, password, totpSecret)
+	err = deviceLogin(ctx, stateDir, runDir, username, password, totpSecret)
 	cancel()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "control-plane e2e: login failed: %v\n", err)

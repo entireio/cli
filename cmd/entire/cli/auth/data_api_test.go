@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -81,11 +81,11 @@ func TestResolveDataAPIToken_ReturnsLoginJWTWithoutExchange(t *testing.T) {
 	defer srv.Close()
 
 	svc := tokenstore.CoreKeyringService(srv.URL)
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"me","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"me","handle":"me","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: srv.URL, Handle: "me", KeychainService: svc}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: srv.URL, Sub: "me", KeychainService: svc}
 
 	stubResolveContextForAPI(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		return ctxObj, nil
@@ -111,11 +111,11 @@ func TestResolveDataAPIToken_UsesPlainHTTPDiscoveryForLoopbackDataOrigin(t *test
 	defer coreSrv.Close()
 
 	svc := tokenstore.CoreKeyringService(coreSrv.URL)
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"me","exp":%d}`, coreSrv.URL, time.Now().Add(2*time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"me","handle":"me","exp":%d}`, coreSrv.URL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Handle: "me", KeychainService: svc}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Sub: "me", KeychainService: svc}
 
 	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != clusterdiscovery.APIPath {
@@ -160,7 +160,7 @@ func TestResolveDataAPIToken_NotLoggedInPreservesSentinel(t *testing.T) {
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: "https://core.example", Handle: "me", KeychainService: "kc:me"}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: "https://core.example", Sub: "me", KeychainService: "kc:me"}
 	stubResolveContextForAPI(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		return ctxObj, nil
 	})
@@ -290,7 +290,7 @@ func TestResolveDataAPI_OverrideDiscoversAgainstHost(t *testing.T) {
 		if host != "data.example" {
 			return nil, fmt.Errorf("host = %q, want data.example", host)
 		}
-		return &contexts.Context{Name: prodFixture.name, CoreURL: prodCoreURL, Handle: "me", KeychainService: tokenstore.CoreKeyringService(prodCoreURL)}, nil
+		return &contexts.Context{Name: prodFixture.name, CoreURL: prodCoreURL, Sub: "me", KeychainService: tokenstore.CoreKeyringService(prodCoreURL)}, nil
 	})
 
 	got, err := ResolveDataAPI(context.Background())
@@ -325,7 +325,7 @@ func TestResolveDataAPI_OverrideAnnouncesContext(t *testing.T) {
 	configDir := isolateCellClientEnv(t, "https://data.example")
 	seedProdAndStagingContexts(t, configDir, stagingFixture.name)
 	stubResolveContextForAPI(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
-		return &contexts.Context{Name: prodFixture.name, CoreURL: prodCoreURL, Handle: "me", KeychainService: tokenstore.CoreKeyringService(prodCoreURL)}, nil
+		return &contexts.Context{Name: prodFixture.name, CoreURL: prodCoreURL, Sub: "me", KeychainService: tokenstore.CoreKeyringService(prodCoreURL)}, nil
 	})
 	var notice strings.Builder
 	CaptureContextNoticeForTest(t, &notice)
@@ -386,7 +386,7 @@ func TestWebBaseURL(t *testing.T) {
 func TestResolveDataAPI_SingleLoginIsSilent(t *testing.T) {
 	configDir := isolateCellClientEnv(t, "")
 	svc := tokenstore.CoreKeyringService(prodCoreURL)
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"me","exp":%d}`, prodCoreURL, time.Now().Add(2*time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"me","handle":"me","exp":%d}`, prodCoreURL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestDataAPIHTTPDiscoveryTransport_RewritesOnlyDataOrigin(t *testing.T) {
 		schemes = append(schemes, req.URL.Scheme+"://"+req.URL.Host)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
 	})}
-	for _, target := range []string{"https://127.0.0.1:8080/.well-known/entire-api.json", "https://us.console.entire.io/api/v1/clusters"} {
+	for _, target := range []string{"https://127.0.0.1:8080/.well-known/entire-api.json", "https://us.auth.entire.io/api/v1/clusters"} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -423,7 +423,7 @@ func TestDataAPIHTTPDiscoveryTransport_RewritesOnlyDataOrigin(t *testing.T) {
 		}
 		_ = resp.Body.Close()
 	}
-	want := []string{"http://127.0.0.1:8080", "https://us.console.entire.io"}
+	want := []string{"http://127.0.0.1:8080", "https://us.auth.entire.io"}
 	if strings.Join(schemes, " ") != strings.Join(want, " ") {
 		t.Fatalf("dialed %v, want %v", schemes, want)
 	}

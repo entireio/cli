@@ -76,7 +76,7 @@ Run it with `mise run test:e2e:controlplane [filter]`; the task installs the Pla
 3. Add a `Bootstrap()` method for any CI-specific setup (auth config, warmup).
 4. Add a `RegisterGate("<name>", N)` call if concurrency needs limiting.
 5. Ensure the agent name is accepted by `mise run test:e2e --agent <name>`.
-6. Add the agent to `.github/workflows/e2e.yml` matrix and dispatch options.
+6. Add the agent to `.github/workflows/e2e.yml` matrix and dispatch options. Install its latest release and give only its legs its credentials (see [Agent versions](#agent-versions-always-latest-never-pinned)).
 
 ## Environment Variables
 
@@ -193,5 +193,13 @@ use `--compressed`, and E2E installs retain retries with `pipefail`. Nightly
 OpenCode installs deliberately keep npm to avoid the shell installer's
 unauthenticated GitHub API rate limits. Windows also keeps npm for Codex,
 Copilot, and OpenCode rather than using Unix shell installers.
+
+### Agent versions: always latest, never pinned
+
+Every E2E workflow installs the latest release of each agent. Do not pin an agent version, not even to get a red run green. E2E exists to tell us when an agent release breaks our integration, and a pin hides exactly that release. When a new release breaks a leg, fix the integration, or report the breakage upstream and leave the leg red. Do not install an older version instead.
+
+Separate legs per major version are the one exception. Each leg installs the latest release of its own major: the `opencode` leg installs `opencode-ai` (OpenCode 1) and `opencode-2` installs `@opencode/cli` (OpenCode 2). The "Check OpenCode major version" step fails a leg that resolves the other major, so if a package moves to the next major, the leg goes red instead of silently testing the wrong one. Antigravity cannot be pinned at all, because agy updates itself in place on launch.
+
+Because each leg runs whatever its vendor ships that day, each leg gets only its own agent's credentials, and bootstraps only its own agent (`go run ./e2e/bootstrap <agent>`). A new agent's key goes into the `e2e.yml` Bootstrap agent and Run E2E Tests steps, gated on that agent's legs.
 
 The E2E workflow bootstraps agents before testing. `ci.yml` covers both checkpoint backends with the free canary on Linux, and runs the Vogon canary on Windows in three shards (`test-canary-windows` via `mise run test:ci:canary:shard -- <n> 3`; roger-roger stays Linux-only); `nightly-e2e.yml` checks the published nightly installation.

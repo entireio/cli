@@ -23,11 +23,12 @@ type ProjectAgentRun struct {
 	Trigger struct {
 		Kind string `json:"kind"`
 	} `json:"trigger"`
-	// TrailID, ChangeID and Branch are on list items; a single run's read
-	// carries them in Target instead.
+	// TrailID, ChangeID, Branch and HeadSHA are on list items; a single
+	// run's read carries them in Target instead.
 	TrailID  string `json:"trail_id"`
 	ChangeID string `json:"change_id"`
 	Branch   string `json:"branch"`
+	HeadSHA  string `json:"head_sha"`
 	Target   *struct {
 		TrailID  string `json:"trail_id"`
 		ChangeID string `json:"change_id"`

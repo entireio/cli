@@ -176,7 +176,8 @@ func pickerServer(t *testing.T, f pickerFixture, grants *[]string, grantStatus f
 		case strings.HasSuffix(path, "/projects"):
 			// The by-name project lookup behind a /et/<project>/<repo> ref.
 			write(w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{
-				ID: pickerProjULID, Name: "widgets", OwnerId: pickerOrgULID, OwnerType: ownerType,
+				Provider: coreapi.ProjectProviderEntire,
+				ID:       pickerProjULID, Name: "widgets", OwnerId: pickerOrgULID, OwnerType: ownerType,
 			})})
 		case strings.HasSuffix(path, "/repos"):
 			write(w, http.StatusOK, &coreapi.ListProjectReposOutputBody{Repo: coreapi.NewOptRepo(coreapi.Repo{
@@ -185,7 +186,7 @@ func pickerServer(t *testing.T, f pickerFixture, grants *[]string, grantStatus f
 		case strings.HasSuffix(path, "/repos/"+pickerRepoULID):
 			write(w, http.StatusOK, &coreapi.Repo{ID: pickerRepoULID, Name: "web", OwningProjectId: pickerProjULID})
 		case strings.HasSuffix(path, "/projects/"+pickerProjULID):
-			write(w, http.StatusOK, &coreapi.Project{ID: pickerProjULID, Name: "widgets", OwnerId: pickerOrgULID, OwnerType: ownerType})
+			write(w, http.StatusOK, &coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: pickerProjULID, Name: "widgets", OwnerId: pickerOrgULID, OwnerType: ownerType})
 		case strings.HasSuffix(path, "/members") && strings.Contains(path, "/orgs/"):
 			write(w, http.StatusOK, &coreapi.ListOrgMembersOutputBody{Members: f.members})
 		case strings.HasSuffix(path, "/members"):
@@ -394,6 +395,7 @@ func TestGrantPicker_EmptyPoolWithJSONStaysParseable(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &arr))
 	require.Empty(t, arr)
 	require.Contains(t, errOut, "already has a grant on it")
+	require.NotContains(t, errOut, "0 granted")
 }
 
 // TestGrantPicker_SelectingNobodyIsACleanStop: confirming an empty selection is
@@ -411,10 +413,11 @@ func TestGrantPicker_SelectingNobodyIsACleanStop(t *testing.T) {
 		return nil, nil
 	})
 
-	out, _, err := runPickerCmd(t, newProjectGrantCmd, srv.URL, pickerProjULID)
+	out, errOut, err := runPickerCmd(t, newProjectGrantCmd, srv.URL, pickerProjULID)
 	require.NoError(t, err)
 	require.Empty(t, grants)
-	require.NotContains(t, out, "✓")
+	require.Empty(t, out)
+	require.Empty(t, errOut)
 }
 
 // TestGrantPicker_UngrantableMembersAreDropped: a member with no handle or one
@@ -501,8 +504,11 @@ func TestGrantPicker_FixedRoleIsNotPrompted(t *testing.T) {
 }
 
 // TestGrantPicker_PartialFailureStopsAndReports: a failure part-way through
-// leaves the earlier grants in place and says so, rather than rolling back a
-// server-side change the CLI cannot undo or swallowing the error.
+// that would repeat for every grantee (a 500 with no problem body) stops the
+// set, leaves the earlier grants in place and says so, rather than rolling
+// back a server-side change the CLI cannot undo or swallowing the error. A
+// refusal about one grantee does not stop it: see
+// TestGrantPicker_RefusalsDoNotStopTheSet.
 //
 // Not parallel: swaps the activeCoreClient and grantPicker seams.
 func TestGrantPicker_PartialFailureStopsAndReports(t *testing.T) {
@@ -1078,8 +1084,8 @@ func endlessOrgMembersServer(t *testing.T, row func(page, i int) coreapi.OrgMemb
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := printJSON(w, &coreapi.ListOrgMembersOutputBody{
-			Members:       members,
-			NextPageToken: coreapi.NewOptString(fmt.Sprintf("page-%d", pages+1)),
+			Members:    members,
+			NextCursor: coreapi.NewOptString(fmt.Sprintf("page-%d", pages+1)),
 		}); err != nil {
 			t.Errorf("encode members: %v", err)
 		}
@@ -1261,13 +1267,13 @@ func truncatedAddPoolServer(t *testing.T, held []coreapi.ProjectGrant) *httptest
 				members[i] = member(fmt.Sprintf("github:u%d-%d", memberPages, i), fmt.Sprintf("acct-%d-%d", memberPages, i))
 			}
 			payload = &coreapi.ListOrgMembersOutputBody{
-				Members:       members,
-				NextPageToken: coreapi.NewOptString(fmt.Sprintf("page-%d", memberPages+1)),
+				Members:    members,
+				NextCursor: coreapi.NewOptString(fmt.Sprintf("page-%d", memberPages+1)),
 			}
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			payload = &coreapi.ListProjectMembersOutputBody{Members: held}
 		case strings.HasSuffix(r.URL.Path, "/projects/"+pickerProjULID):
-			payload = &coreapi.Project{ID: pickerProjULID, Name: "widgets", OwnerId: pickerOrgULID, OwnerType: coreapi.ProjectOwnerTypeOrg}
+			payload = &coreapi.Project{Provider: coreapi.ProjectProviderEntire, ID: pickerProjULID, Name: "widgets", OwnerId: pickerOrgULID, OwnerType: coreapi.ProjectOwnerTypeOrg}
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			return

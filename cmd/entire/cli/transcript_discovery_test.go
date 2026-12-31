@@ -23,8 +23,7 @@ var homeLayoutEnv = map[types.AgentType]struct {
 	home      string
 	overrides []string
 }{
-	// agy has no relocation variable: its home is ~/.gemini under $HOME.
-	agent.AgentTypeAntigravity:    {home: "HOME", overrides: []string{"ENTIRE_TEST_ANTIGRAVITY_BRAIN_DIR"}},
+	agent.AgentTypeAntigravity:    {home: "GEMINI_HOME", overrides: []string{"ENTIRE_TEST_ANTIGRAVITY_BRAIN_DIR"}},
 	agent.AgentTypeClaudeCode:     {home: "CLAUDE_CONFIG_DIR", overrides: []string{"ENTIRE_TEST_CLAUDE_PROJECT_DIR"}},
 	agent.AgentTypeCodex:          {home: "CODEX_HOME", overrides: []string{"ENTIRE_TEST_CODEX_SESSION_DIR"}},
 	agent.AgentTypeCopilotCLI:     {home: "COPILOT_HOME", overrides: []string{"ENTIRE_TEST_COPILOT_SESSION_DIR"}},
@@ -143,13 +142,14 @@ func TestResolveAndValidateTranscript_FindsArchivedCodexRollout(t *testing.T) {
 
 func TestResolveAndValidateTranscript_FindsAntigravityIDEAndAppConversations(t *testing.T) {
 	const sessionID = "b4d54c70-6cb0-46da-8479-9160f0dec490"
-	// The IDE through 2.5.x, and the 2.0 app (and the IDE from 2.6.0), keep
-	// their brains beside the agy CLI's.
-	for _, surface := range []string{"antigravity-ide", "antigravity"} {
+	// The IDE through 2.5.x, the 2.0 app (and the IDE from 2.6.0), and the ACP
+	// server that hosts such as T3 Code run keep their brains beside the agy
+	// CLI's, under GEMINI_HOME when it is set.
+	for _, surface := range []string{"antigravity-ide", "antigravity", "antigravity-acp"} {
 		t.Run(surface, func(t *testing.T) {
 			setupAttachTestRepo(t)
 			home := relocateAgentHome(t, agent.AgentTypeAntigravity)
-			transcript := filepath.Join(home, ".gemini", surface, "brain", sessionID, ".system_generated", "logs", "transcript_full.jsonl")
+			transcript := filepath.Join(home, surface, "brain", sessionID, ".system_generated", "logs", "transcript_full.jsonl")
 			writeTranscriptFile(t, transcript)
 			ag, err := agent.Get(agent.AgentNameAntigravity)
 			if err != nil {

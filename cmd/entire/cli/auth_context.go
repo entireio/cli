@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"charm.land/huh/v2"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/spf13/cobra"
 )
 
@@ -172,7 +172,7 @@ func contextNames(all []*contexts.Context) []string {
 
 // completeContextNames is the ValidArgsFunction for commands taking a single
 // <context> positional. It offers the stored context names, each annotated
-// (shell-completion descriptions, after a tab) with handle, core URL, and an
+// (shell-completion descriptions, after a tab) with its core URL and an
 // "(active)" marker for the current context. Errors are swallowed because
 // completion runs on every TAB press; a failed read just yields no suggestions.
 func completeContextNames(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
@@ -186,14 +186,11 @@ func completeContextNames(_ *cobra.Command, args []string, _ string) ([]string, 
 	}
 	out := make([]string, 0, len(all))
 	for _, c := range all {
-		desc := c.Handle
-		if c.CoreURL != "" {
-			desc += " " + c.CoreURL
-		}
+		desc := c.CoreURL
 		if c.Name == current {
 			desc += " (active)"
 		}
-		out = append(out, c.Name+"\t"+desc)
+		out = append(out, c.Name+"\t"+strings.TrimSpace(desc))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
@@ -232,7 +229,7 @@ func runAuthContexts(w io.Writer) error {
 // matches the one shell completion already appends.
 const activeContextMarker = "(active)"
 
-// contextTableLines lays the saved contexts out in aligned CONTEXT / HANDLE /
+// contextTableLines lays the saved contexts out in aligned CONTEXT /
 // LOGIN SERVER columns, with activeContextMarker in a trailing column on the
 // context in use, and returns the header line followed by one line per
 // context.
@@ -244,7 +241,6 @@ const activeContextMarker = "(active)"
 func contextTableLines(sty authTableStyles, all []*contexts.Context, current string) []string {
 	header := []string{
 		sty.render(sty.header, "CONTEXT"),
-		sty.render(sty.header, "HANDLE"),
 		sty.render(sty.header, "LOGIN SERVER"),
 		"", // the marker column heads itself
 	}
@@ -259,7 +255,6 @@ func contextTableLines(sty authTableStyles, all []*contexts.Context, current str
 		}
 		rows = append(rows, []string{
 			name,
-			sty.render(sty.value, orDash(c.Handle)),
 			sty.render(sty.value, orDash(c.CoreURL)),
 			marker,
 		})

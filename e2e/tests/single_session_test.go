@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/cli/e2e/agents"
 	"github.com/entireio/cli/e2e/testutil"
 	"github.com/stretchr/testify/assert"
 )
@@ -86,7 +87,9 @@ func TestSingleSessionAgentCommitInTurn(t *testing.T) {
 
 // TestSingleSessionSubagentCommitInTurn: one prompt with subagent creates a file and commits it.
 // Expects both an initial checkpoint (post-commit) and a catchup checkpoint
-// (end-of-turn) referencing the same checkpoint ID.
+// (end-of-turn) referencing the same checkpoint ID. A background subagent
+// commits after the parent's turn has ended, so there is no catchup; its
+// commit's checkpoint must carry the subagent's task record and file instead.
 func TestSingleSessionSubagentCommitInTurn(t *testing.T) {
 	testutil.ForEachAgent(t, 2*time.Minute, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
 		if s.Agent.Name() == "copilot-cli" {
@@ -106,6 +109,11 @@ func TestSingleSessionSubagentCommitInTurn(t *testing.T) {
 
 		cpID := testutil.AssertHasCheckpointTrailer(t, s.Dir, "HEAD")
 		testutil.AssertCheckpointExists(t, s.Dir, cpID)
+		if agents.RunsSubagentsInBackground(s.Agent) {
+			testutil.AssertCheckpointHasTaskRecord(t, s.Dir, cpID)
+			assert.Contains(t, testutil.ReadCheckpointMetadata(t, s.Dir, cpID).FilesTouched, "docs/red.md")
+			return
+		}
 		testutil.AssertCheckpointInLastN(t, s.Dir, cpID, 2)
 	})
 }

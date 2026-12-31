@@ -63,13 +63,9 @@ func loadNativeRepo(ctx context.Context, c *coreapi.Client, ref mirrorRepoRef) (
 // primary and region instead of a generic refusal, and costs no round trip
 // because both inputs were already fetched.
 func checkNativeMirrorTarget(repo *coreapi.Repo, clusters []coreapi.Cluster, clusterSlug, ref string) error {
-	// Provider is optional on the wire, so an UNSET one is "the server did not
-	// say" and is left for the server to judge — the same reasoning the state
-	// check below applies, and the same `repo protection` uses. Only a value
-	// that definitely names another forge is refused here; failing closed on ""
-	// would reject every repo whose provider the response omits, with a message
-	// quoting an empty string.
-	if provider := repo.Provider.Or(""); provider != "" && provider != repoProviderEntire {
+	// An empty provider is left for the server to judge. Only a value that
+	// names another forge is refused here.
+	if provider := repo.Provider; provider != "" && provider != repoProviderEntire {
 		return fmt.Errorf("repo %s is not an Entire-native repository (provider %q); only native repos have native mirrors", ref, provider)
 	}
 	// State is an open string on the client, so an UNSET one is "the server
@@ -113,10 +109,10 @@ func clusterSlugs(clusters []coreapi.Cluster) []string {
 	return out
 }
 
-// nativeRefOf renders a parsed native ref back into the /et/<project>/<repo>
+// nativeRefOf renders a parsed native ref back into the et/<project>/<repo>
 // spelling, so every message names the repo the way the user must type it.
 func nativeRefOf(ref mirrorRepoRef) string {
-	return "/" + nativeCloneForge + "/" + ref.owner + "/" + ref.repo
+	return qualifyRepoRef(nativeCloneForge, ref.owner+"/"+ref.repo)
 }
 
 // errNativeMirrorSuspended and errNativeMirrorFailed are the terminal
@@ -445,7 +441,7 @@ func runNativeRepoView(cmd *cobra.Command, ref, clusterHost string, authoritativ
 		// found this repo carries the server's full name for it and covers that
 		// window. When the resolution carried no name either, the repo's own
 		// name is all there is.
-		name := strings.TrimSpace(repo.Path.Or(""))
+		name := trimRefPrefix(strings.TrimSpace(repo.Path.Or("")))
 		if name == "" {
 			name = resolved.Name
 		}
@@ -514,8 +510,7 @@ func runNativeRepoView(cmd *cobra.Command, ref, clusterHost string, authoritativ
 			// reporting the failure as a warning instead of an error. Promising
 			// it "without a readiness check" named a recovery step that does
 			// not exist.
-			fmt.Fprintf(cmd.ErrOrStderr(), "%v\nRun entire repo view %s without --authoritative to see the repository with its STATUS unknown.\n", renderRepoReadError(aerr), ref)
-			return NewSilentError(aerr)
+			return printSilentErrorf(cmd.ErrOrStderr(), aerr, "%v\nRun entire repo view %s without --authoritative to see the repository with its STATUS unknown.\n", renderRepoReadError(aerr), ref)
 		case authoritative:
 			// Any other failure of the authoritative read is a real error under
 			// the flag, and reads better as itself than as a readiness hint.

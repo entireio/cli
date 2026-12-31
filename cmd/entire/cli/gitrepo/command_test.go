@@ -20,8 +20,7 @@ func TestHashWorktreeFiles_HungCleanFilterDiesOnCancel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fixture's clean filter is a POSIX sleep")
 	}
-	// Not parallel: isolateGitConfig uses t.Setenv.
-	isolateGitConfig(t)
+	t.Parallel()
 	dir := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()

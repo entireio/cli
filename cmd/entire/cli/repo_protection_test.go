@@ -75,12 +75,7 @@ func (f *fakeProtectionServer) handler(t *testing.T) http.HandlerFunc {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			repo := &coreapi.Repo{
-				ID: testProtectionRepoULID, Name: "web", OwningProjectId: testProjectULID,
-			}
-			// An empty provider stands in for a core that predates the
-			// field: it must be absent from the body, not sent as "".
-			if provider != "" {
-				repo.Provider = coreapi.NewOptString(provider)
+				ID: testProtectionRepoULID, Name: "web", OwningProjectId: testProjectULID, Provider: provider,
 			}
 			if err := printJSON(w, repo); err != nil {
 				t.Errorf("encode repo response: %v", err)
@@ -340,12 +335,6 @@ func TestRepoProtection_NameNeedsProject(t *testing.T) {
 	assert.Empty(t, fake.patches)
 }
 
-// "Nothing is protected yet." asserts that nothing protects this repository,
-// so it needs the provider to be positively "entire". `provider` is optional
-// (an older core omits it) and open (its enum is stripped, so a forge added
-// later decodes verbatim), and the lookup can fail outright — each of those
-// is "we could not find out", and answering it with the native sentence is
-// how an empty list would come to hide a mirror's upstream rules.
 func TestRepoProtection_EmptyListNeedsAPositivelyNativeProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -355,7 +344,7 @@ func TestRepoProtection_EmptyListNeedsAPositivelyNativeProvider(t *testing.T) {
 	}{
 		{name: "native", provider: repoProviderEntire, want: protectionEmpty},
 		{name: "mirror", provider: repoProviderGitHub, want: protectionMirrorNote},
-		{name: "absent", provider: "", want: protectionUnknownNote},
+		{name: "empty", provider: "", want: protectionUnknownNote},
 		{name: "unknown forge", provider: "gitlab", want: protectionUnknownNote},
 		{name: "lookup failed", provider: repoProviderEntire, getFails: true, want: ""},
 	} {

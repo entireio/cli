@@ -643,6 +643,11 @@ func TestParseCheckpointRemoteFlag(t *testing.T) {
 		{name: "unsupported provider", value: "bitbucket:org/repo", wantErr: `unsupported provider "bitbucket" (supported: github, gitlab)`},
 		{name: "missing colon", value: "org/repo", wantErr: "expected format provider:owner/repo"},
 		{name: "missing repo slash", value: "github:repo", wantErr: "repo must be in owner/name format"},
+		{name: "empty owner", value: "github:/attacker/loot", wantErr: "repo must be in owner/name format"},
+		{name: "dot segment", value: "github:org/../attacker/loot", wantErr: "repo must be in owner/name format"},
+		{name: "empty segment", value: "gitlab:group//project", wantErr: "repo must be in owner/name format"},
+		{name: "trailing slash", value: "github:org/repo/", wantErr: "repo must be in owner/name format"},
+		{name: "query string", value: "github:org/repo?x", wantErr: "repo must be in owner/name format"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

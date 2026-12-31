@@ -82,8 +82,22 @@ type rolloutSubAgentActivity struct {
 // item_completed line whose item it can read (Kind other included) and that
 // has an ID.
 func DecodeRollout(line []byte) (Item, bool) {
+	return decodeRollout(line, "item_completed")
+}
+
+// DecodeRolloutStart reads an item at issue time. The regular rollout
+// decoder remains completion-only for consumers building compact messages.
+func DecodeRolloutStart(line []byte) (Item, bool) {
+	it, ok := decodeRollout(line, "item_started")
+	if ok {
+		it.Status = StatusInProgress
+	}
+	return it, ok
+}
+
+func decodeRollout(line []byte, event string) (Item, bool) {
 	var l rolloutLine
-	if err := json.Unmarshal(line, &l); err != nil || l.Type != "event_msg" || l.Payload.Type != "item_completed" {
+	if err := json.Unmarshal(line, &l); err != nil || l.Type != "event_msg" || l.Payload.Type != event {
 		return Item{}, false
 	}
 	var head rolloutItem
@@ -127,7 +141,7 @@ func decodeRolloutBody(it *Item, head rolloutItem, raw json.RawMessage) bool {
 			return false
 		}
 		it.Kind, it.Status = KindCommand, status(c.Status, StatusCompleted)
-		it.Command, it.CWD = scriptOfArgv(c.Command), pathOfFileURI(c.CWD)
+		it.Command, it.CWD = scriptOfArgv(c.Command), PathOfFileURI(c.CWD)
 		it.Output, it.ExitCode = c.AggregatedOutput, c.ExitCode
 	case "FileChange":
 		var f rolloutFileChange
@@ -186,16 +200,21 @@ func decodeRolloutBody(it *Item, head rolloutItem, raw json.RawMessage) bool {
 	return true
 }
 
-// pathOfFileURI is the path of a file:// URI (the rollout's cwd), or s itself
-// when it isn't one.
-func pathOfFileURI(s string) string {
+// PathOfFileURI is the path of a file:// URI (the rollout's command cwd), or s
+// itself when it isn't one. Codex writes a Windows UNC path's server as the
+// URI's host, so a host other than localhost is kept: file://server/share/dir
+// is //server/share/dir.
+func PathOfFileURI(s string) string {
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme != "file" {
 		return s
 	}
 	p := u.Path
-	// file:///C:/dir is the Windows path C:/dir.
-	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+	switch {
+	case u.Host != "" && u.Host != "localhost":
+		return "//" + u.Host + p
+	case len(p) >= 3 && p[0] == '/' && p[2] == ':':
+		// file:///C:/dir is the Windows path C:/dir.
 		p = p[1:]
 	}
 	return p

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/versioninfo"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/httpclient"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -89,9 +89,13 @@ func ResolveControlPlaneTargetForCluster(ctx context.Context, clusterHost string
 	if err != nil {
 		return ControlPlaneTarget{}, err
 	}
-	// Cluster discovery announces an auto-selected login itself.
-	if f, selected, ok, serr := activeContextIn(); serr == nil && ok && selected.Name == c.Name {
-		announceContext(len(f.Contexts), c)
+	// A caller that silenced the notice (clusterdiscovery.WithoutLoginNotice)
+	// hears nothing about the login acting.
+	if !clusterdiscovery.LoginNoticeSilenced(ctx) {
+		// Cluster discovery announces an auto-selected login itself.
+		if f, selected, ok, serr := activeContextIn(); serr == nil && ok && selected.Name == c.Name {
+			announceContext(len(f.Contexts), c)
+		}
 	}
 	return targetForContext(c)
 }

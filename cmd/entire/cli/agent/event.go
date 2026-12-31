@@ -44,8 +44,9 @@ const (
 	// for subsequent TurnStart/TurnEnd events in the same session.
 	ModelUpdate
 
-	// ToolUse indicates the agent ran a tool that touched files mid-turn.
-	// Carries ModifiedFiles/NewFiles/DeletedFiles so the framework can populate
+	// ToolUse indicates the agent ran a tool mid-turn, which shows the session
+	// is still running. A tool that touched files carries
+	// ModifiedFiles/NewFiles/DeletedFiles so the framework can populate
 	// state.FilesTouched incrementally — without this, agents like Codex that
 	// commit mid-turn (before TurnEnd fires) have no per-tool file accounting,
 	// and the carry-forward path falls back to whole-transcript extraction.
@@ -93,6 +94,13 @@ type Event struct {
 
 	// SessionRef is an agent-specific reference to the transcript (typically a file path).
 	SessionRef string
+
+	// TranscriptRefused, on TurnStart and TurnEnd, means the agent named a
+	// session file that is not in its transcript format, so SessionRef is
+	// empty. Unlike an event that simply has no transcript, the turn's files
+	// are still recorded and its commits still get checkpoints, without a
+	// transcript.
+	TranscriptRefused bool
 
 	// Prompt is the user's prompt text (populated on TurnStart events).
 	Prompt string
@@ -211,6 +219,17 @@ type Event struct {
 	// Used when both SubagentType and TaskDescription are empty (agents that don't provide
 	// these fields directly parse them from ToolInput).
 	ToolInput json.RawMessage
+
+	// SessionIntent is the intent a ToolUse event's shell call published
+	// (transcript.SessionIntentFromCommand), already normalized but not yet
+	// redacted. Empty when the call published none.
+	SessionIntent string
+
+	// EndsSessionIntent marks a ToolUse event that ends the session's intent
+	// without ending the session: an agent whose close signal cannot safely
+	// be a SessionEnd still removes its session from the intents list. The
+	// handler then ignores every other ToolUse field.
+	EndsSessionIntent bool
 
 	// SubagentType is the kind of subagent (for SubagentStart/SubagentEnd events).
 	// Used with TaskDescription instead of ToolInput

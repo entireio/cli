@@ -280,6 +280,24 @@ func (s *Store) ReadSessionMetadata(_ context.Context, checkpointID id.Checkpoin
 	return &meta, nil
 }
 
+func (s *Store) ReadSessionsMetadata(_ context.Context, checkpointID id.CheckpointID) ([]cp.SessionMetadataResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sc, err := s.load(checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	if sc == nil {
+		return nil, cp.ErrCheckpointNotFound
+	}
+	results := make([]cp.SessionMetadataResult, len(sc.Sessions))
+	for i := range sc.Sessions {
+		meta := sc.Sessions[i].Metadata
+		results[i].Metadata = &meta
+	}
+	return results, nil
+}
+
 func (s *Store) ReadSessionPrompts(_ context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -426,6 +444,8 @@ func metadataFromWriteOptions(opts cp.WriteOptions) cp.Metadata {
 		Agent:                       opts.Agent,
 		Model:                       opts.Model,
 		TurnID:                      opts.TurnID,
+		PreviousCheckpointID:        opts.PreviousCheckpointID,
+		CrossRepo:                   opts.CrossRepo,
 		TranscriptIdentifierAtStart: opts.TranscriptIdentifierAtStart,
 		CheckpointTranscriptStart:   opts.CheckpointTranscriptStart,
 		TranscriptLinesAtStart:      opts.CheckpointTranscriptStart, //nolint:staticcheck // deliberate: git writes both so older CLIs can still read the metadata
@@ -449,6 +469,7 @@ func upsertSession(sessions []storedSession, session storedSession) []storedSess
 		// session through the overwrite, as the git store does.
 		session.Metadata.LegacyInitialAttribution = sessions[idx].Metadata.LegacyInitialAttribution
 		session.Metadata.LegacyPromptAttributions = sessions[idx].Metadata.LegacyPromptAttributions
+		session.Metadata.PreviousCheckpointID = checkpoint.KeepPreviousCheckpointID(sessions[idx].Metadata.PreviousCheckpointID, session.Metadata.PreviousCheckpointID)
 		sessions[idx] = session
 		return sessions
 	}

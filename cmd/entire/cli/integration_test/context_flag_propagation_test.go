@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 // cloneRefUnderTest is passed verbatim to `git clone`, which is what keeps this
@@ -48,7 +48,7 @@ func TestRepoClone_ContextFlagReachesGit(t *testing.T) {
 	cfgDir := t.TempDir()
 	require.NoError(t, contexts.Save(cfgDir, &contexts.File{
 		Contexts: []*contexts.Context{{
-			Name: "staging", CoreURL: "https://us.auth.partial.to", Handle: "me", KeychainService: "kc:staging",
+			Name: "staging", CoreURL: "https://us.auth.partial.to", Sub: "me", KeychainService: "kc:staging",
 		}},
 	}))
 

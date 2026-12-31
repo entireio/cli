@@ -68,6 +68,11 @@ func (s *interruptedRecoveryStore) ReadSessionMetadata(context.Context, id.Check
 	}, nil
 }
 
+func (s *interruptedRecoveryStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]cpkg.SessionMetadataResult, error) {
+	meta, err := s.ReadSessionMetadata(ctx, checkpointID, 0)
+	return []cpkg.SessionMetadataResult{{Metadata: meta, Err: err}}, nil
+}
+
 func (s *interruptedRecoveryStore) ReadSessionContent(context.Context, id.CheckpointID, int) (*cpkg.SessionContent, error) {
 	if s.failAt == "content" {
 		return nil, errors.New("content read failed")
@@ -143,7 +148,7 @@ func TestPostCommitProcessSessionLocked_PreservesDifferentReservedAttempt(t *tes
 
 	_, _, condensed := (&ManualCommitStrategy{}).postCommitProcessSessionLocked(
 		context.Background(), nil, state, nil, commitID, nil, nil, "", "",
-		nil, nil, nil, 0, nil, false,
+		nil, nil, nil, 0, nil, originUnknown,
 	)
 
 	require.False(t, condensed)

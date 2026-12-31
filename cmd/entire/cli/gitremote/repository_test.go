@@ -2,6 +2,8 @@ package gitremote
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -86,4 +88,158 @@ func TestResolveRepository_SSHHostAlias(t *testing.T) {
 		_, ok := ResolveRepository(ctx, "", nil, "git@github-work:acme/widgets.git")
 		assert.False(t, ok)
 	})
+}
+
+func TestResolveSSH(t *testing.T) {
+	t.Parallel()
+	// configEnv returns a hermetic env whose global gitconfig holds content.
+	configEnv := func(t *testing.T, content string, extra ...string) []string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "gitconfig")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		env := []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + t.TempDir(),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=" + path,
+		}
+		return append(env, extra...)
+	}
+	tests := []struct {
+		name   string
+		config string
+		extra  []string
+		want   SSHInvocation
+		wantOK bool
+	}{
+		{name: "nothing set", want: SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH}, wantOK: true},
+		{
+			name:   "GIT_SSH_COMMAND beats core.sshCommand",
+			config: "[core]\n\tsshCommand = from-config\n",
+			extra:  []string{"GIT_SSH_COMMAND=from-env"},
+			want:   SSHInvocation{Command: "from-env"},
+			wantOK: true,
+		},
+		{
+			name:   "core.sshCommand beats GIT_SSH, last value wins",
+			config: "[core]\n\tsshCommand = first\n\tsshCommand = second\n",
+			extra:  []string{"GIT_SSH=/usr/bin/plink"},
+			want:   SSHInvocation{Command: "second"},
+			wantOK: true,
+		},
+		{
+			name:   "multi-line core.sshCommand is kept whole",
+			config: "[core]\n\tsshCommand = \"first\\nsecond\"\n",
+			want:   SSHInvocation{Command: "first\nsecond"},
+			wantOK: true,
+		},
+		{
+			name:   "GIT_SSH is quoted and detected from its program name",
+			extra:  []string{`GIT_SSH=C:\PuTTY\plink.exe`},
+			want:   SSHInvocation{Command: `'C:\PuTTY\plink.exe'`, Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "GIT_SSH_VARIANT beats ssh.variant",
+			config: "[ssh]\n\tvariant = simple\n",
+			extra:  []string{"GIT_SSH_VARIANT=plink"},
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "GIT_SSH_VARIANT=auto detects from the name, ignoring ssh.variant",
+			config: "[ssh]\n\tvariant = plink\n",
+			extra:  []string{"GIT_SSH_VARIANT=auto"},
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
+			wantOK: true,
+		},
+		{
+			name:   "empty GIT_SSH_VARIANT means OpenSSH",
+			extra:  []string{"GIT_SSH_COMMAND=my-wrapper", "GIT_SSH_VARIANT="},
+			want:   SSHInvocation{Command: "my-wrapper", Variant: SSHVariantOpenSSH},
+			wantOK: true,
+		},
+		{
+			name:   "ssh.variant from config",
+			config: "[ssh]\n\tvariant = putty\n",
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "valueless ssh.variant (git rejects it) is not read as a value",
+			config: "[ssh]\n\tvariant\n",
+			extra:  []string{"GIT_SSH=plink.exe"},
+			want:   SSHInvocation{Command: "plink.exe", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "a later valueless ssh.variant (git rejects it) is not read as a value",
+			config: "[ssh]\n\tvariant = plink\n[ssh]\n\tvariant\n",
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
+			wantOK: true,
+		},
+		{
+			name:   "a later valueless core.sshCommand (git rejects it) is not read as a value",
+			config: "[core]\n\tsshCommand = my-wrapper\n[core]\n\tsshCommand\n",
+			extra:  []string{"GIT_SSH=plink"},
+			want:   SSHInvocation{Command: "plink", Variant: SSHVariantPlink},
+			wantOK: true,
+		},
+		{
+			name:   "TortoisePlink takes no options",
+			extra:  []string{`GIT_SSH=/opt/TortoisePlink`},
+			want:   SSHInvocation{Command: "/opt/TortoisePlink", Variant: SSHVariantNoOptions},
+			wantOK: true,
+		},
+		{
+			name:   "unreadable config is not ok",
+			config: "[core\n\tsshCommand = my-ssh\n",
+			want:   SSHInvocation{Command: "ssh", Variant: SSHVariantOpenSSH},
+			wantOK: false,
+		},
+		{
+			name:   "unreadable config does not matter under GIT_SSH_COMMAND",
+			config: "[core\n\tsshCommand = my-ssh\n",
+			extra:  []string{"GIT_SSH_COMMAND=ssh -v"},
+			want:   SSHInvocation{Command: "ssh -v", Variant: SSHVariantOpenSSH},
+			wantOK: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := ResolveSSH(context.Background(), t.TempDir(), configEnv(t, tt.config, tt.extra...))
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestFirstCmdlineWord(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{in: "ssh -i key", want: "ssh", ok: true},
+		{in: "  plink", want: "plink", ok: true},
+		{in: `'C:\Program Files\plink.exe' -batch`, want: `C:\Program Files\plink.exe`, ok: true},
+		// As in git's split_cmdline, a backslash escapes outside single quotes.
+		{in: `"C:\Program Files\plink.exe"`, want: `C:Program Filesplink.exe`, ok: true},
+		{in: `/opt/my\ ssh -v`, want: `/opt/my ssh`, ok: true},
+		{in: `"/opt/my dir/ssh" -v`, want: "/opt/my dir/ssh", ok: true},
+		// The form shellQuoteProgram gives a GIT_SSH path containing a quote.
+		{in: `'C:\Program Files\it'\''s\ssh.exe' -v`, want: `C:\Program Files\it's\ssh.exe`, ok: true},
+		{in: `'unterminated`, ok: false},
+		{in: `ssh\`, ok: false},
+		{in: "", ok: false},
+		{in: "   ", ok: false},
+	}
+	assert.Equal(t, `'C:\Program Files\it'\''s\ssh.exe'`, shellQuoteProgram(`C:\Program Files\it's\ssh.exe`))
+	for _, tt := range tests {
+		got, ok := firstCmdlineWord(tt.in)
+		assert.Equal(t, tt.ok, ok, tt.in)
+		assert.Equal(t, tt.want, got, tt.in)
+	}
 }

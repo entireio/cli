@@ -3,7 +3,6 @@ package antigravity
 import (
 	"context"
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -38,16 +37,16 @@ import (
 //
 //nolint:unparam // error return is part of the SkillDiscoverer contract
 func (a *AntigravityAgent) DiscoverReviewSkills(ctx context.Context) ([]agent.DiscoveredSkill, error) {
-	home, err := os.UserHomeDir()
+	home, err := geminiHome()
 	if err != nil {
-		logging.Debug(ctx, "antigravity discovery: UserHomeDir failed", slog.String("error", err.Error()))
+		logging.Debug(ctx, "antigravity discovery: agy home unresolved", slog.String("error", err.Error()))
 		return nil, nil
 	}
 
 	var found []agent.DiscoveredSkill
-	found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(home, ".gemini", "config", "skills"), "", skilldiscovery.SlashForm)...)
-	found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(home, ".gemini", "antigravity-cli", "skills"), "", skilldiscovery.SlashForm)...)
-	found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(home, ".gemini", "skills"), "", skilldiscovery.SlashForm)...)
+	found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(home, "config", "skills"), "", skilldiscovery.SlashForm)...)
+	found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(home, "antigravity-cli", "skills"), "", skilldiscovery.SlashForm)...)
+	found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(home, "skills"), "", skilldiscovery.SlashForm)...)
 	if root, rootErr := paths.WorktreeRoot(ctx); rootErr == nil {
 		found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(root, ".agents", "skills"), "", skilldiscovery.SlashForm)...)
 		found = append(found, skilldiscovery.ScanSkillsDir(ctx, filepath.Join(root, ".agent", "skills"), "", skilldiscovery.SlashForm)...)

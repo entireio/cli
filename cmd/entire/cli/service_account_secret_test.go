@@ -65,7 +65,7 @@ func TestSASecretCreate(t *testing.T) {
 		stdout, stderr, err := runSAFull(t, srv.URL, "secret", "create", "acme/ci")
 		require.NoError(t, err)
 		require.Equal(t, saTestSecret+"\n", stdout)
-		require.Contains(t, stderr, "✓ Created secret "+saTestSecretID+" for acme/ci")
+		require.Contains(t, stderr, "✓ Created secret "+saTestSecretID+" for et/acme/ci")
 		require.Contains(t, stderr, "not shown again")
 		require.NotContains(t, stderr, saTestSecret)
 		require.Empty(t, f.body(route), "no flag sends no body, so core picks its default")
@@ -105,9 +105,9 @@ func TestSASecretCreate(t *testing.T) {
 		want   string
 	}{
 		{"typed limit", http.StatusConflict, "service account already holds the maximum number of active secrets; delete one first", saProblemSecretLimit,
-			"acme/ci (" + saTestID + ") already holds two unexpired secrets; delete one first (entire service-account secret list acme/ci)"},
+			"et/acme/ci (" + saTestID + ") already holds two unexpired secrets; delete one first (entire service-account secret list acme/ci)"},
 		{"403 keeps core's reason", http.StatusForbidden, "creating a service account secret needs a person's own session", "",
-			"cannot create a secret for acme/ci (" + saTestID + "): creating a service account secret needs a person's own session"},
+			"cannot create a secret for et/acme/ci (" + saTestID + "): creating a service account secret needs a person's own session"},
 		{"other errors pass through", http.StatusServiceUnavailable, "service account secrets not configured", "", "service account secrets not configured"},
 	}
 	for _, tc := range refusals {
@@ -165,7 +165,7 @@ func TestSASecretDelete(t *testing.T) {
 		f, srv := newSAFakeCore(t)
 		out, err := runSA(t, srv.URL, "secret", "delete", "acme/ci", saTestSecretID)
 		require.NoError(t, err)
-		require.Contains(t, out, "✓ Deleted secret "+saTestSecretID+" from acme/ci")
+		require.Contains(t, out, "✓ Deleted secret "+saTestSecretID+" from et/acme/ci")
 		require.Contains(t, f.callList(), route)
 	})
 

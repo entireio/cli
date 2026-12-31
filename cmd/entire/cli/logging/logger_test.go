@@ -553,3 +553,23 @@ func TestLog_ContextSessionIDIsScoped(t *testing.T) {
 		}
 	}
 }
+
+// A process about to wait a long time flushes what it logged so far, so the
+// line is on disk while it waits; a context without a file logger is a no-op.
+func TestFlush_WritesBufferedLinesBeforeClose(t *testing.T) {
+	t.Parallel()
+	l, path := newTestLogger(t, slog.LevelDebug)
+	ctx := WithLogger(context.Background(), l)
+	Debug(ctx, "waiting for a lock")
+
+	Flush(ctx)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if !strings.Contains(string(data), "waiting for a lock") {
+		t.Fatalf("flushed log lacks the line: %q", data)
+	}
+	Flush(context.Background())
+}

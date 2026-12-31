@@ -1,0 +1,288 @@
+package transcript
+
+import (
+	"bytes"
+	"encoding/json"
+	"path"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Session intent is the agent's own one-line statement of what its session is
+// trying to do. Entire asks agents to publish it by running a shell command
+// that does nothing but print a marked line:
+//
+//	echo "Entire-Session-Intent: <goal>"
+//
+// The tool call lands in the agent's transcript like any other. Converters
+// and the fold recognize it and emit a BlockSessionIntent block right after
+// the tool_use block, so readers find the intent without knowing each agent's
+// tool names and input shapes. The tool_use block itself is kept unchanged.
+const (
+	// SessionIntentMarker prefixes the intent in the echoed line.
+	SessionIntentMarker = "Entire-Session-Intent:"
+
+	// MaxSessionIntentRunes caps a stored intent; longer text is truncated.
+	MaxSessionIntentRunes = 200
+)
+
+var sessionIntentMarkerBytes = []byte(SessionIntentMarker)
+
+// SessionIntent is one intent a session published.
+type SessionIntent struct {
+	Text      string
+	Timestamp string // the timestamp of the line that carries it, if any
+}
+
+// SessionIntents returns the session intents in lines, oldest first. The
+// last one is the session's current intent.
+func SessionIntents(lines []Line) []SessionIntent {
+	var out []SessionIntent
+	for _, l := range lines {
+		for _, b := range l.Blocks {
+			if b.Type == BlockSessionIntent && b.Text != "" {
+				out = append(out, SessionIntent{Text: b.Text, Timestamp: l.Timestamp})
+			}
+		}
+	}
+	return out
+}
+
+// SessionIntentFromCommand returns the intent a shell command publishes. The
+// command must be a single echo of the marked line and nothing else: an echo
+// chained with other commands, or one whose argument the shell would expand,
+// is not an intent. The returned text is normalized: control characters and
+// runs of whitespace become single spaces, and it is cut to
+// MaxSessionIntentRunes.
+func SessionIntentFromCommand(command string) (string, bool) {
+	words, ok := splitPlainShellWords(command)
+	if !ok || len(words) < 2 || words[0] != "echo" {
+		return "", false
+	}
+	return sessionIntentFromEchoArgs(words[1:])
+}
+
+// sessionIntentFromEchoArgs reads the intent from echo's arguments. Shells
+// disagree on what echo does with a flag or a backslash: bash's echo takes -n
+// and prints a backslash as it is, while zsh's and dash's print some flags
+// and interpret backslash escapes. Only an echo that prints the same line in
+// all of them is read, so the marker must come first and the text must hold
+// no backslash.
+func sessionIntentFromEchoArgs(args []string) (string, bool) {
+	text, ok := strings.CutPrefix(strings.Join(args, " "), SessionIntentMarker)
+	if !ok || strings.ContainsRune(text, '\\') {
+		return "", false
+	}
+	return normalizeSessionIntent(text)
+}
+
+// sessionIntentFromArgv reads the intent from a command given as an argument
+// vector, as some Codex shell tools record it: either a shell running a
+// script (["bash", "-lc", "<script>"]) or echo run directly. Other programs
+// take -c too (grep -c counts matches), so the first word must be a shell.
+func sessionIntentFromArgv(argv []string) (string, bool) {
+	switch {
+	case len(argv) == 3 && isShell(argv[0]) && (argv[1] == "-c" || argv[1] == "-lc"):
+		return SessionIntentFromCommand(argv[2])
+	case len(argv) >= 2 && argv[0] == "echo":
+		return sessionIntentFromEchoArgs(argv[1:])
+	}
+	return "", false
+}
+
+// sessionIntentFromToolInput reads the intent from a tool_use block's input.
+// Agents name their shell tools differently (Bash, bash, Execute,
+// run_shell_command, shell, exec_command), but all of them put the command in
+// a "command" or "cmd" field, as a string or an argument vector.
+func sessionIntentFromToolInput(input json.RawMessage) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(input, &fields) != nil {
+		return "", false
+	}
+	for _, key := range []string{"command", "cmd"} {
+		raw, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var command string
+		if json.Unmarshal(raw, &command) == nil {
+			return SessionIntentFromCommand(command)
+		}
+		var argv []string
+		if json.Unmarshal(raw, &argv) == nil {
+			return sessionIntentFromArgv(argv)
+		}
+	}
+	return "", false
+}
+
+// isShell reports whether program, a bare name or a path, is a POSIX shell.
+func isShell(program string) bool {
+	switch path.Base(program) {
+	case "sh", "bash", "zsh", "dash", "ksh":
+		return true
+	}
+	return false
+}
+
+func normalizeSessionIntent(text string) (string, bool) {
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}), " ")
+	if text == "" {
+		return "", false
+	}
+	if utf8.RuneCountInString(text) > MaxSessionIntentRunes {
+		text = strings.TrimSpace(string([]rune(text)[:MaxSessionIntentRunes]))
+	}
+	return text, true
+}
+
+// splitPlainShellWords splits a command into words the way a POSIX shell
+// would, for commands made of literal words only. It returns false for
+// anything the shell would do more with: an unquoted operator or redirection
+// (; & | < > ( ) or a newline), an expansion ($ or a backtick outside single
+// quotes), an unquoted glob, brace or tilde (* ? [ { } ~), an unquoted # or ^
+// (a comment, or a glob operator under zsh's extendedglob), an unquoted =
+// (zsh expands =cmd to the command's path, inside a word too under
+// magicequalsubst), or an unterminated quote.
+//
+// A word must also be one piece: all unquoted, or one quoted string. A
+// backslash escape or a word joined from several pieces (ACME-""1234) would
+// yield text that never appears whole in the command, so a redactor that
+// scanned the command would not have seen it.
+func splitPlainShellWords(command string) ([]string, bool) {
+	var (
+		words   []string
+		word    strings.Builder
+		inWord  bool
+		quoted  bool
+		runes   = []rune(strings.TrimSpace(command))
+		endWord = func() {
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord, quoted = false, false
+			}
+		}
+	)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case r == ' ' || r == '\t':
+			endWord()
+		case strings.ContainsRune(";&|<>()\n$`*?[{}~#^=\\", r):
+			return nil, false
+		case r == '\'':
+			end := indexRune(runes, i+1, '\'')
+			if inWord || end < 0 {
+				return nil, false
+			}
+			word.WriteString(string(runes[i+1 : end]))
+			i, inWord, quoted = end, true, true
+		case r == '"':
+			if inWord {
+				return nil, false
+			}
+			end, ok := readDoubleQuoted(runes, i+1, &word)
+			if !ok {
+				return nil, false
+			}
+			i, inWord, quoted = end, true, true
+		default:
+			if quoted {
+				return nil, false
+			}
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	endWord()
+	return words, true
+}
+
+// readDoubleQuoted appends the double-quoted text starting at runes[start] to
+// word and returns the index of the closing quote. An unescaped $ or backtick
+// would expand, and a backslash would drop itself or a newline and leave text
+// that is not in the command, so all three fail.
+func readDoubleQuoted(runes []rune, start int, word *strings.Builder) (int, bool) {
+	for i := start; i < len(runes); i++ {
+		switch r := runes[i]; r {
+		case '"':
+			return i, true
+		case '$', '`', '\\':
+			return 0, false
+		default:
+			word.WriteRune(r)
+		}
+	}
+	return 0, false
+}
+
+func indexRune(runes []rune, start int, target rune) int {
+	for i := start; i < len(runes); i++ {
+		if runes[i] == target {
+			return i
+		}
+	}
+	return -1
+}
+
+// annotateSessionIntents returns content, a line's content array, with a
+// BlockSessionIntent block after each tool_use block that publishes an
+// intent. Content without the marker, or that is not an array, is returned
+// unchanged, as is a tool_use block already followed by its intent block, so
+// annotating twice changes nothing.
+func annotateSessionIntents(content json.RawMessage) json.RawMessage {
+	if !bytes.Contains(content, sessionIntentMarkerBytes) {
+		return content
+	}
+	var blocks []json.RawMessage
+	if json.Unmarshal(content, &blocks) != nil {
+		return content
+	}
+	out := make([]json.RawMessage, 0, len(blocks))
+	added := false
+	for i, raw := range blocks {
+		out = append(out, raw)
+		var b struct {
+			Type  string          `json:"type"`
+			Input json.RawMessage `json:"input"`
+		}
+		if json.Unmarshal(raw, &b) != nil || b.Type != ContentTypeToolUse || len(b.Input) == 0 {
+			continue
+		}
+		intent, ok := sessionIntentFromToolInput(b.Input)
+		if !ok || (i+1 < len(blocks) && blockTypeOf(blocks[i+1]) == BlockSessionIntent) {
+			continue
+		}
+		enc, err := json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{BlockSessionIntent, intent})
+		if err != nil {
+			continue
+		}
+		out = append(out, enc)
+		added = true
+	}
+	if !added {
+		return content
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return content
+	}
+	return data
+}
+
+func blockTypeOf(raw json.RawMessage) string {
+	var b struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &b) != nil {
+		return ""
+	}
+	return b.Type
+}

@@ -794,6 +794,15 @@ func (r *resumeCheckpointInfoReaderStub) ReadSessionMetadata(_ context.Context, 
 	return &sessions[sessionIndex], nil
 }
 
+func (r *resumeCheckpointInfoReaderStub) ReadSessionsMetadata(_ context.Context, checkpointID id.CheckpointID) ([]checkpoint.SessionMetadataResult, error) {
+	sessions := r.metadata[checkpointID]
+	results := make([]checkpoint.SessionMetadataResult, len(sessions))
+	for i := range sessions {
+		results[i].Metadata = &sessions[i]
+	}
+	return results, nil
+}
+
 func TestReadCheckpointInfoFromStoreUsesLatestSessionMetadata(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)

@@ -130,6 +130,42 @@ func TestFinalizeExitedSessions_StampsLastSeenNotNow(t *testing.T) {
 	}
 }
 
+// A session whose agent exited without a session-end hook still reports the
+// end of its sent intent, so it leaves the intents list. The intent's end is
+// when Entire learned of it, not the backdated session end.
+//
+// Not parallel: setupAttachTestRepo uses t.Chdir, and the test replaces sessionIntentSpawn.
+func TestFinalizeExitedSessions_EndsSentIntent(t *testing.T) {
+	setupAttachTestRepo(t)
+	writeSessionIntentSetting(t, true)
+	ctx := context.Background()
+	spawned := recordIntentSpawns(t)
+
+	store, err := session.NewStateStore(ctx)
+	require.NoError(t, err)
+	const id = "exited-intent-session"
+	lastSeen := time.Now().Add(-72 * time.Hour)
+	require.NoError(t, store.Save(ctx, &session.State{
+		SessionID:           id,
+		Phase:               session.PhaseIdle,
+		StartedAt:           lastSeen.Add(-time.Hour),
+		LastInteractionTime: &lastSeen,
+		Owner:               &proclive.Identity{PID: os.Getpid(), Start: "bogus-start-fingerprint"},
+		SessionIntent:       &session.IntentState{Text: "ship it", SetAt: lastSeen, SentText: "ship it"},
+	}))
+
+	states, err := store.List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, finalizeExitedSessions(ctx, states, time.Time{}))
+
+	got, err := store.Load(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, got.SessionIntent.EndedAt, "the sent intent must be ended")
+	assert.WithinDuration(t, time.Now(), *got.SessionIntent.EndedAt, 5*time.Second, "the intent ends when Entire learned of it")
+	assert.False(t, got.SessionIntent.EndedSent)
+	assert.Equal(t, []string{id}, *spawned, "one sender reports the end")
+}
+
 // Imported sessions are immutable historical records. Even a malformed legacy
 // record that looks non-ended and carries a dead owner must not be finalized.
 // Not parallel: setupAttachTestRepo uses t.Chdir.

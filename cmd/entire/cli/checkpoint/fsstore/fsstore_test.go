@@ -57,6 +57,32 @@ func TestStore_ReadUnknownCheckpoint(t *testing.T) {
 	require.ErrorIs(t, err, cp.ErrCheckpointNotFound)
 }
 
+func TestStore_ReadSessionsMetadataKeepsSessionOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := New(t.TempDir())
+	cid := id.MustCheckpointID("a1b2c3d4e5f6")
+	for _, sessionID := range []string{"sess-1", "sess-2", "sess-3"} {
+		require.NoError(t, store.Write(ctx, cp.Session{
+			CheckpointID: cid,
+			SessionID:    sessionID,
+			Strategy:     "manual-commit",
+			Transcript:   redact.AlreadyRedacted([]byte("transcript of " + sessionID)),
+		}))
+	}
+
+	results, err := store.ReadSessionsMetadata(ctx, cid)
+	require.NoError(t, err)
+	require.Len(t, results, 3)
+	for i, want := range []string{"sess-1", "sess-2", "sess-3"} {
+		require.NoError(t, results[i].Err, "session %d", i)
+		assert.Equal(t, want, results[i].Metadata.SessionID, "session %d", i)
+	}
+
+	_, err = store.ReadSessionsMetadata(ctx, id.MustCheckpointID("ffffffffffff"))
+	require.ErrorIs(t, err, cp.ErrCheckpointNotFound)
+}
+
 func TestStore_BackfillTranscriptReplacesWithoutClobbering(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

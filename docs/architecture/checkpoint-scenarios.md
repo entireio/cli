@@ -94,6 +94,7 @@ sequenceDiagram
     G->>G: EventGitCommit (ACTIVE→ACTIVE)
     G->>G: Condense with provisional transcript
     G->>S: TurnCheckpointIDs += [checkpoint-id]
+    G->>S: CheckpointIDs += [checkpoint-id] (never cleared)
     G->>S: FilesTouched = nil
 
     C->>G: Responds with summary
@@ -107,6 +108,7 @@ sequenceDiagram
 - Agent commits detected by no TTY → fast path adds trailer directly, except for a session whose live agent is provably not an ancestor of the commit (a hookless agent, script or GUI client committing while Claude is mid-turn); that session links only on staged-file overlap
 - **Deferred finalization**: PostCommit saves provisional transcript, HandleTurnEnd updates with full transcript
 - TurnCheckpointIDs tracks mid-turn checkpoints for finalization at stop
+- CheckpointIDs, the session's checkpoint history, gets the same ID and keeps it after turn end; finalize rewrites the checkpoint but keeps the previous checkpoint its metadata recorded (see [Checkpoint history](sessions-and-checkpoints.md#checkpoint-history))
 - If finalize is cut short, fails before writing, or fails to write a checkpoint, the unfinalized IDs stay so a repeated Stop in the same turn retries them; the next turn start clears them
 
 ---
@@ -157,6 +159,7 @@ sequenceDiagram
 - Each commit gets its own unique checkpoint ID (1:1 model)
 - All checkpoints are finalized together at turn end
 - Each checkpoint has the full session transcript for context
+- Each checkpoint records the one before it: checkpoint-2's `previous_checkpoint_id` is checkpoint-1, and checkpoint-1's is the session's checkpoint before this turn (`""` if it is the session's first)
 
 ---
 
@@ -202,6 +205,7 @@ sequenceDiagram
 - **Carry-forward logic**: uncommitted files stay in session state (`StepCount = 1`, transcript offsets reset) so the next commit links to the session
 - Each commit gets its own checkpoint ID (1:1 model)
 - Both checkpoints link to the same session transcript
+- Carry-forward clears `LastCheckpointID` but not `CheckpointIDs`, so checkpoint-2 records checkpoint-1 as its previous checkpoint
 
 ### Content-Aware Carry-Forward
 

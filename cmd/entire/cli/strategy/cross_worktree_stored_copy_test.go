@@ -12,6 +12,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/entiredir"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -181,7 +182,9 @@ func TestStoredSessionRoot_RefusesUntrustedWorktreePaths(t *testing.T) { //nolin
 
 	// Control: the same registered worktree named absolutely IS read, so the
 	// relative case above was refused for how it was named, not for its copy.
-	state := &SessionState{SessionID: sessionID, WorktreePath: linked}
+	linkedID, err := paths.GetWorktreeID(linked)
+	require.NoError(t, err)
+	state := &SessionState{SessionID: sessionID, WorktreePath: linked, WorktreeID: linkedID}
 	transcript, _ := condensationTranscript(context.Background(), nil, state, storedSessionRootOrNil(context.Background(), state))
 	assert.Contains(t, string(transcript), "linked-copy")
 }
@@ -209,8 +212,30 @@ func TestStoredSessionRoot_RefusesSymlinkedEntireInRegisteredWorktree(t *testing
 	registered, err := gitrepo.ListWorktreePaths(t.Context(), mainRoot)
 	require.NoError(t, err)
 	require.Contains(t, registered, filepath.ToSlash(symlinked), "must be refused for its .entire, not for being unregistered")
+	worktreeID, err := paths.GetWorktreeID(symlinked)
+	require.NoError(t, err)
+	state := &SessionState{SessionID: sessionID, WorktreePath: symlinked, WorktreeID: worktreeID}
 
-	assertReadsMainCopy(t, &SessionState{SessionID: sessionID, WorktreePath: symlinked})
+	// Control: the same home with a real .entire is read, so the refusal
+	// below is for the symlink, not for how the home was recorded.
+	link := filepath.Join(symlinked, paths.EntireDir)
+	require.NoError(t, os.Remove(link))
+	writeStoredCopy(t, symlinked, sessionID, "real-entire-copy")
+	root, err := storedSessionRoot(t.Context(), state)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"prompt from real-entire-copy"}, readPromptsIn(root, sessionID))
+	require.NoError(t, os.RemoveAll(link))
+	require.NoError(t, os.Symlink(filepath.Join(elsewhere, paths.EntireDir), link))
+
+	assertReadsMainCopy(t, state)
+	saveSessionMatchState(t.Context(), t, &ManualCommitStrategy{}, mainDir, state)
+	t.Chdir(mainDir)
+	paths.ClearWorktreeRootCache()
+	written, err := OpenSessionEntireDir(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.NoError(t, entiredir.WriteFile(written, "write-probe", []byte("x"), 0o600))
+	assert.FileExists(t, filepath.Join(mainDir, paths.EntireDir, "write-probe"), "the writer followed the symlinked .entire")
+	assert.NoFileExists(t, filepath.Join(elsewhere, paths.EntireDir, "write-probe"))
 }
 
 // assertReadsMainCopy asserts that both condensation reads of state's stored
@@ -243,4 +268,135 @@ func TestStoredSessionFileName_RejectsInvalidSessionID(t *testing.T) {
 	name, err := storedSessionFileName("valid-session", paths.TranscriptFileName)
 	require.NoError(t, err)
 	assert.Equal(t, "metadata/valid-session/"+paths.TranscriptFileName, name)
+}
+
+// assertStoredCopyIn asserts that state's stored copy is read from, and
+// written into, the worktree whose copy carries marker: the readers and the
+// turn-end writer agree on one place.
+func assertStoredCopyIn(t *testing.T, state *SessionState, marker, wantDir string) {
+	t.Helper()
+	root, err := storedSessionRoot(t.Context(), state)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"prompt from " + marker}, readPromptsIn(root, state.SessionID))
+
+	if state.InWorktreeView {
+		return
+	}
+	root, err = OpenSessionEntireDir(t.Context(), state.SessionID)
+	require.NoError(t, err)
+	require.NoError(t, entiredir.WriteFile(root, "write-probe", []byte(marker), 0o600))
+	assert.FileExists(t, filepath.Join(wantDir, paths.EntireDir, "write-probe"))
+	require.NoError(t, root.Remove("write-probe"))
+}
+
+// A linked home moved by `git worktree move`, with another worktree added at
+// its old path, keeps its stored copy where it went: the copy is read from and
+// written to the worktree holding the home's marker, never the one now at the
+// recorded path, whichever worktree the hook runs in.
+func TestStoredSessionRoot_FollowsAMovedHomeNotItsReplacement(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	state := linkedHomeState(t, s, "moved-stored-copy", linkedDir)
+	moved := moveLinked(t, mainDir, linkedDir)
+	createSessionMatchWorktree(t, mainDir, linkedDir, "replacement")
+	writeStoredCopy(t, moved, state.SessionID, "moved-home")
+	writeStoredCopy(t, mainDir, state.SessionID, "main-worktree")
+
+	for name, dir := range map[string]string{"main worktree": mainDir, "moved home": moved, "replacement": linkedDir} {
+		t.Run(name, func(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+			t.Chdir(dir)
+			clearSessionMatchCaches()
+			assertStoredCopyIn(t, mustLoad(t, s, state.SessionID), "moved-home", moved)
+		})
+	}
+
+	// A commit from another worktree's view still reads the home's copy.
+	view := *mustLoad(t, s, state.SessionID)
+	homeID := view.WorktreeID
+	view.WorktreePath, view.WorktreeID = mainDir, ""
+	view.InWorktreeView, view.ViewHomePath, view.ViewHomeID = true, linkedDir, homeID
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	assertStoredCopyIn(t, &view, "moved-home", moved)
+}
+
+// A home git removed and replaced at its path, with nowhere it moved to, has
+// no confirmed home: the copy is the current worktree's, as for a session
+// whose home git no longer lists, and the replacement's is never read.
+func TestStoredSessionRoot_ReplacedHomeFallsBackToTheCurrentWorktree(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	state := linkedHomeState(t, s, "replaced-stored-copy", linkedDir)
+	removeSessionMatchWorktree(mainDir, linkedDir)
+	createSessionMatchWorktree(t, mainDir, linkedDir, "replacement")
+	writeStoredCopy(t, linkedDir, state.SessionID, "replacement")
+	writeStoredCopy(t, mainDir, state.SessionID, "main-worktree")
+
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	assertStoredCopyIn(t, mustLoad(t, s, state.SessionID), "main-worktree", mainDir)
+}
+
+// A marker check that fails says nothing, so a marked home at its recorded
+// path and ID keeps its stored copy: readers, the writer, and the release
+// all use it while the marker is unreadable and after it recovers, so no copy
+// is left where a later read won't look. A hook from a bare root runs only in
+// a home its marker confirms, so it does not follow the session there.
+func TestStoredSessionRoot_UnreadableMarkerKeepsTheHome(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	state := linkedHomeState(t, s, "unreadable-marker", linkedDir)
+	writeStoredCopy(t, linkedDir, state.SessionID, "linked-home")
+	writeStoredCopy(t, mainDir, state.SessionID, "main-worktree")
+
+	markerFile := filepath.Join(adminDir(t, mainDir, linkedDir), worktreeIncarnationFile)
+	original, err := os.ReadFile(markerFile)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(markerFile))
+	require.NoError(t, os.Mkdir(markerFile, 0o700))
+
+	for name, dir := range map[string]string{"main worktree": mainDir, "home": linkedDir} {
+		t.Run(name, func(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+			t.Chdir(dir)
+			clearSessionMatchCaches()
+			assertStoredCopyIn(t, mustLoad(t, s, state.SessionID), "linked-home", linkedDir)
+		})
+	}
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	_, ok := ResolveSessionHomeWorktree(t.Context(), state.SessionID)
+	assert.False(t, ok, "a bare-root hook followed a home its marker did not confirm")
+
+	require.NoError(t, os.Remove(markerFile))
+	require.NoError(t, os.WriteFile(markerFile, original, 0o600))
+	clearSessionMatchCaches()
+	home, ok := ResolveSessionHomeWorktree(t.Context(), state.SessionID)
+	require.True(t, ok, "the recovered marker did not confirm the home")
+	assert.True(t, paths.SameDir(linkedDir, home), "home %s, want %s", home, linkedDir)
+	loaded := mustLoad(t, s, state.SessionID)
+	assertStoredCopyIn(t, loaded, "linked-home", linkedDir)
+	clearStagedFilesIn(t.Context(), storedSessionRootOrNil(t.Context(), loaded), state.SessionID, linkedDir)
+	assertStoredCopyReleased(t, linkedDir, state.SessionID)
+}
+
+// A state written before WorktreeID was recorded has a linked home path and
+// no ID, and nothing in it tells that home from a worktree git re-added at
+// its path. Its home is not confirmed, so its stored copy is read from and
+// written to the current worktree, never the recorded one.
+func TestStoredSessionRoot_StateWithoutWorktreeIDUsesTheCurrentWorktree(t *testing.T) { //nolint:paralleltest // uses t.Chdir
+	mainDir, linkedDir := twoWorktrees(t)
+	s := &ManualCommitStrategy{}
+	sessionID := "state-without-worktree-id"
+	saveSessionMatchState(t.Context(), t, s, mainDir, &SessionState{SessionID: sessionID, WorktreePath: linkedDir})
+	state := mustLoad(t, s, sessionID)
+	state.WorktreeID = ""
+	require.NoError(t, s.saveSessionState(t.Context(), state))
+	writeStoredCopy(t, linkedDir, sessionID, "linked-worktree")
+	writeStoredCopy(t, mainDir, sessionID, "main-worktree")
+
+	t.Chdir(mainDir)
+	clearSessionMatchCaches()
+	loaded := mustLoad(t, s, sessionID)
+	require.Empty(t, loaded.WorktreeID)
+	assertStoredCopyIn(t, loaded, "main-worktree", mainDir)
 }

@@ -38,8 +38,8 @@ func encodeAddOrgMemberRequest(
 	return nil
 }
 
-func encodeConnectOrgCIBuildkiteCredentialRequest(
-	req *ConnectOrgCIBuildkiteCredentialInputBody,
+func encodeCompleteAccountBillingSignupRequest(
+	req *BillingCompleteRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -52,8 +52,78 @@ func encodeConnectOrgCIBuildkiteCredentialRequest(
 	return nil
 }
 
-func encodeConnectOrgCIDepotOrganizationRequest(
-	req *ConnectOrgCIDepotOrganizationInputBody,
+func encodeCompleteOrgBillingSignupRequest(
+	req *BillingCompleteRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeConnectPluginTemplateRequest(
+	req *ConnectPluginTemplateInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateAccountBillingCheckoutPurchaseRequest(
+	req *CreateBillingCheckoutPurchaseRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateAccountBillingPromoRedemptionRequest(
+	req *CreateBillingPromoRedemptionRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateAccountBillingPurchaseRequest(
+	req *CreateBillingPurchaseRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateAccountBillingSettingsSessionRequest(
+	req *BillingSettingsSessionRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -122,6 +192,62 @@ func encodeCreateOrgRequest(
 	return nil
 }
 
+func encodeCreateOrgBillingCheckoutPurchaseRequest(
+	req *CreateBillingCheckoutPurchaseRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateOrgBillingPromoRedemptionRequest(
+	req *CreateBillingPromoRedemptionRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateOrgBillingPurchaseRequest(
+	req *CreateBillingPurchaseRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateOrgBillingSettingsSessionRequest(
+	req *BillingSettingsSessionRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateOrgInvitationRequest(
 	req *CreateOrgInvitationInputBody,
 	r *http.Request,
@@ -150,8 +276,36 @@ func encodeCreatePluginInstallationRequest(
 	return nil
 }
 
+func encodeCreatePluginRegistrationRequest(
+	req *PluginRegistrationOwnerFields,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateProjectRequest(
 	req *CreateProjectInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateProjectInvitationRequest(
+	req *ResourceInvitationBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -178,8 +332,8 @@ func encodeCreateRepoRequest(
 	return nil
 }
 
-func encodeCreateRepoCIWebhookRequest(
-	req *CreateRepoCIWebhookInputBody,
+func encodeCreateRepoInvitationRequest(
+	req *ResourceInvitationBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -220,6 +374,20 @@ func encodeCreateServiceAccountSecretRequest(
 		if req.Set {
 			req.Encode(e)
 		}
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateTeamRequest(
+	req *CreateTeamInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
 	}
 	encoded := e.Bytes()
 	ht.SetBody(r, bytes.NewReader(encoded), contentType)
@@ -296,34 +464,6 @@ func encodeGrantServiceAccountAccessRequest(
 	return nil
 }
 
-func encodeMintOrgCIGitHubActionsCredentialRequest(
-	req *MintOrgCIGitHubActionsCredentialInputBody,
-	r *http.Request,
-) error {
-	const contentType = "application/json"
-	e := new(jx.Encoder)
-	{
-		req.Encode(e)
-	}
-	encoded := e.Bytes()
-	ht.SetBody(r, bytes.NewReader(encoded), contentType)
-	return nil
-}
-
-func encodePatchRepoCIWebhookRequest(
-	req *PatchRepoCIWebhookInputBody,
-	r *http.Request,
-) error {
-	const contentType = "application/json"
-	e := new(jx.Encoder)
-	{
-		req.Encode(e)
-	}
-	encoded := e.Bytes()
-	ht.SetBody(r, bytes.NewReader(encoded), contentType)
-	return nil
-}
-
 func encodePreviewInvitationRequest(
 	req *PreviewInvitationInputBody,
 	r *http.Request,
@@ -338,8 +478,8 @@ func encodePreviewInvitationRequest(
 	return nil
 }
 
-func encodeRegisterOrgCIBuildkiteClusterRequest(
-	req *RegisterOrgCIBuildkiteClusterInputBody,
+func encodeReplacePluginRegistrationRequest(
+	req *PluginRegistrationOwnerFields,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -422,6 +562,20 @@ func encodeSetDefaultBranchRequest(
 	return nil
 }
 
+func encodeSetMyUsernameRequest(
+	req *SetMyUsernameInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeSetPluginInstallationRepositoriesRequest(
 	req *SetPluginInstallationRepositoriesInputBody,
 	r *http.Request,
@@ -450,6 +604,48 @@ func encodeSetRepoVisibilityRequest(
 	return nil
 }
 
+func encodeSetupAccountBillingRequest(
+	req *BillingSetupRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeSetupOrgBillingRequest(
+	req *BillingSetupRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateAccountBillingRequest(
+	req *UpdateBillingRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeUpdateBranchProtectionRequest(
 	req *UpdateBranchProtectionInputBody,
 	r *http.Request,
@@ -464,8 +660,78 @@ func encodeUpdateBranchProtectionRequest(
 	return nil
 }
 
+func encodeUpdateOrgRequest(
+	req *UpdateOrgInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateOrgBillingRequest(
+	req *UpdateBillingRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeUpdateOrgMemberRoleRequest(
 	req *UpdateOrgMemberRoleInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdatePluginInstallationRequest(
+	req *UpdatePluginInstallationInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateTeamRequest(
+	req *UpdateTeamInputBody,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeValidatePluginTemplateConnectRequest(
+	req *ValidatePluginTemplateConnectInputBody,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

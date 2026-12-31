@@ -11,8 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
 )
@@ -77,6 +80,11 @@ type statusError struct {
 
 func (e *statusError) Error() string { return fmt.Sprintf("HTTP %d from %s", e.Code, e.URL) }
 
+// retryPause is how long discovery waits before its one retry; tests shrink it.
+var retryPause = 750 * time.Millisecond
+
+var errRedirectRefused = errors.New("discovery does not follow redirects (trust root)")
+
 // fetchWellKnownJSON GETs https://host+path and decodes a 200 body into
 // out. Transport failures are wrapped under ErrUnreachable; a non-200
 // returns a *statusError so the caller can branch on Code; a malformed
@@ -84,12 +92,11 @@ func (e *statusError) Error() string { return fmt.Sprintf("HTTP %d from %s", e.C
 // https: the response is a trust root (which login servers to honour),
 // so it must be TLS-authenticated — a plaintext fetch would let a
 // network attacker advertise an attacker-controlled issuer.
+//
+// A 502, 504 or dropped connection is retried once after retryPause; the
+// error returned is the last attempt's.
 func fetchWellKnownJSON(ctx context.Context, host, path string, c *http.Client, out any, debugf DebugFunc) error {
 	url := "https://" + host + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("build discovery request: %w", err)
-	}
 	// Refuse redirects. This is a trust-root fetch — the response decides which
 	// login servers we honour — so a 3xx to another origin (or a plaintext
 	// downgrade) from a hostile/misconfigured host must not be followed.
@@ -100,9 +107,29 @@ func fetchWellKnownJSON(ctx context.Context, host, path string, c *http.Client, 
 	}
 	noRedirect := *c
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("discovery does not follow redirects (trust root)")
+		return errRedirectRefused
 	}
-	resp, err := noRedirect.Do(req)
+	err := fetchOnce(ctx, &noRedirect, url, out, debugf)
+	if !isTransient(err) || ctx.Err() != nil {
+		return err
+	}
+	debugf("discovery: retrying in %s", retryPause)
+	timer := time.NewTimer(retryPause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", err, ctx.Err())
+	case <-timer.C:
+	}
+	return fetchOnce(ctx, &noRedirect, url, out, debugf)
+}
+
+func fetchOnce(ctx context.Context, c *http.Client, url string, out any, debugf DebugFunc) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("build discovery request: %w", err)
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		debugf("discovery: %v", err)
 		return fmt.Errorf("%w: %w", ErrUnreachable, err)
@@ -118,6 +145,19 @@ func fetchWellKnownJSON(ctx context.Context, host, path string, c *http.Client, 
 		return fmt.Errorf("decode %s: %w", url, err)
 	}
 	return nil
+}
+
+// isTransient retries a 502, 504 or dropped connection. A 503 is excluded
+// because callers read it as a deliberate answer.
+func isTransient(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.Code == http.StatusBadGateway || se.Code == http.StatusGatewayTimeout
+	}
+	if !errors.Is(err, ErrUnreachable) {
+		return false
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // Discover fetches and parses the cluster's
@@ -162,6 +202,8 @@ type loginTargets struct {
 	// pins the host, so the login follows it. Every other API follows the
 	// selected login instead.
 	autoSelect bool
+	// quiet drops the line naming an auto-selected login (WithoutLoginNotice).
+	quiet bool
 }
 
 // renderLoginHint formats a fatal-ready "no auth context for <subject>"

@@ -30,7 +30,7 @@ var trailFailedCheckConclusions = map[string]bool{
 // because they are printed straight to the terminal.
 func printTrailMergeability(w io.Writer, styles statusStyles, label func(string) string, mg *api.TrailMergeability) {
 	if mg == nil {
-		fmt.Fprintf(w, "  %s%s\n", label("Mergeable: "), "unknown")
+		fmt.Fprintf(w, "  %s%s\n", label("Mergeable:  "), "unknown")
 		return
 	}
 
@@ -38,11 +38,11 @@ func printTrailMergeability(w io.Writer, styles statusStyles, label func(string)
 	if mg.Mergeable {
 		mergeable = styles.render(styles.green, "yes")
 	}
-	fmt.Fprintf(w, "  %s%s\n", label("Mergeable: "), mergeable)
+	fmt.Fprintf(w, "  %s%s\n", label("Mergeable:  "), mergeable)
 	if mg.HeadSHA != nil && strings.TrimSpace(*mg.HeadSHA) != "" {
-		fmt.Fprintf(w, "  %s%s\n", label("Head:      "), shortSHA(tuiutil.SanitizeDisplayText(*mg.HeadSHA)))
+		fmt.Fprintf(w, "  %s%s\n", label("Head:       "), shortSHA(tuiutil.SanitizeDisplayText(*mg.HeadSHA)))
 	}
-	fmt.Fprintf(w, "  %s%s\n", label("Conflicts: "), trailConflictDisplay(styles, mg.ConflictStatus))
+	fmt.Fprintf(w, "  %s%s\n", label("Conflicts:  "), trailConflictDisplay(styles, mg.ConflictStatus))
 
 	printTrailGates(w, styles, label, mg.Gates)
 	printTrailChecks(w, styles, label, mg.Checks)
@@ -63,7 +63,7 @@ func trailConflictDisplay(styles statusStyles, status string) string {
 
 func printTrailGates(w io.Writer, styles statusStyles, label func(string) string, gates []api.TrailGate) {
 	if len(gates) == 0 {
-		fmt.Fprintf(w, "  %s%s\n", label("Gates:     "), "none")
+		fmt.Fprintf(w, "  %s%s\n", label("Gates:      "), "none")
 		return
 	}
 	fmt.Fprintf(w, "  %s\n", label("Gates:"))
@@ -110,17 +110,17 @@ func printTrailChecks(w io.Writer, styles statusStyles, label func(string) strin
 	switch checks.Availability {
 	case api.TrailChecksAvailable:
 	case api.TrailChecksNotApplicable:
-		fmt.Fprintf(w, "  %s%s\n", label("Checks:    "), "not applicable")
+		fmt.Fprintf(w, "  %s%s\n", label("Checks:     "), "not applicable")
 		return
 	case "":
-		fmt.Fprintf(w, "  %s%s\n", label("Checks:    "), "unknown")
+		fmt.Fprintf(w, "  %s%s\n", label("Checks:     "), "unknown")
 		return
 	default:
-		fmt.Fprintf(w, "  %s%s\n", label("Checks:    "), tuiutil.SanitizeDisplayText(checks.Availability))
+		fmt.Fprintf(w, "  %s%s\n", label("Checks:     "), tuiutil.SanitizeDisplayText(checks.Availability))
 		return
 	}
 	if len(checks.Runs) == 0 {
-		fmt.Fprintf(w, "  %s%s\n", label("Checks:    "), "none reported")
+		fmt.Fprintf(w, "  %s%s\n", label("Checks:     "), "none reported")
 		return
 	}
 
@@ -137,7 +137,7 @@ func printTrailChecks(w io.Writer, styles statusStyles, label func(string) strin
 		}
 	}
 	summary := fmt.Sprintf("%d passed · %d running · %d failed (%d total)", passed, running, len(failed), len(checks.Runs))
-	fmt.Fprintf(w, "  %s%s\n", label("Checks:    "), summary)
+	fmt.Fprintf(w, "  %s%s\n", label("Checks:     "), summary)
 
 	names := make([]string, len(failed))
 	nameWidth := 0

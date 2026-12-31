@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ogen-go/ogen/ogenerrors"
 
@@ -208,6 +209,37 @@ func TestProviderSource_BearerAuth(t *testing.T) {
 	})
 }
 
+func TestGetMirror_CredentialTimeout(t *testing.T) {
+	t.Parallel()
+	for _, afterDeadline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after_wait_deadline=%t", afterDeadline), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("credential failure must prevent the mirror request")
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer server.Close()
+			src := &providerSource{provide: func(ctx context.Context) (string, error) {
+				if afterDeadline {
+					<-ctx.Done()
+				}
+				return "", fmt.Errorf("keyring timed out: %w", context.DeadlineExceeded)
+			}}
+			client, err := NewClient(server.URL, src, WithClient(server.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			_, err = client.GetMirror(ctx, GetMirrorParams{MirrorId: "mirror-1"})
+			var credentialErr *CredentialError
+			if !errors.As(err, &credentialErr) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("credential provenance and deadline must survive the generated client: %v", err)
+			}
+		})
+	}
+}
+
 // providerSource must skip SessionAuth so no Cookie header is added — same
 // contract as bearerOnlySource below, asserted here at the unit level.
 func TestProviderSource_SkipsSessionAuth(t *testing.T) {
@@ -291,9 +323,8 @@ func TestListProjectRepos_UnknownEnumValuesPassThrough(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		// Values the current spec's enums did NOT allow, and no
-		// "capabilities": a required-but-unread field must not be needed.
-		if _, err := w.Write([]byte(`{"repos":[{"id":"01H000000000000000000000A1","owningProjectId":"01H000000000000000000000P1","name":"demo","state":"archiving","visibility":"internal","objectFormat":"sha512","provider":"gitlab"}]}`)); err != nil {
+		// Values the current spec's enums did NOT allow.
+		if _, err := w.Write([]byte(`{"repos":[{"id":"01H000000000000000000000A1","owningProjectId":"01H000000000000000000000P1","name":"demo","capabilities":{"canManage":true,"canPush":true,"canPull":true},"state":"archiving","visibility":"internal","objectFormat":"sha512","provider":"gitlab"}]}`)); err != nil {
 			t.Errorf("writing test response: %v", err)
 		}
 	}))
@@ -323,39 +354,22 @@ func TestListProjectRepos_UnknownEnumValuesPassThrough(t *testing.T) {
 	}
 }
 
-// TestListRepos_UnsentRequiredReadFieldsDecode locks in the backward-compat
-// contract for spec/normalize.go's loosenReadModelRequired on RepoIndexEntry:
-// `org` and `provider` ship as "required" upstream, but the CLI reads neither,
-// so a core that predates them — or a mixed-version roll mid-deploy — must not
-// fail the response. ogen's decoder rejects a missing required field outright,
-// which would take out the whole index read rather than one field.
-//
-// RepoIndexEntry gets its own test because ListRepos is the widest consumer of
-// the loosening: the consolidated repos index is what resolveRepoCellTarget
-// routes repo-scoped requests with, and what `search`, `repo mirror` and the
-// dispatch wizard page through. A decode failure here is not one command
-// erroring, it is cell routing and search going dark at once — a materially
-// different blast radius from TestListProjectRepos_UnknownEnumValuesPassThrough,
-// which covers the sibling loosening on Repo.
-//
-// The unknown `permission` value pins the matching loosenReadModelEnums entry
-// in the same request: it was a closed enum upstream, and a value added later
-// must pass through rather than abort the read.
-func TestListRepos_UnsentRequiredReadFieldsDecode(t *testing.T) {
+// TestListRepos_UnknownPermissionPassesThrough pins the loosenReadModelEnums
+// entry for RepoIndexEntry.permission. The repo index routes repo-scoped
+// requests, so a permission value added later must not fail the whole read.
+func TestListRepos_UnknownPermissionPassesThrough(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		// No "org", no "provider", no "candidatesIncomplete" — all required
-		// upstream, none read here. "permission" carries a value the current
-		// spec's enum did NOT allow.
 		if _, err := w.Write([]byte(`{"repos":[{` +
-			`"id":"01H000000000000000000000R1","name":"web","full_name":"gh/acme/web",` +
+			`"id":"01H000000000000000000000R1","name":"web","full_name":"gh/acme/web","repoGroupId":"01H000000000000000000000G1",` +
+			`"org":"acme","provider":"github",` +
 			`"jurisdiction":"us","cell":"aws-us-east-2","clusterSlug":"us","visibility":"private",` +
 			`"permission":"triage",` +
 			`"placements":[{"id":"01H000000000000000000000R1","jurisdiction":"us","cell":"aws-us-east-2","clusterSlug":"us","mirror":false,"status":"ready"}]` +
-			`}],"truncated":false}`)); err != nil {
+			`}],"truncated":false,"candidatesIncomplete":false}`)); err != nil {
 			t.Errorf("writing test response: %v", err)
 		}
 	}))
@@ -368,85 +382,13 @@ func TestListRepos_UnsentRequiredReadFieldsDecode(t *testing.T) {
 
 	out, err := c.ListRepos(context.Background(), ListReposParams{})
 	if err != nil {
-		t.Fatalf("ListRepos without org/provider must not fail (backward-compat), got: %v", err)
+		t.Fatalf("ListRepos with an unknown permission must not fail, got: %v", err)
 	}
 	if len(out.Repos) != 1 {
 		t.Fatalf("Repos len = %d, want 1", len(out.Repos))
 	}
-	entry := out.Repos[0]
-	if entry.Org.IsSet() {
-		t.Errorf("Org.IsSet() = true, want false: an absent field must decode as unset, not fail the read")
-	}
-	if entry.Provider.IsSet() {
-		t.Errorf("Provider.IsSet() = true, want false: an absent field must decode as unset, not fail the read")
-	}
-	if got := entry.Permission.Or(""); got != "triage" {
+	if got := out.Repos[0].Permission.Or(""); got != "triage" {
 		t.Errorf("Permission = %q, want the unknown value %q passed through verbatim", got, "triage")
-	}
-	if got := entry.FullName; got != "gh/acme/web" {
-		t.Errorf("FullName = %q, want the entry to decode intact alongside the absent fields", got)
-	}
-}
-
-// TestListOrgsAndProjects_UnsentCapabilitiesDecode is the same contract for the
-// other two schemas that gained a required `capabilities` the CLI never reads.
-// Cheaper to lose than the repo index, but the loosening is only real if a
-// response without the field actually decodes.
-func TestListOrgsAndProjects_UnsentCapabilitiesDecode(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name string
-		body string
-		call func(*Client) (int, error)
-	}{
-		{
-			name: "orgs",
-			body: `{"orgs":[{"id":"01H000000000000000000000O1","name":"acme","region":"us","createdAt":"2026-01-01T00:00:00Z"}]}`,
-			call: func(c *Client) (int, error) {
-				out, err := c.ListOrgs(context.Background(), ListOrgsParams{})
-				if err != nil {
-					return 0, err
-				}
-				return len(out.Response.Orgs), nil
-			},
-		},
-		{
-			name: "projects",
-			body: `{"projects":[{"id":"01H000000000000000000000P1","name":"core","ownerType":"org","ownerId":"01H000000000000000000000O1","region":"us","createdAt":"2026-01-01T00:00:00Z"}]}`,
-			call: func(c *Client) (int, error) {
-				out, err := c.ListProjects(context.Background(), ListProjectsParams{})
-				if err != nil {
-					return 0, err
-				}
-				return len(out.Projects), nil
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				if _, err := w.Write([]byte(tc.body)); err != nil {
-					t.Errorf("writing test response: %v", err)
-				}
-			}))
-			t.Cleanup(srv.Close)
-
-			c, err := NewClient(srv.URL, bearerOnlySource{})
-			if err != nil {
-				t.Fatalf("NewClient: %v", err)
-			}
-			n, err := tc.call(c)
-			if err != nil {
-				t.Fatalf("list without capabilities must not fail (backward-compat), got: %v", err)
-			}
-			if n != 1 {
-				t.Fatalf("decoded %d item(s), want 1", n)
-			}
-		})
 	}
 }
 
@@ -508,12 +450,11 @@ func rawJSONClient(t *testing.T, body string) *Client {
 
 // TestDetachRepo_UnknownEnumValuesPassThrough: the detach result's precondition
 // slugs and status are documented as growing sets that `entire repo mirror
-// detach` prints, so a new value must decode. Access source and subject type
-// must decode too: an older core still sends them, and `--json` prints them.
+// detach` prints, so a new value must decode.
 func TestDetachRepo_UnknownEnumValuesPassThrough(t *testing.T) {
 	t.Parallel()
 
-	c := rawJSONClient(t, `{"dryRun":false,"eligible":true,"requestedBy":"01H0000000000000000000000A","targetProject":"01H000000000000000000000P1","name":"web","preconditions":[{"precondition":"no-open-trails","passed":true}],"access":[{"subjectType":"bot","subjectId":"x","role":"reader","source":"plugin","coveredByTargetProject":true}],"status":"queued"}`)
+	c := rawJSONClient(t, `{"dryRun":false,"eligible":true,"requestedBy":"01H0000000000000000000000A","targetProject":"01H000000000000000000000P1","name":"web","preconditions":[{"precondition":"no-open-trails","passed":true}],"status":"queued"}`)
 
 	out, err := c.DetachRepo(context.Background(), &DetachRepoBody{TargetProject: "01H000000000000000000000P1"}, DetachRepoParams{RepoId: "01H0000000000000000000000R"})
 	if err != nil {
@@ -522,28 +463,8 @@ func TestDetachRepo_UnknownEnumValuesPassThrough(t *testing.T) {
 	if got := out.Preconditions[0].Precondition; got != "no-open-trails" {
 		t.Errorf("Precondition = %q, want the unknown value passed through", got)
 	}
-	if got := out.Access[0]; got.SubjectType != "bot" || got.Source != "plugin" {
-		t.Errorf("Access = %+v, want the unknown values passed through", got)
-	}
 	if got := out.Status.Or(""); got != "queued" {
 		t.Errorf("Status = %q, want the unknown value passed through", got)
-	}
-}
-
-// TestDetachRepo_UnsentAccessDecodes: the CLI no longer shows the detach's
-// access list, and core drops it after this release, so a result without
-// `access` must decode.
-func TestDetachRepo_UnsentAccessDecodes(t *testing.T) {
-	t.Parallel()
-
-	c := rawJSONClient(t, `{"dryRun":true,"eligible":true,"requestedBy":"01H0000000000000000000000A","targetProject":"01H000000000000000000000P1","name":"web","preconditions":[{"precondition":"single-placement","passed":true}]}`)
-
-	out, err := c.DetachRepo(context.Background(), &DetachRepoBody{TargetProject: "01H000000000000000000000P1"}, DetachRepoParams{RepoId: "01H0000000000000000000000R"})
-	if err != nil {
-		t.Fatalf("DetachRepo without access must decode, got: %v", err)
-	}
-	if !out.Eligible {
-		t.Errorf("Eligible = false, want true")
 	}
 }
 
@@ -567,7 +488,7 @@ func TestGetRepoDetach_UnknownStatusPassesThrough(t *testing.T) {
 func TestListRepoPeople_NullDirectGrantDecodes(t *testing.T) {
 	t.Parallel()
 
-	c := rawJSONClient(t, `{"items":[{"accountId":"01H0000000000000000000000A","handle":"github:alice","provider":"github","displayName":"Alice","role":"mirror_source_admin","directGrant":null,"sources":[{"source":"github","role":"mirror_source_admin"}]}],"totalCount":1}`)
+	c := rawJSONClient(t, `{"items":[{"accountId":"01H0000000000000000000000A","handle":"github:alice","provider":"github","displayName":"Alice","role":"mirror_source_admin","directGrant":null,"sources":[{"source":"github","role":"mirror_source_admin","grantee_type":"account","grantee_id":"01H0000000000000000000000A"}]}],"total_count":1}`)
 	out, err := c.ListRepoPeople(context.Background(), ListRepoPeopleParams{RepoId: "01H0000000000000000000000R"})
 	if err != nil {
 		t.Fatalf("ListRepoPeople with a null directGrant must decode, got: %v", err)
@@ -612,5 +533,31 @@ func TestListOrgMembers_UnknownEnumValuesPassThrough(t *testing.T) {
 	}
 	if member.Status != "suspended" {
 		t.Errorf("Status = %q, want the unknown value %q passed through verbatim", member.Status, "suspended")
+	}
+}
+
+func TestListTeamMembers_UnknownStatusPassesThrough(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte(`{"members":[{"account_id":"01H0000000000000000000000A","status":"suspended"}],"total_count":1}`)); err != nil {
+			t.Errorf("writing test response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, bearerOnlySource{})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	out, err := c.ListTeamMembers(context.Background(), ListTeamMembersParams{OrgId: "01H000000000000000000000O1", TeamID: "01H000000000000000000000T1"})
+	if err != nil {
+		t.Fatalf("ListTeamMembers with an unknown status must not fail, got: %v", err)
+	}
+	if len(out.Members) != 1 || out.Members[0].Status != "suspended" {
+		t.Fatalf("Members = %+v, want one member with status %q", out.Members, "suspended")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +17,8 @@ func TestHandleList(t *testing.T) {
 		mainSHA = testHeadSHA
 		fooSHA  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	)
+	sha256Main := strings.Repeat("a", 64)
+	sha256Foo := strings.Repeat("b", 64)
 
 	tests := []struct {
 		name     string
@@ -83,6 +86,34 @@ func TestHandleList(t *testing.T) {
 			more:     nil,
 			want: ":object-format sha1\n" +
 				"@refs/heads/main HEAD\n\n",
+		},
+		{
+			name:     "SHA-256 refs",
+			forPush:  true,
+			service:  serviceReceivePack,
+			firstRef: sha256Main + " refs/heads/main\x00report-status delete-refs object-format=sha256\n",
+			more: []string{
+				sha256Foo + " refs/heads/foo\n",
+			},
+			want: ":object-format sha256\n" +
+				sha256Main + " refs/heads/main\n" +
+				sha256Foo + " refs/heads/foo\n\n",
+		},
+		{
+			name:     "empty SHA-256 repo",
+			forPush:  true,
+			service:  serviceReceivePack,
+			firstRef: strings.Repeat("0", 64) + " capabilities^{}\x00report-status delete-refs object-format=sha256\n",
+			want:     ":object-format sha256\n\n",
+		},
+		{
+			// Git reads a listing with no object-format line as SHA-1, so
+			// the helper must not make one up for a server that names none.
+			name:     "server without object-format",
+			forPush:  true,
+			service:  serviceReceivePack,
+			firstRef: mainSHA + " refs/heads/main\x00report-status delete-refs\n",
+			want:     mainSHA + " refs/heads/main\n\n",
 		},
 	}
 

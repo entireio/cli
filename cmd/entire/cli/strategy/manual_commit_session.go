@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,10 +170,23 @@ func (s *ManualCommitStrategy) listAllSessionStates(ctx context.Context) ([]*Ses
 // no files clears LastCheckpointID without adding pending work. Deleting that
 // state would lose the turn's tokens and restart the offsets at 0, so the next
 // checkpoint would store the earlier turns a second time.
+//
+// A state with a checkpoint history (CheckpointIDs) was condensed, whatever
+// LastCheckpointID says (a new prompt or `checkpoint delete` clears that), and
+// is kept too: deleting it would make the session's next checkpoint record
+// itself as the first.
 func isOrphanedSessionState(state *SessionState) bool {
-	return isEndedWithoutContent(state) &&
+	return isEndedWithoutContent(state) && len(state.CheckpointIDs) == 0 &&
 		!HasTokenUsageData(state.CheckpointTokenUsage) && !HasTokenUsageData(state.SubagentTokensBaseline) && !state.TokenLedger.HasPending() &&
-		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0
+		state.TokenStart() == 0 && state.CheckpointTranscriptStart == 0 &&
+		!sessionIntentEndUnsent(state)
+}
+
+// sessionIntentEndUnsent reports an end entire-api still has to hear for an
+// intent it may hold. A later session start resends it from this state, so the
+// state is kept; StaleSessionThreshold still bounds how long.
+func sessionIntentEndUnsent(state *SessionState) bool {
+	return state.SessionIntent != nil && state.SessionIntent.EndedDue() && state.SessionIntent.MayBeSent()
 }
 
 // isEndedWithoutContent reports a finalized session that was never condensed
@@ -443,6 +457,89 @@ func resolveWorktreeCandidates(ctx context.Context, worktreePath string, candida
 	}
 	warnAmbiguousWorktreeSessions(ctx, worktreePath, candidates)
 	return nil, true
+}
+
+// withoutIdleSessions drops, from the fallback's matches of a commit with no
+// session homed in its worktree, the sessions idle beyond recentSessionWindow:
+// they are no more likely to be this commit's than they are when the
+// candidates span several worktrees. When all candidates came from one
+// worktree, resolveWorktreeCandidates links them without that check, and
+// post-commit would condense a session idle for days into every commit made
+// here. Only commit linking applies this; amend and post-rewrite still find
+// the sessions they keep the existing links of. A session prepare-commit-msg
+// already linked this commit to is kept (withLinkedSessions), and so is, when
+// post-commit condenses into an existing checkpoint, the session that owns it
+// (ownsPreexistingTarget): an amend records no stamp, but its trailer already
+// links that session.
+func withoutIdleSessions(ctx context.Context, worktreePath string, states []*SessionState) []*SessionState {
+	now := time.Now()
+	linked := linkedSessions(ctx)
+	var kept []*SessionState
+	for _, state := range states {
+		if !slices.Contains(linked, state.SessionID) && !ownsPreexistingTarget(ctx, state) && idleBeyondRecentWindow(state, now) {
+			logging.Debug(logging.WithComponent(ctx, "checkpoint"),
+				"session matching: fallback session idle beyond the recent window; not linked",
+				slog.String("commit_worktree", worktreePath),
+				slog.String("session_id", state.SessionID),
+				slog.String("session_worktree", state.WorktreePath))
+			continue
+		}
+		kept = append(kept, state)
+	}
+	return kept
+}
+
+// idleBeyondRecentWindow reports whether state last interacted before
+// recentSessionWindow and shows no other sign of still working. A session with
+// no recorded interaction is not: how long it has been idle is unknown.
+// LastInteractionTime only moves at turn boundaries, so a session mid-turn
+// (within activeSessionInteractionThreshold) or with a background subagent in
+// flight (hasFreshLiveTaskRecord) is not either: either may be making this
+// commit.
+func idleBeyondRecentWindow(state *SessionState, now time.Time) bool {
+	last := state.LastInteractionTime
+	if last == nil || last.After(now.Add(-recentSessionWindow)) {
+		return false
+	}
+	if state.Phase.IsActive() && isRecentInteraction(last) {
+		return false
+	}
+	return !hasFreshLiveTaskRecord(state, now)
+}
+
+type linkedSessionsKey struct{}
+
+// withLinkedSessions marks sessionIDs as the sessions prepare-commit-msg linked
+// the commit to, which withoutIdleSessions keeps however idle they are. Prepare
+// marks the sessions it links and records them with the trailer it stamps
+// (recordStampedTrailer); post-commit marks the ones recorded for its trailer,
+// so both hooks resolve the same sessions however long the commit took in
+// between. The TTY prompt or the commit-message editor can outlast
+// recentSessionWindow, or a session's background subagent can finish: judged
+// afresh, a session prepare linked would be dropped, and the commit would keep
+// a trailer naming a checkpoint that is never written.
+func withLinkedSessions(ctx context.Context, sessionIDs []string) context.Context {
+	if len(sessionIDs) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, linkedSessionsKey{}, slices.Clone(sessionIDs))
+}
+
+// linkedSessions returns the session IDs withLinkedSessions marked on ctx.
+func linkedSessions(ctx context.Context) []string {
+	if ids, ok := ctx.Value(linkedSessionsKey{}).([]string); ok {
+		return ids
+	}
+	return nil
+}
+
+// linkedSessionIDs returns the IDs of states, for withLinkedSessions.
+func linkedSessionIDs(states []*SessionState) []string {
+	ids := make([]string, 0, len(states))
+	for _, state := range states {
+		ids = append(ids, state.SessionID)
+	}
+	return ids
 }
 
 // warnAmbiguousWorktreeSessions surfaces refused fallback matches: live
@@ -750,14 +847,6 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 		worktreeIncarnation = ""
 	}
 
-	// Capture untracked files at session start so checkpoint bookkeeping can tell
-	// them apart from files the session created
-	untrackedFiles, err := collectUntrackedFiles(ctx)
-	if err != nil {
-		// Non-fatal: continue even if we can't collect untracked files
-		untrackedFiles = nil
-	}
-
 	// Generate TurnID for the first turn
 	turnID, err := id.Generate()
 	if err != nil {
@@ -767,21 +856,20 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 	now := time.Now()
 	headHash := head.Hash().String()
 	state := &SessionState{
-		SessionID:             sessionID,
-		CLIVersion:            versioninfo.Version,
-		BaseCommit:            headHash,
-		WorktreePath:          worktreePath,
-		WorktreeID:            worktreeID,
-		WorktreeIncarnation:   worktreeIncarnation,
-		StartedAt:             now,
-		LastInteractionTime:   &now,
-		TurnID:                turnID.String(),
-		StepCount:             0,
-		UntrackedFilesAtStart: untrackedFiles,
-		AgentType:             agentType,
-		ModelName:             model,
-		TranscriptPath:        transcriptPath,
-		LastPrompt:            truncatePromptForStorage(userPrompt),
+		SessionID:           sessionID,
+		CLIVersion:          versioninfo.Version,
+		BaseCommit:          headHash,
+		WorktreePath:        worktreePath,
+		WorktreeID:          worktreeID,
+		WorktreeIncarnation: worktreeIncarnation,
+		StartedAt:           now,
+		LastInteractionTime: &now,
+		TurnID:              turnID.String(),
+		StepCount:           0,
+		AgentType:           agentType,
+		ModelName:           model,
+		TranscriptPath:      transcriptPath,
+		LastPrompt:          truncatePromptForStorage(userPrompt),
 	}
 	state.TokenLedger = newTokenLedger(ctx, agentType, sessionID, transcriptPath)
 	if agentType == agent.AgentTypeCodex {
@@ -816,37 +904,13 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 			// recorded task content and accounting before the parent session
 			// initializes, so a fresh replacement would silently discard
 			// durable child state.
+			repairPartialSessionState(existing, state)
 			state = existing
-			state.CLIVersion = versioninfo.Version
-			state.BaseCommit = headHash
-			state.WorktreePath = worktreePath
-			state.WorktreeID = worktreeID
-			state.WorktreeIncarnation = worktreeIncarnation
-			if state.StartedAt.IsZero() {
-				state.StartedAt = now
-			}
-			state.LastInteractionTime = &now
-			state.TurnID = turnID.String()
-			state.AgentType = agentType
-			if model != "" {
-				state.ModelName = model
-			}
-			if transcriptPath != "" {
-				state.TranscriptPath = transcriptPath
-			}
-			if userPrompt != "" {
-				state.LastPrompt = truncatePromptForStorage(userPrompt)
-			}
-			if state.UntrackedFilesAtStart == nil {
-				state.UntrackedFilesAtStart = untrackedFiles
-			}
-
-			// This is a repair, not an authoritative SessionStart inventory.
-			// Keep the ledger and token data but retain conservative coverage
-			// markers.
-			incomplete := false
-			state.SubagentInventoryComplete = &incomplete
-			state.SubagentTokensBaselineComplete = &incomplete
+		} else if existing != nil {
+			// The fresh state replaces this one (an imported session now
+			// resumed, say), but the checkpoints the session already has stay
+			// its history, so its next checkpoint follows them.
+			state.CheckpointIDs = existing.CheckpointIDs
 		}
 		remember := updateSessionAgentHome(ctx, state)
 		return remember, s.saveSessionState(ctx, state)
@@ -856,6 +920,39 @@ func (s *ManualCommitStrategy) initializeSession(ctx context.Context, repo *git.
 	}
 	rememberAgentHome(ctx, state.AgentType, remember)
 	return nil
+}
+
+// repairPartialSessionState completes partial, a base-less state, from fresh,
+// the state turn start would otherwise save in its place: it takes fresh's
+// base, worktree and turn, and its model, transcript and prompt when they are
+// known, and keeps everything partial already recorded.
+func repairPartialSessionState(partial, fresh *SessionState) {
+	partial.CLIVersion = fresh.CLIVersion
+	partial.BaseCommit = fresh.BaseCommit
+	partial.WorktreePath = fresh.WorktreePath
+	partial.WorktreeID = fresh.WorktreeID
+	partial.WorktreeIncarnation = fresh.WorktreeIncarnation
+	if partial.StartedAt.IsZero() {
+		partial.StartedAt = fresh.StartedAt
+	}
+	partial.LastInteractionTime = fresh.LastInteractionTime
+	partial.TurnID = fresh.TurnID
+	partial.AgentType = fresh.AgentType
+	if fresh.ModelName != "" {
+		partial.ModelName = fresh.ModelName
+	}
+	if fresh.TranscriptPath != "" {
+		partial.TranscriptPath = fresh.TranscriptPath
+	}
+	if fresh.LastPrompt != "" {
+		partial.LastPrompt = fresh.LastPrompt
+	}
+
+	// This is a repair, not an authoritative SessionStart inventory. Keep the
+	// ledger and token data but retain conservative coverage markers.
+	incomplete := false
+	partial.SubagentInventoryComplete = &incomplete
+	partial.SubagentTokensBaselineComplete = &incomplete
 }
 
 // updateSessionAgentHome sets state.AgentHome for state.AgentType and

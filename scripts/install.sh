@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# This installer requires Bash. It can be launched from Fish, Zsh, or Bash with:
+#   curl -fsSL https://entire.com/install.sh | bash
+
 set -euo pipefail
 
 GITHUB_REPO="entireio/cli"
@@ -68,6 +71,99 @@ Environment:
                            fallback. Set it to pin an install to one mirror.
   GITHUB_TOKEN             Sent to the GitHub API if the fallback is reached.
 EOF
+}
+
+normalize_shell_name() {
+    local shell_name="$1"
+
+    # ps implementations may pad `comm` output. Trim it before extracting the
+    # executable name so the exact-match below still recognizes the shell.
+    shell_name="${shell_name#"${shell_name%%[![:space:]]*}"}"
+    shell_name="${shell_name%"${shell_name##*[![:space:]]}"}"
+    shell_name="${shell_name##*/}"
+    shell_name="${shell_name#-}"
+
+    case "$shell_name" in
+        bash|fish|zsh)
+            echo "$shell_name"
+            ;;
+    esac
+}
+
+detect_user_shell() {
+    local parent_command=""
+    local shell_name=""
+
+    # The installer itself runs under Bash, so inspect its parent first to find
+    # the shell the user actually launched it from. $SHELL is only a fallback:
+    # it commonly names the login shell rather than the current shell.
+    if command -v ps &> /dev/null; then
+        parent_command="$(ps -p "$PPID" -o comm= 2>/dev/null || true)"
+        shell_name="$(normalize_shell_name "$parent_command")"
+    fi
+
+    if [[ -z "$shell_name" ]]; then
+        shell_name="$(normalize_shell_name "${SHELL:-}")"
+    fi
+
+    echo "$shell_name"
+}
+
+show_path_setup() {
+    local shell_name="$1"
+    local install_dir="$2"
+    local install_dir_display="$install_dir"
+    local shell_config=""
+
+    # Keep copy-paste instructions portable when installing under the user's
+    # home directory, while still honoring any other install directory.
+    if [[ "$install_dir" == "$HOME" ]]; then
+        install_dir_display="\$HOME"
+    elif [[ "$install_dir" == "$HOME/"* ]]; then
+        install_dir_display="\$HOME/${install_dir#"$HOME/"}"
+    fi
+
+    echo ""
+    echo -e "  Add ${BOLD}entire${NC} to your PATH:"
+    echo ""
+
+    case "$shell_name" in
+        fish)
+            # fish_add_path updates this Fish session and persists the path for
+            # future sessions, so no config-file edit or restart is required.
+            echo -e "    ${BOLD}fish_add_path \"${install_dir_display}\"${NC}"
+            echo ""
+            echo -e "  Then run ${BOLD}entire${NC} to get started."
+            ;;
+        zsh)
+            # shellcheck disable=SC2088
+            shell_config="~/.zshrc"
+            echo -e "    ${BOLD}echo 'export PATH=\"${install_dir_display}:\$PATH\"' >> ${shell_config}${NC}"
+            echo ""
+            echo -e "  Restart your terminal, then run ${BOLD}entire${NC} to get started."
+            ;;
+        bash)
+            if [[ -f "$HOME/.bash_profile" ]]; then
+                # shellcheck disable=SC2088
+                shell_config="~/.bash_profile"
+            else
+                # shellcheck disable=SC2088
+                shell_config="~/.bashrc"
+            fi
+            echo -e "    ${BOLD}echo 'export PATH=\"${install_dir_display}:\$PATH\"' >> ${shell_config}${NC}"
+            echo ""
+            echo -e "  Restart your terminal, then run ${BOLD}entire${NC} to get started."
+            ;;
+        *)
+            echo "  Fish:"
+            echo -e "    ${BOLD}fish_add_path \"${install_dir_display}\"${NC}"
+            echo ""
+            echo "  Bash, Zsh, and other POSIX-compatible shells:"
+            echo -e "    ${BOLD}export PATH=\"${install_dir_display}:\$PATH\"${NC}"
+            echo ""
+            echo -e "  Then run ${BOLD}entire${NC} to get started."
+            ;;
+    esac
 }
 
 detect_os() {
@@ -181,7 +277,8 @@ origin_label() {
 # unchecked value can address something outside the v<version>/ prefix
 # entirely and fail later as a generic download error.
 version_is_release_version() {
-    printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+    local pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+    [[ "$1" =~ $pattern ]]
 }
 
 version_valid_for_channel() {
@@ -191,14 +288,14 @@ version_valid_for_channel() {
         return 1
     fi
     if [[ "$channel" == "nightly" ]]; then
-        if ! printf '%s' "$version" | grep -qE -- '-nightly\.'; then
+        if [[ "$version" != *-nightly.* ]]; then
             return 1
         fi
         return 0
     fi
     # Stable carries no prerelease segment; a nightly here would downgrade or
     # cross-grade every stable install.
-    if printf '%s' "$version" | grep -qE -- '-'; then
+    if [[ "$version" == *-* ]]; then
         return 1
     fi
     return 0
@@ -499,6 +596,11 @@ main() {
         error "Installation completed but the binary failed to execute. Please check the installation."
     fi
 
+    # Detect the invoking shell before checking PATH. This process is Bash even
+    # when the user launched it from Fish or Zsh.
+    local shell_name
+    shell_name="$(detect_user_shell)"
+
     # Check if the installed binary is the one that will be found in PATH
     local path_binary
     path_binary=$(command -v "entire" 2>/dev/null || true)
@@ -516,54 +618,44 @@ main() {
         echo -e "${YELLOW}!${NC}   2. Adjust your PATH to prioritize ${install_dir}"
         echo ""
         error "Installation completed but PATH needs adjustment. Then, rerun the installation."
-    elif [[ -z "$path_binary" ]]; then
-        # First-time install: ~/.local/bin likely isn't on their PATH yet.
-        # Detect their shell and show the right config file.
-        local shell_name shell_config
-        shell_name="$(basename "${SHELL:-}")"
-        case "$shell_name" in
-            zsh)
-                # shellcheck disable=SC2088
-                shell_config="~/.zshrc" ;;
-            bash)
-                if [[ -f "$HOME/.bash_profile" ]]; then
-                    # shellcheck disable=SC2088
-                    shell_config="~/.bash_profile"
-                else
-                    # shellcheck disable=SC2088
-                    shell_config="~/.bashrc"
-                fi
-                ;;
-            fish)
-                # shellcheck disable=SC2088
-                shell_config="~/.config/fish/config.fish" ;;
-            *)
-                shell_config="" ;;
-        esac
-
-        echo ""
-        echo -e "  Add ${BOLD}entire${NC} to your PATH:"
-        echo ""
-        if [[ "$shell_name" == "fish" ]]; then
-            echo -e "    ${BOLD}mkdir -p ~/.config/fish${NC}"
-            echo -e "    ${BOLD}echo 'fish_add_path ${install_dir}' >> \$HOME/.config/fish/config.fish${NC}"
-        elif [[ -n "$shell_config" ]]; then
-            echo -e "    ${BOLD}echo 'export PATH=\"${install_dir}:\$PATH\"' >> ${shell_config}${NC}"
-        else
-            echo -e "  Add this to your shell config:"
-            echo ""
-            echo -e "    ${BOLD}export PATH=\"${install_dir}:\$PATH\"${NC}"
-            echo ""
-            echo -e "  Restart your terminal, then run ${BOLD}entire${NC} to get started."
-            exit 0
-        fi
-        echo ""
-        echo -e "  Restart your terminal, then run ${BOLD}entire${NC} to get started."
-        exit 0
     fi
 
-    info "Running post-install actions..."
-    "$install_path" curl-bash-post-install
+    # Use the absolute binary path so first-time installs can run post-install
+    # actions before ~/.local/bin has been added to PATH. The completion line
+    # it writes lands above the PATH line the user adds afterwards, so on a
+    # first install it must run entire from the install directory: pass that
+    # directory with --path-dir. A released binary that predates the flag would
+    # write a bare `entire` call that fails in every new shell, so skip
+    # post-install for it, as first installs did before.
+    local post_install_args=(curl-bash-post-install)
+    local run_post_install=1
+    if [[ -z "$path_binary" ]]; then
+        local post_install_help
+        post_install_help="$("$install_path" curl-bash-post-install --help 2>/dev/null || true)"
+        if [[ "$post_install_help" == *"--path-dir"* ]]; then
+            post_install_args+=(--path-dir "$install_dir")
+        else
+            run_post_install=0
+        fi
+    fi
+    local post_install_shell="${shell_name:-${SHELL:-}}"
+    if [[ "$run_post_install" == 1 ]]; then
+        info "Running post-install actions..."
+        # Override SHELL only for this child, including older released binaries,
+        # so completion targets the invoking shell rather than the login shell.
+        # Optional setup must not hide PATH instructions after a successful install.
+        if ! SHELL="$post_install_shell" "$install_path" "${post_install_args[@]}"; then
+            warn "Post-install setup failed. The binary is installed; shell completion can be configured later."
+        fi
+    fi
+
+    if [[ -z "$path_binary" ]]; then
+        # First-time install: ~/.local/bin likely isn't on their PATH yet.
+        show_path_setup "$shell_name" "$install_dir"
+        exit 0
+    fi
 }
 
-main "$@"
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]:-}" == "$0" ]]; then
+    main "$@"
+fi

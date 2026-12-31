@@ -71,46 +71,69 @@ func findInterruptedCondensation(
 			candidateErrors = append(candidateErrors, fmt.Errorf("read checkpoint %s: %w", info.CheckpointID, cpkg.ErrCheckpointNotFound))
 			continue
 		}
-		for sessionIndex := range len(summary.Sessions) {
-			metadata, metadataErr := store.ReadSessionMetadata(ctx, info.CheckpointID, sessionIndex)
-			if metadataErr != nil {
-				candidateErrors = append(candidateErrors, fmt.Errorf("read checkpoint %s session %d metadata: %w", info.CheckpointID, sessionIndex, metadataErr))
-				continue
-			}
-			if metadata == nil {
-				candidateErrors = append(candidateErrors, fmt.Errorf("read checkpoint %s session %d metadata: %w", info.CheckpointID, sessionIndex, cpkg.ErrCheckpointNotFound))
-				continue
-			}
-			if metadata.SessionID != state.SessionID ||
-				metadata.Strategy != StrategyNameManualCommit ||
-				metadata.CheckpointTranscriptStart != state.CheckpointTranscriptStart ||
-				metadata.TranscriptIdentifierAtStart != state.TranscriptIdentifierAtStart ||
-				metadata.CheckpointsCount != checkpointStepCount(state) ||
-				metadata.SaveStepCount != state.StepCount ||
-				metadata.Agent != state.AgentType ||
-				metadata.TurnID != state.TurnID ||
-				metadata.Kind != string(state.Kind) ||
-				len(metadata.FilesTouched) != 0 {
-				continue
-			}
-			content, contentErr := store.ReadSessionContent(ctx, info.CheckpointID, sessionIndex)
-			if contentErr != nil {
-				candidateErrors = append(candidateErrors, fmt.Errorf("read checkpoint %s session %d content: %w", info.CheckpointID, sessionIndex, contentErr))
-				continue
-			}
-			if content == nil {
-				candidateErrors = append(candidateErrors, fmt.Errorf("read checkpoint %s session %d content: %w", info.CheckpointID, sessionIndex, cpkg.ErrCheckpointNotFound))
-				continue
-			}
-			if bytes.Equal(content.Transcript, expectedTranscript) {
-				return info.CheckpointID, true, nil
-			}
+		found, errs := interruptedCheckpointHoldsSession(ctx, store, info.CheckpointID, state, expectedTranscript)
+		if found {
+			return info.CheckpointID, true, nil
 		}
+		candidateErrors = append(candidateErrors, errs...)
 	}
 	if len(candidateErrors) > 0 {
 		return id.EmptyCheckpointID, false, errors.Join(candidateErrors...)
 	}
 	return id.EmptyCheckpointID, false, nil
+}
+
+// interruptedCheckpointHoldsSession reports whether checkpointID holds the
+// interrupted session's condensation, with the read errors that kept a session
+// from being checked.
+func interruptedCheckpointHoldsSession(
+	ctx context.Context,
+	store cpkg.PersistentStore,
+	checkpointID id.CheckpointID,
+	state *SessionState,
+	expectedTranscript []byte,
+) (bool, []error) {
+	sessions, err := store.ReadSessionsMetadata(ctx, checkpointID)
+	if err != nil {
+		return false, []error{fmt.Errorf("read checkpoint %s session metadata: %w", checkpointID, err)}
+	}
+	var errs []error
+	for sessionIndex, session := range sessions {
+		metadata, metadataErr := session.Metadata, session.Err
+		if metadataErr != nil {
+			errs = append(errs, fmt.Errorf("read checkpoint %s session %d metadata: %w", checkpointID, sessionIndex, metadataErr))
+			continue
+		}
+		if metadata == nil {
+			errs = append(errs, fmt.Errorf("read checkpoint %s session %d metadata: %w", checkpointID, sessionIndex, cpkg.ErrCheckpointNotFound))
+			continue
+		}
+		if metadata.SessionID != state.SessionID ||
+			metadata.Strategy != StrategyNameManualCommit ||
+			metadata.CheckpointTranscriptStart != state.CheckpointTranscriptStart ||
+			metadata.TranscriptIdentifierAtStart != state.TranscriptIdentifierAtStart ||
+			metadata.CheckpointsCount != checkpointStepCount(state) ||
+			metadata.SaveStepCount != state.StepCount ||
+			metadata.Agent != state.AgentType ||
+			metadata.TurnID != state.TurnID ||
+			metadata.Kind != string(state.Kind) ||
+			len(metadata.FilesTouched) != 0 {
+			continue
+		}
+		content, contentErr := store.ReadSessionContent(ctx, checkpointID, sessionIndex)
+		if contentErr != nil {
+			errs = append(errs, fmt.Errorf("read checkpoint %s session %d content: %w", checkpointID, sessionIndex, contentErr))
+			continue
+		}
+		if content == nil {
+			errs = append(errs, fmt.Errorf("read checkpoint %s session %d content: %w", checkpointID, sessionIndex, cpkg.ErrCheckpointNotFound))
+			continue
+		}
+		if bytes.Equal(content.Transcript, expectedTranscript) {
+			return true, nil
+		}
+	}
+	return false, errs
 }
 
 type interruptedCondensationRecovery struct {

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/cmd/entire/cli/auth"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -714,7 +714,7 @@ func newCoreServer(t *testing.T) (*httptest.Server, *coreRecorder) {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			fresh := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, srv.URL, time.Now().Add(time.Hour).Unix()))
+			fresh := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, srv.URL, time.Now().Add(time.Hour).Unix()))
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"entr_new","token_type":"Bearer","expires_in":3600}`, fresh)
 		case r.Method == http.MethodGet && r.URL.Path == coreAuthSessionsPath:
@@ -774,8 +774,8 @@ func isolateLogoutState(t *testing.T) {
 func seedLogin(t *testing.T, coreURL, handle string) {
 	t.Helper()
 	exp := time.Now().Add(time.Hour).Unix()
-	jwt := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"handle":%q,"exp":%d}`, coreURL, handle, exp))
-	if _, err := auth.RecordLoginContext(jwt, "", true); err != nil {
+	jwt := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, coreURL, handle, handle, exp))
+	if _, err := auth.RecordLoginContext(jwt, "", "", true); err != nil {
 		t.Fatalf("seed login %s: %v", handle, err)
 	}
 }
@@ -786,12 +786,12 @@ func seedExpiredLogin(t *testing.T, coreURL, handle string) {
 	t.Helper()
 	seedLogin(t, coreURL, handle)
 	if _, err := auth.RecordLoginContext(
-		makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"handle":%q,"exp":%d}`, coreURL, handle, time.Now().Add(time.Hour).Unix())),
-		"entr_old", true); err != nil {
+		makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, coreURL, handle, handle, time.Now().Add(time.Hour).Unix())),
+		"entr_old", "", true); err != nil {
 		t.Fatalf("seed refresh token: %v", err)
 	}
 	past := time.Now().Add(-time.Hour).Unix()
-	expired := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"handle":%q,"exp":%d}`, coreURL, handle, past))
+	expired := makeContextJWT(t, fmt.Sprintf(`{"iss":%q,"sub":%q,"handle":%q,"exp":%d}`, coreURL, handle, handle, past))
 	svc := tokenstore.CoreKeyringService(coreURL)
 	if err := tokenstore.Set(svc, handle, expired+tokenstore.TokenExpirationSeparator+strconv.FormatInt(past, 10)); err != nil {
 		t.Fatalf("expire access token: %v", err)

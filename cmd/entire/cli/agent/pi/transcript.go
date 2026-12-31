@@ -66,7 +66,7 @@ func (a *PiAgent) GetTranscriptPosition(path string) (int, error) {
 	if path == "" {
 		return 0, nil
 	}
-	data, err := agent.ReadTranscriptFile(path)
+	data, err := readSessionFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -84,7 +84,7 @@ func (a *PiAgent) ExtractModifiedFilesFromOffset(_ context.Context, path string,
 	if path == "" {
 		return nil, 0, nil
 	}
-	data, err := agent.ReadTranscriptFile(path)
+	data, err := readSessionFile(path)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read pi transcript: %w", err)
 	}
@@ -132,7 +132,7 @@ func (a *PiAgent) ExtractPrompts(sessionRef string, fromOffset int) ([]string, e
 	if sessionRef == "" {
 		return nil, nil
 	}
-	data, err := agent.ReadTranscriptFile(sessionRef)
+	data, err := readSessionFile(sessionRef)
 	if err != nil {
 		return nil, fmt.Errorf("read pi transcript: %w", err)
 	}

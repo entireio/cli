@@ -6,7 +6,7 @@ import (
 	"os"
 	"sync/atomic"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 )
 
 // contextNoticeW receives the acting-login notice. Package-level for the same

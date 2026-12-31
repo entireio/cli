@@ -18,7 +18,7 @@ import (
 	"github.com/entireio/auth-go/tokens"
 	authtokenstore "github.com/entireio/auth-go/tokenstore"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/netcause"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -32,14 +32,14 @@ func TestContextTokenStore_RoundTrip(t *testing.T) {
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	st := contextTokenStore{service: testCoreService, handle: "alice"}
+	st := contextTokenStore{service: testCoreService, account: "alice"}
 
 	// Missing → ErrNotFound.
 	if _, err := st.LoadTokens(""); !errors.Is(err, authtokenstore.ErrNotFound) {
 		t.Fatalf("LoadTokens on empty store: got %v, want ErrNotFound", err)
 	}
 
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
 	if err := st.SaveTokens("", tokens.TokenSet{
 		AccessToken:  jwt,
 		RefreshToken: "entr_refresh",
@@ -65,7 +65,7 @@ func TestContextTokenStore_RoundTrip(t *testing.T) {
 	if _, err := st.LoadTokens(""); !errors.Is(err, authtokenstore.ErrNotFound) {
 		t.Fatal("LoadTokens after delete: want ErrNotFound")
 	}
-	if r, _ := tokenstore.Get(tokenstore.RefreshService(st.service), st.handle); r != "" { //nolint:errcheck // read-back; only the value matters here
+	if r, _ := tokenstore.Get(tokenstore.RefreshService(st.service), st.account); r != "" { //nolint:errcheck // read-back; only the value matters here
 		t.Fatalf("refresh slot survived delete: %q", r)
 	}
 }
@@ -79,7 +79,7 @@ func TestContextTokenStore_LoadTokens_RefreshReadErrorSurfaces(t *testing.T) {
 	// Seed a valid access token through a clean backend.
 	path := filepath.Join(t.TempDir(), "tokens.json")
 	seedRestore := tokenstore.UseFileBackendForTesting(path)
-	access := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
+	access := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", tokenstore.EncodeTokenWithExpiration(access, 3600)); err != nil {
 		t.Fatalf("seed access: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestContextTokenStore_LoadTokens_RefreshReadErrorSurfaces(t *testing.T) {
 	restore := tokenstore.UseFailingGetBackendForTesting(path, failRefreshGet)
 	t.Cleanup(restore)
 
-	st := contextTokenStore{service: svc, handle: "alice"}
+	st := contextTokenStore{service: svc, account: "alice"}
 	if _, err := st.LoadTokens(""); err == nil {
 		t.Fatal("LoadTokens: want error when the refresh-slot read fails, got nil")
 	}
@@ -112,12 +112,12 @@ func TestNewRefreshingLoginProvider_FreshTokenNoNetwork(t *testing.T) {
 	t.Cleanup(restore)
 
 	svc := tokenstore.CoreKeyringService("https://core.example")
-	jwt := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(2*time.Hour).Unix()))
+	jwt := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", tokenstore.EncodeTokenWithExpiration(jwt, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
 
-	c := &contexts.Context{Name: "alice@core", CoreURL: "https://core.example", Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: "alice@core", CoreURL: "https://core.example", Sub: "alice", KeychainService: svc}
 	provider, err := NewRefreshingLoginProvider(c, failRoundTripper(t), false)
 	if err != nil {
 		t.Fatalf("NewRefreshingLoginProvider: %v", err)
@@ -136,7 +136,7 @@ func TestRefreshingLoginCredential_ForceRefreshesRejectedFreshToken(t *testing.T
 	t.Cleanup(restore)
 
 	var refreshes int
-	newJWT := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
+	newJWT := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		refreshes++
 		if err := r.ParseForm(); err != nil {
@@ -151,7 +151,7 @@ func TestRefreshingLoginCredential_ForceRefreshesRejectedFreshToken(t *testing.T
 	defer srv.Close()
 
 	svc := tokenstore.CoreKeyringService(srv.URL)
-	staleJWT := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
+	staleJWT := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", tokenstore.EncodeTokenWithExpiration(staleJWT, 7200)); err != nil {
 		t.Fatalf("seed access token: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestRefreshingLoginCredential_ForceRefreshesRejectedFreshToken(t *testing.T
 		t.Fatalf("seed refresh token: %v", err)
 	}
 
-	c := &contexts.Context{Name: "alice@core", CoreURL: srv.URL, Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: "alice@core", CoreURL: srv.URL, Sub: "alice", KeychainService: svc}
 	credential, err := NewRefreshingLoginCredential(c, srv.Client().Transport, true)
 	if err != nil {
 		t.Fatalf("NewRefreshingLoginCredential: %v", err)
@@ -190,12 +190,12 @@ func TestNewRefreshingLoginProvider_ExpiredNoRefresh(t *testing.T) {
 	t.Cleanup(restore)
 
 	svc := tokenstore.CoreKeyringService("https://core.example")
-	expired := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(-time.Hour).Unix()))
+	expired := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(-time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", expired+tokenstore.TokenExpirationSeparator+"0"); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
 
-	c := &contexts.Context{Name: "alice@core", CoreURL: "https://core.example", Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: "alice@core", CoreURL: "https://core.example", Sub: "alice", KeychainService: svc}
 	provider, err := NewRefreshingLoginProvider(c, failRoundTripper(t), false)
 	if err != nil {
 		t.Fatalf("NewRefreshingLoginProvider: %v", err)
@@ -299,7 +299,7 @@ func TestNewRefreshingLoginProvider_UnreachableKeyring(t *testing.T) {
 	t.Cleanup(tokenstore.UseUnreachableKeyringForTesting(filepath.Join(t.TempDir(), "tokens.json")))
 
 	svc := tokenstore.CoreKeyringService("https://core.example")
-	c := &contexts.Context{Name: "alice@core", CoreURL: "https://core.example", Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: "alice@core", CoreURL: "https://core.example", Sub: "alice", KeychainService: svc}
 	provider, err := NewRefreshingLoginProvider(c, failRoundTripper(t), false)
 	if err != nil {
 		t.Fatalf("NewRefreshingLoginProvider: %v", err)
@@ -363,7 +363,7 @@ func TestNewRefreshingLoginProvider_RefreshesAndRotates(t *testing.T) {
 	restore := tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"))
 	t.Cleanup(restore)
 
-	newJWT := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
+	newJWT := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -385,7 +385,7 @@ func TestNewRefreshingLoginProvider_RefreshesAndRotates(t *testing.T) {
 	defer srv.Close()
 
 	svc := tokenstore.CoreKeyringService(srv.URL)
-	expired := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, srv.URL, time.Now().Add(-time.Hour).Unix()))
+	expired := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, srv.URL, time.Now().Add(-time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", expired+tokenstore.TokenExpirationSeparator+"0"); err != nil {
 		t.Fatalf("seed access token: %v", err)
 	}
@@ -393,7 +393,7 @@ func TestNewRefreshingLoginProvider_RefreshesAndRotates(t *testing.T) {
 		t.Fatalf("seed refresh token: %v", err)
 	}
 
-	c := &contexts.Context{Name: "alice@core", CoreURL: srv.URL, Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: "alice@core", CoreURL: srv.URL, Sub: "alice", KeychainService: svc}
 	// allowInsecureHTTP: the httptest server is http://127.0.0.1.
 	provider, err := NewRefreshingLoginProvider(c, srv.Client().Transport, true)
 	if err != nil {
@@ -429,7 +429,7 @@ func TestContextTokenStore_SaveTokens_RefreshFirstOrdering(t *testing.T) {
 
 		// Seed an existing good pair through a clean backend first — the fault
 		// backend installed below would reject the refresh-slot seed too.
-		oldAccess := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
+		oldAccess := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
 		seedRestore := tokenstore.UseFileBackendForTesting(path)
 		if err := tokenstore.Set(svc, "alice", tokenstore.EncodeTokenWithExpiration(oldAccess, 3600)); err != nil {
 			t.Fatalf("seed access: %v", err)
@@ -444,8 +444,8 @@ func TestContextTokenStore_SaveTokens_RefreshFirstOrdering(t *testing.T) {
 		restore := tokenstore.UseFailingBackendForTesting(path, failRefresh)
 		t.Cleanup(restore)
 
-		st := contextTokenStore{service: svc, handle: "alice"}
-		newAccess := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(2*time.Hour).Unix()))
+		st := contextTokenStore{service: svc, account: "alice"}
+		newAccess := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(2*time.Hour).Unix()))
 		err := st.SaveTokens("", tokens.TokenSet{AccessToken: newAccess, RefreshToken: "entr_new", ExpiresAt: time.Now().Add(2 * time.Hour)})
 		if err == nil {
 			t.Fatal("SaveTokens: want error when refresh write fails")
@@ -464,8 +464,8 @@ func TestContextTokenStore_SaveTokens_RefreshFirstOrdering(t *testing.T) {
 		restore := tokenstore.UseFailingBackendForTesting(filepath.Join(t.TempDir(), "tokens.json"), failAccess)
 		t.Cleanup(restore)
 
-		st := contextTokenStore{service: svc, handle: "alice"}
-		newAccess := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(2*time.Hour).Unix()))
+		st := contextTokenStore{service: svc, account: "alice"}
+		newAccess := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(2*time.Hour).Unix()))
 		err := st.SaveTokens("", tokens.TokenSet{AccessToken: newAccess, RefreshToken: "entr_new", ExpiresAt: time.Now().Add(2 * time.Hour)})
 		if err == nil {
 			t.Fatal("SaveTokens: want error when access write fails")
@@ -489,7 +489,7 @@ func seedExpiredLogin(t *testing.T, name, coreURL string, transport http.RoundTr
 	t.Cleanup(tokenstore.UseFileBackendForTesting(filepath.Join(t.TempDir(), "tokens.json")))
 
 	svc := tokenstore.CoreKeyringService(coreURL)
-	expired := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, coreURL, time.Now().Add(-time.Hour).Unix()))
+	expired := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, coreURL, time.Now().Add(-time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", expired+tokenstore.TokenExpirationSeparator+"0"); err != nil {
 		t.Fatalf("seed access token: %v", err)
 	}
@@ -497,7 +497,7 @@ func seedExpiredLogin(t *testing.T, name, coreURL string, transport http.RoundTr
 		t.Fatalf("seed refresh token: %v", err)
 	}
 
-	c := &contexts.Context{Name: name, CoreURL: coreURL, Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: name, CoreURL: coreURL, Sub: "alice", KeychainService: svc}
 	provider, err := NewRefreshingLoginProvider(c, transport, true)
 	if err != nil {
 		t.Fatalf("NewRefreshingLoginProvider: %v", err)
@@ -533,7 +533,7 @@ func TestNewContextTokenManager_LockNeverInRealUserCache(t *testing.T) {
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("XDG_CACHE_HOME", fakeHome)
 
-	newJWT := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
+	newJWT := makeJWT(t, fmt.Sprintf(`{"iss":"https://core.example","sub":"alice","handle":"alice","exp":%d}`, time.Now().Add(time.Hour).Unix()))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"entr_new","token_type":"Bearer","expires_in":3600}`, newJWT)
@@ -541,7 +541,7 @@ func TestNewContextTokenManager_LockNeverInRealUserCache(t *testing.T) {
 	defer srv.Close()
 
 	svc := tokenstore.CoreKeyringService(srv.URL)
-	staleJWT := makeJWT(t, fmt.Sprintf(`{"iss":%q,"handle":"alice","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
+	staleJWT := makeJWT(t, fmt.Sprintf(`{"iss":%q,"sub":"alice","handle":"alice","exp":%d}`, srv.URL, time.Now().Add(2*time.Hour).Unix()))
 	if err := tokenstore.Set(svc, "alice", tokenstore.EncodeTokenWithExpiration(staleJWT, 7200)); err != nil {
 		t.Fatalf("seed access token: %v", err)
 	}
@@ -549,7 +549,7 @@ func TestNewContextTokenManager_LockNeverInRealUserCache(t *testing.T) {
 		t.Fatalf("seed refresh token: %v", err)
 	}
 
-	c := &contexts.Context{Name: "alice@core", CoreURL: srv.URL, Handle: "alice", KeychainService: svc}
+	c := &contexts.Context{Name: "alice@core", CoreURL: srv.URL, Sub: "alice", KeychainService: svc}
 	credential, err := NewRefreshingLoginCredential(c, srv.Client().Transport, true)
 	if err != nil {
 		t.Fatalf("NewRefreshingLoginCredential: %v", err)
@@ -593,7 +593,7 @@ func TestTokenManagerLockDir_NeverRealUserCache(t *testing.T) {
 func TestNewRefreshingLoginProvider_RejectsRelativeCacheDir(t *testing.T) {
 	// Not parallel: it sets process-wide environment.
 	t.Setenv(userdirs.EnvCacheHome, "relative-cache")
-	c := &contexts.Context{Name: "work-core", CoreURL: "https://core.example", Handle: "alice", KeychainService: testCoreService}
+	c := &contexts.Context{Name: "work-core", CoreURL: "https://core.example", Sub: "alice", KeychainService: testCoreService}
 	_, err := NewRefreshingLoginProvider(c, failRoundTripper(t), false)
 	if err == nil {
 		t.Fatal("NewRefreshingLoginProvider() error = nil, want a rejected lock directory")

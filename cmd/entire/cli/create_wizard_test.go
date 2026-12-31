@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/cursor"
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -94,19 +96,19 @@ func TestCreateWizard_RunStagesSkipsEmptyStages(t *testing.T) {
 	require.Equal(t, 2, built, "every stage is built when its turn comes")
 }
 
-// formCmdCutoff bounds how long driveForm waits for a command a form returns.
-// A cursor-blink timer re-arms forever and must be dropped, but a command the
-// form needs — a select's options loading — can take longer than an instant on
-// a loaded CI runner, and a Select ignores Enter until its options are in.
-// 250ms is well under the 530ms blink, above huh's 100ms spinner tick (which
-// stops once the options load), and far above what an immediate command takes.
-const formCmdCutoff = 250 * time.Millisecond
+// formCmdTimeout is driveForm's liveness guard for one command, not a cutoff
+// the tests rely on. Every command a form needs — a select's options loading,
+// focus moves, page changes — runs to completion: a wall-clock cutoff dropped
+// the options load on loaded CI runners, and a Select ignores Enter until its
+// options are in. Only the timers are dropped, by the message they return: the
+// cursor blink re-arms forever, and the loading spinner only animates.
+const formCmdTimeout = 10 * time.Second
 
 // driveForm runs a huh form the way its program loop would, without a
 // terminal. send delivers messages and then runs every command the form asks
 // for in reply (focus moves, page changes, options loading) until none is
-// left; run executes one command, dropping it if it does not answer within
-// formCmdCutoff.
+// left; run executes one command and returns its message, or nil for a timer
+// tick or a command that does not answer within formCmdTimeout.
 func driveForm(form *huh.Form) (send func(...tea.Msg), run func(tea.Cmd) tea.Msg) {
 	var model huh.Model = form
 	run = func(cmd tea.Cmd) tea.Msg {
@@ -114,8 +116,12 @@ func driveForm(form *huh.Form) (send func(...tea.Msg), run func(tea.Cmd) tea.Msg
 		go func() { out <- cmd() }()
 		select {
 		case msg := <-out:
+			switch msg.(type) {
+			case cursor.BlinkMsg, spinner.TickMsg:
+				return nil
+			}
 			return msg
-		case <-time.After(formCmdCutoff):
+		case <-time.After(formCmdTimeout):
 			return nil
 		}
 	}

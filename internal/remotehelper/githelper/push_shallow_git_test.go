@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/go-git/go-git/v6/plumbing/format/pktline"
 )
 
 // TestHandlePush_RealSendPack_ShallowRepoAmendsAgent pushes from a shallow
@@ -31,7 +33,19 @@ func TestHandlePush_RealSendPack_ShallowRepoAmendsAgent(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	src, runSrc := newRealGitRepo(t)
+	for _, f := range []struct {
+		name   string
+		hexLen int
+	}{{formatSHA1, 40}, {formatSHA256, 64}} {
+		t.Run(f.name, func(t *testing.T) {
+			assertShallowPushAmendsAgent(t, f.name, f.hexLen)
+		})
+	}
+}
+
+func assertShallowPushAmendsAgent(t *testing.T, objectFormat string, hexLen int) {
+	t.Helper()
+	src, runSrc := newRealGitRepoFormat(t, objectFormat)
 	for i := range 3 {
 		runSrc("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("c%d", i))
 	}
@@ -57,7 +71,7 @@ func TestHandlePush_RealSendPack_ShallowRepoAmendsAgent(t *testing.T) {
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "info/refs"):
 			w.Header().Set("Content-Type", "application/x-git-receive-pack-advertisement")
 			fmt.Fprint(w, serviceAnnouncement(serviceReceivePack,
-				strings.Repeat("0", 40)+" capabilities^{}\x00report-status ofs-delta shallow agent=test-server\n"))
+				strings.Repeat("0", hexLen)+" capabilities^{}\x00report-status ofs-delta shallow object-format="+objectFormat+" agent=test-server\n"))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, serviceReceivePack):
 			got, _ := io.ReadAll(r.Body) //nolint:errcheck // test server
 			mu.Lock()
@@ -83,16 +97,25 @@ func TestHandlePush_RealSendPack_ShallowRepoAmendsAgent(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if !bytes.HasPrefix(body[4:], []byte("shallow ")) {
-		t.Fatalf("fixture: send-pack did not lead with a shallow line: %q", body[:min(len(body), 80)])
+	// The command line has no trailing LF, so the lines are split by their
+	// pkt-line lengths.
+	r := bytes.NewReader(body)
+	_, shallowLine, err := pktline.ReadLine(r)
+	if err != nil || !bytes.HasPrefix(shallowLine, []byte("shallow ")) {
+		t.Fatalf("fixture: send-pack did not lead with a shallow line (%v): %q", err, body[:min(len(body), 80)])
 	}
-	caps := bytes.Index(body, []byte{0})
-	if caps < 0 {
-		t.Fatal("request carries no capabilities")
+	_, command, err := pktline.ReadLine(r)
+	if err != nil {
+		t.Fatalf("reading the command line: %v", err)
 	}
-	line := body[caps:]
-	line = line[:bytes.IndexByte(line, '\n')]
-	if !bytes.Contains(line, []byte("+"+Agent)) {
-		t.Errorf("capabilities %q lack the helper agent %q", line, Agent)
+	update, caps, ok := bytes.Cut(command, []byte{0})
+	if !ok {
+		t.Fatalf("command %q carries no capabilities", command)
+	}
+	if want := strings.Repeat("0", hexLen) + " " + head + " " + testRefMain; string(update) != want {
+		t.Errorf("command = %q, want %q", update, want)
+	}
+	if !bytes.Contains(caps, []byte("+"+Agent)) {
+		t.Errorf("capabilities %q lack the helper agent %q", caps, Agent)
 	}
 }

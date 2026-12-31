@@ -1,11 +1,12 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
 )
@@ -13,40 +14,61 @@ import (
 // RemoveContext deletes the named context's keyring tokens, then its
 // contexts.json entry. A missing context is a no-op. File.Delete clears
 // current_context when name was the active one.
+//
+// It holds the login server's refresh lock throughout, so a refresh, login or
+// migration of that server can't rewrite the tokens mid-logout. The keyring
+// deletes run outside the contexts.json lock: a keychain prompt can outlast
+// the few seconds other processes wait for that lock.
+//
+// Credential deletion comes first and is part of the success contract:
+// removing the entry and then failing the keyring delete would report
+// "Logged out." while the long-lived refresh token survives on the machine,
+// mintable by any keyring-capable process. A delete error leaves the entry
+// intact for a retry. The inverse partial failure (slots deleted, entry write
+// fails) is benign — the context reads as not logged in and a retried logout
+// no-ops the deletes.
 func RemoveContext(name string) error {
-	if err := removeContextLocked(func(f *contexts.File) *contexts.Context {
-		return f.Find(name)
-	}); err != nil {
+	if err := removeContext(name); err != nil {
 		return fmt.Errorf("remove context %q: %w", name, err)
 	}
 	return nil
 }
 
-// removeContextLocked deletes the context selected by pick — keyring slots
-// first, then the contexts.json entry — inside a single locked Modify, so
-// selection, credential deletion, and entry removal can't interleave with a
-// concurrent `auth switch` or login. A nil pick result is a no-op.
-//
-// Credential deletion comes first and is part of the success contract:
-// removing the entry and then failing the keyring delete would report
-// "Logged out." while the long-lived refresh token survives on the machine,
-// mintable by any keyring-capable process. A delete error aborts the Modify,
-// leaving the entry intact for a retry. The inverse partial failure (slots
-// deleted, entry write fails) is benign — the context reads as not logged in
-// and a retried logout no-ops the deletes.
-func removeContextLocked(pick func(*contexts.File) *contexts.Context) error {
-	//nolint:wrapcheck // callers wrap with their own operation context
-	return contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) {
-		c := pick(f)
-		if c == nil {
+func removeContext(name string) error {
+	c, err := findContext(name)
+	if err != nil || c == nil {
+		return err
+	}
+	release, err := lockLoginServer(context.Background(), c.CoreURL)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if c, err = findContext(name); err != nil || c == nil {
+		return err
+	}
+	if err := deleteContextKeychain(c); err != nil {
+		return fmt.Errorf("remove credentials: %w", err)
+	}
+	return contexts.Modify(userdirs.Config(), func(f *contexts.File) (bool, error) { //nolint:wrapcheck // RemoveContext wraps it
+		current := f.Find(name)
+		if current == nil {
 			return false, nil
 		}
-		if err := deleteContextKeychain(c); err != nil {
-			return false, fmt.Errorf("remove credentials for %q: %w", c.Name, err)
+		if current.KeychainService != c.KeychainService || current.KeychainAccount() != c.KeychainAccount() {
+			return false, errors.New("the saved login changed while logging out; run the command again")
 		}
-		f.Delete(c.Name)
+		f.Delete(name)
 		return true, nil
 	})
+}
+
+func findContext(name string) (*contexts.Context, error) {
+	f, err := contexts.Load(userdirs.Config())
+	if err != nil {
+		return nil, err //nolint:wrapcheck // RemoveContext wraps it
+	}
+	return f.Find(name), nil
 }
 
 // deleteContextKeychain removes every keyring slot a context owns: the paired
@@ -54,17 +76,25 @@ func removeContextLocked(pick func(*contexts.File) *contexts.Context) error {
 // recorded audience — each of those authorizes git against every repo the
 // account can reach. A missing entry is fine; any other failure surfaces so
 // logout doesn't claim success over surviving credentials.
+func deleteContextKeychain(c *contexts.Context) error {
+	if c == nil {
+		return nil
+	}
+	return deleteKeychainSlots(c, c.KeychainAccount())
+}
+
+// deleteKeychainSlots removes c's keyring slots stored under account.
 //
 // Deletion runs longest-lived-first — refresh (indefinite), jurisdiction (8h),
 // access (an hour at most) — so a mid-sequence failure leaves behind only the
 // shorter-lived credential. Unrecorded jurisdiction slots are unreachable (no
 // enumeration API) and left to expire.
-func deleteContextKeychain(c *contexts.Context) error {
-	if c == nil || c.Handle == "" {
+func deleteKeychainSlots(c *contexts.Context, account string) error {
+	if account == "" {
 		return nil
 	}
 	if c.KeychainService != "" {
-		if err := tokenstore.Delete(tokenstore.RefreshService(c.KeychainService), c.Handle); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
+		if err := tokenstore.Delete(tokenstore.RefreshService(c.KeychainService), account); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 			return fmt.Errorf("delete refresh token: %w", err)
 		}
 	}
@@ -75,12 +105,12 @@ func deleteContextKeychain(c *contexts.Context) error {
 		if strings.TrimSpace(audience) == "" {
 			continue
 		}
-		if err := tokenstore.Delete(tokenstore.JurisdictionService(audience), c.Handle); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
+		if err := tokenstore.Delete(tokenstore.JurisdictionService(audience), account); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 			return fmt.Errorf("delete jurisdiction token for %s: %w", audience, err)
 		}
 	}
 	if c.KeychainService != "" {
-		if err := tokenstore.Delete(c.KeychainService, c.Handle); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
+		if err := tokenstore.Delete(c.KeychainService, account); err != nil && !errors.Is(err, tokenstore.ErrNotFound) {
 			return fmt.Errorf("delete access token: %w", err)
 		}
 	}

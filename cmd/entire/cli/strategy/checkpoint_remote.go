@@ -60,6 +60,30 @@ const recentSlowFetchFailureWindow = 2 * time.Minute
 
 var errRecentSlowFetchFailure = errors.New("checkpoint remote failed recently")
 
+// checkpointRemoteRecentFetchName is the file, next to the fetch lock, that
+// records when the last foreground metadata-branch fetch finished and whether
+// it worked.
+const checkpointRemoteRecentFetchName = "entire-checkpoint-remote-recent-fetch.json"
+
+// recentFetchReuseWindow is how long a caller that opted in with
+// WithRecentFetchReuse answers from the last foreground fetch instead of
+// fetching again. Programs poll explain about once a second, and every call
+// that misses locally would otherwise fetch the branch again and queue on the
+// fetch lock (#3399).
+const recentFetchReuseWindow = time.Minute
+
+var errRecentFetchFailed = errors.New("checkpoint remote fetch failed recently")
+
+type recentFetchReuseKey struct{}
+
+// WithRecentFetchReuse lets foreground metadata-branch fetches made under ctx
+// reuse the outcome of one that finished within recentFetchReuseWindow, so a
+// checkpoint missing locally stays missing for that long instead of costing a
+// fetch per call.
+func WithRecentFetchReuse(ctx context.Context) context.Context {
+	return context.WithValue(ctx, recentFetchReuseKey{}, struct{}{})
+}
+
 // defaultForegroundFetchBudget bounds a foreground fetch, lock wait included.
 // It is well above the ~11 minutes a multi-gigabyte archive took to transfer,
 // so a working fetch finishes, while a caller still gets an answer eventually.
@@ -80,6 +104,10 @@ type pushSettings struct {
 	// When set, checkpoint/trails branches are pushed directly to this URL
 	// instead of the remote name. Empty means use the remote name.
 	checkpointURL string
+	// checkpointRepo is the configured store's owner/name, set with
+	// checkpointURL. Safe to show, unlike the URL, which can carry
+	// credentials.
+	checkpointRepo string
 	// pushDisabled is true if push_sessions is explicitly set to false.
 	pushDisabled bool
 	// checkpointRemoteConfigured records that settings NAME a checkpoint_remote,
@@ -87,6 +115,10 @@ type pushSettings struct {
 	// either "none configured" or "configured and refused", and only the second
 	// is worth telling the user about.
 	checkpointRemoteConfigured bool
+	// malformedCheckpointRemote describes a checkpoint_remote entry settings
+	// rejected (settings.MalformedCheckpointRemote), so checkpoints go to the
+	// push remote as if none were configured. Empty when absent or usable.
+	malformedCheckpointRemote string
 	// withheld is set when the configured checkpoint_remote is this
 	// developer's but no URL can be built for it. Checkpoints must then stay
 	// local: the push remote is not where they asked for them to go.
@@ -96,6 +128,13 @@ type pushSettings struct {
 	// checkpoints config (LoadCheckpointsConfig is uncached: two whole-file
 	// reads and JSON parses per call).
 	primaryIsRefs bool
+	// claudeCloudBranch records that the git-branch primary stands in for a
+	// git-refs settings block in a Claude Code cloud session.
+	claudeCloudBranch bool
+	// globalOnly records that global enable is on and the developer never
+	// claimed the repository, for the one-time push notice. A committed
+	// `enabled: true` does not count: anyone who can push may write it.
+	globalOnly bool
 }
 
 // pushTarget returns the target to use for git push/fetch commands for checkpoint branches.
@@ -129,14 +168,30 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 		return pushSettings{remote: pushRemoteName}
 	}
 
+	// A config error reads as the git-branch backend, like primaryIsGitRefs.
+	primaryIsRefs, source, primaryErr := checkpointPrimary(ctx)
 	ps := pushSettings{
-		remote:        pushRemoteName,
-		pushDisabled:  s.IsPushSessionsDisabled(),
-		primaryIsRefs: primaryIsGitRefs(ctx),
+		remote:            pushRemoteName,
+		pushDisabled:      s.IsPushSessionsDisabled(),
+		primaryIsRefs:     primaryErr == nil && primaryIsRefs,
+		claudeCloudBranch: primaryErr == nil && source == settings.CheckpointsSourceClaudeCloud,
+		globalOnly:        s.UnclaimedByDeveloper(),
 	}
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		malformed := s.MalformedCheckpointRemote()
+		if malformed == "" {
+			return ps
+		}
+		// A malformed entry the developer wrote themselves is withheld, not
+		// fallen back from. PushURL asks the same helper, on the settings
+		// already loaded, so a raw-URL push is exempt on both paths.
+		if _, err := remote.WithheldMalformedCheckpointRemoteForPush(ctx, s, pushRemoteName); err != nil {
+			ps.withheld = err
+			return ps
+		}
+		ps.malformedCheckpointRemote = malformed
 		return ps
 	}
 	ps.checkpointRemoteConfigured = true
@@ -158,6 +213,7 @@ func resolvePushSettings(ctx context.Context, pushRemoteName string) pushSetting
 	}
 
 	ps.checkpointURL = checkpointURL
+	ps.checkpointRepo = config.Repo
 
 	// If the v1 checkpoint branch doesn't exist locally, try to fetch it from the URL.
 	// This is a one-time operation — once the branch exists locally, subsequent pushes
@@ -207,30 +263,42 @@ func fetchMetadataBranchWithin(ctx context.Context, remoteURL string, mode check
 		tmpRef = FetchTmpRefPrefix + "push/" + branchName
 	}
 	srcRef := refs.Primary.String()
-
-	fetchCtx := ctx
-	if mode == foregroundFetch {
-		var release func()
-		var err error
-		fetchCtx, release, err = startForegroundFetch(ctx, "")
-		if err != nil {
+	fetchAndPromote := func(fetchCtx context.Context) error {
+		if err := fetchURLIntoTmpRef(fetchCtx, "", remoteURL, srcRef, tmpRef, "metadata branch", true, mode, 0); err != nil {
 			return err
 		}
-		defer release()
+		// PromoteTmpRefSafely removes the tmp ref on every return, so the deep
+		// fetch lands it again before the second promotion.
+		return RetryAfterDeepFetch(
+			func() error {
+				return PromoteTmpRefSafely(ctx, plumbing.ReferenceName(tmpRef), refs.Primary, branchName)
+			},
+			func() error {
+				return fetchURLIntoTmpRef(fetchCtx, "", remoteURL, srcRef, tmpRef, "metadata branch", true, mode, remote.FullRefDepth)
+			},
+		)
 	}
-	if err := fetchURLIntoTmpRef(fetchCtx, "", remoteURL, srcRef, tmpRef, "metadata branch", true, mode, 0); err != nil {
+	if mode == hotPathFetch {
+		return fetchAndPromote(ctx)
+	}
+
+	// Checked before the lock so a fresh outcome is not stuck behind an
+	// unrelated long transfer, and again once holding it so waiters reuse the
+	// fetch they waited for.
+	if reused, err := recentFetchOutcome(ctx, remoteURL, srcRef); reused {
 		return err
 	}
-	// PromoteTmpRefSafely removes the tmp ref on every return, so the deep
-	// fetch lands it again before the second promotion.
-	return RetryAfterDeepFetch(
-		func() error {
-			return PromoteTmpRefSafely(ctx, plumbing.ReferenceName(tmpRef), refs.Primary, branchName)
-		},
-		func() error {
-			return fetchURLIntoTmpRef(fetchCtx, "", remoteURL, srcRef, tmpRef, "metadata branch", true, mode, remote.FullRefDepth)
-		},
-	)
+	fetchCtx, release, err := startForegroundFetch(ctx, "")
+	if err != nil {
+		return err
+	}
+	defer release()
+	if reused, err := recentFetchOutcome(ctx, remoteURL, srcRef); reused {
+		return err
+	}
+	err = fetchAndPromote(fetchCtx)
+	recordRecentFetch(fetchCtx, remoteURL, srcRef, err)
+	return err
 }
 
 // fetchURLIntoTmpRef runs `git fetch <remoteURL> +<srcRef>:<tmpRef>` via the
@@ -360,24 +428,102 @@ func recordForegroundFetchOutcome(ctx context.Context, dir, remoteURL, srcRef st
 // readSlowFetchFailure returns the recorded failure when it is for srcRef from
 // remoteURL. An unreadable record reads as none.
 func readSlowFetchFailure(ctx context.Context, dir, remoteURL, srcRef string) (slowFetchFailure, bool) {
-	root, err := openFetchLockRoot(ctx, dir)
-	if err != nil {
-		return slowFetchFailure{}, false
-	}
 	var f slowFetchFailure
-	data, err := osroot.ReadFileNoFollow(root, checkpointRemoteFetchFailureName)
-	if err != nil || json.Unmarshal(data, &f) != nil {
+	if !readFetchRecord(ctx, dir, checkpointRemoteFetchFailureName, &f) {
 		return slowFetchFailure{}, false
 	}
 	return f, f.Remote == remote.RedactURL(remoteURL) && f.Ref == srcRef
 }
 
 func writeSlowFetchFailure(root *os.Root, f slowFetchFailure) error {
-	data, err := json.Marshal(f)
-	if err != nil {
-		return fmt.Errorf("marshal fetch failure: %w", err)
+	return writeFetchRecord(root, checkpointRemoteFetchFailureName, f)
+}
+
+// recentFetch is the record checkpointRemoteRecentFetchName holds. It keeps no
+// git output, only whether the fetch worked and which process ran it.
+type recentFetch struct {
+	Remote string    `json:"remote"` // redacted
+	Ref    string    `json:"ref"`
+	OK     bool      `json:"ok"`
+	PID    int       `json:"pid"`
+	At     time.Time `json:"at"`
+}
+
+// recentFetchOutcome reports whether ctx opted in with WithRecentFetchReuse
+// and a foreground fetch of srcRef from remoteURL finished within
+// recentFetchReuseWindow, returning that fetch's result: nil when it worked,
+// an errRecentFetchFailed error when it did not. A failure this process
+// recorded is not reused: a command's fallback retries its own failed fetch,
+// so one transient error doesn't make it report a checkpoint as missing.
+func recentFetchOutcome(ctx context.Context, remoteURL, srcRef string) (bool, error) {
+	if ctx.Value(recentFetchReuseKey{}) == nil {
+		return false, nil
 	}
-	return jsonutil.WriteFileAtomicIn(root, checkpointRemoteFetchFailureName, data, 0o600) //nolint:wrapcheck // already names the file
+	var f recentFetch
+	if !readFetchRecord(ctx, "", checkpointRemoteRecentFetchName, &f) ||
+		f.Remote != remote.RedactURL(remoteURL) || f.Ref != srcRef {
+		return false, nil
+	}
+	age := time.Since(f.At)
+	if age < 0 || age >= recentFetchReuseWindow || (!f.OK && f.PID == os.Getpid()) {
+		return false, nil
+	}
+	logging.Debug(ctx, "checkpoint-remote: reusing a recent fetch",
+		slog.String("ref", srcRef),
+		slog.Bool("ok", f.OK),
+		slog.Duration("age", age),
+	)
+	if f.OK {
+		return true, nil
+	}
+	return true, fmt.Errorf("%w: a fetch %s ago failed; retry after %s",
+		errRecentFetchFailed, age.Round(time.Second), (recentFetchReuseWindow - age).Round(time.Second))
+}
+
+// recordRecentFetch records a finished foreground fetch for recentFetchOutcome.
+// A fetch cut short (cancelled, out of budget, stalled, or refused by the slow
+// failure record) says nothing about the remote and is not recorded; slow
+// failures have their own record. Best-effort: a failed write only logs.
+func recordRecentFetch(fetchCtx context.Context, remoteURL, srcRef string, fetchErr error) {
+	if fetchErr != nil && (fetchCtx.Err() != nil ||
+		errors.Is(fetchErr, remote.ErrFetchStalled) ||
+		errors.Is(fetchErr, errRecentSlowFetchFailure)) {
+		return
+	}
+	root, err := openFetchLockRoot(fetchCtx, "")
+	if err == nil {
+		err = writeFetchRecord(root, checkpointRemoteRecentFetchName, recentFetch{
+			Remote: remote.RedactURL(remoteURL),
+			Ref:    srcRef,
+			OK:     fetchErr == nil,
+			PID:    os.Getpid(),
+			At:     time.Now(),
+		})
+	}
+	if err != nil {
+		logging.Warn(fetchCtx, "checkpoint-remote: could not record fetch outcome",
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+// readFetchRecord decodes the record name, next to the fetch lock, into v. An
+// absent or unreadable record reads as none.
+func readFetchRecord(ctx context.Context, dir, name string, v any) bool {
+	root, err := openFetchLockRoot(ctx, dir)
+	if err != nil {
+		return false
+	}
+	data, err := osroot.ReadFileNoFollow(root, name)
+	return err == nil && json.Unmarshal(data, v) == nil
+}
+
+func writeFetchRecord(root *os.Root, name string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", name, err)
+	}
+	return jsonutil.WriteFileAtomicIn(root, name, data, 0o600) //nolint:wrapcheck // already names the file
 }
 
 // printFetchStatus tells a terminal user why a foreground command is paused.

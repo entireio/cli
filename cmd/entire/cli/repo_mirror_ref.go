@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-const mirrorRepoRefHelp = "Repository references name their forge: /gh/<owner>/<repo> for a GitHub " +
-	"mirror, /et/<project>/<repo> for an Entire-native repository."
+const mirrorRepoRefHelp = "Repository references name their forge: gh/<owner>/<repo> for a GitHub " +
+	"mirror, et/<project>/<repo> for an Entire-native repository. An entire.com " +
+	"URL such as https://entire.com/gh/<owner>/<repo> names the same repository."
 
 // mirrorRepoRef is a repository named the one way this subtree names one:
 // /<forge>/<a>/<b>. The pair reads owner/repo on GitHub and project/repo on
@@ -20,7 +21,7 @@ type mirrorRepoRef struct {
 
 // qualified renders the ref back the way the user must type it.
 func (r mirrorRepoRef) qualified() string {
-	return "/" + r.forge + "/" + r.owner + "/" + r.repo
+	return qualifyRepoRef(r.forge, r.owner+"/"+r.repo)
 }
 
 // forgeNoun / forgePluralNoun name a forge the way an error should: what KIND
@@ -37,9 +38,11 @@ var (
 )
 
 // parseMirrorRepoRef separates repository syntax from the forges a given verb
-// serves. A repository is named /<forge>/<a>/<b> and no other way, so a bare
-// pair cannot select a forge implicitly and a GitHub URL is recognised only to
-// say which ref it should have been — the same trade `repo clone` makes in
+// serves. A repository is named /<forge>/<a>/<b>, or by its entire.com URL
+// spelling, which the command's typed argument has already canonicalized
+// (newTypedRef) — this parser never sees the URL form. A bare pair cannot
+// select a forge implicitly and a GitHub URL is recognised only to say which
+// ref it should have been — the same trade `repo clone` makes in
 // invalidCloneRefError.
 //
 // forges narrows the answer to the grammars the CALLING verb acts on, exactly
@@ -66,7 +69,7 @@ func parseMirrorRepoRef(ref string, forges ...string) (mirrorRepoRef, error) {
 	// spellings for one repo.
 	if suggestsForge(forges, mirrorCloneForge) {
 		if o, r, uerr := parseHostedGitHubURL(ref); uerr == nil {
-			return mirrorRepoRef{}, fmt.Errorf("invalid <repo> %q: pass GitHub repositories as /%s/%s/%s", ref, mirrorCloneForge, o, r)
+			return mirrorRepoRef{}, fmt.Errorf("invalid <repo> %q: pass GitHub repositories as %s/%s/%s", ref, mirrorCloneForge, o, r)
 		}
 	}
 	if suggestions := bareRefSuggestions(ref, forges...); len(suggestions) > 0 {
@@ -75,7 +78,7 @@ func parseMirrorRepoRef(ref string, forges ...string) (mirrorRepoRef, error) {
 	// Placeholders, as mirrorRepoRefHelp spells them: the shapes are what the
 	// reader has to fill in, and `/gh/owner/repo` reads like a repo called
 	// "repo" owned by "owner".
-	return mirrorRepoRef{}, fmt.Errorf("invalid <repo>: expected a forge-qualified repository reference such as /%s/<owner>/<repo> or /%s/<project>/<repo>, got %q", mirrorCloneForge, nativeCloneForge, ref)
+	return mirrorRepoRef{}, fmt.Errorf("invalid <repo>: expected a forge-qualified repository reference such as %s/<owner>/<repo> or %s/<project>/<repo>, got %q", mirrorCloneForge, nativeCloneForge, ref)
 }
 
 // parseDeclaredMirrorRepoRef reads a ref that has already named a forge the

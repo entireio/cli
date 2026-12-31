@@ -91,6 +91,10 @@ type trailTimelineItem struct {
 	CommentID      string   `json:"commentId"`
 	ApprovalStatus string   `json:"approvalStatus"`
 	Agents         []string `json:"agents"`
+	// auto_merge_enabled names its source, auto_merge_disabled its reason.
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
 }
 
 func newTrailTimelineCmd(mode *trailMode) *cobra.Command {
@@ -205,6 +209,9 @@ func trailTimelineActor(item trailTimelineItem) string {
 }
 
 func trailTimelineSummary(item trailTimelineItem) string {
+	if line := autoMergeTimelineSummary(item); line != "" {
+		return line
+	}
 	var parts []string
 	if item.CommitSHA != "" {
 		parts = append(parts, shortSHA(tuiutil.SanitizeTerminalLabel(item.CommitSHA)))
@@ -290,6 +297,9 @@ func trailSessionRow(raw json.RawMessage) []string {
 // the server's response unchanged, so fields the CLI does not model survive.
 type trailStackResponse struct {
 	Stack *trailStack `json:"stack"`
+	// Unavailable marks a null stack the server could not read, which is not
+	// the same as a trail in no stack.
+	Unavailable bool `json:"unavailable"`
 }
 
 // trailStack reads position, size, and base loosely and each pull request on
@@ -302,7 +312,7 @@ type trailStack struct {
 }
 
 type trailStackPullRequest struct {
-	PRNumber    int     `json:"pr_number"`
+	PRNumber    *int    `json:"pr_number"`
 	TrailNumber *int    `json:"trail_number"`
 	Title       *string `json:"title"`
 	Status      *string `json:"status"`
@@ -310,9 +320,8 @@ type trailStackPullRequest struct {
 }
 
 func newTrailStackCmd(mode *trailMode) *cobra.Command {
-	return newTrailWorkingReadCmd(mode, "stack", "Show the pull request stack a trail belongs to",
-		"Show the stack of pull requests a trail's pull request belongs to, bottom (closest to the base) first. "+
-			"Only GitHub-backed trails in a stack have one.",
+	return newTrailWorkingReadCmd(mode, "stack", "Show the stack a trail's Change belongs to",
+		"Show the stack a trail's Change belongs to, bottom first.",
 		func(cmd *cobra.Command, selected *trailWorkingContext, jsonOut bool) error {
 			var raw json.RawMessage
 			if err := getTrailRepoIDResource(cmd.Context(), selected, "/stack", "stack", &raw); err != nil {
@@ -326,8 +335,11 @@ func newTrailStackCmd(mode *trailMode) *cobra.Command {
 				return fmt.Errorf("decode trail stack: %w", err)
 			}
 			w := cmd.OutOrStdout()
+			if out.Stack == nil && out.Unavailable {
+				return fmt.Errorf("the stack of %s could not be read; try again shortly", selected.description())
+			}
 			if out.Stack == nil {
-				fmt.Fprintf(w, "%s is not in a pull request stack\n", selected.description())
+				fmt.Fprintf(w, "%s is not in a stack\n", selected.description())
 				return nil
 			}
 			printTrailStack(w, selected, out.Stack)
@@ -362,7 +374,12 @@ func printTrailStack(w io.Writer, selected *trailWorkingContext, stack *trailSta
 		if pr.TrailNumber != nil {
 			trailRef = selected.Repo + "/" + strconv.Itoa(*pr.TrailNumber)
 		}
-		fmt.Fprintf(w, "%s#%-6d %-10s %-20s %s\n", marker, pr.PRNumber, tuiutil.SanitizeTerminalLabel(stringPtrValue(pr.Status)),
-			tuiutil.SanitizeTerminalLabel(trailRef), tuiutil.SanitizeTerminalLabel(stringPtrValue(pr.Title)))
+		prLabel := ""
+		if pr.PRNumber != nil {
+			prLabel = fmt.Sprintf(" (PR #%d)", *pr.PRNumber)
+		}
+		line := fmt.Sprintf("%s%-20s %-10s %s", marker, tuiutil.SanitizeTerminalLabel(trailRef),
+			tuiutil.SanitizeTerminalLabel(stringPtrValue(pr.Status)), strings.TrimSpace(tuiutil.SanitizeTerminalLabel(stringPtrValue(pr.Title))+prLabel))
+		fmt.Fprintln(w, strings.TrimRight(line, " "))
 	}
 }

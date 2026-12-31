@@ -15,7 +15,7 @@ import (
 )
 
 // This file is the multi-cell counterpart to cell_target.go: where
-// resolveRepoCellTarget routes ONE repo-scoped call to the cell hosting that
+// resolveRepoCellPlacement routes ONE repo-scoped call to the cell hosting that
 // repo, the helpers here route a query over ALL of the caller's repos — group
 // the repo index by hosting cell, then ask each cell about its own repos and
 // let the caller merge. That mirrors the entire.io BFF's fan-out
@@ -178,7 +178,7 @@ func skippedRepoLabel(r coreapi.RepoIndexEntry) string {
 // cell elected while it is still cloning), the repo drops out of broad
 // search and a pinned search answers no results plus a skip warning, even
 // though the previously ready placement still holds a full index. Trails
-// and experts keep working throughout (they tolerate mid-processing).
+// keep working throughout (they tolerate mid-processing).
 // The ListRepos decoder validates status against the closed enum, so "not
 // ready" here means processing, failed, or suspended; a status this build
 // doesn't know fails the whole index read upstream, never this pick.
@@ -251,7 +251,7 @@ func reportableSkippedRepos(ctx context.Context, pinned bool, queriedCells int, 
 // timeout (bounded by cellResolveTimeout — a hung core must not stall the
 // command) or a missing/incomplete cluster row, the group keeps baseURL ""
 // and falls back to jurisdiction routing — a degraded catalog must not sink
-// the fan-out. Unlike resolveRepoCellTarget, which fails loudly on the same
+// the fan-out. Unlike resolveRepoCellPlacement, which fails loudly on the same
 // class of error for a single repo-scoped read.
 func resolveCellBaseURLs(ctx context.Context, c cellCoreClient, cells []cellGroup) {
 	ctx, cancel := context.WithTimeout(ctx, cellResolveTimeout)
@@ -297,7 +297,7 @@ func resolveCellBaseURLs(ctx context.Context, c cellCoreClient, cells []cellGrou
 			continue
 		}
 		// A concrete baseURL needs its jurisdiction alongside it — mirroring
-		// resolveRepoCellTarget, which refuses a target unless both are
+		// cellTargetFromCluster, which refuses a target unless both are
 		// present, so a pinned cell is never paired with the caller's home
 		// jurisdiction.
 		jurisdiction := cells[i].jurisdiction

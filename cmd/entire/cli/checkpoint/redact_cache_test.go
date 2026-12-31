@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 	"github.com/entireio/cli/redact"
@@ -502,4 +504,135 @@ func withSmallRedactCacheThreshold(t *testing.T) {
 func TestRedactCacheMinBytes_ProductionDefault(t *testing.T) {
 	require.Equal(t, 1<<20, redactCacheMinBytes,
 		"production default must stay 1MiB; tests override it via withSmallRedactCacheThreshold")
+}
+
+// Cached prefixes are reused only under the same fingerprint, so a user rule
+// (user_redaction) must change it. Mutates process-wide redact config, so not
+// parallel.
+func TestRedactionFingerprint_ChangesWithUserRules(t *testing.T) {
+	t.Cleanup(func() { redact.ConfigureCustomRules(redact.CustomRulesConfig{}) })
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{})
+	before := redactionFingerprint()
+
+	redact.ConfigureCustomRules(redact.CustomRulesConfig{
+		User: []redact.LabeledPattern{{Label: "user:all/MINE", Pattern: `minetok_[0-9]{6}`}},
+	})
+	if redactionFingerprint() == before {
+		t.Fatal("a user redaction rule did not change redactionFingerprint")
+	}
+}
+
+// TestRedactCache_PruneBoundsTheCache covers what a store removes beyond its
+// own key's older payloads. Without it the cache grew without bound: a killed
+// store's full-size temp matched no name rule, and every session that ever
+// stopped storing kept its last payload until `entire clean --all`.
+func TestRedactCache_PruneBoundsTheCache(t *testing.T) {
+	t.Parallel()
+	_, dir := newTestRepoForCache(t)
+	cache := newRedactCache(filepath.Join(dir, ".git"))
+	require.NotNil(t, cache)
+
+	now := time.Now()
+	stale := now.Add(-2 * jsonutil.StaleTempAge)
+	idle := now.Add(-redactCacheIdleExpiry - time.Hour)
+	hashOf := func(treePath string) string {
+		return strings.TrimSuffix(path.Base(cache.entryName(treePath)), entrySuffix)
+	}
+	put := func(name string, mtime time.Time) {
+		t.Helper()
+		require.NoError(t, osroot.WriteFile(cache.root, cache.name+"/"+name, []byte("x\n"), 0o600))
+		p := filepath.Join(cache.dir, name)
+		require.NoError(t, os.Chtimes(p, mtime, mtime))
+	}
+	mine, active, ended := hashOf("committed/mine/full.jsonl"), hashOf("committed/active/full.jsonl"), hashOf("committed/ended/full.jsonl")
+	keep := mine + "-new.prefix"
+
+	put(mine+".json", now)
+	put(keep, now)
+	put(active+".json", now.Add(-time.Hour))
+	put(active+"-a.prefix", now.Add(-time.Hour))
+	put(ended+".json", idle)
+	put(ended+"-e.prefix", idle)
+	put(hashOf("gone")+"-orphan.prefix", stale)  // no entry, old: removed
+	put(hashOf("inflight")+"-young.prefix", now) // no entry yet, young: kept
+	put("README", stale)                         // not ours: kept
+
+	cache.prune("committed/mine/full.jsonl", keep, now)
+
+	files, err := osroot.ReadDir(cache.root, cache.name)
+	require.NoError(t, err)
+	var left []string
+	for _, f := range files {
+		left = append(left, f.Name())
+	}
+	require.ElementsMatch(t, []string{
+		mine + ".json",
+		keep,
+		active + ".json",
+		active + "-a.prefix",
+		hashOf("inflight") + "-young.prefix",
+		"README",
+	}, left)
+}
+
+// TestRedactCache_StoreReapsStaleTempsEvenWhenItFails covers the session whose
+// every store is killed or fails: prune never runs for it, so the
+// interrupted-write temps have to go before the store writes anything.
+func TestRedactCache_StoreReapsStaleTempsEvenWhenItFails(t *testing.T) {
+	// Not parallel: replaces the package-level writeCacheFile.
+	_, dir := newTestRepoForCache(t)
+	cache := newRedactCache(filepath.Join(dir, ".git"))
+	require.NotNil(t, cache)
+	require.NoError(t, osroot.MkdirAllNoSymlink(cache.root, cache.name, 0o750))
+
+	// tempOf leaves the temp a store killed mid-write would: CreateTempIn's own
+	// name for target, never renamed.
+	tempOf := func(target string, age time.Duration) string {
+		t.Helper()
+		f, name, err := jsonutil.CreateTempIn(cache.root, cache.name+"/"+target)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		leaf := path.Base(name)
+		mtime := time.Now().Add(-age)
+		require.NoError(t, os.Chtimes(filepath.Join(cache.dir, leaf), mtime, mtime))
+		return leaf
+	}
+	key := strings.Repeat("ab", 32)
+	staleTemp := tempOf(key+"-killed.prefix", 2*jsonutil.StaleTempAge)
+	staleEntryTemp := tempOf(key+entrySuffix, 2*jsonutil.StaleTempAge)
+	freshTemp := tempOf(key+"-writing.prefix", 0)
+
+	original := writeCacheFile
+	defer func() { writeCacheFile = original }()
+	writeCacheFile = func(*os.Root, string, []byte, fs.FileMode) error { return errStopStore }
+
+	cache.storePrefixBytes(context.Background(), "committed/s/full.jsonl", "hash", 10, []byte("redacted\n"), nil)
+
+	files, err := osroot.ReadDir(cache.root, cache.name)
+	require.NoError(t, err)
+	var left []string
+	for _, f := range files {
+		left = append(left, f.Name())
+	}
+	require.ElementsMatch(t, []string{freshTemp}, left, "stale temps %s and %s must go; the fresh one may be a store in flight", staleTemp, staleEntryTemp)
+}
+
+func TestPayloadKey(t *testing.T) {
+	t.Parallel()
+	k := strings.Repeat("ab", 32)
+	for name, want := range map[string]bool{
+		k + ".prefix":                        true,
+		k + "-RANDOM.prefix":                 true,
+		k + ".json":                          false,
+		k + "x.prefix":                       false,
+		strings.Repeat("zz", 32) + ".prefix": false,
+		"short-x.prefix":                     false,
+		k + "-r.prefix.0123456789abcdef.tmp": false,
+	} {
+		got, ok := payloadKey(name)
+		require.Equalf(t, want, ok, "payloadKey(%q)", name)
+		if ok {
+			require.Equal(t, k, got)
+		}
+	}
 }

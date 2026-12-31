@@ -43,7 +43,8 @@ func (f *fakeDetachCore) handler(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
 			assert.Equal(t, "acme", r.URL.Query().Get("name"))
 			writeJSONResponse(t, w, http.StatusOK, &coreapi.ListProjectsOutputBody{Project: coreapi.NewOptProject(coreapi.Project{
-				ID: testProjectULID, Name: "acme", OwnerId: "01OWNER", OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
+				Provider: coreapi.ProjectProviderEntire,
+				ID:       testProjectULID, Name: "acme", OwnerId: "01OWNER", OwnerType: coreapi.ProjectOwnerTypeOrg, Region: "us",
 			})})
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/mirrors/placements"):
 			assert.Equal(t, "octocat", r.URL.Query().Get("owner"))
@@ -127,9 +128,9 @@ func TestRepoMirrorDetach_WaitsForCompletion(t *testing.T) {
 	stdout, stderr, err := execDetach(t, url, "--yes")
 	require.NoError(t, err)
 	assert.Equal(t, 3, fake.stateGets, "a resumable stall keeps the wait going")
-	assert.Contains(t, stderr, "Detaching /gh/octocat/hello-world into /et/acme/hello-world. This can take a few minutes")
+	assert.Contains(t, stderr, "Detaching gh/octocat/hello-world into et/acme/hello-world. This can take a few minutes")
 	assert.NotContains(t, stderr, "step", "core's internal steps mean nothing to a reader")
-	assert.Contains(t, stdout, "✓ Detached /gh/octocat/hello-world into /et/acme/hello-world")
+	assert.Contains(t, stdout, "✓ Detached gh/octocat/hello-world into et/acme/hello-world")
 
 	fake.stateGets = 0
 	stdout, _, err = execDetach(t, url, "--yes", "--json")
@@ -235,7 +236,7 @@ func TestRepoMirrorDetach_DryRun(t *testing.T) {
 	assert.False(t, fake.bodies[0].RequestedBy.IsSet(), "requestedBy is never sent: the caller is the requester")
 	assert.Equal(t, "/api/v1/repos/"+testDetachMirrorULID+"/detach", fake.detachPath[0])
 
-	assert.Contains(t, stdout, "/gh/octocat/hello-world → /et/acme/hello-world")
+	assert.Contains(t, stdout, "gh/octocat/hello-world → et/acme/hello-world")
 	assert.Contains(t, stdout, "single-placement")
 	assert.NotContains(t, stdout, "01TEAM")
 	assert.NotContains(t, stdout, "01ALICE")
@@ -287,8 +288,8 @@ func TestRepoMirrorDetach_Confirmed(t *testing.T) {
 	assert.False(t, fake.bodies[1].DryRun)
 	assert.Equal(t, fake.bodies[0].TargetProject, fake.bodies[1].TargetProject)
 
-	assert.Contains(t, stdout, "✓ Detached /gh/octocat/hello-world into /et/acme/hello-world")
-	assert.Contains(t, stdout, "Released: /gh/octocat/hello-world")
+	assert.Contains(t, stdout, "✓ Detached gh/octocat/hello-world into et/acme/hello-world")
+	assert.Contains(t, stdout, "Released: gh/octocat/hello-world")
 	assert.NotContains(t, stdout, "01TEAM", "the lostAccess a server still sends is not shown")
 	assert.Contains(t, stdout, "Note: The GitHub repository stays live.")
 }
@@ -367,7 +368,7 @@ func TestRenderDetachResult_Stalled(t *testing.T) {
 	ref := mirrorRepoRef{forge: mirrorCloneForge, owner: "o", repo: "web"}
 	renderDetachResult(&b, ref, &res, &coreapi.RepoDetachState{Status: "stalled", Resumable: true})
 	assert.Contains(t, b.String(), "until the server's sweep resumes the rewire")
-	assert.Contains(t, b.String(), "/et/acme/web")
+	assert.Contains(t, b.String(), "et/acme/web")
 
 	// Without a state read (--no-wait) nothing says who resumes it.
 	b.Reset()
@@ -379,8 +380,8 @@ func TestRenderDetachResult_Stalled(t *testing.T) {
 func TestDetachConfirmTitle(t *testing.T) {
 	t.Parallel()
 	ref := mirrorRepoRef{forge: mirrorCloneForge, owner: "o", repo: "r"}
-	assert.Equal(t, "Detach /gh/o/r into /et/p/r? Writes freeze until the rewire finishes, and afterwards only the target project grants member access.",
-		detachConfirmTitle(ref, "/et/p/r"))
+	assert.Equal(t, "Detach gh/o/r into et/p/r? Writes freeze until the rewire finishes, and afterwards only the target project grants member access.",
+		detachConfirmTitle(ref, "et/p/r"))
 }
 
 // A wait that keeps failing after the write must still say the detach ran:

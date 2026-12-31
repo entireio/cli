@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/internal/entireclient/discovery"
 )
 
@@ -51,6 +51,25 @@ func TestDiscoverAPI(t *testing.T) {
 		doc, err := DiscoverAPI(t.Context(), "partial.to", hostPinningClient(t, srv), t.Logf)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"https://us.auth.partial.to", "https://eu.auth.partial.to"}, doc.TrustedIssuers)
+	})
+
+	t.Run("retries one 504", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hits.Add(1) == 1 {
+				http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(apiDiscoveryBody)) //nolint:errcheck // test handler
+		}))
+		defer srv.Close()
+
+		doc, err := DiscoverAPI(t.Context(), "partial.to", hostPinningClient(t, srv), t.Logf)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"https://us.auth.partial.to", "https://eu.auth.partial.to"}, doc.TrustedIssuers)
+		assert.EqualValues(t, 2, hits.Load())
 	})
 
 	// 404 (deployment predating the well-known), 503 (unconfigured), transport
@@ -158,8 +177,8 @@ func TestResolveContextForAPI(t *testing.T) {
 		require.NoError(t, contexts.Save(configDir, &contexts.File{
 			CurrentContext: "me@us-partial",
 			Contexts: []*contexts.Context{
-				{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Handle: "me", KeychainService: "kc:prod"},
-				{Name: "me@us-partial", CoreURL: "https://us.auth.partial.to", Handle: "me", KeychainService: "kc:partial"},
+				{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Sub: "me", KeychainService: "kc:prod"},
+				{Name: "me@us-partial", CoreURL: "https://us.auth.partial.to", Sub: "me", KeychainService: "kc:partial"},
 			},
 		}))
 
@@ -181,8 +200,8 @@ func TestResolveContextForAPI(t *testing.T) {
 		require.NoError(t, contexts.Save(configDir, &contexts.File{
 			CurrentContext: "me@prod",
 			Contexts: []*contexts.Context{
-				{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Handle: "me", KeychainService: "kc:prod"},
-				{Name: "me@staging", CoreURL: "https://eu.auth.partial.to", Handle: "me", KeychainService: "kc:staging"},
+				{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Sub: "me", KeychainService: "kc:prod"},
+				{Name: "me@staging", CoreURL: "https://eu.auth.partial.to", Sub: "me", KeychainService: "kc:staging"},
 			},
 		}))
 
@@ -201,7 +220,7 @@ func TestResolveContextForAPI(t *testing.T) {
 		configDir := t.TempDir()
 		require.NoError(t, contexts.Save(configDir, &contexts.File{
 			CurrentContext: "me@prod",
-			Contexts:       []*contexts.Context{{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Handle: "me", KeychainService: "kc:prod"}},
+			Contexts:       []*contexts.Context{{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Sub: "me", KeychainService: "kc:prod"}},
 		}))
 
 		_, err := ResolveContextForAPI(t.Context(), configDir, t.TempDir(), "partial.to", hostPinningClient(t, srv), t.Logf)
@@ -224,9 +243,9 @@ func TestResolveContextForAPI(t *testing.T) {
 		require.NoError(t, contexts.Save(configDir, &contexts.File{
 			CurrentContext: "me@prod",
 			Contexts: []*contexts.Context{
-				{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Handle: "me", KeychainService: "kc:prod"},
-				{Name: "bob@partial", CoreURL: "https://us.auth.partial.to", Handle: "bob", KeychainService: "kc:b"},
-				{Name: "alice@partial", CoreURL: "https://us.auth.partial.to", Handle: "alice", KeychainService: "kc:a"},
+				{Name: "me@prod", CoreURL: "https://us.auth.entire.io", Sub: "me", KeychainService: "kc:prod"},
+				{Name: "bob@partial", CoreURL: "https://us.auth.partial.to", Sub: "bob", KeychainService: "kc:b"},
+				{Name: "alice@partial", CoreURL: "https://us.auth.partial.to", Sub: "alice", KeychainService: "kc:a"},
 			},
 		}))
 
@@ -269,7 +288,7 @@ func partialContexts(t *testing.T, configDir string) {
 	require.NoError(t, contexts.Save(configDir, &contexts.File{
 		CurrentContext: "me@us-partial",
 		Contexts: []*contexts.Context{
-			{Name: "me@us-partial", CoreURL: "https://us.auth.partial.to", Handle: "me", KeychainService: "kc:partial"},
+			{Name: "me@us-partial", CoreURL: "https://us.auth.partial.to", Sub: "me", KeychainService: "kc:partial"},
 		},
 	}))
 }

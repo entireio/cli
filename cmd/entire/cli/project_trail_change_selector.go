@@ -75,7 +75,7 @@ func resolveProjectTrailChange(cmd *cobra.Command, sel projectTrailChangeSelecto
 	cacheLocal := localOnly
 	if ref := projectTrailProjectFlag(cmd); ref != "" {
 		var err error
-		if host, owner, err = parseTrailProjectRef(ref); err != nil {
+		if host, owner, err = parseTrailProjectFlag(cmd, ref); err != nil {
 			return nil, err
 		}
 	}
@@ -103,12 +103,15 @@ func resolveProjectTrailChange(cmd *cobra.Command, sel projectTrailChangeSelecto
 	if err != nil {
 		return nil, renderDataAPIAuthError(ctx, cmd.ErrOrStderr(), owner+"/"+sel.Repo, err)
 	}
+	if err := checkTrailProjectPinForRepo(cmd.Context(), repoID); err != nil {
+		return nil, err
+	}
 	// A change selector can name another repository even without --repo.
 	// Only a lookup proven to target this clone may update its enablement.
 	if localOnly || (cacheLocal && trailRepoFlag(cmd) == "") {
-		defer func() { noteTrailCommandEnablement(ctx, client, err) }()
+		defer func() { noteTrailCommandEnablement(ctx, client, repoID, err) }()
 	}
-	base, err := trailRepoBasePath(host, owner, sel.Repo, repoID)
+	base, err := trailRepoBasePath(repoID)
 	if err != nil {
 		return nil, err
 	}

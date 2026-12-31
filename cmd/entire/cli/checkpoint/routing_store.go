@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 
 	"github.com/go-git/go-git/v6/plumbing"
@@ -23,7 +24,9 @@ import (
 //     active primary is git-refs, it also falls back to the git-branch store,
 //     because a hex checkpoint may still sit on the pre-migration v1 branch. Under
 //     a git-branch primary the branch is authoritative for hex, so refs is not
-//     consulted.
+//     consulted, except in a Claude Code cloud session that writes to the
+//     branch in place of the git-refs primary its settings name
+//     (hexReadsRefsFirst).
 //
 // List unions both backends (disjoint ID spaces). Fresh creates (Session) are NOT
 // kind-routed: they go to the configured primary (+ mirrors) via writer, since
@@ -40,6 +43,13 @@ type kindRoutingStore struct {
 	branch      PersistentStore // git-branch store; serves hex reads
 	refs        PersistentStore // git-refs store; serves ULID reads (+ hex under refs primary)
 	primaryType string
+	// hexReadsRefsFirst makes hex reads under a git-branch primary try refs
+	// before the branch, as under a git-refs primary. It is set for a
+	// repository whose settings pin git-refs while a Claude Code cloud session
+	// writes to the branch (set by Open), so hex checkpoints
+	// already migrated into refs stay readable. Writes keep the branch order:
+	// the branch is all that session can push.
+	hexReadsRefsFirst bool
 	// legacy copies a hex checkpoint from the v1 branch into its own ref. It is
 	// nil unless both read stores are the built-in git stores, which is always
 	// the case outside tests.
@@ -59,14 +69,19 @@ type legacyCopier struct {
 // read stores provide it — the built-in git backends always do. legacyRefFetcher
 // is the remote probe a copy from v1 runs first (see legacyCopier.copyToRef).
 func newKindRoutingStore(writer, branch, refs PersistentStore, primaryType string, legacyRefFetcher RefFetchFunc) PersistentStore {
-	s := &kindRoutingStore{writer: writer, branch: branch, refs: refs, primaryType: primaryType}
-	if b, ok := branch.(*GitStore); ok {
-		if r, ok := refs.(*gitRefsStore); ok {
+	return wrapKindRoutingStore(&kindRoutingStore{writer: writer, branch: branch, refs: refs, primaryType: primaryType}, legacyRefFetcher)
+}
+
+// wrapKindRoutingStore finishes s (its writer, read stores, primary type and
+// read options set) as newKindRoutingStore describes.
+func wrapKindRoutingStore(s *kindRoutingStore, legacyRefFetcher RefFetchFunc) PersistentStore {
+	if b, ok := s.branch.(*GitStore); ok {
+		if r, ok := s.refs.(*gitRefsStore); ok {
 			s.legacy = &legacyCopier{branch: b, refs: r, refFetcher: legacyRefFetcher}
 		}
 	}
-	if _, ok := branch.(AuthorReader); ok {
-		if _, ok := refs.(AuthorReader); ok {
+	if _, ok := s.branch.(AuthorReader); ok {
+		if _, ok := s.refs.(AuthorReader); ok {
 			return &kindRoutingStoreWithAuthor{kindRoutingStore: s}
 		}
 	}
@@ -76,6 +91,15 @@ func newKindRoutingStore(writer, branch, refs PersistentStore, primaryType strin
 // readOrder returns the stores to consult for checkpointID, in priority order,
 // per the routing rules above.
 func (s *kindRoutingStore) readOrder(checkpointID id.CheckpointID) []PersistentStore {
+	if s.hexReadsRefsFirst && s.primaryType == BackendTypeGitBranch && checkpointID.Kind() != id.KindULID {
+		return []PersistentStore{s.refs, s.branch}
+	}
+	return s.writeOrder(checkpointID)
+}
+
+// writeOrder is readOrder without hexReadsRefsFirst: the stores a backfill
+// tries, in priority order.
+func (s *kindRoutingStore) writeOrder(checkpointID id.CheckpointID) []PersistentStore {
 	if checkpointID.Kind() == id.KindULID {
 		return []PersistentStore{s.refs} // ULIDs only ever live in refs
 	}
@@ -95,16 +119,28 @@ func (s *kindRoutingStore) readOrder(checkpointID id.CheckpointID) []PersistentS
 // hit (a non-absent result with no error). A non-final store that reports absent
 // OR errors falls through to the next store, so a transient failure in one
 // backend (e.g. a git-refs on-demand fetch error) does not hide a checkpoint that
-// resolves in the fallback backend. The final store's result is returned as-is
-// (hit, absent, or error), so callers still see the backend's own not-found /
-// error signal when nothing resolved.
+// resolves in the fallback backend. When nothing resolves, the final store's
+// result is returned (hit, absent, or error), except that an absent final store
+// returns the first error an earlier store reported: a checkpoint one backend
+// holds but cannot read is not absent because the fallback lacks it.
 func firstResolved[T any](stores []PersistentStore, read func(PersistentStore) (T, error), absent func(T, error) bool) (T, error) {
 	var v T
-	var err error
+	var err, firstErr error
 	for i, st := range stores {
 		v, err = read(st)
-		if i == len(stores)-1 || (err == nil && !absent(v, err)) {
+		hit := err == nil && !absent(v, err)
+		if hit {
+			return v, nil
+		}
+		if i == len(stores)-1 {
+			if firstErr != nil && absent(v, err) {
+				var zero T
+				return zero, firstErr
+			}
 			return v, err
+		}
+		if firstErr == nil && err != nil && !absent(v, err) {
+			firstErr = err
 		}
 	}
 	return v, err
@@ -185,6 +221,44 @@ func (s *kindRoutingStore) ReadSessionMetadata(ctx context.Context, checkpointID
 	)
 }
 
+// ReadSessionsMetadata routes like firstResolved, and then retries each session
+// that failed in the resolving store against the stores after it, as
+// ReadSessionMetadata does for one session. A failed session blob in refs must
+// not hide the readable branch copy of a migrated checkpoint.
+func (s *kindRoutingStore) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]SessionMetadataResult, error) {
+	stores := s.readOrder(checkpointID)
+	for i, st := range stores {
+		results, err := st.ReadSessionsMetadata(ctx, checkpointID)
+		if err != nil && i < len(stores)-1 {
+			continue
+		}
+		if err == nil {
+			retryFailedSessions(ctx, checkpointID, results, stores[i+1:])
+		}
+		return results, err //nolint:wrapcheck // in-package store error surfaced verbatim
+	}
+	return nil, ErrCheckpointNotFound
+}
+
+// retryFailedSessions replaces each result that carries an error with the same
+// position read from the first fallback store that reads it.
+func retryFailedSessions(ctx context.Context, checkpointID id.CheckpointID, results []SessionMetadataResult, fallbacks []PersistentStore) {
+	for _, st := range fallbacks {
+		if !slices.ContainsFunc(results, func(r SessionMetadataResult) bool { return r.Err != nil }) {
+			return
+		}
+		fallback, err := st.ReadSessionsMetadata(ctx, checkpointID)
+		if err != nil {
+			continue
+		}
+		for i := range results {
+			if results[i].Err != nil && i < len(fallback) && fallback[i].Err == nil {
+				results[i] = fallback[i]
+			}
+		}
+	}
+}
+
 func (s *kindRoutingStore) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	return firstResolved(s.readOrder(checkpointID),
 		func(st PersistentStore) (string, error) {
@@ -243,7 +317,7 @@ func (s *kindRoutingStore) ReadTaskTranscript(ctx context.Context, checkpointID 
 			}
 			return taskTranscriptResult{transcript: transcript}, readErr //nolint:wrapcheck // in-package store error surfaced verbatim
 		},
-		func(taskTranscriptResult, error) bool { return false },
+		sessionNotFound[taskTranscriptResult],
 	)
 	if err != nil {
 		return nil, err
@@ -416,7 +490,7 @@ func (c *legacyCopier) copyToRef(ctx context.Context, checkpointID id.Checkpoint
 	if err != nil {
 		return false, err
 	}
-	exists, err := c.localRefExists(refName)
+	exists, err := LocalRefExists(c.refs.repo, checkpointID)
 	if err != nil {
 		return false, err
 	}
@@ -433,7 +507,7 @@ func (c *legacyCopier) copyToRef(ctx context.Context, checkpointID id.Checkpoint
 	if err != nil && !diverged {
 		return false, fmt.Errorf("read checkpoint %s from %s: %w", checkpointID, c.branch.refs.Primary, err)
 	}
-	fetched, fetchErr := c.fetchRemoteRef(ctx, refName)
+	fetched, fetchErr := c.fetchRemoteRef(ctx, checkpointID, refName)
 	if fetchErr != nil {
 		return false, fetchErr
 	}
@@ -451,13 +525,9 @@ func (c *legacyCopier) copyToRef(ctx context.Context, checkpointID id.Checkpoint
 	return true, nil
 }
 
-func (c *legacyCopier) localRefExists(refName plumbing.ReferenceName) (bool, error) {
-	return refExists(c.refs.repo, refName)
-}
-
 // fetchRemoteRef asks the remote for refName and reports whether the ref now
 // exists locally. Without a refFetcher it reports false.
-func (c *legacyCopier) fetchRemoteRef(ctx context.Context, refName plumbing.ReferenceName) (bool, error) {
+func (c *legacyCopier) fetchRemoteRef(ctx context.Context, checkpointID id.CheckpointID, refName plumbing.ReferenceName) (bool, error) {
 	if c.refFetcher == nil {
 		return false, nil
 	}
@@ -468,7 +538,7 @@ func (c *legacyCopier) fetchRemoteRef(ctx context.Context, refName plumbing.Refe
 	if err != nil {
 		return false, fmt.Errorf("ask the remote for checkpoint ref %s before copying it from %s: %w", refName, c.branch.refs.Primary, err)
 	}
-	return c.localRefExists(refName)
+	return LocalRefExists(c.refs.repo, checkpointID)
 }
 
 func (c *legacyCopier) deleted(checkpointID id.CheckpointID) (bool, error) {
@@ -506,7 +576,7 @@ func backfillTarget(req WriteRequest) (id.CheckpointID, bool) {
 // mirrors; a backfill landing on a fallback store deliberately skips mirrors
 // (mirrors follow the primary).
 func (s *kindRoutingStore) backfillOrder(checkpointID id.CheckpointID) []PersistentStore {
-	order := s.readOrder(checkpointID)
+	order := s.writeOrder(checkpointID)
 	targets := make([]PersistentStore, len(order))
 	for i, st := range order {
 		if s.isPrimary(st) {

@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       # The attach signing tests run once per git signing format and skip a
       # format whose tool is missing; here they must all run.
       - name: Install commit signing tools
@@ -46,9 +46,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Release origin tests
         run: mise run test:release-origins
+      - name: Release download snapshot tests
+        run: mise run test:release-downloads
 
   test-integration:
     runs-on: ubuntu-latest
@@ -61,7 +63,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Integration Tests
         env:
           GO_TEST_PARALLEL: "16"
@@ -74,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Install latest Codex CLI
         shell: bash
         env:
@@ -100,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: E2E Canary
         env:
           E2E_CHECKPOINT_STORE: ${{ matrix.checkpoint_store }}
@@ -136,7 +138,7 @@ jobs:
             ${{ env.GOCACHE }}
             ${{ env.GOMODCACHE }}
           key: go-${{ runner.os }}-${{ github.job }}-${{ hashFiles('go.mod', 'go.sum') }}
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: E2E Canary (Vogon)
         shell: bash
         run: mise run test:ci:canary:shard -- ${{ matrix.shard }} 3
@@ -157,7 +159,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # Real-Windows tests must include Windows or MSYS in their top-level
@@ -183,7 +185,7 @@ jobs:
           # The merge base is resolved locally, so both sides of the history
           # have to be present.
           fetch-depth: 0
-      - uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - name: Test the gate itself
         # The nested module is invisible to the root test jobs, so this job is
         # the only thing that keeps the gate's own tests honest.

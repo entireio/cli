@@ -48,8 +48,10 @@ type FetchURLOptions struct {
 // If strategy_options.checkpoint_remote is configured AND the ownership check
 // confirms it is ours rather than inherited with the clone (see
 // checkpointRemoteIsInherited), the returned URL is derived from the origin
-// remote's protocol/host and the configured checkpoint repo. Otherwise, the
-// caller-supplied read candidate or the origin remote URL is returned directly.
+// remote's protocol/host and the configured checkpoint repo (for an entire://
+// origin, on a cluster that mirrors the checkpoint repo; see
+// deriveCheckpointURL). Otherwise, the caller-supplied read candidate or the
+// origin remote URL is returned directly.
 //
 // If ENTIRE_CHECKPOINT_TOKEN is set and a checkpoint remote is configured, HTTPS is
 // forced so the token can be used even when origin is configured via SSH.
@@ -82,9 +84,11 @@ func FetchURL(ctx context.Context, opts ...FetchURLOptions) (string, error) {
 // needs to explain WHY cannot read it off this bool; the reasons are logged
 // where they are decided.
 //
-// Local-only, like FetchURL: git config and settings reads, no dialing. An
-// error means no read URL resolves at all — distinct from false, which means
-// reads resolve somewhere else.
+// Local-only, like FetchURL: git config and settings reads, no dialing — save
+// the cached mirror placement lookup an entire:// origin makes on a context
+// carrying WithMirrorPlacementLookup (see deriveCheckpointURL). An error means
+// no read URL resolves at all — distinct from false, which means reads resolve
+// somewhere else.
 func ReadsDedicatedStore(ctx context.Context, leadReadRemote string) (bool, error) {
 	_, authoritative, err := fetchURLAuthoritative(ctx, FetchURLOptions{LeadReadRemote: leadReadRemote})
 	return authoritative, err
@@ -155,7 +159,7 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	}
 
 	config := s.GetCheckpointRemote()
-	if config == nil {
+	if !CheckpointReadsFollowElected(ctx, s) {
 		url, authoritative, err := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		return url, authoritative, false, err
 	}
@@ -166,27 +170,11 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 	// refs are populated from. The fetch side's identity set is origin plus
 	// the caller-supplied read candidate, and it reuses the push side's
 	// predicate rather than a second one so the two directions cannot drift.
-	//
-	// A read candidate that fails to resolve counts as inherited rather than
-	// being silently omitted from the identity set: it is an identity whose
-	// owner cannot be determined, and omitting it would fail OPEN, trusting a
-	// checkpoint_remote that a healthy read of the same candidate might have
-	// vetoed.
+	// See fetchSideRefusal, which also refuses a malformed committed entry.
 	ownershipURLs, ownershipErr := fetchOwnershipURLs(ctx, opt)
-	var inherited bool
-	var reason string
-	if ownershipErr != nil {
-		inherited, reason = true, ownershipErr.Error()
-	} else {
-		verdict, r := checkpointRemoteIsInherited(ctx, config, originURL, ownershipURLs)
-		inherited, reason = verdict.Refused(), r
-	}
+	inherited, reason, checkpointRepo := fetchSideRefusal(ctx, s, config, originURL, ownershipURLs, ownershipErr)
 	if inherited {
-		logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
-			slog.String("checkpoint_repo", config.Repo),
-			slog.String("reason", reason),
-			slog.String("hint", "if this checkpoint repo is yours, configure checkpoint_remote in .entire/settings.local.json"),
-		)
+		logFetchSideRefusal(ctx, config == nil, checkpointRepo, reason)
 		fallbackURL, servedByCandidate, fallbackErr := fetchURLFromReadCandidates(ctx, getRemoteURL, opt, originURL, originErr, withToken)
 		if fallbackErr != nil {
 			return "", false, true, fallbackErr
@@ -266,11 +254,12 @@ func fetchURLResolved(ctx context.Context, opts ...FetchURLOptions) (string, boo
 		return originURL, false, false, nil
 	}
 
-	checkpointURL, err := deriveCheckpointURLFromInfo(info, config)
+	checkpointURL, err := deriveCheckpointURL(ctx, info, config)
 	if err != nil {
 		// Origin's protocol can't be mapped to a checkpoint URL (e.g. file://,
-		// or an entire:// mirror of a different forge than the configured
-		// provider). Honor the configured checkpoint_remote by targeting the
+		// an entire:// mirror of a different forge than the configured
+		// provider, or an entire:// origin when no cluster mirrors the
+		// checkpoint repository). Honor the configured checkpoint_remote by targeting the
 		// provider's canonical host over HTTPS rather than falling back to origin.
 		if providerURL, ok := resolveProviderCheckpointURL(ctx, config, opt.WorktreeRoot); ok {
 			return providerURL, true, false, nil
@@ -414,6 +403,15 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 
 	config := s.GetCheckpointRemote()
 	if config == nil {
+		notARemote, withheld := WithheldMalformedCheckpointRemoteForPush(ctx, s, pushRemoteName)
+		if withheld != nil {
+			return "", true, withheld
+		}
+		if notARemote {
+			// A raw-URL push carries no checkpoints: no URL, no error, as
+			// for a valid store.
+			return "", false, nil
+		}
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {
 			return "", false, fmt.Errorf("no push URL found: %w", fallbackErr)
@@ -444,7 +442,7 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 	// destinations say which repos we are writing to. Any one of them owned by
 	// somebody other than the checkpoint repo's owner means inherited. See
 	// checkpointRemoteIsInherited.
-	if verdict, reason := checkpointRemoteIsInherited(ctx, config, originURL, pushRemoteURLs); verdict.Refused() {
+	if verdict, reason := checkpointRemoteIsInherited(ctx, s, config, originURL, pushRemoteURLs); verdict.Refused() {
 		fallbackURL, fallbackErr := resolvePushFallbackURL(ctx, pushRemoteName, originURL)
 		if fallbackErr != nil {
 			return "", false, fmt.Errorf("no push URL found: %w", fallbackErr)
@@ -502,11 +500,12 @@ func PushURL(ctx context.Context, pushRemoteName string) (string, bool, error) {
 		}
 	}
 
-	pushURL, err := deriveCheckpointURLFromInfo(pushInfo, config)
+	pushURL, err := deriveCheckpointURL(ctx, pushInfo, config)
 	if err != nil {
 		// The push remote's protocol can't be mapped to a checkpoint URL
-		// (e.g. file://, or an entire:// mirror of a different forge than the
-		// configured provider).
+		// (e.g. file://, an entire:// mirror of a different forge than the
+		// configured provider, or an entire:// remote when no cluster mirrors
+		// the checkpoint repository).
 		return routeToProvider(ctx, config, err)
 	}
 
@@ -534,6 +533,167 @@ func routeToProvider(ctx context.Context, config *settings.CheckpointRemoteConfi
 	return "", true, fmt.Errorf("%w: provider %q has no host to push to from this repository's remotes; "+
 		"set checkpoint_remote to a github or gitlab repository, or remove it, in .entire/settings.json or .entire/settings.local.json",
 		ErrCheckpointRemoteUnroutable, config.Provider)
+}
+
+// fetchSideRefusal decides whether the fetch side refuses the checkpoint_remote
+// in effect, and why. config is nil only for a malformed committed entry,
+// which is refused outright, as the vote refuses a store it cannot confirm:
+// the push side falls back to the push remote for it, so reads must follow
+// those writes to the candidate's push destination, exactly as for a vetoed
+// store. The plain no-config path would read the candidate's FETCH url and
+// certify it, which queries the wrong repository when remote.<name>.pushurl
+// points elsewhere. The malformed store itself is never contacted.
+//
+// A read candidate that fails to resolve counts as inherited rather than
+// being silently omitted from the identity set: it is an identity whose
+// owner cannot be determined, and omitting it would fail OPEN, trusting a
+// checkpoint_remote that a healthy read of the same candidate might have
+// vetoed.
+func fetchSideRefusal(ctx context.Context, s *settings.EntireSettings, config *settings.CheckpointRemoteConfig, originURL string, ownershipURLs []string, ownershipErr error) (refused bool, reason, checkpointRepo string) {
+	if config == nil {
+		if reason := s.MalformedCheckpointRemote(); reason != "" {
+			return true, reason, ""
+		}
+		return true, nullCheckpointRemoteReason, ""
+	}
+	if ownershipErr != nil {
+		return true, ownershipErr.Error(), config.Repo
+	}
+	verdict, r := checkpointRemoteIsInherited(ctx, s, config, originURL, ownershipURLs)
+	return verdict.Refused(), r, config.Repo
+}
+
+// nullCheckpointRemoteReason is fetchSideRefusal's reason for a null
+// checkpoint_remote, which logFetchSideRefusal logs at debug level.
+const nullCheckpointRemoteReason = "checkpoint_remote is null"
+
+// logFetchSideRefusal explains why reads skip the configured checkpoint_remote.
+// An entry that names no usable store (malformed committed, or null) gets its
+// own message: its reason is not an ownership verdict, and the
+// settings.local.json hint would be wrong for it, since a malformed entry
+// there is withheld rather than used.
+func logFetchSideRefusal(ctx context.Context, unusable bool, checkpointRepo, reason string) {
+	if unusable && reason == nullCheckpointRemoteReason {
+		// A null is how a developer unsets the project's store for their
+		// clone: a supported choice, not a fault, so it must not warn on
+		// every checkpoint read.
+		logging.Debug(ctx, "checkpoint-remote: checkpoint_remote is null; reading checkpoints from the elected remote, where writes fell back to")
+		return
+	}
+	if unusable {
+		logging.Warn(ctx, "checkpoint-remote: checkpoint_remote names no usable store; reading checkpoints from the elected remote, where writes fell back to",
+			slog.String("reason", reason),
+		)
+		return
+	}
+	logging.Warn(ctx, "checkpoint-remote: ignoring checkpoint_remote whose ownership could not be confirmed; reading checkpoints from the fallback remote instead",
+		slog.String("checkpoint_repo", checkpointRepo),
+		slog.String("reason", reason),
+		slog.String("hint", "if this checkpoint repo is yours, configure checkpoint_remote in .entire/settings.local.json"),
+	)
+}
+
+// CheckpointRemoteState classifies the checkpoint_remote in effect by what
+// each direction does with it. Every routing predicate below derives from
+// ClassifyCheckpointRemote, so parse, null and provenance are combined in one
+// place and the callers cannot drift.
+type CheckpointRemoteState int
+
+const (
+	// CheckpointRemoteAbsent: no checkpoint_remote key.
+	CheckpointRemoteAbsent CheckpointRemoteState = iota
+	// CheckpointRemoteUsable: a well-formed entry. The ownership vote then
+	// decides whether it is used (committed) or trusted (developer-owned).
+	CheckpointRemoteUsable
+	// CheckpointRemoteNull: a JSON null, which names no store. In a
+	// developer's own layer it unsets the project's store for their clone.
+	// Writes fall back to the push remote.
+	CheckpointRemoteNull
+	// CheckpointRemoteMalformedFallsBack: a malformed entry that did not come
+	// from a developer-owned file. Writes fall back to the push remote: that
+	// is the anti-bypass rule, and withholding there would let a repository
+	// switch off checkpoint sync for everyone who clones it.
+	CheckpointRemoteMalformedFallsBack
+	// CheckpointRemoteMalformedWithheld: a malformed entry the developer wrote
+	// (OwnCheckpointRemoteSource). It is their explicit choice of a separate
+	// store, so checkpoints stay local rather than go to a push remote that
+	// may be a public code repository.
+	CheckpointRemoteMalformedWithheld
+)
+
+// ClassifyCheckpointRemote reports the state of the checkpoint_remote in effect.
+func ClassifyCheckpointRemote(ctx context.Context, s *settings.EntireSettings) CheckpointRemoteState {
+	switch {
+	case s == nil || !s.HasCheckpointRemoteKey():
+		return CheckpointRemoteAbsent
+	case s.GetCheckpointRemote() != nil:
+		return CheckpointRemoteUsable
+	case s.MalformedCheckpointRemote() == "":
+		return CheckpointRemoteNull
+	case s.OwnCheckpointRemoteSource(ctx) != "":
+		return CheckpointRemoteMalformedWithheld
+	default:
+		return CheckpointRemoteMalformedFallsBack
+	}
+}
+
+// CheckpointReadsFollowElected reports whether checkpoint reads resolve through
+// the elected remote's ownership vote (FetchURL with a lead candidate): a
+// usable store, or an unusable entry whose writes fell back there. With no
+// entry, or one that is withheld, nothing was routed for it and reads keep
+// the plain path.
+func CheckpointReadsFollowElected(ctx context.Context, s *settings.EntireSettings) bool {
+	switch ClassifyCheckpointRemote(ctx, s) {
+	case CheckpointRemoteUsable, CheckpointRemoteNull, CheckpointRemoteMalformedFallsBack:
+		return true
+	case CheckpointRemoteAbsent, CheckpointRemoteMalformedWithheld:
+		return false
+	}
+	return false
+}
+
+// MalformedCommittedCheckpointRemote reports whether the checkpoint_remote in
+// effect is malformed and falls back (CheckpointRemoteMalformedFallsBack).
+// This is the entry status, enable and pre-push name as ignored.
+func MalformedCommittedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) bool {
+	return ClassifyCheckpointRemote(ctx, s) == CheckpointRemoteMalformedFallsBack
+}
+
+// WithheldMalformedCheckpointRemote returns ErrCheckpointRemoteUnroutable for a
+// malformed checkpoint_remote the developer wrote themselves
+// (CheckpointRemoteMalformedWithheld), and nil otherwise. It does not log:
+// status asks it too, so the action site (PushURL) logs.
+func WithheldMalformedCheckpointRemote(ctx context.Context, s *settings.EntireSettings) error {
+	if ClassifyCheckpointRemote(ctx, s) != CheckpointRemoteMalformedWithheld {
+		return nil
+	}
+	return fmt.Errorf("%w: %s; fix or remove strategy_options.checkpoint_remote in %s",
+		ErrCheckpointRemoteUnroutable, s.MalformedCheckpointRemote(), s.OwnCheckpointRemoteSource(ctx))
+}
+
+// WithheldMalformedCheckpointRemoteForPush is WithheldMalformedCheckpointRemote
+// for a push to pushRemoteName, shared by PushURL and pre-push so they report
+// the same outcome. A push to a raw URL or an unknown remote never carries
+// checkpoints, so nothing is withheld for it: notARemote is true and withheld
+// nil. As the action site, it logs a withhold.
+func WithheldMalformedCheckpointRemoteForPush(ctx context.Context, s *settings.EntireSettings, pushRemoteName string) (notARemote bool, withheld error) {
+	err := WithheldMalformedCheckpointRemote(ctx, s)
+	if err == nil {
+		return false, nil
+	}
+	if _, urlErr := GetPushURLs(ctx, pushRemoteName); urlErr != nil {
+		logging.Debug(ctx, "checkpoint_remote not withheld: push target is not a configured remote",
+			slog.String("push_remote", RedactURLOrPath(pushRemoteName)),
+			// git's error quotes the raw target, which may carry credentials.
+			slog.String("error", strings.ReplaceAll(urlErr.Error(), pushRemoteName, RedactURLOrPath(pushRemoteName))),
+		)
+		return true, nil
+	}
+	logging.Warn(ctx, "checkpoint-remote: malformed checkpoint_remote in a developer-owned settings file; withholding checkpoints",
+		slog.String("source", s.OwnCheckpointRemoteSource(ctx)),
+		slog.String("reason", s.MalformedCheckpointRemote()),
+	)
+	return false, err
 }
 
 // Configured reports whether a structured checkpoint_remote is configured.
@@ -655,14 +815,23 @@ const (
 // Refused reports whether this verdict withholds the configured store.
 func (v OwnershipVerdict) Refused() bool { return v != OwnershipOurs }
 
-func checkpointRemoteIsInherited(ctx context.Context, config *settings.CheckpointRemoteConfig, originURL string, pushRemoteURLs []string) (OwnershipVerdict, string) {
+func checkpointRemoteIsInherited(ctx context.Context, s *settings.EntireSettings, config *settings.CheckpointRemoteConfig, originURL string, pushRemoteURLs []string) (OwnershipVerdict, string) {
 	checkpointOwner := config.Owner()
 	if checkpointOwner == "" {
-		// No owner to compare (malformed repo field). Matches the predecessor,
-		// which skipped the check rather than blocking on it.
-		return OwnershipOurs, ""
+		// No owner to compare. GetCheckpointRemote already rejects such a repo
+		// field ("/attacker/loot"), so this is defense in depth: a value with
+		// no owner proves nothing about who owns the store, and passing it
+		// would let a committed setting skip the check entirely.
+		return OwnershipUnprovable, "checkpoint_remote repo has no owner"
 	}
 	if settings.CheckpointRemoteIsLocalOnly(ctx) {
+		return OwnershipOurs, ""
+	}
+	// The user settings file answers the same ownership question and needs no
+	// probe to do it: a repository cannot deliver content to ~/.config, so the
+	// destination found there is the developer's by construction. Only that
+	// destination: one a later layer overrides it with is still checked below.
+	if s.UserTierSuppliesCheckpointRemote(config) {
 		return OwnershipOurs, ""
 	}
 
@@ -701,11 +870,19 @@ func checkpointRemoteIsInherited(ctx context.Context, config *settings.Checkpoin
 		// public forges are known to belong to one provider; an enterprise or
 		// self-managed host is the user's own installation and is trusted to
 		// serve whatever provider they configured.
-		if forge, ok := checkpointPublicForgeProviders[strings.ToLower(info.Host)]; ok &&
+		host, known := identityForgeHost(info)
+		if !known {
+			if unprovable == "" {
+				unprovable = fmt.Sprintf("%s is an entire:// mirror of forge %q, which names no known host",
+					id.source, info.Forge)
+			}
+			continue
+		}
+		if forge, ok := checkpointPublicForgeProviders[strings.ToLower(host)]; ok &&
 			!strings.EqualFold(forge, strings.TrimSpace(config.Provider)) {
 			if unprovable == "" {
 				unprovable = fmt.Sprintf("%s is on %s, which cannot establish ownership of a %q store",
-					id.source, info.Host, config.Provider)
+					id.source, host, config.Provider)
 			}
 			continue
 		}
@@ -717,6 +894,20 @@ func checkpointRemoteIsInherited(ctx context.Context, config *settings.Checkpoin
 		return OwnershipUnprovable, unprovable
 	}
 	return OwnershipOurs, ""
+}
+
+// identityForgeHost is the host whose namespace an ownership identity speaks
+// for. For a direct remote that is its own host. For an entire:// remote it is
+// the forge behind the mirror (the gh in entire://cluster/gh/owner/repo maps
+// to github.com): Host there is the Entire cluster, which no provider owns, so
+// checking it would let a same-named owner on one forge vouch for a store on
+// another. known is false for an entire:// remote whose forge maps to no host;
+// such an identity proves nothing about any provider's namespace.
+func identityForgeHost(info *Info) (host string, known bool) {
+	if info.Protocol != ProtocolEntire {
+		return info.Host, true
+	}
+	return info.UpstreamHost()
 }
 
 // InheritedCheckpointRemote reports whether the configured checkpoint_remote
@@ -771,7 +962,7 @@ func InheritedCheckpointRemoteVerdict(ctx context.Context, s *settings.EntireSet
 			pushURLs = urls
 		}
 	}
-	return checkpointRemoteIsInherited(ctx, config, originURL, pushURLs)
+	return checkpointRemoteIsInherited(ctx, s, config, originURL, pushURLs)
 }
 
 // voteEnv is the child environment BOTH halves of an ownership vote must use,

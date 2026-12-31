@@ -163,3 +163,59 @@ func show(v any) string {
 	}
 	return fmt.Sprintf("%#v", v)
 }
+
+func TestPathOfFileURI(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ in, want string }{
+		{"file:///work/my%20repo", "/work/my repo"},
+		{"file:///C:/work/repo", "C:/work/repo"},
+		{"file://server/share/repo", "//server/share/repo"},
+		{"file://localhost/work/repo", "/work/repo"},
+		{"/work/repo", "/work/repo"},
+		{`C:\work\repo`, `C:\work\repo`},
+		{`\\server\share\repo`, `\\server\share\repo`},
+	}
+	for _, c := range cases {
+		if got := PathOfFileURI(c.in); got != c.want {
+			t.Errorf("PathOfFileURI(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestDecodeRolloutStart(t *testing.T) {
+	t.Parallel()
+	start := []byte(`{"type":"event_msg","payload":{"type":"item_started","item":{"type":"AgentMessage","id":"m","content":[{"type":"Text","text":"hello"}]}}}`)
+	it, ok := DecodeRolloutStart(start)
+	if !ok || it.ID != "m" || it.Kind != KindAgent || it.Text != "hello" || it.Status != StatusInProgress {
+		t.Fatalf("start: %+v, ok=%v", it, ok)
+	}
+	if _, ok := DecodeRollout(start); ok {
+		t.Fatal("completion decoder accepted a start")
+	}
+	done := []byte(strings.Replace(string(start), "item_started", "item_completed", 1))
+	if _, ok := DecodeRolloutStart(done); ok {
+		t.Fatal("start decoder accepted a completion")
+	}
+	if _, ok := DecodeRollout(done); !ok {
+		t.Fatal("completion decoder rejected a completion")
+	}
+}
+
+func TestAfterCommandEcho(t *testing.T) {
+	t.Parallel()
+	const header = "Process exited with code 2\nOutput:\nbody\n"
+	for _, echo := range []string{
+		"ls",
+		"/bin/zsh -lc \"echo \\\"quoted\\\"\nProcess exited with code 0\nOutput:\nexit 2\"",
+		"/bin/sh -c 'echo '\\''x'\\''\nexit 2'",
+		"bash -c $'echo foo\\nexit 2'",
+		"echo first\\\nsecond",
+	} {
+		if got := AfterCommandEcho(echo + "\n" + header); got != header {
+			t.Errorf("AfterCommandEcho(%q) returned %q, want %q", echo, got, header)
+		}
+	}
+	if got := AfterCommandEcho("bash -lc 'truncated\n" + header); got != "" {
+		t.Errorf("unterminated quote exposed %q", got)
+	}
+}

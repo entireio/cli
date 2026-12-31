@@ -7,6 +7,12 @@ var (
 	// ErrCheckpointNotFound is returned when a checkpoint ID doesn't exist.
 	ErrCheckpointNotFound = errors.New("checkpoint not found")
 
+	// ErrCheckpointDataUnavailable is returned when a checkpoint exists in this
+	// clone but some of its files are missing locally and could not be
+	// fetched. Unlike ErrCheckpointNotFound, the checkpoint is real: the
+	// remote that held its files is unreachable or no longer has them.
+	ErrCheckpointDataUnavailable = errors.New("checkpoint data is missing from this clone and could not be fetched")
+
 	// ErrNoTranscript is returned when a checkpoint exists but has no transcript.
 	ErrNoTranscript = errors.New("no transcript found for checkpoint")
 

@@ -64,7 +64,7 @@ func TestProjectTrailRequestSendsBodyOnlyWhenGiven(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	client := NewClientWithBaseURL("token", server.URL)
+	client := newTestClient("token", server)
 
 	for _, tc := range []struct {
 		method string

@@ -11,10 +11,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"charm.land/huh/v2"
 	dispatchpkg "github.com/entireio/cli/cmd/entire/cli/dispatch"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/spf13/cobra"
 )
@@ -26,6 +28,8 @@ var runDispatchWizardForm = func(form *huh.Form) error { return form.Run() }
 
 const (
 	dispatchWizardRepoDiscoveryConcurrencyLimit = 8
+	// Bound the complete local repository scan, including SSH alias discovery.
+	dispatchWizardRepoDiscoveryTimeout = 5 * time.Second
 
 	dispatchWizardModeLocal  = "local"
 	dispatchWizardModeServer = "server"
@@ -500,11 +504,16 @@ func discoverLocalRepoRoots(ctx context.Context, currentRepo string) []string {
 }
 
 func discoverLocalRepoSlugs(ctx context.Context, currentRepo string) []string {
+	ctx, cancel := context.WithTimeout(ctx, dispatchWizardRepoDiscoveryTimeout)
+	defer cancel()
 	repoRoots := discoverLocalRepoRoots(ctx, currentRepo)
 	repoSlugs := make([]string, 0, len(repoRoots))
 	seenRepoSlugs := make(map[string]struct{}, len(repoRoots))
 	for _, repoRoot := range repoRoots {
-		repoSlug := discoverRepoSlug(repoRoot)
+		if ctx.Err() != nil {
+			break
+		}
+		repoSlug := discoverRepoSlug(ctx, repoRoot)
 		if repoSlug == "" {
 			continue
 		}
@@ -513,6 +522,9 @@ func discoverLocalRepoSlugs(ctx context.Context, currentRepo string) []string {
 		}
 		seenRepoSlugs[repoSlug] = struct{}{}
 		repoSlugs = append(repoSlugs, repoSlug)
+	}
+	if err := ctx.Err(); err != nil {
+		logging.Warn(ctx, "dispatch repository discovery truncated", "error", err.Error())
 	}
 	return repoSlugs
 }
@@ -526,7 +538,7 @@ func resolveGitTopLevel(ctx context.Context, path string) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-func discoverRepoSlug(repoRoot string) string {
+func discoverRepoSlug(ctx context.Context, repoRoot string) string {
 	repo, err := gitrepo.OpenPath(repoRoot)
 	if err != nil {
 		return ""
@@ -539,8 +551,11 @@ func discoverRepoSlug(repoRoot string) string {
 	}
 	// The slug names the origin's forge (gh/ or et/); a checkout on a host
 	// Entire does not serve is not offered.
-	slug, err := dispatchpkg.OriginRepoSlug(remote.Config().URLs[0])
+	slug, err := dispatchpkg.ResolveOriginRepoSlug(ctx, repoRoot, gitrepo.EnvWithoutRepoOverrides(), remote.Config().URLs[0])
 	if err != nil {
+		if !errors.Is(err, dispatchpkg.ErrUnsupportedOrigin) {
+			logging.Debug(ctx, "dispatch repository discovery skipped", "repo_root", repoRoot, "error", err.Error())
+		}
 		return ""
 	}
 	return slug

@@ -26,8 +26,7 @@ import (
 // Context-scoped and opt-in rather than a package global: an uninstrumented
 // context behaves exactly as before, so tests keep the uncached path and cannot
 // leak one temp repo's remote list into another. main() installs it on the root
-// context; `entire mcp` narrows that to one window per request (see
-// WithGitRemoteCache).
+// context (see WithGitRemoteCache).
 
 type gitRemoteCacheKey struct{}
 
@@ -84,21 +83,13 @@ type remoteSnapshot struct {
 // main() installs this on the root context, which is the whole process. Answers
 // are partitioned per repository (see gitRemoteCache), so a command
 // walking several repositories stays correct. What process scope does NOT give is
-// freshness over time: `entire mcp` serves an agent session from one context, so
-// it installs a fresh window per request rather than pinning one snapshot for
-// hours. A command that runs long enough for a remote to be added underneath it
-// should do the same.
+// freshness over time: every command is short-lived, so a remote added by another
+// process mid-command is not observed. A command that changes remotes itself
+// calls InvalidateGitRemoteCache; nothing here refreshes on a timer.
 func WithGitRemoteCache(ctx context.Context) context.Context {
 	if cacheFromContext(ctx) != nil {
 		return ctx
 	}
-	return WithFreshGitRemoteCache(ctx)
-}
-
-// WithFreshGitRemoteCache installs a new cache even when the parent context
-// already carries one, giving a long-lived process a per-unit-of-work window
-// instead of one snapshot for its whole lifetime.
-func WithFreshGitRemoteCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, gitRemoteCacheKey{}, &gitRemoteCache{byDir: map[string]*remoteSnapshot{}})
 }
 

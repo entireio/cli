@@ -123,6 +123,35 @@ func (q *PushQueue) EnqueueRef(repo *git.Repository, refName plumbing.ReferenceN
 	return q.appendEntryLocked(root, entry)
 }
 
+// EnqueueRefs queues every ref in refNames as one change: each tip is read
+// under the lock, as EnqueueRef does, and the queue file is rewritten
+// atomically, so a failure leaves the queue as it was rather than holding
+// some of the refs. A ref that cannot be resolved is queued without a
+// generation, as EnqueueRef does.
+func (q *PushQueue) EnqueueRefs(repo *git.Repository, refNames []plumbing.ReferenceName) error {
+	if len(refNames) == 0 {
+		return nil
+	}
+	root, release, err := q.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	entries, _, err := q.readEntriesLocked(root)
+	if err != nil {
+		return err
+	}
+	for _, refName := range refNames {
+		entry := PushQueueEntry{Ref: refName}
+		if ref, err := repo.Reference(refName, true); err == nil {
+			entry.Hash = ref.Hash()
+		}
+		entries = append(entries, entry)
+	}
+	return q.rewriteEntriesLocked(root, entries)
+}
+
 // appendEntryLocked appends one record. The caller must hold the lock.
 func (q *PushQueue) appendEntryLocked(root *os.Root, entry PushQueueEntry) error {
 	diskEntry := pushQueueEntry{Ref: entry.Ref.String()}

@@ -51,6 +51,8 @@ func init() {
 //
 //nolint:revive // PiAgent is clearer than Agent in this context
 type PiAgent struct {
+	agent.GeneratedUserHooks[userExtensionSource]
+
 	CommandRunner agent.TextCommandRunner
 }
 
@@ -92,7 +94,7 @@ func (a *PiAgent) ReadTranscript(sessionRef string) ([]byte, error) {
 	if sessionRef == "" {
 		return nil, errors.New("empty session ref")
 	}
-	data, err := agent.ReadTranscriptFile(sessionRef)
+	data, err := readSessionFile(sessionRef)
 	if err != nil {
 		return nil, fmt.Errorf("read pi transcript %s: %w", sessionRef, err)
 	}
@@ -284,7 +286,7 @@ func (a *PiAgent) ReadSession(input *agent.HookInput) (*agent.AgentSession, erro
 		return nil, errors.New("no session ref provided")
 	}
 
-	data, err := agent.ReadTranscriptFile(input.SessionRef)
+	data, err := readSessionFile(input.SessionRef)
 	if err != nil {
 		return nil, fmt.Errorf("read pi session: %w", err)
 	}

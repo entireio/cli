@@ -113,12 +113,31 @@ func reviewProfileSettings(profile json.RawMessage) ([]byte, error) {
 			return nil, fmt.Errorf("review profile settings hooks %s: must be a list of matcher objects", event)
 		}
 	}
-	installHookEntries(rawHooks, false)
+	installHookEntries(rawHooks, false, projectHookCommands)
 	hooks, err := jsonutil.MarshalWithNoHTMLEscape(rawHooks)
 	if err != nil {
 		return nil, fmt.Errorf("encode hooks: %w", err)
 	}
 	obj["hooks"] = hooks
+	// Claude Code also loads user-level settings here (--setting-sources
+	// user), so with global enable its user-level Entire hooks would run
+	// beside these and record each event twice. Marking the session lets
+	// those step aside (ProjectHookSupersedesVerb): these hooks own it.
+	env := map[string]json.RawMessage{}
+	if existing, ok := obj["env"]; ok {
+		if err := json.Unmarshal(existing, &env); err != nil {
+			return nil, fmt.Errorf("review profile settings env: %w", err)
+		}
+		if env == nil {
+			env = map[string]json.RawMessage{}
+		}
+	}
+	env[ReviewHooksOwnSessionEnvVar] = json.RawMessage(`"1"`)
+	envJSON, err := jsonutil.MarshalWithNoHTMLEscape(env)
+	if err != nil {
+		return nil, fmt.Errorf("encode env: %w", err)
+	}
+	obj["env"] = envJSON
 	out, err := jsonutil.MarshalWithNoHTMLEscape(obj)
 	if err != nil {
 		return nil, fmt.Errorf("encode settings: %w", err)

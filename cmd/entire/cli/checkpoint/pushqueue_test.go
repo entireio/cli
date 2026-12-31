@@ -388,3 +388,37 @@ func TestPushQueue_CorruptHashKeepsTheRef(t *testing.T) {
 }
 
 func (q *PushQueue) queuePath() string { return filepath.Join(q.dir, pushQueueFileName) }
+
+// EnqueueRefs queues every ref at the tip it reads under the lock, after the
+// entries already queued, and a failed write leaves the queue as it was.
+func TestPushQueue_EnqueueRefsIsAllOrNothing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	testutil.InitRepo(t, dir)
+	repo, err := gitrepo.OpenPath(dir)
+	require.NoError(t, err)
+	queueDir := t.TempDir()
+	q := NewPushQueue(queueDir)
+	queued := mustRefName(t, "a1b2c3d4e5f6")
+	b, c := mustRefName(t, "b2c3d4e5f6a1"), mustRefName(t, "c3d4e5f6a1b2")
+	tip := plumbing.NewHash(strings.Repeat("b", 40))
+	require.NoError(t, repo.Storer.SetReference(plumbing.NewHashReference(b, tip)))
+	require.NoError(t, q.EnqueueRef(repo, queued))
+
+	require.NoError(t, q.EnqueueRefs(repo, []plumbing.ReferenceName{b, c}))
+	entries, err := q.PeekEntries()
+	require.NoError(t, err)
+	assert.Equal(t, []PushQueueEntry{{Ref: queued}, {Ref: b, Hash: tip}, {Ref: c}}, entries)
+
+	if os.Geteuid() == 0 {
+		return // root ignores directory permissions
+	}
+	require.NoError(t, os.Chmod(queueDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(queueDir, 0o700) }) //nolint:errcheck // best effort, so TempDir can be removed
+	d := mustRefName(t, "d4e5f6a1b2c3")
+	require.Error(t, q.EnqueueRefs(repo, []plumbing.ReferenceName{d}))
+	require.NoError(t, os.Chmod(queueDir, 0o700))
+	after, err := q.PeekEntries()
+	require.NoError(t, err)
+	assert.Equal(t, entries, after, "a failed EnqueueRefs must not change the queue")
+}

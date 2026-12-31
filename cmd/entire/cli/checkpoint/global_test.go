@@ -7,6 +7,7 @@ import (
 
 	_ "unsafe"
 
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/go-git/go-git/v6/x/plugin"
 	"github.com/go-git/go-git/v6/x/plugin/config"
@@ -21,6 +22,12 @@ func TestMain(m *testing.M) {
 	})
 	if err != nil {
 		panic(fmt.Errorf("failed to register config storers: %w", err))
+	}
+
+	// A Claude Code cloud session moves a git-refs settings block to the v1
+	// branch; these tests pick their backend through settings.
+	if err := os.Unsetenv(cloudsession.EnvRemote); err != nil {
+		panic(fmt.Errorf("unset %s: %w", cloudsession.EnvRemote, err))
 	}
 
 	os.Exit(m.Run())

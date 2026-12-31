@@ -8,11 +8,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/entireio/cli/cmd/entire/cli/entiredir"
-	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	"github.com/spf13/cobra"
@@ -25,7 +22,8 @@ func newDoctorLogsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logs",
 		Short: "Show recent operational logs",
-		Long: `Print operational logs from .entire/logs/entire.log.
+		Long: `Print operational logs from .entire/logs/entire.log (for a repository on
+only through global enable, from Entire's per-user cache).
 
 By default, prints the last 100 lines. Use --tail N to change.
 Use --follow to stream new lines as they are written (Ctrl+C to exit).`,
@@ -35,10 +33,9 @@ Use --follow to stream new lines as they are written (Ctrl+C to exit).`,
 				cmd.SilenceUsage = true
 				return errors.New("not a git repository")
 			}
-			logFile := filepath.Join(repoRoot, logging.LogsDir, logging.LogFileName)
-			root, err := entiredir.OpenAtForRead(repoRoot)
+			root, logName, logFile, err := openLogForRead(cmd.Context(), repoRoot)
 			if err == nil {
-				_, err = root.Lstat(logging.LogName)
+				_, err = root.Lstat(logName)
 			}
 			if errors.Is(err, fs.ErrNotExist) {
 				fmt.Fprintf(cmd.OutOrStdout(), "No log file at %s yet.\n", logFile)
@@ -47,13 +44,13 @@ Use --follow to stream new lines as they are written (Ctrl+C to exit).`,
 			if err != nil {
 				return fmt.Errorf("access log file: %w", err)
 			}
-			if err := printTail(cmd.OutOrStdout(), root, logging.LogName, tail); err != nil {
+			if err := printTail(cmd.OutOrStdout(), root, logName, tail); err != nil {
 				return err
 			}
 			if !follow {
 				return nil
 			}
-			return followFile(cmd.Context(), cmd.OutOrStdout(), root, logging.LogName)
+			return followFile(cmd.Context(), cmd.OutOrStdout(), root, logName)
 		},
 	}
 

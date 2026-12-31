@@ -22,6 +22,15 @@ const pluginV2Driver = `
 import { pathToFileURL } from "node:url"
 import { readFileSync } from "node:fs"
 
+// advanceMs steps move this clock forward.
+// wallMs steps move only the wall clock, as a system clock correction does.
+const realNow = Date.now.bind(Date)
+const realPerfNow = performance.now.bind(performance)
+let skew = 0
+let wallSkew = 0
+Date.now = () => realNow() + skew + wallSkew
+performance.now = () => realPerfNow() + skew
+
 const { default: plugin } = await import(pathToFileURL(process.argv[2]).href)
 const { parents, steps, reduced } = JSON.parse(readFileSync(process.argv[3], "utf8"))
 const hooks = {}
@@ -57,6 +66,8 @@ if (reduced) {
 }
 const cleanup = await plugin.setup(ctx)
 for (const step of steps) {
+  if (step.advanceMs) skew += step.advanceMs
+  if (step.wallMs) wallSkew += step.wallMs
   if (step.prompt) await hooks["session.prompt"](step.prompt)
   if (step.context) await hooks["session.context"](step.context)
   if (step.before) await hooks["tool.execute.before"](step.before)

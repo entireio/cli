@@ -43,6 +43,11 @@ func writePluginScript(t *testing.T, dir, binaryName, argFile string, exitCode i
 	}
 }
 
+// noPluginEnvOverride clears ENTIRE_PLUGIN_ENV for the tests that check the
+// default filtering: set in the shell running them, it would let a variable
+// through whatever the allowlist says (the last value of a name wins).
+const noPluginEnvOverride = "ENTIRE_PLUGIN_ENV="
+
 // pathWith returns os.Environ with dir prepended to PATH. Returning a
 // fresh env slice (rather than t.Setenv) keeps tests parallel-safe.
 func pathWith(dir string) []string {
@@ -299,6 +304,7 @@ func TestExternalCommand_EnvFiltered_CredentialsDropped(t *testing.T) {
 		"GITHUB_TOKEN=must-not-leak",
 		"AWS_ACCESS_KEY_ID=must-not-leak",
 		"NO_COLOR=1",
+		noPluginEnvOverride,
 	)
 	cmd.Stdout = &bytes.Buffer{}
 	cmd.Stderr = &bytes.Buffer{}
@@ -318,6 +324,53 @@ func TestExternalCommand_EnvFiltered_CredentialsDropped(t *testing.T) {
 	}
 	if got := envVars["NO_COLOR"]; got != "1" {
 		t.Errorf("NO_COLOR = %q, want %q", got, "1")
+	}
+}
+
+// TestExternalCommand_EnvFiltered_AgentMarkersPass asserts that the coding
+// agents' markers, session IDs and folders reach the plugin through the real binary, so `entire
+// stream <agent>` run by an agent can tell it streams that agent's session,
+// while a token in an agent's namespace stays filtered.
+func TestExternalCommand_EnvFiltered_AgentMarkersPass(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("plugin shell-script harness only runs on Unix")
+	}
+	pluginDir, envFile := writeEnvDumpPlugin(t)
+
+	markers := map[string]string{
+		"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s1",
+		"CODEX_THREAD_ID": "t1", "CODEX_SANDBOX": "seatbelt",
+		"OPENCODE": "1", "OPENCODE_SESSION_ID": "ses_1",
+		"PI_CODING_AGENT":  "true",
+		"CODEX_SESSION_ID": "r1", "PI_SESSION_ID": "p1",
+		"CURSOR_CONVERSATION_ID": "c1", "COPILOT_AGENT_SESSION_ID": "g1",
+		"COPILOT_HOME": "/copilot-home", "FACTORY_HOME_OVERRIDE": "/factory-home",
+		"CLAUDE_CONFIG_DIR": "/claude-home", "CODEX_HOME": "/codex-home",
+		"PI_CODING_AGENT_DIR": "/pi-home", "PI_CODING_AGENT_SESSION_DIR": "/pi-sessions",
+	}
+	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "envfilter")
+	cmd.Env = append(pathWith(pluginDir), "CLAUDE_CODE_OAUTH_TOKEN=must-not-leak", noPluginEnvOverride)
+	for name, value := range markers {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	cmd.Stdout = &bytes.Buffer{}
+	cmd.Stderr = &bytes.Buffer{}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("entire envfilter failed: %v", err)
+	}
+	got, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read env file: %v", err)
+	}
+	envVars := parseEnvLines(t, string(got))
+	for name, want := range markers {
+		if got := envVars[name]; got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if _, ok := envVars["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+		t.Error("CLAUDE_CODE_OAUTH_TOKEN must be filtered out of plugin env")
 	}
 }
 

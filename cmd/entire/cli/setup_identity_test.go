@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/entireio/auth-go/contexts"
 	cliapi "github.com/entireio/cli/cmd/entire/cli/api"
 	cliauth "github.com/entireio/cli/cmd/entire/cli/auth"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 type testExitError struct{ code int }

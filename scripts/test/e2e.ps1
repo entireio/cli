@@ -136,14 +136,16 @@ try {
     Write-Host "==> $phase"
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = Join-Path $stableDir 'entire.exe'
-    $startInfo.Arguments = 'mcp'
+    # title-tee reads stdin to EOF before doing anything, works outside a
+    # repository, and never exits non-zero. stdin is never written to or
+    # closed, so it blocks there until killed and writes nothing.
+    $startInfo.Arguments = 'hooks antigravity title-tee'
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardInput = $true
     $startInfo.RedirectStandardOutput = $true
-    # stdin is never written to or closed, so the MCP server waits on it.
     $running = [System.Diagnostics.Process]::Start($startInfo)
     Start-Sleep -Seconds 2
-    Assert-True -Phase $phase -What 'entire mcp is still running' -Condition (-not $running.HasExited)
+    Assert-True -Phase $phase -What 'entire hooks antigravity title-tee is still running' -Condition (-not $running.HasExited)
 
     # A mapped executable image refuses to be opened for writing. Prove that
     # without writing anything: if the open succeeds, the file is untouched

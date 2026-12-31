@@ -160,7 +160,7 @@ func TestProjectTrailListRejectsWrongScopeAndStuckCursor(t *testing.T) {
 
 func TestProjectTrailListValidatesFlagsBeforeIO(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"list", "--limit", "0"}, {"list", "--limit", "101"}, {"list", "--status", "merged"}, {"list", "--project", "gh/acme,gh/other"}} {
+	for _, args := range [][]string{{"list", "--limit", "0"}, {"list", "--limit", "101"}, {"list", "--phase", "merged"}, {"list", "--status", "merged"}, {"list", "--project", "gh/acme,gh/other"}} {
 		t.Run(fmt.Sprint(args), func(t *testing.T) {
 			t.Parallel()
 			_, _, err := executeProjectTrailTest(t, args...)
@@ -177,20 +177,23 @@ func TestProjectTrailListAgentHelpScope(t *testing.T) {
 	require.NoError(t, err)
 	out := renderAgentHelpCommand(cmd, "gh/acme/widget", true)
 	require.Contains(t, out, "Scope: one project")
+	require.Contains(t, out, "--phase")
+	require.True(t, cmd.Flags().Lookup(cmdStatus).Hidden)
 	require.NotContains(t, out, "Scope: global")
 	require.NotContains(t, out, "pass --repo only for a DIFFERENT repo")
 }
 
 func TestProjectTrailListShowsPhase(t *testing.T) {
-	setupProjectTrailTest(t, func(w http.ResponseWriter, _ *http.Request) {
+	setupProjectTrailTest(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "complete", r.URL.Query().Get("phase"))
 		fmt.Fprintf(w, `{"items":[%s],"nextPageToken":null}`, projectTrailWireJSON("complete"))
 	})
-	out, _, err := executeProjectTrailTest(t, "list", "--project", "gh/acme")
+	out, _, err := executeProjectTrailTest(t, "list", "--project", "gh/acme", "--phase", "complete")
 	require.NoError(t, err)
-	require.Regexp(t, `(?m)^PROJECT\s+NUMBER\s+ID\s+STATUS\s+PHASE\s+TITLE$`, out)
-	require.Regexp(t, `(?m)^gh/acme\s+42\s+`+projectTrailTestID+`\s+open\s+complete\s+Project intent$`, out)
+	require.Regexp(t, `(?m)^PROJECT\s+NUMBER\s+ID\s+PHASE\s+TITLE$`, out)
+	require.Regexp(t, `(?m)^gh/acme\s+42\s+`+projectTrailTestID+`\s+complete\s+Project intent$`, out)
 
-	js, _, err := executeProjectTrailTest(t, "list", "--project", "gh/acme", "--json")
+	js, _, err := executeProjectTrailTest(t, "list", "--project", "gh/acme", "--phase", "complete", "--json")
 	require.NoError(t, err)
 	var page struct {
 		Items []map[string]any `json:"items"`
@@ -202,13 +205,13 @@ func TestProjectTrailListShowsPhase(t *testing.T) {
 	require.NotContains(t, page.Items[0], "updatedAt")
 }
 
-func TestProjectTrailListMissingPhaseIsDash(t *testing.T) {
+func TestProjectTrailListMissingPhaseUsesStatus(t *testing.T) {
 	setupProjectTrailTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"items":[%s],"nextPageToken":null}`, projectTrailWireJSON(""))
 	})
 	out, _, err := executeProjectTrailTest(t, "list", "--project", "gh/acme")
 	require.NoError(t, err)
-	require.Regexp(t, `(?m)^gh/acme\s+42\s+`+projectTrailTestID+`\s+open\s+-\s+Project intent$`, out)
+	require.Regexp(t, `(?m)^gh/acme\s+42\s+`+projectTrailTestID+`\s+open\s+Project intent$`, out)
 }
 
 func TestProjectTrailListEmptyResponse(t *testing.T) {

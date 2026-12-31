@@ -8,11 +8,11 @@ import (
 	"os"
 	"strings"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/auth-go/tokenmanager"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	cliauth "github.com/entireio/cli/cmd/entire/cli/auth"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 )
 
 var (

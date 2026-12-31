@@ -13,10 +13,13 @@ const testAgentName = "claude-code"
 
 func TestBuildPluginEventPayload(t *testing.T) {
 	t.Parallel()
-	payload := BuildPluginEventPayload("pgr", true, "1.2.3")
+	payload := BuildPluginEventPayload("pgr", "v0.4.0", true, "1.2.3")
 	if payload == nil {
 		t.Fatal("BuildPluginEventPayload returned nil")
 		return
+	}
+	if got := payload.Properties["plugin_version"]; got != "v0.4.0" {
+		t.Errorf("plugin_version property = %v, want %q", got, "v0.4.0")
 	}
 	if payload.Event != "cli_plugin_executed" {
 		t.Errorf("Event = %q, want %q", payload.Event, "cli_plugin_executed")
@@ -44,7 +47,76 @@ func TestBuildPluginEventPayload(t *testing.T) {
 
 func TestBuildPluginEventPayload_EmptyName(t *testing.T) {
 	t.Parallel()
-	if got := BuildPluginEventPayload("", true, "1.0.0"); got != nil {
+	if got := BuildPluginEventPayload("", "v1.0.0", true, "1.0.0"); got != nil {
+		t.Errorf("expected nil for empty plugin name, got %+v", got)
+	}
+}
+
+// A plugin with no install manifest has no version to report: the property is
+// absent rather than an empty string, so it never groups with real versions.
+func TestBuildPluginEventPayload_UnknownVersionOmitted(t *testing.T) {
+	t.Parallel()
+	payload := BuildPluginEventPayload("pgr", "", true, "1.2.3")
+	if payload == nil {
+		t.Fatal("BuildPluginEventPayload returned nil")
+		return
+	}
+	if _, ok := payload.Properties["plugin_version"]; ok {
+		t.Errorf("plugin_version must be absent when unknown, got %v", payload.Properties["plugin_version"])
+	}
+}
+
+func TestBuildPluginInstallPayload(t *testing.T) {
+	t.Parallel()
+	payload := BuildPluginInstallPayload(PluginInstall{
+		Name: "graph", Version: "v0.3.0", PreviousVersion: "v0.2.0", Method: "upgrade",
+	}, true, "1.2.3")
+	if payload == nil {
+		t.Fatal("BuildPluginInstallPayload returned nil")
+		return
+	}
+	if payload.Event != "cli_plugin_installed" {
+		t.Errorf("Event = %q, want %q", payload.Event, "cli_plugin_installed")
+	}
+	want := map[string]any{
+		"plugin":                  "graph",
+		"plugin_version":          "v0.3.0",
+		"previous_plugin_version": "v0.2.0",
+		"install_method":          "upgrade",
+		"cli_version":             "1.2.3",
+		"isEntireEnabled":         true,
+	}
+	for k, v := range want {
+		if got := payload.Properties[k]; got != v {
+			t.Errorf("%s property = %v, want %v", k, got, v)
+		}
+	}
+	// Install provenance (URLs, paths, index locations) can name a private
+	// fork or a user's directory layout; it must never be sent.
+	for _, forbidden := range []string{"repo_url", "url", "path", "index", "args", "flags"} {
+		if _, ok := payload.Properties[forbidden]; ok {
+			t.Errorf("install payload must not include %q", forbidden)
+		}
+	}
+}
+
+func TestBuildPluginInstallPayload_OmitsUnknownVersions(t *testing.T) {
+	t.Parallel()
+	payload := BuildPluginInstallPayload(PluginInstall{Name: "graph", Method: "path"}, false, "1.2.3")
+	if payload == nil {
+		t.Fatal("BuildPluginInstallPayload returned nil")
+		return
+	}
+	for _, k := range []string{"plugin_version", "previous_plugin_version"} {
+		if _, ok := payload.Properties[k]; ok {
+			t.Errorf("%s must be absent when unknown, got %v", k, payload.Properties[k])
+		}
+	}
+}
+
+func TestBuildPluginInstallPayload_EmptyName(t *testing.T) {
+	t.Parallel()
+	if got := BuildPluginInstallPayload(PluginInstall{Version: "v1.0.0", Method: "index"}, true, "1.0.0"); got != nil {
 		t.Errorf("expected nil for empty plugin name, got %+v", got)
 	}
 }

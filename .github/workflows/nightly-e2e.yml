@@ -224,7 +224,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup mise
-        uses: jdx/mise-action@f10502fc09dadecfefb962fff68ce77213930204 # v4
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
 
       # TestMain's preflight requires tmux off Windows, even for headless tests.
       - name: Install tmux (Linux)
@@ -274,7 +274,7 @@ jobs:
           retry 'npm install -g opencode-ai'
           # OpenCode 2 ships as @opencode/cli and installs an `opencode` too, so
           # it goes into its own prefix; its smoke step puts that first on PATH.
-          # Unpinned on purpose, unlike e2e.yml's PR leg: the plugin relies on
+          # Unpinned on purpose, like e2e.yml's legs: the plugin relies on
           # OpenCode 2's young plugin API, so the nightly should catch an
           # upstream release that breaks it.
           retry 'npm install -g --prefix "$HOME/opencode-2" @opencode/cli'
@@ -618,7 +618,7 @@ jobs:
     if: ${{ always() && (needs.smoke.result == 'failure' || needs['stable-install'].result == 'failure') && github.event_name == 'schedule' }}
     steps:
       - name: Notify Slack of nightly smoke failure
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook: ${{ secrets.E2E_SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook

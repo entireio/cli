@@ -143,7 +143,7 @@ func TestPushRefIfNeeded_UnreachableTarget_ReturnsNil(t *testing.T) {
 	//    which finds no remote tracking ref -> returns true (has unpushed)
 	// 4. Call doPushRef which fails gracefully
 	nonExistentPath := filepath.Join(t.TempDir(), "does-not-exist")
-	delivered, err := pushRefIfNeeded(ctx, nonExistentPath, plumbing.NewBranchReferenceName(paths.MetadataBranchName))
+	delivered, err := pushRefIfNeeded(ctx, nonExistentPath, plumbing.NewBranchReferenceName(paths.MetadataBranchName), nil)
 	require.NoError(t, err, "pushRefIfNeeded should return nil when target is unreachable")
 	assert.False(t, delivered, "an unreachable target delivered nothing, which err cannot express")
 }
@@ -172,7 +172,7 @@ func TestPushRefIfNeeded_NonBranchRef(t *testing.T) {
 
 	t.Chdir(tmpDir)
 
-	delivered, err := pushRefIfNeeded(ctx, bareDir, customRef)
+	delivered, err := pushRefIfNeeded(ctx, bareDir, customRef, nil)
 	require.NoError(t, err, "pushRefIfNeeded should accept a non-branch ref")
 	require.True(t, delivered, "the ref reached the bare remote")
 
@@ -203,7 +203,7 @@ func TestPushRefIfNeeded_LocalBareRepo_PushesSuccessfully(t *testing.T) {
 	t.Chdir(tmpDir)
 
 	// Push using pushRefIfNeeded with the bare repo path as target.
-	delivered, err := pushRefIfNeeded(ctx, bareDir, plumbing.NewBranchReferenceName(paths.MetadataBranchName))
+	delivered, err := pushRefIfNeeded(ctx, bareDir, plumbing.NewBranchReferenceName(paths.MetadataBranchName), nil)
 	require.NoError(t, err, "pushRefIfNeeded should succeed with a local bare repo target")
 	require.True(t, delivered, "a successful push reports delivery")
 
@@ -1675,4 +1675,30 @@ func TestFetchAndRebaseRefCommon_StillRefusesWhenOnlyLocalHistoryIsCutOff(t *tes
 	assert.NotContains(t, err.Error(), bareDir)
 	assert.Equal(t, before, strings.TrimSpace(testutil.RunGit(t, cloneDir, "rev-parse", ref.String())),
 		"refusal must not rewrite the local ref")
+}
+
+// beforePush runs before an upload starts, so a notice it prints is read
+// before data leaves; a ref with nothing to upload never runs it.
+//
+// Not parallel: uses t.Chdir() (required for OpenRepository).
+func TestPushRefIfNeeded_BeforePushRunsOnlyBeforeAnUpload(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := setupRepoWithCheckpointBranch(t)
+	bareDir := t.TempDir()
+	testutil.RunGit(t, bareDir, "init", "--bare")
+	t.Chdir(tmpDir)
+
+	missing := plumbing.ReferenceName("refs/entire/checkpoints/absent")
+	_, err := pushRefIfNeeded(ctx, bareDir, missing, func() { t.Fatal("beforePush ran for a ref that does not exist") })
+	require.NoError(t, err)
+
+	ref := plumbing.NewBranchReferenceName(paths.MetadataBranchName)
+	ranBeforeUpload := false
+	delivered, err := pushRefIfNeeded(ctx, bareDir, ref, func() {
+		out := strings.TrimSpace(testutil.RunGit(t, bareDir, "for-each-ref", ref.String()))
+		ranBeforeUpload = out == ""
+	})
+	require.NoError(t, err)
+	require.True(t, delivered)
+	assert.True(t, ranBeforeUpload, "beforePush must run before the ref reaches the remote")
 }

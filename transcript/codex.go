@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 )
 
@@ -18,7 +17,11 @@ const (
 	codexTypeCustomToolCall       = "custom_tool_call"
 	codexTypeCustomToolCallOutput = "custom_tool_call_output"
 	codexTypeReasoning            = "reasoning"
+	codexTypeSessionMeta          = "session_meta"
 	codexTypeTurnContext          = "turn_context"
+	codexTypeInputText            = "input_text"
+	codexTypeOutputText           = "output_text"
+	codexTypeAgentMessage         = "agent_message"
 )
 
 // isCodexFormat checks whether JSONL content uses the Codex format.
@@ -37,7 +40,7 @@ func isCodexFormat(content []byte) bool {
 			continue
 		}
 		switch probe.Type {
-		case "session_meta", codexTypeResponseItem, codexTypeEventMsg, codexTypeTurnContext:
+		case codexTypeSessionMeta, codexTypeResponseItem, codexTypeEventMsg, codexTypeTurnContext:
 			return true
 		default:
 			return false
@@ -67,6 +70,9 @@ func (cl codexLine) ts() string {
 
 // codexPayload captures the common fields across Codex payload types.
 type codexPayload struct {
+	Author struct {
+		Role string `json:"role"`
+	} `json:"author"`
 	Type      string          `json:"type"`
 	Role      string          `json:"role"`
 	Content   json.RawMessage `json:"content"`
@@ -75,205 +81,86 @@ type codexPayload struct {
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
 	CallID    string          `json:"call_id"`
-	Output    string          `json:"output"`
+	Namespace string          `json:"namespace"`
 }
 
-// codexCall accumulates the items of one model call. Its usage arrives with
-// the token_count event that closes it.
-type codexCall struct {
-	ts    string
-	text  string
-	tools []map[string]json.RawMessage
-	usage *CallUsage
-}
-
-// codexEntry is one output line: a user line, or an assistant call rendered
-// once the whole transcript has been read so late tool outputs can land.
-type codexEntry struct {
-	user transcriptLine
-	call *codexCall
-}
-
-type codexToolSlot struct {
-	call       *codexCall
-	block      map[string]json.RawMessage
-	outputType string
-}
-
-type codexConverter struct {
-	base    transcriptLine
-	tracker *codexUsageTracker
-	// snapshots is true when the transcript has a usable total_token_usage
-	// snapshot. Calls then end only at a snapshot or user line; otherwise a
-	// tool output also ends its call.
-	snapshots bool
-	model     string
-	entries   []codexEntry
-	open      *codexCall
-	tools     map[string]codexToolSlot
-	// subagents maps spawn_agent call IDs to the launched subagent's thread.
-	subagents map[string]string
-}
-
-// compactCodex converts a Codex JSONL transcript into the compact format.
-// Each assistant line is one model call: the items since the previous call
-// closed, with the usage of the token_count event that closed it.
+// compactCodex converts a Codex JSONL transcript into the compact format:
+// through its items when it takes the item path (compactCodexItems), else
+// through its response_items (compactCodexResponse).
 func compactCodex(content []byte, opts Options) ([]byte, error) {
 	if hasCodexItems(content) {
 		return compactCodexItems(content, opts)
 	}
-	full := content
-	if opts.StartLine > 0 {
-		content = SliceFromLine(full, opts.StartLine)
-		if content == nil {
-			return []byte{}, nil
-		}
-	}
+	return compactCodexResponse(content, opts)
+}
 
-	lines, err := parseCodexLines(content)
-	if err != nil {
-		return nil, err
+// compactCodexResponse converts a response_item rollout by folding a
+// CodexResponseRolloutAdapter's records, so checkpoints and live streams
+// share one path. Each assistant line is one model call: the items since the
+// previous call closed, with the usage of the token_count event that closed
+// it.
+//
+// With StartLine, counters are cumulative for the whole session, so the
+// skipped prefix seeds the usage baseline, and the result is the lines of
+// the messages started from StartLine on. The last message before StartLine
+// is part of the slice when the slice changes it (its outputs or closing
+// snapshot arrive after it); reaching further back would repeat earlier
+// calls and their usage. The slice is cut as the whole-file converter cut
+// it: knowing from the start whether the rollout has snapshots and which
+// threads its spawns started.
+func compactCodexResponse(content []byte, opts Options) ([]byte, error) {
+	a := NewCodexResponseRolloutAdapter()
+	f := NewFolder(opts)
+	apply := func(records []Record) error {
+		if _, err := f.Apply(records); err != nil {
+			return fmt.Errorf("folding codex transcript records: %w", err)
+		}
+		return nil
 	}
-	var prefix []codexLine
-	if opts.StartLine > 0 {
-		if prefix, err = parseCodexLines(full[:len(full)-len(content)]); err != nil {
+	if opts.StartLine <= 0 {
+		if err := apply(append(a.Feed(content), a.Flush()...)); err != nil {
 			return nil, err
 		}
+		return nonNilBytes(f.Lines()), nil
 	}
-
-	c := &codexConverter{
-		base:      newTranscriptLine(opts),
-		tracker:   newCodexUsageTracker(),
-		snapshots: codexHasSnapshots(prefix) || codexHasSnapshots(lines),
-		tools:     map[string]codexToolSlot{},
-		subagents: codexSubagentThreads(full),
+	rest := SliceFromLine(content, opts.StartLine)
+	if rest == nil {
+		return []byte{}, nil
 	}
-	// Counters are cumulative for the whole session, so the skipped prefix
-	// seeds the usage baseline. The last line before StartLine is part of the
-	// slice when the slice adds its outputs or closing snapshot; reaching
-	// further back would repeat earlier calls and their usage.
-	for _, cl := range prefix {
-		c.consume(cl)
+	a.preset(codexRolloutHasSnapshots(content), codexSubagentThreads(content))
+	if err := apply(a.Feed(content[:len(content)-len(rest)])); err != nil {
+		return nil, err
 	}
-	before := c.renderEntries()
-	start := len(before)
-	for _, cl := range lines {
-		c.consume(cl)
+	// Every message, an empty call included, is in f.msgs from its first
+	// record, in order, as the whole-file converter's entries were.
+	start := len(f.msgs)
+	var last []byte
+	if start > 0 {
+		last, _ = f.line(f.msgs[start-1])
 	}
-	after := c.renderEntries()
-	if start > 0 && !bytes.Equal(before[start-1], after[start-1]) {
-		start--
+	if err := apply(append(a.Feed(rest), a.Flush()...)); err != nil {
+		return nil, err
 	}
-	return bytes.Join(after[start:], nil), nil
-}
-
-func codexHasSnapshots(lines []codexLine) bool {
-	for _, cl := range lines {
-		if !isCodexTokenCountLine(cl) {
-			continue
-		}
-		if _, ok := codexTokenCountTotal(cl.Payload); ok {
-			return true
+	if start > 0 {
+		if now, _ := f.line(f.msgs[start-1]); !bytes.Equal(last, now) {
+			start--
 		}
 	}
-	return false
-}
-
-func (c *codexConverter) consume(cl codexLine) {
-	switch {
-	case cl.Type == codexTypeTurnContext:
-		c.noteModel(cl.Payload)
-	case isCodexTokenCountLine(cl):
-		c.tokenCount(cl)
-	default:
-		c.responseItem(cl)
-	}
-}
-
-func (c *codexConverter) noteModel(payload json.RawMessage) {
-	var tc struct {
-		Model string `json:"model"`
-	}
-	if json.Unmarshal(payload, &tc) == nil && tc.Model != "" {
-		c.model = tc.Model
-	}
-}
-
-// openCall returns the call being accumulated, starting one if needed, and
-// moves its timestamp to ts unless ts is empty.
-func (c *codexConverter) openCall(ts string) *codexCall {
-	if c.open == nil {
-		c.open = &codexCall{}
-		c.entries = append(c.entries, codexEntry{call: c.open})
-	}
-	if ts != "" {
-		c.open.ts = ts
-	}
-	return c.open
-}
-
-// tokenCount attaches the usage delta of a new snapshot to the open call, else
-// to a new empty call, and closes it. Repeated snapshots change nothing; once a
-// counter decrease has halted usage, every snapshot closes the call without usage.
-func (c *codexConverter) tokenCount(cl codexLine) {
-	total, ok := codexTokenCountTotal(cl.Payload)
-	if !ok {
-		return
-	}
-	d, ok := c.tracker.next(total)
-	switch {
-	case ok:
-		d.Model = c.model
-		c.openCall(cl.ts()).usage = &d
-	case c.tracker.stopped():
-		if c.open != nil {
-			c.openCall(cl.ts())
+	out := []byte{}
+	for _, m := range f.msgs[start:] {
+		if line, ok := f.line(m); ok {
+			out = append(out, line...)
+			out = append(out, '\n')
 		}
-	default:
-		return
 	}
-	c.open = nil
+	return out, nil
 }
 
-func (c *codexConverter) responseItem(cl codexLine) {
-	callID, typ := codexCallIDAndType(cl.Payload)
-	switch typ {
-	case codexTypeFunctionCallOutput, codexTypeCustomToolCallOutput:
-		if slot, ok := c.tools[callID]; ok && slot.outputType == typ {
-			output := codexToolOutputText(cl.Payload, typ)
-			slot.block["result"] = buildToolResult(toolResultEntry{output: output, agentID: c.subagents[callID]})
-			if !c.snapshots && c.open == slot.call {
-				c.open = nil
-			}
-		}
-		return
-	case codexTypeReasoning:
-		c.openCall(cl.ts())
-		return
+func nonNilBytes(b []byte) []byte {
+	if b == nil {
+		return []byte{}
 	}
-
-	var p codexPayload
-	if json.Unmarshal(cl.Payload, &p) != nil {
-		return
-	}
-	switch {
-	case p.Type == transcriptTypeMessage && p.Role == TypeUser:
-		c.user(cl.ts(), codexUserText(p.Content))
-	case p.Type == transcriptTypeMessage && p.Role == TypeAssistant:
-		text := codexAssistantText(p.Content)
-		if text == "" {
-			return
-		}
-		call := c.openCall(cl.ts())
-		if call.text != "" {
-			call.text += "\n\n"
-		}
-		call.text += text
-	case p.Type == codexTypeFunctionCall:
-		c.toolCall(cl.ts(), p, codexToolUseBlock(p), codexTypeFunctionCallOutput)
-	case p.Type == codexTypeCustomToolCall:
-		c.toolCall(cl.ts(), p, codexCustomToolUseBlock(p), codexTypeCustomToolCallOutput)
-	}
+	return b
 }
 
 func codexTSJSON(ts string) json.RawMessage {
@@ -281,87 +168,6 @@ func codexTSJSON(ts string) json.RawMessage {
 		return nil
 	}
 	return mustJSON(ts)
-}
-
-func (c *codexConverter) toolCall(ts string, p codexPayload, block map[string]json.RawMessage, outputType string) {
-	call := c.openCall(ts)
-	call.tools = append(call.tools, block)
-	if p.CallID != "" {
-		c.tools[p.CallID] = codexToolSlot{call: call, block: block, outputType: outputType}
-	}
-}
-
-func (c *codexConverter) user(ts, text string) {
-	if text == "" {
-		return
-	}
-	contentJSON, err := json.Marshal([]userTextBlock{{Text: text}})
-	if err != nil {
-		return
-	}
-	line := c.base
-	line.Type = TypeUser
-	line.TS = codexTSJSON(ts)
-	line.Content = contentJSON
-	c.open = nil
-	c.entries = append(c.entries, codexEntry{user: line})
-}
-
-// renderEntries renders each entry to its output line, or to nothing for an
-// empty call, so callers can compare entries before and after more input.
-func (c *codexConverter) renderEntries() [][]byte {
-	out := make([][]byte, len(c.entries))
-	for i, e := range c.entries {
-		if e.call == nil {
-			appendLine(&out[i], e.user)
-			continue
-		}
-		call := e.call
-		if call.text == "" && len(call.tools) == 0 && call.usage == nil {
-			continue
-		}
-		line := c.base
-		line.Type = TypeAssistant
-		line.TS = codexTSJSON(call.ts)
-		line.Content = codexBuildContent(call.text, call.tools)
-		if u := call.usage; u != nil {
-			line.Model = u.Model
-			line.InputTokens = u.InputTokens
-			line.CacheReadTokens = u.CacheReadTokens
-			line.OutputTokens = u.OutputTokens
-			line.ReasoningTokens = u.ReasoningTokens
-		}
-		appendLine(&out[i], line)
-	}
-	return out
-}
-
-// parseCodexLines reads all JSONL lines, keeping response_item,
-// turn_context and token_count event_msg entries.
-func parseCodexLines(content []byte) ([]codexLine, error) {
-	reader := bufio.NewReader(bytes.NewReader(content))
-	var lines []codexLine
-
-	for {
-		lineBytes, err := reader.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return nil, fmt.Errorf("reading codex line: %w", err)
-		}
-
-		if len(bytes.TrimSpace(lineBytes)) > 0 {
-			var cl codexLine
-			if json.Unmarshal(lineBytes, &cl) == nil {
-				if cl.Type == codexTypeResponseItem || cl.Type == codexTypeTurnContext || isCodexTokenCountLine(cl) {
-					lines = append(lines, cl)
-				}
-			}
-		}
-
-		if err == io.EOF {
-			break
-		}
-	}
-	return lines, nil
 }
 
 // codexSubagentThreads maps each spawn_agent call ID to the thread of the
@@ -374,30 +180,41 @@ func codexSubagentThreads(content []byte) map[string]string {
 	reader := bufio.NewReader(bytes.NewReader(content))
 	for {
 		lineBytes, err := reader.ReadBytes('\n')
-		if bytes.Contains(lineBytes, []byte(`"SubAgentActivity"`)) {
-			var line struct {
-				Type    string `json:"type"`
-				Payload struct {
-					Type string `json:"type"`
-					Item struct {
-						Type          string `json:"type"`
-						Kind          string `json:"kind"`
-						ID            string `json:"id"`
-						AgentThreadID string `json:"agent_thread_id"`
-					} `json:"item"`
-				} `json:"payload"`
-			}
-			if json.Unmarshal(lineBytes, &line) == nil && line.Type == codexTypeEventMsg &&
-				line.Payload.Type == "item_completed" && line.Payload.Item.Type == "SubAgentActivity" &&
-				line.Payload.Item.Kind == "started" && line.Payload.Item.ID != "" && line.Payload.Item.AgentThreadID != "" {
-				threads[line.Payload.Item.ID] = line.Payload.Item.AgentThreadID
-			}
+		if id, thread, ok := codexSubagentStart(lineBytes); ok {
+			threads[id] = thread
 		}
 		if err != nil {
 			break
 		}
 	}
 	return threads
+}
+
+// codexSubagentStart reads an item_completed SubAgentActivity event of kind
+// "started": the spawn_agent call ID it names (the item's ID) and the thread
+// of the subagent it started.
+func codexSubagentStart(lineBytes []byte) (id, thread string, ok bool) {
+	if !bytes.Contains(lineBytes, []byte(`"SubAgentActivity"`)) {
+		return "", "", false
+	}
+	var line struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type string `json:"type"`
+			Item struct {
+				Type          string `json:"type"`
+				Kind          string `json:"kind"`
+				ID            string `json:"id"`
+				AgentThreadID string `json:"agent_thread_id"`
+			} `json:"item"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(lineBytes, &line) != nil || line.Type != codexTypeEventMsg ||
+		line.Payload.Type != "item_completed" || line.Payload.Item.Type != "SubAgentActivity" ||
+		line.Payload.Item.Kind != "started" || line.Payload.Item.ID == "" || line.Payload.Item.AgentThreadID == "" {
+		return "", "", false
+	}
+	return line.Payload.Item.ID, line.Payload.Item.AgentThreadID, true
 }
 
 // isCodexTokenCountLine checks if a codexLine is an event_msg with token_count payload.
@@ -409,6 +226,39 @@ func isCodexTokenCountLine(cl codexLine) bool {
 		Type string `json:"type"`
 	}
 	return json.Unmarshal(cl.Payload, &p) == nil && p.Type == "token_count"
+}
+
+// codexRoleDeveloper is the role of the messages Codex adds to the model's
+// context itself, among them the context a hook returned.
+const codexRoleDeveloper = "developer"
+
+// codexTurnAnchor reads the turn anchor from a response_item payload: a
+// developer message, the form in which Codex stores the context a hook added,
+// with an input_text part that starts with an anchor; the first such part
+// wins, as with Claude Code's content strings. It also returns the message's
+// ID, empty when it has none.
+func codexTurnAnchor(payload json.RawMessage) (TurnAnchor, string, bool) {
+	var p struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		ID      string `json:"id"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(payload, &p) != nil || p.Type != transcriptTypeMessage || p.Role != codexRoleDeveloper {
+		return TurnAnchor{}, "", false
+	}
+	for _, part := range p.Content {
+		if part.Type != codexTypeInputText {
+			continue
+		}
+		if a, ok := ParseTurnAnchor(part.Text); ok {
+			return a, p.ID, true
+		}
+	}
+	return TurnAnchor{}, "", false
 }
 
 // codexUserText extracts the actual user prompt text from a Codex user message,
@@ -425,7 +275,7 @@ func codexUserText(raw json.RawMessage) string {
 
 	var parts []string
 	for _, b := range blocks {
-		if b.Type == "input_text" {
+		if b.Type == codexTypeInputText {
 			parts = append(parts, b.Text)
 		}
 	}
@@ -466,7 +316,7 @@ func codexAssistantText(raw json.RawMessage) string {
 	}
 	var texts []string
 	for _, b := range blocks {
-		if b.Type == "output_text" && b.Text != "" {
+		if (b.Type == codexTypeOutputText || b.Type == codexTypeInputText) && b.Text != "" {
 			texts = append(texts, b.Text)
 		}
 	}
@@ -492,23 +342,47 @@ func codexToolUseBlock(p codexPayload) map[string]json.RawMessage {
 	return block
 }
 
-// codexToolOutputText extracts the output text from a tool call output payload.
-// For function_call_output, the output field is a plain string.
-// For custom_tool_call_output, it is an object {"type":"text","text":"..."}.
-func codexToolOutputText(payload json.RawMessage, outputType string) string {
-	if outputType == codexTypeCustomToolCallOutput {
-		return codexCustomOutputText(payload)
-	}
-	var p codexPayload
-	if json.Unmarshal(payload, &p) == nil {
-		return p.Output
-	}
-	return ""
+// isCodexBuiltinTool reports whether a function call is one of the agent's
+// own tools rather than an MCP or other namespaced tool. Codex names MCP tools
+// "server__tool" (later "mcp__server__tool"), and newer versions put the
+// server in a separate namespace ("mcp__server") next to a bare name. Those
+// tools return their own schemas, so their output is never read as a Codex
+// exec envelope.
+func isCodexBuiltinTool(name, namespace string) bool {
+	return namespace == "" && !strings.Contains(name, "__")
 }
 
-// codexCallIDAndType extracts just the type and call_id from a payload without
-// failing on fields with unexpected types (e.g., custom_tool_call_output has an
-// object "output" field that can't unmarshal into codexPayload.Output string).
+// unwrapCodexExecOutput reads the exit code out of the JSON envelope older
+// Codex shell tools (and forks built on them, such as Sarvam Code, which wrap
+// every built-in tool's result) write as a function_call_output:
+// {"output":"...","metadata":{"exit_code":N,...}}. The envelope's output
+// becomes the result's output, and a non-zero exit code marks the call failed.
+// Only an object whose keys are exactly "output" (a string) and "metadata"
+// (an object with an integer "exit_code"), matched case-sensitively, is
+// unwrapped; any other output is left as it is.
+func unwrapCodexExecOutput(entry *toolResultEntry) {
+	if !strings.HasPrefix(entry.output, "{") {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(entry.output), &fields) != nil || len(fields) != 2 {
+		return
+	}
+	var output *string
+	var metadata map[string]json.RawMessage
+	var exitCode *int
+	if json.Unmarshal(fields["output"], &output) != nil || output == nil ||
+		json.Unmarshal(fields["metadata"], &metadata) != nil ||
+		json.Unmarshal(metadata["exit_code"], &exitCode) != nil || exitCode == nil {
+		return
+	}
+	entry.output = *output
+	entry.exitCode = exitCode
+	entry.isError = *exitCode != 0
+}
+
+// codexCallIDAndType reads just the discriminator and call ID, independent
+// of the shape of the tool's arguments or output.
 func codexCallIDAndType(payload json.RawMessage) (callID, typ string) {
 	var p struct {
 		Type   string `json:"type"`
@@ -539,28 +413,48 @@ func codexCustomToolUseBlock(p codexPayload) map[string]json.RawMessage {
 	return block
 }
 
-// codexCustomOutputText extracts the output text from a custom_tool_call_output payload.
-// The output field is an object {"type":"text","text":"..."} rather than a plain string.
-func codexCustomOutputText(payload json.RawMessage) string {
+// codexToolOutputText reads string and block-list output from both function
+// and custom tools. Custom tools can also return a single text block.
+func codexToolOutputText(payload json.RawMessage, outputType string) string {
 	var p struct {
 		Output json.RawMessage `json:"output"`
 	}
-	if json.Unmarshal(payload, &p) != nil || p.Output == nil {
+	if json.Unmarshal(payload, &p) != nil || len(p.Output) == 0 {
 		return ""
 	}
-	// Try as plain string first (for forward compatibility).
-	var s string
-	if json.Unmarshal(p.Output, &s) == nil {
-		return s
+	var blocks []codexTextBlock
+	switch p.Output[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(p.Output, &s) == nil {
+			return s
+		}
+	case '{':
+		var block codexTextBlock
+		if outputType == codexTypeCustomToolCallOutput && json.Unmarshal(p.Output, &block) == nil {
+			blocks = append(blocks, block)
+		}
+	case '[':
+		if json.Unmarshal(p.Output, &blocks) != nil {
+			return ""
+		}
 	}
-	// Try as object with "text" field.
-	var obj struct {
-		Text string `json:"text"`
+
+	// Code-mode input_text blocks are consecutive chunks of one delivery.
+	// Only legacy text paragraphs have an implicit blank line between them.
+	var out strings.Builder
+	paragraph := false
+	for _, block := range blocks {
+		if block.Text == "" || (block.Type != BlockText && block.Type != codexTypeInputText) {
+			continue
+		}
+		if paragraph && block.Type == BlockText {
+			out.WriteString("\n\n")
+		}
+		out.WriteString(block.Text)
+		paragraph = block.Type == BlockText
 	}
-	if json.Unmarshal(p.Output, &obj) == nil {
-		return obj.Text
-	}
-	return ""
+	return out.String()
 }
 
 // mustJSON marshals v to JSON, panicking on error (only used for simple types).

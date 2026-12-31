@@ -154,12 +154,12 @@ func TestCompact_CodexInlineCases(t *testing.T) {
 			},
 		},
 		{
-			name:  "reasoning-only calls and usage with no open call keep their usage",
+			name:  "reasoning-only calls and usage with no open call keep their usage, with no content",
 			input: cxJoin(cxUser("t1", "hi"), cxReasoning("t2"), cxTokens("t3", 10, 0, 4, 4), cxTokens("t4", 20, 2, 9)),
 			expected: []string{
 				cxPre + `"type":"user","ts":"t1","content":[{"text":"hi"}]}`,
-				cxPre + `"type":"assistant","ts":"t3","input_tokens":10,"output_tokens":4,"reasoning_tokens":4,"content":[]}`,
-				cxPre + `"type":"assistant","ts":"t4","input_tokens":8,"cache_read_tokens":2,"output_tokens":5,"content":[]}`,
+				cxPre + `"type":"assistant","ts":"t3","input_tokens":10,"output_tokens":4,"reasoning_tokens":4,"content":null}`,
+				cxPre + `"type":"assistant","ts":"t4","input_tokens":8,"cache_read_tokens":2,"output_tokens":5,"content":null}`,
 			},
 		},
 		{
@@ -287,7 +287,7 @@ func TestCodexOneLinePerCall_SumsEqualNativeDeltas(t *testing.T) {
 	}
 	assertJSONLines(t, out, []string{
 		cxPre + `"type":"user","ts":"t01","content":[{"text":"go"}]}`,
-		cxPre + `"type":"assistant","ts":"t03","input_tokens":60,"cache_read_tokens":40,"output_tokens":10,"reasoning_tokens":5,"content":[]}`,
+		cxPre + `"type":"assistant","ts":"t03","input_tokens":60,"cache_read_tokens":40,"output_tokens":10,"reasoning_tokens":5,"content":null}`,
 		cxPre + `"type":"assistant","ts":"t10","model":"gpt-a","input_tokens":100,"cache_read_tokens":100,"output_tokens":40,"reasoning_tokens":10,"content":[{"type":"text","text":"on it"},` + tool("c1") + `,` + tool("c2") + `]}`,
 		cxPre + `"type":"assistant","ts":"t14","model":"gpt-b","input_tokens":100,"cache_read_tokens":200,"output_tokens":40,"content":[` + tool("c3") + `]}`,
 		cxPre + `"type":"assistant","ts":"t16","model":"gpt-b","input_tokens":40,"cache_read_tokens":60,"output_tokens":30,"reasoning_tokens":10,"content":[{"type":"text","text":"done"}]}`,

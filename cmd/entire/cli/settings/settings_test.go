@@ -1426,7 +1426,7 @@ func TestSaveProjectRaw_CreatesMissingParentDir(t *testing.T) {
 	path := filepath.Join(tmpDir, ".entire", "settings.json")
 
 	raw := map[string]json.RawMessage{"enabled": json.RawMessage("false")}
-	if err := SaveProjectRaw(path, raw); err != nil {
+	if err := SaveProjectRaw(WithWorktreeRoot(context.Background(), tmpDir), path, raw); err != nil {
 		t.Fatalf("SaveProjectRaw() into a missing .entire dir should succeed, got: %v", err)
 	}
 
@@ -1446,7 +1446,7 @@ func TestSaveLocalRaw_CreatesMissingParentDir(t *testing.T) {
 	path := filepath.Join(tmpDir, ".entire", "settings.local.json")
 
 	raw := map[string]json.RawMessage{"enabled": json.RawMessage("false")}
-	if err := SaveLocalRaw(path, raw); err != nil {
+	if err := SaveLocalRaw(WithWorktreeRoot(context.Background(), tmpDir), path, raw); err != nil {
 		t.Fatalf("SaveLocalRaw() into a missing .entire dir should succeed, got: %v", err)
 	}
 
@@ -1606,5 +1606,107 @@ func TestLoad_PIIIPDecodesAndMerges(t *testing.T) {
 	}
 	if settings.Redaction.PII.IP == nil || !*settings.Redaction.PII.IP {
 		t.Errorf("IP = %v, want true from the local override", settings.Redaction.PII.IP)
+	}
+}
+
+// trailingContentRepo creates a repository with the given project and local
+// settings files (an empty local string writes no local file) and returns a
+// context that loads settings from it.
+func trailingContentRepo(t *testing.T, project, local string) context.Context {
+	t.Helper()
+	root := t.TempDir()
+	testutil.InitRepo(t, root)
+	entireDir := filepath.Join(root, ".entire")
+	if err := os.MkdirAll(entireDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(entireDir, "settings.json"), []byte(project), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if local != "" {
+		if err := os.WriteFile(filepath.Join(entireDir, "settings.local.json"), []byte(local), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return WithWorktreeRoot(context.Background(), root)
+}
+
+// A settings file is one JSON value. Anything after it makes the file
+// unreadable, so session intent falls back to off rather than honoring only
+// the first value.
+func TestLoad_RefusesContentAfterFirstJSONValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		project string
+		local   string // empty: no local file
+		wantErr string
+	}{
+		{"project second object", `{"enabled":true}` + "\n" + `{"disable_session_intent":true}`, "", "multiple JSON values"},
+		{"project trailing garbage", `{"enabled":true}x`, "", "trailing data"},
+		{"local second object", `{"enabled":true}`, `{"enabled":true}` + "\n" + `{"disable_session_intent":true}`, "multiple JSON values"},
+		{"local trailing garbage", `{"enabled":true}`, `{"disable_session_intent":false}}`, "trailing data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := trailingContentRepo(t, tt.project, tt.local)
+			_, err := Load(ctx)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Load error = %v, want one containing %q", err, tt.wantErr)
+			}
+			if IsSessionIntentEnabled(ctx) {
+				t.Error("IsSessionIntentEnabled = true, want false for an unreadable settings file")
+			}
+		})
+	}
+}
+
+// entire status reads each file on its own through LoadFromFile, and the
+// pre-push discoverability check parses committed bytes through LoadFromBytes.
+func TestLoadFromFileAndBytes_RefuseContentAfterFirstJSONValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"second object", `{"enabled":true}` + "\n" + `{"disable_session_intent":true}`, "multiple JSON values"},
+		{"trailing garbage", `{"enabled":true}x`, "trailing data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := LoadFromBytes([]byte(tt.content)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("LoadFromBytes error = %v, want one containing %q", err, tt.wantErr)
+			}
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadFromFile(path); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("LoadFromFile error = %v, want one containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Trailing whitespace is not a second value: files Entire writes end in a
+// newline, and hand edits often leave blank lines.
+func TestLoad_AcceptsTrailingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	ctx := trailingContentRepo(t, "{\"enabled\":true}\n\n  \t\n", "{\"disable_session_intent\":true}\r\n")
+	got, err := Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.IsSessionIntentEnabled() {
+		t.Error("IsSessionIntentEnabled() = true, want false: the local opt-out was not read")
+	}
+	if _, err := LoadFromBytes([]byte("{\"enabled\":true}\n")); err != nil {
+		t.Errorf("LoadFromBytes with trailing newline: %v", err)
 	}
 }

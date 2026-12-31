@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/entireio/auth-go/contexts"
 	"github.com/entireio/cli/cmd/entire/cli/api"
 	"github.com/entireio/cli/internal/entireclient/clusterdiscovery"
-	"github.com/entireio/cli/internal/entireclient/contexts"
 	"github.com/entireio/cli/internal/entireclient/tokenstore"
 )
 
@@ -166,7 +166,7 @@ func TestNewEntireAPICellClient_RoutesThroughHomeCell(t *testing.T) {
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(loginJWT, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Handle: "me", KeychainService: svc}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Sub: "me", KeychainService: svc}
 
 	cleanupDiscovery := SetResolveContextForCellAPIForTest(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		return ctxObj, nil
@@ -217,7 +217,7 @@ func TestNewEntireAPICellClient_KeepsDirectCellBaseURL(t *testing.T) {
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(loginJWT, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Handle: "me", KeychainService: svc}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Sub: "me", KeychainService: svc}
 
 	cleanupDiscovery := SetResolveContextForCellAPIForTest(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		return ctxObj, nil
@@ -318,7 +318,7 @@ func TestNewEntireAPICellClient_TargetRoutesToRepoCell(t *testing.T) {
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(loginJWT, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Handle: "me", KeychainService: svc}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Sub: "me", KeychainService: svc}
 	t.Cleanup(SetResolveContextForCellAPIForTest(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		return ctxObj, nil
 	}))
@@ -374,7 +374,7 @@ func TestCellClientFactory_UsesLoginJWTDirectly(t *testing.T) {
 	if err := tokenstore.Set(svc, "me", tokenstore.EncodeTokenWithExpiration(loginJWT, 7200)); err != nil {
 		t.Fatalf("seed token: %v", err)
 	}
-	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Handle: "me", KeychainService: svc}
+	ctxObj := &contexts.Context{Name: "me@core", CoreURL: coreSrv.URL, Sub: "me", KeychainService: svc}
 	t.Cleanup(SetResolveContextForCellAPIForTest(t, func(context.Context, string, string, string, *http.Client, clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		return ctxObj, nil
 	}))
@@ -466,7 +466,7 @@ func seedProdAndStagingContexts(t *testing.T, configDir, current string) (prodJW
 			t.Fatalf("seed token: %v", err)
 		}
 		jwts[f.name] = jwt
-		saved = append(saved, &contexts.Context{Name: f.name, CoreURL: f.coreURL, Handle: "me", KeychainService: svc})
+		saved = append(saved, &contexts.Context{Name: f.name, CoreURL: f.coreURL, Sub: "me", KeychainService: svc})
 	}
 	if err := contexts.Save(configDir, &contexts.File{CurrentContext: current, Contexts: saved}); err != nil {
 		t.Fatalf("save contexts: %v", err)
@@ -622,7 +622,7 @@ func TestCellClientFactory_DataHostOverrideStillDiscovers(t *testing.T) {
 	stagingSvc := tokenstore.CoreKeyringService(stagingCoreURL)
 	t.Cleanup(SetResolveContextForCellAPIForTest(t, func(_ context.Context, _, _, host string, _ *http.Client, _ clusterdiscovery.DebugFunc) (*contexts.Context, error) {
 		discoveredHost = host
-		return &contexts.Context{Name: stagingFixture.name, CoreURL: stagingCoreURL, Handle: "me", KeychainService: stagingSvc}, nil
+		return &contexts.Context{Name: stagingFixture.name, CoreURL: stagingCoreURL, Sub: "me", KeychainService: stagingSvc}, nil
 	}))
 	rt := &catalogTransport{coreHost: stagingFixture.coreHost(), listing: stagingFixture.catalog}
 	t.Cleanup(SetCellExchangeTransportForTest(t, rt))

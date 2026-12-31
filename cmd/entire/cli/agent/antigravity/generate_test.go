@@ -254,6 +254,7 @@ func TestGenerateText_ResolvesAuthenticationFromFakeHome(t *testing.T) {
 	}
 	auth := newTestTextGenerationAuth(t)
 	t.Setenv("HOME", auth.userHome)
+	t.Setenv("GEMINI_HOME", "")
 	t.Setenv("USERPROFILE", auth.userHome)
 	t.Setenv(configDirEnv, auth.configDir)
 	t.Setenv(adcCredentialsEnvVar, auth.adcCredentials)

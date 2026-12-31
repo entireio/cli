@@ -10,6 +10,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
 	"github.com/entireio/cli/cmd/entire/cli/session"
 	"github.com/entireio/cli/redact"
@@ -55,7 +56,7 @@ const researchTranscript = `{"type":"human","message":{"content":"research the r
 
 // A session that changed no files gets a checkpoint of its transcript —
 // redacted, including the turn still in progress — while its state is left
-// exactly as it was.
+// as it was, except that the snapshot joins the session's checkpoint list.
 func TestCreateSnapshotCheckpoint_WritesRedactedCheckpointWithoutTouchingState(t *testing.T) {
 	sessionID := "2026-10-03-snapshot-research"
 	repo := setupNoFileChangesSession(t, sessionID)
@@ -76,7 +77,33 @@ func TestCreateSnapshotCheckpoint_WritesRedactedCheckpointWithoutTouchingState(t
 
 	after, err := LoadSessionState(context.Background(), sessionID)
 	require.NoError(t, err)
-	assert.Equal(t, before, after, "a snapshot must not save anything back to session state")
+	assert.Equal(t, []id.CheckpointID{checkpointID}, after.CheckpointIDs, "the snapshot is one of the session's checkpoints")
+	after.CheckpointIDs = before.CheckpointIDs
+	assert.Equal(t, before, after, "a snapshot must save nothing else back to session state")
+}
+
+// A snapshot records its previous checkpoint from the session's list, and a
+// later checkpoint of the session records the snapshot as its previous one.
+func TestCreateSnapshotCheckpoint_JoinsTheCheckpointHistory(t *testing.T) {
+	sessionID := "2026-10-03-snapshot-history"
+	repo := setupNoFileChangesSession(t, sessionID)
+	ctx := context.Background()
+	earlier := id.MustCheckpointID("0a0b0c0d0e0f")
+	require.NoError(t, MutateSessionState(ctx, sessionID, func(state *SessionState) error {
+		state.CheckpointIDs = []id.CheckpointID{earlier}
+		return nil
+	}))
+	s := &ManualCommitStrategy{}
+
+	snapshot, err := s.CreateSnapshotCheckpoint(ctx, sessionID)
+	require.NoError(t, err)
+	requirePrevious(t, sessionMetadataFor(t, repo, snapshot, sessionID), earlier)
+
+	state, err := LoadSessionState(ctx, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, []id.CheckpointID{earlier, snapshot}, state.CheckpointIDs)
+	assert.Equal(t, snapshot, state.PreviousCheckpointIDFor(id.MustCheckpointID("1a1b1c1d1e1f")),
+		"the session's next checkpoint follows the snapshot")
 }
 
 // Pending file changes belong to the next commit's checkpoint, which carries

@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
 
 	"github.com/entireio/cli/cmd/entire/cli/experimental"
+	"github.com/entireio/cli/cmd/entire/cli/gitremote"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/paths"
 	cliReview "github.com/entireio/cli/cmd/entire/cli/review"
@@ -60,12 +62,56 @@ func inGroup(c *cobra.Command, groupID string) *cobra.Command {
 // flag.ErrHelp for any command with no RunE *before* it validates arguments, so
 // the leftover word is never examined. Giving the group a RunE is what gets
 // execution as far as NoArgs. The bare group still prints its help.
+//
+// The RunE has a cost: cobra runs the persistent hooks before it, which it
+// skips on the flag.ErrHelp path. The group is annotated so the root's hooks
+// (config and `.entire` checks, global hooks, telemetry, version check) stay
+// out of a bare group's help, as they did before it had a RunE; see
+// isBareHelpOnlyGroup.
 func requireSubcommand(cmd *cobra.Command) *cobra.Command {
 	cmd.Args = cobra.NoArgs
 	cmd.RunE = func(c *cobra.Command, _ []string) error {
 		return c.Help()
 	}
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[helpOnlyGroupAnnotation] = helpOnlyGroupEnabled
 	return cmd
+}
+
+// helpOnlyGroupAnnotation marks a group whose own RunE only prints help (set by
+// requireSubcommand).
+const (
+	helpOnlyGroupAnnotation = "entire_help_only_group"
+	helpOnlyGroupEnabled    = "true"
+)
+
+// isBareHelpOnlyGroup reports whether cmd, the command being executed, is a
+// help-only group run bare. It deliberately reads cmd alone, not its ancestors:
+// the group's verbs must keep every hook.
+func isBareHelpOnlyGroup(cmd *cobra.Command) bool {
+	return cmd.Annotations[helpOnlyGroupAnnotation] == helpOnlyGroupEnabled
+}
+
+// requireWorktreeBelow returns a PersistentPreRunE for a group whose verbs all
+// need a git repository. The bare group is let through: requireSubcommand gives
+// it a RunE that only prints help, and a RunE makes cobra run the persistent
+// hooks first, so without the exemption `entire checkpoint` outside a
+// repository would answer "not a git repository" instead of its help.
+//
+// An unknown subcommand never gets here: cobra validates arguments before any
+// persistent hook, so it is rejected inside or outside a repository.
+func requireWorktreeBelow(group *cobra.Command) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		if cmd == group {
+			return nil
+		}
+		if _, err := paths.WorktreeRoot(cmd.Context()); err != nil {
+			return errors.New("not a git repository")
+		}
+		return nil
+	}
 }
 
 // Run every ancestor's persistent hook, root first, not only the closest one
@@ -113,13 +159,19 @@ func NewRootCmd() *cobra.Command {
 		// stop the command. Everything below that check reads or writes through
 		// `.entire` — IsSetUpAny stats .entire/settings.json and ensureLogger
 		// opens .entire/logs/entire.log — so it has to precede them. Only
-		// checkConfigBeforeRun and validateContextFlag are allowed above it,
-		// because they touch nothing under `.entire`: they read config.json,
-		// the flag, and the saved logins in the user's config dir.
+		// checkConfigBeforeRun, validateContextFlag and followSessionHome are
+		// allowed above it, because they touch nothing under `.entire`: they
+		// read config.json, the flag, and the saved logins in the user's config
+		// dir, and followSessionHome reads session state in the git common dir
+		// and moves an agent hook into its session's home worktree, whose
+		// `.entire` the check then validates. ensureGlobalEnableHooks, which
+		// writes only the agents' user-level config dirs, runs right after the
+		// check, before the early return for exempt commands.
 		// cobra.EnableTraverseRunHooks (set in init) runs parent hooks before
 		// child ones, so this fires ahead of the group pre-runs and every RunE.
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if isShellCompletion(cmd) {
+			cmd.SetContext(gitremote.WithResolutionCache(cmd.Context()))
+			if isShellCompletion(cmd) || isBareHelpOnlyGroup(cmd) {
 				return nil
 			}
 			if err := checkConfigBeforeRun(cmd); err != nil {
@@ -128,10 +180,16 @@ func NewRootCmd() *cobra.Command {
 			if err := validateContextFlag(cmd); err != nil {
 				return err
 			}
+			if err := followSessionHome(cmd); err != nil {
+				return err
+			}
 			safe, err := checkEntireDirBeforeRun(cmd)
 			if err != nil {
 				return err
 			}
+			// After the check, so a command that refuses leaves the hooks
+			// alone too; exempt commands still get them.
+			ensureGlobalEnableHooks(cmd)
 			if !safe {
 				return nil
 			}
@@ -141,39 +199,14 @@ func NewRootCmd() *cobra.Command {
 			ensureLogger(cmd)
 			return nil
 		},
-		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
-			// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
-			for c := cmd; c != nil; c = c.Parent() {
-				if c.Hidden {
-					return
-				}
-			}
-
-			// Load settings once for telemetry and version check
-			var telemetryEnabled *bool
-			settings, err := LoadEntireSettings(cmd.Context())
-			if err == nil {
-				telemetryEnabled = settings.Telemetry
-			}
-
-			if telemetryEnabled != nil && *telemetryEnabled {
-				installedAgents := GetAgentsWithHooksInstalled(cmd.Context())
-				agentStr := JoinAgentNames(installedAgents)
-				telemetry.TrackCommandDetached(cmd, agentStr, settings.Enabled, versioninfo.Version)
-			}
-
-			// Version check and notification (synchronous with 2s timeout)
-			// Runs AFTER command completes to avoid interfering with interactive modes.
-			// Stderr, never stdout: this hook also fires after --json commands whose
-			// stdout is piped into jq or captured by scripts — a notice on stdout
-			// corrupts that output while staying invisible in the caller's logs.
-			versioncheck.CheckAndNotify(cmd.Context(), cmd.ErrOrStderr(), versioninfo.Version)
-		},
+		PersistentPostRun: rootPostRun,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			// If we're in a git repo but Entire isn't set up yet, start the setup flow
+			// If we're in a git repo but Entire isn't set up yet, start the setup
+			// flow with the defaults of `entire enable`: telemetry stays an open
+			// question rather than a silent opt-out written to the project file.
 			if _, err := paths.WorktreeRoot(ctx); err == nil && !settings.IsSetUpAny(ctx) {
-				return runSetupFlow(ctx, cmd.OutOrStdout(), EnableOptions{errOut: cmd.ErrOrStderr()})
+				return runSetupFlow(ctx, cmd.OutOrStdout(), EnableOptions{Telemetry: true, errOut: cmd.ErrOrStderr()})
 			}
 			return cmd.Help()
 		},
@@ -200,6 +233,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromEntireDirCheck(newLabsCmd()))                                               // 'labs' (experimental workflow discovery)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newPluginGroupCmd(), groupSetup)))                   // 'plugin' (managed install/list/remove)
 	experimental.Register(cmd, newImportCmd())                                                           // 'import' (experimental; import pre-existing agent history)
+	experimental.Register(cmd, exemptFromEntireDirCheck(newPersonalRepoGroupCmd()))                      // 'personal-repo' (experimental; the store of sessions started outside a repository)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newClusterCmd(), groupControlPlane)))                // 'cluster' — control-plane cluster catalog
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newOrgCmd(), groupControlPlane)))                    // 'org' — control-plane org management
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newProjectCmd(), groupControlPlane)))                // 'project' — control-plane project management
@@ -213,12 +247,13 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(inGroup(newSetupCmd(), groupSetup)) // 'configure' — non-agent settings; agent CRUD lives under 'agent'
 	cmd.AddCommand(inGroup(newEnableCmd(), groupSetup))
 	cmd.AddCommand(inGroup(newDisableCmd(), groupSetup))
-	cmd.AddCommand(inGroup(newStatusCmd(), groupSetup))
+	cmd.AddCommand(inGroup(allowWithoutWorkTree(newStatusCmd()), groupSetup))
 	experimental.Register(cmd, newBlameCmd()) // 'blame' (experimental)
 	experimental.Register(cmd, newWhyCmd())   // 'why' (experimental)
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLoginCmd(), groupAccount)))
 	cmd.AddCommand(exemptFromEntireDirCheck(inGroup(newLogoutCmd(), groupAccount)))
 	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newVersionCmd())))
+	cmd.AddCommand(exemptFromConfigCheck(exemptFromEntireDirCheck(newChangelogCmd())))
 	cmd.AddCommand(inGroup(newDispatchCmd(), groupSessions))
 	cmd.AddCommand(inGroup(newActivityCmd(), groupSessions))
 	cmd.AddCommand(inGroup(newRecapCmd(), groupSessions))
@@ -226,18 +261,21 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(exemptFromConfigCheck(newAgentHelpCmd(cmd)))                       // visible: agents on transports without context injection discover it via `entire help`
 	cmd.AddCommand(inGroup(newSearchCmd(), groupSessions))                            // 'search' — canonical top-level spelling; 'checkpoint search' stays a working alias
 
-	// Experimental labs commands (listed via `entire labs`; not deprecation shortcuts).
-	experimental.Register(cmd, newExpertsCmd()) // 'experts' (experimental); agent/workflow provenance
-
 	// Hidden infrastructure.
-	cmd.AddCommand(exemptFromConfigCheck(newMCPCmd(cmd))) // MCP stdio server for MCP-host agents
 	cmd.AddCommand(exemptFromConfigCheck(newHooksCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSendAnalyticsCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newCurlBashPostInstallCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newRefreshTrailEnablementCmd()))
 	cmd.AddCommand(exemptFromConfigCheck(newSweepSessionsCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newSessionRefCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newSendSessionIntentCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newFetchSessionIntentOverlapCmd()))
+	cmd.AddCommand(exemptFromConfigCheck(newRedactionConfigCmd()))
 
 	cmd.SetVersionTemplate(versionString())
+
+	// List described managed plugins in root help only (see plugin_help.go).
+	usePluginCommandsInRootHelp(cmd)
 
 	// Replace default help command with custom one that supports -t flag
 	cmd.SetHelpCommand(exemptFromConfigCheck(NewHelpCmd(cmd)))
@@ -293,7 +331,8 @@ func newSendAnalyticsCmd() *cobra.Command {
 // runSessionSweep). Not for direct use; `entire doctor` is the interactive
 // surface for the same repairs.
 func newSweepSessionsCmd() *cobra.Command {
-	return &cobra.Command{
+	var tempsOnly bool
+	cmd := &cobra.Command{
 		Use:    "__sweep_sessions",
 		Hidden: true,
 		Args:   cobra.NoArgs,
@@ -308,6 +347,10 @@ func newSweepSessionsCmd() *cobra.Command {
 			// logger ends up on the context.
 			ensureLogger(cmd)
 			ctx := cmd.Context()
+			if tempsOnly {
+				runSessionTempSweep(ctx)
+				return nil
+			}
 			// Log the top-level error too: main.go prints RunE errors to
 			// stderr, which is io.Discard for a detached child — without this
 			// line a sweep that fails before its loop leaves no trace.
@@ -318,4 +361,41 @@ func newSweepSessionsCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&tempsOnly, sweepTempsOnlyFlag, false, "only reap interrupted-write temps from session metadata")
+	return cmd
+}
+
+// rootPostRun performs optional telemetry and update checks.
+func rootPostRun(cmd *cobra.Command, _ []string) {
+	// A bare help-only group skipped the pre-run, including its `.entire`
+	// check, so it must not read settings here either.
+	if isBareHelpOnlyGroup(cmd) {
+		return
+	}
+	// Skip for hidden commands (walk parent chain — Cobra doesn't propagate Hidden)
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Hidden {
+			return
+		}
+	}
+
+	// Load settings once for telemetry and version check
+	var telemetryEnabled *bool
+	settings, err := LoadEntireSettings(cmd.Context())
+	if err == nil {
+		telemetryEnabled = settings.Telemetry
+	}
+
+	if telemetryEnabled != nil && *telemetryEnabled {
+		installedAgents := GetAgentsWithHooksInstalled(cmd.Context())
+		agentStr := JoinAgentNames(installedAgents)
+		telemetry.TrackCommandDetached(cmd, agentStr, settings.Enabled, versioninfo.Version)
+	}
+
+	// Version check and notification (synchronous with 2s timeout)
+	// Runs AFTER command completes to avoid interfering with interactive modes.
+	// Stderr, never stdout: this hook also fires after --json commands whose
+	// stdout is piped into jq or captured by scripts — a notice on stdout
+	// corrupts that output while staying invisible in the caller's logs.
+	versioncheck.CheckAndNotify(cmd.Context(), cmd.ErrOrStderr(), versioninfo.Version)
 }

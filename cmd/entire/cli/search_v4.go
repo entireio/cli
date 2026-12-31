@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -190,7 +191,7 @@ func (s *semanticSearchV4Session) search(ctx context.Context, cfg search.Config)
 
 	resp, err := mergeSemanticV4Responses(ctx, cfg.Limit, cfg.Page, results)
 	if err != nil {
-		return nil, err
+		return nil, withTrailsOffHint(err, cfg)
 	}
 	resp.Warnings = append(warnings, resp.Warnings...)
 	if indexTruncated {
@@ -201,6 +202,19 @@ func (s *semanticSearchV4Session) search(ctx context.Context, cfg search.Config)
 		resp.CoverageIncomplete = true
 	}
 	return resp, nil
+}
+
+// withTrailsOffHint adds to a trail-search-off error how to search without
+// trails. A search narrowed to trails by --trail-status has no such way: the
+// filter itself needs trails.
+func withTrailsOffHint(err error, cfg search.Config) error {
+	if !errors.Is(err, search.ErrTrailSearchUnavailable) {
+		return err
+	}
+	if len(cfg.TrailStatuses) > 0 {
+		return fmt.Errorf("%w; --trail-status needs it", err)
+	}
+	return fmt.Errorf("%w; search other types by leaving trails out of --types", err)
 }
 
 // client returns the cached control-plane client, creating it on first use.
@@ -358,8 +372,12 @@ func tierOf(r search.Result) int {
 }
 
 func bm25Of(r search.Result) float64 {
-	if r.Meta.BM25Score != nil {
-		return *r.Meta.BM25Score
+	return metaBM25(r.Meta)
+}
+
+func metaBM25(m search.Meta) float64 {
+	if m.BM25Score != nil {
+		return *m.BM25Score
 	}
 	return 0
 }
@@ -368,8 +386,12 @@ func bm25Of(r search.Result) float64 {
 // row was not reranked (its cell fell back). Rows without a score sort after
 // reranked ones, matching the BFF's rerankOf.
 func rerankOf(r search.Result) float64 {
-	if r.Meta.RerankScore != nil {
-		return *r.Meta.RerankScore
+	return metaRerank(r.Meta)
+}
+
+func metaRerank(m search.Meta) float64 {
+	if m.RerankScore != nil {
+		return *m.RerankScore
 	}
 	return 0
 }
@@ -384,7 +406,7 @@ type semanticCellPage struct {
 // it can't serve the search yet: its gateway has no query-serve route, or the
 // cluster catalog doesn't expose the placement's jurisdiction at all (a cell
 // mid-onboarding). Neither is worth warning the user about on every search.
-func classifySemanticCells(ctx context.Context, results []cellCallResult[*search.Response]) (pages []semanticCellPage, failed []string, lastErr error) {
+func classifySemanticCells(ctx context.Context, results []cellCallResult[*search.Response]) (pages []semanticCellPage, failed, trailsOff []string, lastErr error) {
 	var skipped, unmatched []string
 	var skipErrs []error
 	var unmatchedErr error
@@ -393,6 +415,11 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 		case errors.Is(r.err, search.ErrCellUnavailable), errors.Is(r.err, auth.ErrNoCellForJurisdiction):
 			skipped = append(skipped, r.group.label())
 			skipErrs = append(skipErrs, r.err)
+		case errors.Is(r.err, search.ErrTrailSearchUnavailable):
+			// The cell answered but did not know the trails type, the only
+			// type it was asked for: trail search is off there. Not a failure
+			// to retry or warn about as a region outage.
+			trailsOff = append(trailsOff, r.group.label())
 		case errors.Is(r.err, search.ErrRepoFilterUnmatched):
 			// The cell answered; the repo filter just matched nothing there.
 			// Quiet like a skip when another cell has results, but if NO cell
@@ -404,6 +431,9 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 			failed = append(failed, r.group.label())
 		case r.value != nil:
 			pages = append(pages, semanticCellPage{body: r.value})
+			if r.value.TrailsUnavailable {
+				trailsOff = append(trailsOff, r.group.label())
+			}
 		}
 	}
 	if len(skipped) > 0 {
@@ -416,6 +446,8 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 	}
 	if len(pages) == 0 && lastErr == nil {
 		switch {
+		case len(trailsOff) > 0:
+			lastErr = search.ErrTrailSearchUnavailable
 		case len(unmatched) > 0:
 			// Takes priority over the region message: a cell answering proves
 			// its region serves semantic search.
@@ -430,7 +462,7 @@ func classifySemanticCells(ctx context.Context, results []cellCallResult[*search
 			lastErr = &hintError{msg: errNoRegionAvailable.Error(), errs: skipErrs}
 		}
 	}
-	return pages, failed, lastErr
+	return pages, failed, trailsOff, lastErr
 }
 
 // errNoRepoAvailable is returned when at least one cell answered but none
@@ -452,7 +484,8 @@ type tier0Row struct {
 
 // rankSemanticResults buckets every page's rows and applies the SAME ordering
 // the BFF's cross-cell merge uses (see the ordering contract on
-// mergeSemanticV4Responses): repos first by retrieval score desc, then tier 0
+// mergeSemanticV4Responses): repos first by retrieval score desc, then the
+// tier-0 exact matches in cell-response order, then the rest of tier 0
 // (sortTier0Rows), then tier 1 by rerank desc with retrieval Score tiebreak.
 // Every other non-repo row — tier 2 (the retired ANN-only fallback, still
 // emitted by un-redeployed cells) and rows with no tier at all — is DROPPED,
@@ -461,7 +494,7 @@ type tier0Row struct {
 // web: query-serve documents that Score "is not the field results are ordered
 // by … sorting by it undoes reranking."
 func rankSemanticResults(pages []semanticCellPage) (merged []search.Result) {
-	var repos, tier1 []search.Result
+	var repos, exact, tier1 []search.Result
 	var tier0 []tier0Row
 	for _, p := range pages {
 		cellRank := 0
@@ -469,6 +502,11 @@ func rankSemanticResults(pages []semanticCellPage) (merged []search.Result) {
 			switch {
 			case r.Type == search.TypeRepo:
 				repos = append(repos, r)
+			case tierOf(r) == 0 && r.Meta.MatchType == search.MatchTypeExact:
+				// A pasted ID, SHA or checkpoint id: carries no rerank score,
+				// so it is kept out of sortTier0Rows (where it would turn off
+				// rerank ordering for the whole band) and placed first.
+				exact = append(exact, r)
 			case tierOf(r) == 0:
 				tier0 = append(tier0, tier0Row{r: r, cellRank: cellRank})
 				cellRank++
@@ -479,6 +517,7 @@ func rankSemanticResults(pages []semanticCellPage) (merged []search.Result) {
 	}
 	sort.SliceStable(repos, func(i, j int) bool { return repos[i].Meta.Score > repos[j].Meta.Score })
 	merged = append(merged, repos...)
+	merged = append(merged, exact...)
 	sortTier0Rows(tier0)
 	// Tier 1: rerank score decides, retrieval Score breaks ties. Rows whose
 	// cell fell back (no rerank score) sort last, matching the BFF.
@@ -559,6 +598,167 @@ func dedupSemanticResults(merged []search.Result) []search.Result {
 	return deduped
 }
 
+// joinTrailResults joins trail rows for the same Trail into the first
+// (highest-ranked) one: a Trail with Changes in repos homed in different cells
+// arrives once per cell and would otherwise be listed and counted twice.
+func joinTrailResults(merged []search.Result) []search.Result {
+	first := make(map[string]int)
+	later := make(map[string][]*search.TrailResult)
+	out := merged[:0]
+	for _, r := range merged {
+		key := trailJoinKey(r)
+		if key == "" {
+			out = append(out, r)
+			continue
+		}
+		if _, seen := first[key]; !seen {
+			first[key] = len(out)
+			out = append(out, r)
+			continue
+		}
+		later[key] = append(later[key], r.Trail)
+	}
+	for key, copies := range later {
+		i := first[key]
+		out[i] = withJoinedChanges(out[i], copies...)
+	}
+	return out
+}
+
+// appendTrailPage appends a later page of results. Trails are grouped per
+// page, so a Trail whose Changes span pages arrives once per page: its new
+// Changes go after the ones already listed, since a later page ranks below
+// the earlier one and positions from two pages are not comparable.
+func appendTrailPage(results, page []search.Result) []search.Result {
+	at := make(map[string]int)
+	for i, r := range results {
+		if key := trailJoinKey(r); key != "" {
+			if _, seen := at[key]; !seen {
+				at[key] = i
+			}
+		}
+	}
+	for _, r := range page {
+		key := trailJoinKey(r)
+		i, seen := at[key]
+		if key == "" || !seen {
+			if key != "" {
+				at[key] = len(results)
+			}
+			results = append(results, r)
+			continue
+		}
+		results[i] = withAppendedChanges(results[i], r.Trail)
+	}
+	return results
+}
+
+// withAppendedChanges returns r with more's Changes after its own, each Change
+// id once. The payload is copied so the earlier page is left as it was.
+func withAppendedChanges(r search.Result, more *search.TrailResult) search.Result {
+	t := *r.Trail
+	seen := make(map[string]bool, len(t.Changes))
+	for _, c := range t.Changes {
+		seen[c.ID] = true
+	}
+	t.Changes = slices.Clone(t.Changes)
+	for _, c := range more.Changes {
+		if c.ID != "" && seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		t.Changes = append(t.Changes, c)
+	}
+	t.ChangesComplete = t.ChangesComplete && more.ChangesComplete
+	r.Trail = &t
+	return r
+}
+
+// trailJoinKey is the parent Trail id, or the Change id for a Change with no
+// parent; "" for rows that are not trails or carry no id.
+func trailJoinKey(r search.Result) string {
+	if r.Type != search.TypeTrail || r.Trail == nil {
+		return ""
+	}
+	if p := r.Trail.ProjectTrail; p != nil && p.ID != "" {
+		return "trail\x00" + p.ID
+	}
+	if len(r.Trail.Changes) > 0 && r.Trail.Changes[0].ID != "" {
+		return "change\x00" + r.Trail.Changes[0].ID
+	}
+	return ""
+}
+
+// withJoinedChanges returns r with the later copies' Changes added, each
+// Change id once. Exact-match Changes lead, as in the merge's band order. The
+// rest sort like tier 0 (sortTier0Rows): by rerank score when every one has
+// it, else by position in its own copy with BM25 tiebreak, since a fallback
+// cell's Changes carry no rerank score and a 0 would sink them whatever their
+// rank. Every copy joins in this one call: joined pairwise, a third copy's
+// positions would be compared with the already-interleaved list's. The joined
+// row is complete only if every copy was. The payload is copied so the cell's
+// response is left as it was.
+func withJoinedChanges(r search.Result, later ...*search.TrailResult) search.Result {
+	t := *r.Trail
+	copies := append([]*search.TrailResult{r.Trail}, later...)
+	var changes []rankedChange
+	seen := make(map[string]bool)
+	allReranked := true
+	for _, cp := range copies {
+		t.ChangesComplete = t.ChangesComplete && cp.ChangesComplete
+		src := cp.Changes
+		for i := range src {
+			if id := src[i].ID; id != "" && seen[id] {
+				continue
+			}
+			seen[src[i].ID] = true
+			changes = append(changes, rankedChange{c: src[i], pos: i})
+			if !isExactChange(src[i]) && src[i].SearchMeta.RerankScore == nil {
+				allReranked = false
+			}
+		}
+	}
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].before(changes[j], allReranked)
+	})
+	t.Changes = make([]search.TrailChange, len(changes))
+	for i := range changes {
+		t.Changes[i] = changes[i].c
+	}
+	r.Trail = &t
+	return r
+}
+
+// rankedChange is a Change with its position in the copy it came from.
+type rankedChange struct {
+	c   search.TrailChange
+	pos int
+}
+
+func (a rankedChange) before(b rankedChange, allReranked bool) bool {
+	ea, eb := isExactChange(a.c), isExactChange(b.c)
+	if ea != eb {
+		return ea
+	}
+	if ea {
+		return false
+	}
+	if !allReranked {
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return metaBM25(a.c.SearchMeta) > metaBM25(b.c.SearchMeta)
+	}
+	if ra, rb := metaRerank(a.c.SearchMeta), metaRerank(b.c.SearchMeta); ra != rb {
+		return ra > rb
+	}
+	return a.c.SearchMeta.Score > b.c.SearchMeta.Score
+}
+
+func isExactChange(c search.TrailChange) bool {
+	return c.SearchMeta.MatchType == search.MatchTypeExact
+}
+
 // Facet names for the wire maps (truncated_types / counts_lower_bound) — the
 // BFF's RESULT_TYPE_TO_FACET values.
 const (
@@ -567,6 +767,7 @@ const (
 	facetCommits     = "commits"
 	facetPRs         = "prs"
 	facetSessions    = "sessions"
+	facetTrails      = search.TypesTrails
 )
 
 // semanticFacetOf maps a wire result type to its counts/truncation facet name
@@ -584,6 +785,8 @@ func semanticFacetOf(typ string) (string, bool) {
 		return facetPRs, true
 	case search.TypeSession:
 		return facetSessions, true
+	case search.TypeTrail:
+		return facetTrails, true
 	}
 	return "", false
 }
@@ -618,8 +821,12 @@ func capSemanticPerType(merged []search.Result, limit int) ([]search.Result, map
 // merged list — the BFF's per-type contract (ENT-1363): counts describe
 // exactly what the caller can see, never the cells' corpus-count passes,
 // with counts_lower_bound marking the facets whose lists were capped.
-func deriveSemanticCounts(merged []search.Result) (int, *search.TypeCounts) {
+//
+// The trails count is set only when trailsServed (some cell grouped trails),
+// so a response without trails keeps its shape, as query-serve's does.
+func deriveSemanticCounts(merged []search.Result, trailsServed bool) (int, *search.TypeCounts) {
 	counts := &search.TypeCounts{}
+	trails := 0
 	for _, r := range merged {
 		switch r.Type {
 		case search.TypeRepo:
@@ -632,35 +839,64 @@ func deriveSemanticCounts(merged []search.Result) (int, *search.TypeCounts) {
 			counts.PRs++
 		case search.TypeSession:
 			counts.Sessions++
+		case search.TypeTrail:
+			trails++
 		}
 	}
+	if trailsServed {
+		counts.Trails = &trails
+	}
 	return len(merged), counts
+}
+
+// semanticCountsLowerBound marks the facets whose count is a floor: every
+// capped facet, and trails whenever served, since query-serve counts them from
+// its ranked set rather than every match.
+func semanticCountsLowerBound(truncated map[string]bool, trailsServed bool) map[string]bool {
+	if len(truncated) == 0 && !trailsServed {
+		return nil
+	}
+	out := make(map[string]bool, len(truncated)+1)
+	for facet := range truncated {
+		out[facet] = true
+	}
+	if trailsServed {
+		out[facetTrails] = true
+	}
+	return out
 }
 
 // mergeSemanticV4Responses interleaves per-cell query-serve responses into
 // one final page. THE CROSS-CELL MERGE ORDERING CONTRACT lives here and in
 // the BFF's mergeCellResponses (entire.io api/src/routes/search.ts) — the two
 // implementations must stay byte-identical (ENT-1777); change one, change
-// both, and update this block:
+// both, and update this block. Until the web side of trail search (ENT-3944)
+// lands, the BFF lacks three parts of it: the exact band in item 1, the
+// trail join in item 3, and the trails facet in items 4-5.
 //
-//  1. Band order: repo rows first (retrieval score desc), then tier 0, then
-//     tier 1. Tier 2 and tier-less non-repo rows are dropped — the ANN-only
-//     fallback tier is retired and only un-redeployed cells still emit it.
+//  1. Band order: repo rows first (retrieval score desc), then tier-0 exact
+//     matches (matchType "exact": a pasted ID or SHA) in cell-response order,
+//     then the rest of tier 0, then tier 1. Tier 2 and tier-less non-repo
+//     rows are dropped — the ANN-only fallback tier is retired and only
+//     un-redeployed cells still emit it.
 //     Band order deliberately overrides each cell's own post-fold final
 //     order (entire-search#181 folds after ranking): the clients match each
 //     other, not the leaf.
-//  2. Tier 0: when every row carries a rerank score, rerank desc with BM25
-//     tiebreak; when any cell predates tier-0 reranking, positional
-//     interleave by in-cell rank with BM25 tiebreak (sortTier0Rows). Tier 1:
+//  2. Tier 0 (exact matches aside): when every row carries a rerank score,
+//     rerank desc with BM25 tiebreak; when any cell predates tier-0
+//     reranking, positional interleave by in-cell rank with BM25 tiebreak
+//     (sortTier0Rows). Tier 1:
 //     rerank desc, retrieval Score tiebreak. All sorts are STABLE — equal
 //     keys keep cell-response order.
-//  3. Dedupe AFTER ordering, BEFORE the per-type cap, sessions only, first
-//     (highest-ranked) copy wins (dedupSemanticResults).
+//  3. Dedupe AFTER ordering, BEFORE the per-type cap, first (highest-ranked)
+//     copy wins: sessions by id (dedupSemanticResults), and trails by parent
+//     Trail, or by Change for a Change with no parent, with the later copies'
+//     Changes joined in (joinTrailResults).
 //  4. Per-type window: at most `limit` rows of each facet, overflow recorded
 //     in truncated_types, unioned with the cells' own truncated_types
 //     (capSemanticPerType). No global cut.
 //  5. Counts and total derive from the FINAL list (deriveSemanticCounts);
-//     counts_lower_bound == the capped facets.
+//     counts_lower_bound == the capped facets, plus trails whenever served.
 //  6. Flags: truncated = any cell truncated; partial = truncated ∨ any cell
 //     failed ∨ any cell partial ∨ mixed rerank capability; coverage_incomplete
 //     = the same minus rerank-mix; reranked = every cell reranked (emitted
@@ -670,7 +906,7 @@ func deriveSemanticCounts(merged []search.Result) (int, *search.TypeCounts) {
 // interleaving is meaningful. All-cells-failed is an error; a partial failure
 // is noted in Warnings (and the flags) and the surviving cells are merged.
 func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []cellCallResult[*search.Response]) (*search.Response, error) {
-	pages, failed, lastErr := classifySemanticCells(ctx, results)
+	pages, failed, trailsOff, lastErr := classifySemanticCells(ctx, results)
 	if len(pages) == 0 {
 		if lastErr != nil {
 			return nil, fmt.Errorf("semantic search: %w", lastErr)
@@ -686,9 +922,15 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 			"succeeded", len(pages), "total", len(results), "failed_cells", failed)
 		warnings = append(warnings, fmt.Sprintf("search failed in %d of %d regions; results may be incomplete", len(failed), len(pages)+len(failed)))
 	}
+	if len(trailsOff) > 0 {
+		logging.Debug(ctx, "semantic search: trail search off", "cells", trailsOff)
+		warnings = append(warnings, fmt.Sprintf("trail search is not enabled in %d region(s); trail results from there are missing", len(trailsOff)))
+	}
+	trailsServed := slices.ContainsFunc(pages, func(p semanticCellPage) bool { return p.body.Grouping != "" })
 
 	merged := rankSemanticResults(pages)
 	merged = dedupSemanticResults(merged)
+	merged = joinTrailResults(merged)
 	merged, truncatedTypes := capSemanticPerType(merged, limit)
 	for _, p := range pages {
 		for facet, v := range p.body.TruncatedTypes {
@@ -701,7 +943,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 		merged = []search.Result{}
 	}
 
-	total, counts := deriveSemanticCounts(merged)
+	total, counts := deriveSemanticCounts(merged, trailsServed)
 	resp := &search.Response{
 		Results:  merged,
 		Total:    total,
@@ -711,10 +953,11 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 	}
 	if len(truncatedTypes) > 0 {
 		resp.TruncatedTypes = truncatedTypes
-		resp.CountsLowerBound = make(map[string]bool, len(truncatedTypes))
-		for facet := range truncatedTypes {
-			resp.CountsLowerBound[facet] = true
-		}
+	}
+	resp.CountsLowerBound = semanticCountsLowerBound(truncatedTypes, trailsServed)
+	if trailsServed {
+		// Trails are grouped within the returned page only.
+		resp.Grouping = search.GroupingPage
 	}
 
 	anyRerankedField, anyReranked, allReranked := false, false, true
@@ -737,7 +980,7 @@ func mergeSemanticV4Responses(ctx context.Context, limit, page int, results []ce
 			allReranked = false
 		}
 	}
-	if len(failed) > 0 || resp.Truncated {
+	if len(failed) > 0 || len(trailsOff) > 0 || resp.Truncated {
 		resp.Partial = true
 		resp.CoverageIncomplete = true
 	}

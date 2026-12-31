@@ -251,6 +251,18 @@ func (r *apiCheckpointReader) ReadSessionMetadata(ctx context.Context, checkpoin
 	return meta, err
 }
 
+func (r *apiCheckpointReader) ReadSessionsMetadata(ctx context.Context, checkpointID id.CheckpointID) ([]checkpoint.SessionMetadataResult, error) {
+	info, err := r.loadDetail(ctx, checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]checkpoint.SessionMetadataResult, len(info.Sessions))
+	for i := range info.Sessions {
+		results[i].Metadata, _, results[i].Err = r.ReadSessionMetadataAndPrompts(ctx, checkpointID, i)
+	}
+	return results, nil
+}
+
 func (r *apiCheckpointReader) ReadSessionPrompts(ctx context.Context, checkpointID id.CheckpointID, sessionIndex int) (string, error) {
 	_, prompts, err := r.ReadSessionMetadataAndPrompts(ctx, checkpointID, sessionIndex)
 	return prompts, err

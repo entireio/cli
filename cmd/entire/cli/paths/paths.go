@@ -155,6 +155,17 @@ func resolveWorktreeRoot(ctx context.Context) (string, error) {
 // different thing and must not be treated as the benign case.
 var ErrNotARepository = errors.New("not a git repository")
 
+// ErrNoWorkTree reports that the working directory is in a bare repository:
+// git knows the repository, but it has no work tree, so there is no worktree
+// root and no `.entire` here. The bare-clone layout (a directory holding
+// `.bare` and a `.git` file pointing at it, with linked worktrees beside them)
+// puts its root, and `.bare` itself, in this state.
+//
+// It is not ErrNotARepository: callers answer that one with the current
+// directory (entiredir.anchor, `entire enable`'s git init), and a bare
+// repository's directory is no place for either.
+var ErrNoWorkTree = errors.New("repository has no work tree")
+
 // classifyWorktreeRootError separates git's "not a repository" verdict from
 // every other reason `git rev-parse --show-toplevel` can fail.
 //
@@ -181,6 +192,12 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 		if bytes.Contains(bytes.ToLower(exitErr.Stderr), []byte("not a git repository")) {
 			return fmt.Errorf("%w: %s", ErrNotARepository, firstLine(exitErr.Stderr))
 		}
+		// Inside a non-bare repository's .git git prints the same fatal, so
+		// the text alone does not identify a bare repository; git's own
+		// answer to --is-bare-repository does.
+		if bytes.Contains(exitErr.Stderr, []byte("must be run in a work tree")) && IsBareRepository(ctx, os.Environ()) {
+			return fmt.Errorf("%w: %s", ErrNoWorkTree, firstLine(exitErr.Stderr))
+		}
 		// Git's own fatal, not just the exit status. "exit status 128" names no
 		// cause, and the causes here are ones the user has to act on -- most
 		// often safe.directory's ownership check, whose fix is a git config the
@@ -191,6 +208,30 @@ func classifyWorktreeRootError(ctx context.Context, err error) error {
 	}
 
 	return fmt.Errorf("failed to get git worktree root: %w", err)
+}
+
+// IsBareRepository reports whether git, run with env, positively says the
+// working directory is in a bare repository. Under safe.bareRepository=explicit
+// git refuses discovery inside one, and its refusal ("cannot use bare
+// repository", read in C messages) is itself a yes. Any other failure to get
+// an answer is "no".
+func IsBareRepository(ctx context.Context, env []string) bool {
+	bare, refused := BareRepositoryAnswer(ctx, env)
+	return bare || refused
+}
+
+// BareRepositoryAnswer runs `git rev-parse --is-bare-repository` with env once:
+// bare is git's own yes, and refused is its refusal of the working directory
+// as a bare repository under safe.bareRepository=explicit.
+func BareRepositoryAnswer(ctx context.Context, env []string) (bare, refused bool) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-bare-repository")
+	cmd.Env = envWithCMessages(env)
+	out, err := cmd.Output()
+	if err == nil {
+		return strings.TrimSpace(string(out)) == "true", false
+	}
+	var exitErr *exec.ExitError
+	return false, errors.As(err, &exitErr) && bytes.Contains(exitErr.Stderr, []byte("cannot use bare repository"))
 }
 
 // firstLine trims git's stderr to its opening line, which carries the fatal.
@@ -405,4 +446,32 @@ func ExtractSessionIDFromTranscriptPath(transcriptPath string) string {
 		}
 	}
 	return ""
+}
+
+// SameDir reports whether a and b name the same directory once symlinks are
+// resolved.
+func SameDir(a, b string) bool {
+	return ResolveExisting(a) == ResolveExisting(b)
+}
+
+// ResolveExisting resolves symlinks in the longest existing prefix of path
+// and keeps the rest, so a file that doesn't exist yet still resolves under
+// its worktree's real path.
+func ResolveExisting(path string) string {
+	cleaned := filepath.Clean(path)
+	var missing []string
+	for cur := cleaned; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+	}
 }

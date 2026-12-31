@@ -1,12 +1,22 @@
 package clusterdiscovery
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,4 +195,187 @@ func TestTrustedLoginServers(t *testing.T) {
 	t.Parallel()
 	got := trustedLoginServers([]string{"https://us.entire.io/", " ", " https://eu.entire.io ", "https://us.entire.io", ""})
 	assert.Equal(t, []string{"https://us.entire.io", "https://eu.entire.io"}, got)
+}
+
+func TestMain(m *testing.M) {
+	retryPause = 0
+	os.Exit(m.Run())
+}
+
+func setRetryPause(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := retryPause
+	retryPause = d
+	t.Cleanup(func() { retryPause = prev })
+}
+
+// answeringServer answers each request with the next status in turn, repeating
+// the last, and serves a valid document on 200. A status of 0 drops the
+// connection without answering.
+func answeringServer(t *testing.T, statuses ...int) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := int(hits.Add(1))
+		switch status := statuses[min(n, len(statuses))-1]; status {
+		case 0:
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("ResponseWriter is not a Hijacker")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+		case http.StatusOK:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"core_urls":["https://us.auth.partial.to"]}`)) //nolint:errcheck // test handler
+		default:
+			http.Error(w, http.StatusText(status), status)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func TestDiscover_RetriesOneTransientFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		first int
+	}{
+		{"504", http.StatusGatewayTimeout},
+		{"502", http.StatusBadGateway},
+		{"dropped connection", 0},
+	} {
+		t.Run(tc.name+" then 200 succeeds", func(t *testing.T) {
+			t.Parallel()
+			srv, hits := answeringServer(t, tc.first, http.StatusOK)
+
+			body, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"https://us.auth.partial.to"}, body.CoreURLs)
+			assert.EqualValues(t, 2, hits.Load())
+		})
+	}
+
+	t.Run("504 twice returns the second 504", func(t *testing.T) {
+		t.Parallel()
+		srv, hits := answeringServer(t, http.StatusGatewayTimeout, http.StatusGatewayTimeout)
+
+		_, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
+		var se *statusError
+		require.ErrorAs(t, err, &se)
+		assert.Equal(t, http.StatusGatewayTimeout, se.Code)
+		assert.EqualValues(t, 2, hits.Load())
+	})
+
+	t.Run("503 is not retried", func(t *testing.T) {
+		t.Parallel()
+		srv, hits := answeringServer(t, http.StatusServiceUnavailable, http.StatusOK)
+
+		_, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
+		require.ErrorIs(t, err, ErrNoIssuers)
+		assert.EqualValues(t, 1, hits.Load())
+	})
+
+	t.Run("404 is not retried", func(t *testing.T) {
+		t.Parallel()
+		srv, hits := answeringServer(t, http.StatusNotFound, http.StatusOK)
+
+		_, err := Discover(t.Context(), "rc.partial.to", hostPinningClient(t, srv), t.Logf)
+		var se *statusError
+		require.ErrorAs(t, err, &se)
+		assert.Equal(t, http.StatusNotFound, se.Code)
+		assert.EqualValues(t, 1, hits.Load())
+	})
+
+	t.Run("client timeout is not retried", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			<-r.Context().Done()
+		}))
+		t.Cleanup(srv.Close)
+		client := hostPinningClient(t, srv)
+		client.Timeout = 50 * time.Millisecond
+
+		_, err := Discover(t.Context(), "rc.partial.to", client, t.Logf)
+		require.ErrorIs(t, err, ErrUnreachable)
+		assert.EqualValues(t, 1, hits.Load())
+	})
+
+	t.Run("refused redirect is not retried", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			http.Redirect(w, r, "https://elsewhere.example"+Path, http.StatusFound)
+		}))
+		t.Cleanup(redirector.Close)
+		client := &http.Client{Transport: schemeRewriteTransport{base: newTestTransport(t)}}
+
+		_, err := Discover(t.Context(), strings.TrimPrefix(redirector.URL, "http://"), client, t.Logf)
+		require.ErrorIs(t, err, errRedirectRefused)
+		assert.EqualValues(t, 1, hits.Load())
+	})
+}
+
+// Sets the package's retry pause, so no t.Parallel.
+func TestDiscover_CancelDuringRetryPause(t *testing.T) {
+	setRetryPause(t, time.Minute)
+	srv, hits := answeringServer(t, http.StatusGatewayTimeout)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	debugf := func(format string, args ...any) {
+		t.Logf(format, args...)
+		if strings.HasPrefix(format, "discovery: retrying") {
+			cancel()
+		}
+	}
+
+	start := time.Now()
+	_, err := Discover(ctx, "rc.partial.to", hostPinningClient(t, srv), debugf)
+	assert.Less(t, time.Since(start), 10*time.Second)
+	require.ErrorIs(t, err, context.Canceled)
+	var se *statusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusGatewayTimeout, se.Code)
+	assert.EqualValues(t, 1, hits.Load())
+}
+
+func TestIsTransient(t *testing.T) {
+	t.Parallel()
+	unreachable := func(err error) error {
+		return fmt.Errorf("%w: %w", ErrUnreachable, &url.Error{Op: "Get", URL: "https://x", Err: err})
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"502", &statusError{Code: http.StatusBadGateway}, true},
+		{"504", &statusError{Code: http.StatusGatewayTimeout}, true},
+		{"503", &statusError{Code: http.StatusServiceUnavailable}, false},
+		{"404", &statusError{Code: http.StatusNotFound}, false},
+		{"dropped connection", unreachable(io.EOF), true},
+		{"truncated response", unreachable(io.ErrUnexpectedEOF), true},
+		{"connection reset", unreachable(&net.OpError{Op: "read", Err: syscall.ECONNRESET}), true},
+		{"connection refused", unreachable(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), false},
+		{"unknown host", unreachable(&net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}}), false},
+		{"bad certificate", unreachable(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), false},
+		{"refused redirect", unreachable(errRedirectRefused), false},
+		{"decode", errors.New("decode: unexpected token"), false},
+		{"empty 200 body", fmt.Errorf("decode https://x: %w", io.EOF), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, isTransient(tc.err))
+		})
+	}
 }

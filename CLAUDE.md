@@ -41,7 +41,7 @@ at session start. Follow its related links when the task crosses those boundarie
 | Security, privacy, scanners | [Security and privacy](docs/security-and-privacy.md), [implementation contracts](docs/development/checkpoint-implementation.md) |
 | Review command | [Review architecture](docs/architecture/review-command.md) |
 | Release artifacts, install scripts, version-check origins | [Release origins](docs/architecture/release-origins.md) |
-| E2E tests | [E2E guide](e2e/README.md) |
+| E2E tests, E2E workflows, agent install versions (never pinned) | [E2E guide](e2e/README.md) |
 | Complexity/coverage measurement and the CI complexity gate | [Complexity tooling](tools/complexity/README.md) |
 
 ## Verification
@@ -81,7 +81,7 @@ implementations/tests. Check `.golangci.yaml`; handle errors and avoid duplicati
   `tokenstore.UseFileBackendForTesting` when isolation between tests is needed.
   Tests that can reach the OS keyring need `keyring.MockInit()` in `TestMain`.
 - Spawned binaries do not inherit Go's test detection. Harnesses must isolate
-  `ENTIRE_CONFIG_DIR`, `XDG_CACHE_HOME`, `ENTIRE_TOKEN_STORE=file`,
+  `ENTIRE_CONFIG_DIR`, `XDG_CACHE_HOME`, `ENTIRE_DATA_DIR`, `ENTIRE_TOKEN_STORE=file`,
   `ENTIRE_TOKEN_STORE_PATH`, and `ENTIRE_TEST_AUTH_STORE_FILE`.
 - Prefer `execx.NonInteractive` for real CLI/git test subprocesses so a developer's
   terminal cannot make them prompt or hang.
@@ -104,7 +104,7 @@ I/O beneath it.** Read the filesystem reference before adding or changing I/O.
 | Agent hook configuration | `agent.HookConfigFile` |
 | Agent session store | `agent.SessionStore` |
 | Active git hooks directory | `strategy.hooksRootForInstall` / `ForRemoval` |
-| Per-user config/cache | `userdirs.ConfigRoot` / `CacheRoot` |
+| Per-user config/cache/data | `userdirs.ConfigRoot` / `CacheRoot` / `DataRoot` |
 | Managed plugins | `pluginRoot` |
 
 - Root bases come from trusted resolvers, **not `filepath.Dir(target)`**. Confining
@@ -140,6 +140,8 @@ I/O beneath it.** Read the filesystem reference before adding or changing I/O.
 - Every `git status` subprocess passes **`--no-optional-locks`**. This does not
   protect worktree-comparing `git diff` from refreshing the index; use the
   hook-safe alternatives in the git reference.
+- Every `git fetch` passes **`--no-write-fetch-head`** (`remote.Fetch` does);
+  a concurrent `git pull` reads FETCH_HEAD after its own fetch.
 - Use the git CLI, not go-git v5, for checkout and hard reset; go-git can delete
   ignored/untracked directories. This is an implementation rule, not permission
   to run destructive git commands.
@@ -186,7 +188,7 @@ I/O beneath it.** Read the filesystem reference before adding or changing I/O.
   Preserve resolution provenance; do not narrate worktree fallback or ambiguous
   matches as identified callers. `IsCaller()` excludes those guesses; consult
   the caller-resolution reference for current enforcement gaps.
-- Preserve sanitize → image externalization → redact ordering where all apply,
+- Preserve sanitize → image drop or externalization → redact ordering where all apply,
   fail-closed scanner behavior, and checkpoint-scoped token accounting. Read the
   implementation contracts before modifying any transcript/storage pipeline.
 - Control-plane precedence belongs to `coreapi`; display `client.CoreOrigin()`

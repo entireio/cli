@@ -89,7 +89,7 @@ func TestRepoAuthoritativeCrossRegion(t *testing.T) {
 			c.cfg.Client = &http.Client{Transport: rt}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			response, err := c.CreateRepo(ctx, &CreateRepoInputBody{Name: "web", ProjectId: id})
+			response, err := c.CreateRepo(ctx, &CreateRepoInputBody{Name: "web", ProjectId: NewOptString(id)})
 			require.NoError(t, err)
 			created := response.Response
 			require.Equal(t, "provisioning", created.State.Or(""))

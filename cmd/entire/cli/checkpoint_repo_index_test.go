@@ -34,16 +34,16 @@ func TestResolveRepoFilters_WhitespaceIDTakesPrecedence(t *testing.T) {
 func TestDuplicateRepoSlugs_PreserveSearchAndJurisdictions(t *testing.T) {
 	t.Parallel()
 	repos := []coreapi.RepoIndexEntry{
-		{ID: "one", FullName: "Owner/Repo", Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(1), Placements: []coreapi.RepoPlacement{
+		{ID: "one", FullName: "Owner/Repo", Provider: "github", CheckpointCount: coreapi.NewOptInt64(1), Placements: []coreapi.RepoPlacement{
 			{Jurisdiction: "us", Status: coreapi.RepoPlacementStatusReady},
 			{Jurisdiction: "eu", Status: coreapi.RepoPlacementStatusReady},
 		}},
-		{ID: "two", FullName: "gh/owner/repo", Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(1), Placements: []coreapi.RepoPlacement{
+		{ID: "two", FullName: "gh/owner/repo", Provider: "github", CheckpointCount: coreapi.NewOptInt64(1), Placements: []coreapi.RepoPlacement{
 			{Jurisdiction: "au", Status: coreapi.RepoPlacementStatusReady},
 			{Jurisdiction: "us", Status: coreapi.RepoPlacementStatusReady},
 			{Jurisdiction: "ca", Status: coreapi.RepoPlacementStatusProcessing},
 		}},
-		{ID: "native", FullName: "owner/repo", Provider: coreapi.NewOptString("entire")},
+		{ID: "native", FullName: "owner/repo", Provider: "entire"},
 	}
 	ids, matched := resolveRepoFilters([]string{"gh/owner/repo", "one", "GH/OWNER/REPO"}, repos)
 	if strings.Join(ids, ",") != "one,two" || len(matched) != 2 {
@@ -72,7 +72,7 @@ func TestCheckpointRepoSlug_ForgeNamedOwners(t *testing.T) {
 	} {
 		t.Run(tc.provider+"/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			entry := coreapi.RepoIndexEntry{FullName: tc.name, Provider: coreapi.NewOptString(tc.provider)}
+			entry := coreapi.RepoIndexEntry{FullName: tc.name, Provider: tc.provider}
 			if got := checkpointRepoSlug(entry); got != tc.want {
 				t.Fatalf("slug = %q, want %q", got, tc.want)
 			}
@@ -85,8 +85,8 @@ func TestResolveRepoFilters_CompletionProviderIsolation(t *testing.T) {
 	for _, nativeName := range []string{"project/native", "et/project/native"} {
 		t.Run(nativeName, func(t *testing.T) {
 			t.Parallel()
-			native := coreapi.RepoIndexEntry{ID: "native", FullName: nativeName, Provider: coreapi.NewOptString("entire"), CheckpointCount: coreapi.NewOptInt64(1)}
-			github := coreapi.RepoIndexEntry{ID: "github", FullName: "project/native", Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(1)}
+			native := coreapi.RepoIndexEntry{ID: "native", FullName: nativeName, Provider: "entire", CheckpointCount: coreapi.NewOptInt64(1)}
+			github := coreapi.RepoIndexEntry{ID: "github", FullName: "project/native", Provider: "github", CheckpointCount: coreapi.NewOptInt64(1)}
 			for _, entries := range [][]coreapi.RepoIndexEntry{{native, github}, {github, native}} {
 				for _, entry := range entries {
 					suggestions := checkpointRepoSlugs([]coreapi.RepoIndexEntry{entry})
@@ -118,9 +118,9 @@ func TestCheckpointRepoIndex_PagesAndTruncation(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("pageToken") == "" {
-			fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[]},{"id":"empty","name":"empty","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/empty","provider":"github","checkpointCount":0,"placements":[]}],"nextPageToken":"next","truncated":true}`)
+			fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","repoGroupId":"g","org":"acme","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[]},{"id":"empty","name":"empty","repoGroupId":"g","org":"acme","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/empty","provider":"github","checkpointCount":0,"placements":[]}],"nextPageToken":"next","truncated":true,"candidatesIncomplete":false}`)
 		} else {
-			fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]}],"truncated":true}`)
+			fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","repoGroupId":"g","org":"acme","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]}],"truncated":true,"candidatesIncomplete":false}`)
 		}
 	}))
 	defer srv.Close()
@@ -159,8 +159,8 @@ func TestCheckpointRepoIndex_PagesAndTruncation(t *testing.T) {
 		t.Fatalf("calls = %d", calls.Load())
 	}
 	ids, _ := resolveRepoFilters(got[2:], []coreapi.RepoIndexEntry{
-		{ID: "old", FullName: "project/old", Provider: coreapi.NewOptString("entire")},
-		{ID: "mirror", FullName: "project/old", Provider: coreapi.NewOptString("github")},
+		{ID: "old", FullName: "project/old", Provider: "entire"},
+		{ID: "mirror", FullName: "project/old", Provider: "github"},
 	})
 	if len(ids) != 1 || ids[0] != "old" {
 		t.Fatalf("native completion resolved to %v", ids)
@@ -172,7 +172,7 @@ func TestLoadDispatchWizardScope_OneIndexWalk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[{"id":"one","cell":"us","clusterSlug":"us","mirror":true,"jurisdiction":"us","status":"ready"}]},{"id":"native","name":"native","cell":"eu","clusterSlug":"eu","jurisdiction":"eu","visibility":"private","full_name":"project/native","provider":"entire","checkpointCount":1,"placements":[{"id":"two","cell":"eu","clusterSlug":"eu","mirror":false,"jurisdiction":"eu","status":"ready"}]}],"truncated":false}`)
+		fmt.Fprint(w, `{"repos":[{"id":"new","name":"new","repoGroupId":"g","org":"acme","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"owner/new","provider":"github","checkpointCount":3,"placements":[{"id":"one","cell":"us","clusterSlug":"us","mirror":true,"jurisdiction":"us","status":"ready"}]},{"id":"native","name":"native","repoGroupId":"g","org":"acme","cell":"eu","clusterSlug":"eu","jurisdiction":"eu","visibility":"private","full_name":"project/native","provider":"entire","checkpointCount":1,"placements":[{"id":"two","cell":"eu","clusterSlug":"eu","mirror":false,"jurisdiction":"eu","status":"ready"}]}],"truncated":false,"candidatesIncomplete":false}`)
 	}))
 	defer srv.Close()
 	old, oldHome := newCellCoreClient, resolveDispatchWizardHome
@@ -197,7 +197,7 @@ func TestCompleteRepoFlag_OnePageAndPrefix(t *testing.T) {
 			t.Errorf("unexpected query: %s", r.URL)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]},{"id":"mirror","name":"old","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"github","checkpointCount":1,"placements":[]}],"nextPageToken":"more","truncated":true}`)
+		fmt.Fprint(w, `{"repos":[{"id":"old","name":"old","repoGroupId":"g","org":"acme","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"entire","checkpointCount":1,"placements":[]},{"id":"mirror","name":"old","repoGroupId":"g","org":"acme","cell":"us","clusterSlug":"us","jurisdiction":"us","visibility":"private","full_name":"project/old","provider":"github","checkpointCount":1,"placements":[]}],"nextPageToken":"more","truncated":true,"candidatesIncomplete":false}`)
 	}))
 	defer srv.Close()
 	old := newCellCoreClient
@@ -216,8 +216,8 @@ func TestCompleteRepoFlag_OnePageAndPrefix(t *testing.T) {
 
 func TestCompleteRepoFlag_PartialForgePrefix(t *testing.T) {
 	entries := []coreapi.RepoIndexEntry{
-		{ID: "github", Name: "web", FullName: "acme/web", Provider: coreapi.NewOptString("github"), CheckpointCount: coreapi.NewOptInt64(1)},
-		{ID: "native", Name: "native", FullName: "proj/native", Provider: coreapi.NewOptString("entire"), CheckpointCount: coreapi.NewOptInt64(1)},
+		{ID: "github", Name: "web", FullName: "acme/web", Provider: "github", CheckpointCount: coreapi.NewOptInt64(1)},
+		{ID: "native", Name: "native", FullName: "proj/native", Provider: "entire", CheckpointCount: coreapi.NewOptInt64(1)},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query().Get("q")

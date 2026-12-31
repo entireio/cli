@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/entireio/cli/internal/entireclient/contexts"
+	"github.com/entireio/auth-go/contexts"
 )
 
 // These tests mutate the process-wide --context override, the process
@@ -112,7 +112,7 @@ func TestValidateContextFlag(t *testing.T) {
 	contexts.SetFlagOverrideForTest(t, "")
 	resetContextExportForTest(t)
 	require.NoError(t, contexts.Save(os.Getenv("ENTIRE_CONFIG_DIR"), &contexts.File{
-		Contexts: []*contexts.Context{{Name: "saved", CoreURL: "https://core.example", Handle: "me", KeychainService: "kc:saved"}},
+		Contexts: []*contexts.Context{{Name: "saved", CoreURL: "https://core.example", Sub: "me", KeychainService: "kc:saved"}},
 	}))
 
 	newCmd := func() *cobra.Command {

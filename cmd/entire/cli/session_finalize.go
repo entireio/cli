@@ -19,8 +19,8 @@ import (
 // costs ~120ms at best and seconds for a large transcript. Since sessions stay
 // un-finalized for up to StaleSessionThreshold (7 days), a first sweep after
 // upgrade can have a large backlog, and the callers here are interactive
-// commands — including `entire status --json`, which the MCP entire_status tool
-// calls, where nothing prints until the sweep returns.
+// commands — including `entire status --json`, where nothing prints until the
+// sweep returns.
 //
 // So every candidate is always marked ended (that is what un-sticks it from
 // `entire status`), while condensing runs only while the budget lasts. Skipping

@@ -168,6 +168,25 @@ func (l *Logger) Slog() *slog.Logger {
 	return l.slog
 }
 
+// Flush writes buffered lines to the log file. A process about to block for a
+// long time flushes first, so its log shows what it is waiting on. A failure
+// is dropped: losing a log line must never surface in the caller.
+func (l *Logger) Flush() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buf != nil {
+		_ = l.buf.Flush()
+	}
+}
+
+// Flush flushes the file logger attached to ctx, if any (see Logger.Flush).
+func Flush(ctx context.Context) {
+	LoggerFromContext(ctx).Flush()
+}
+
 // Close flushes the buffer and closes the log file, and reports a failure to
 // open it if one happened. Idempotent, and safe to call concurrently with
 // logging: later writes are dropped rather than reopening the file.

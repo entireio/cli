@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -44,23 +45,51 @@ func (t *projectAgentTarget) runPath(id string) string {
 }
 
 // projectAgentRunArg is the run ID argument, checked before any request.
+// It is returned upper-cased, the form Core issues: looksLikeULID accepts
+// either case, but the web app's runs page drops a runId that is not
+// uppercase and shows every run instead.
 func projectAgentRunArg(args []string) (string, error) {
 	id := strings.TrimSpace(args[0])
 	if !looksLikeULID(id) {
 		return "", fmt.Errorf("expected a run ID (see 'entire project agent run list'), got %q", tuiutil.SanitizeTerminalLabel(id))
 	}
-	return id, nil
+	return strings.ToUpper(id), nil
+}
+
+// projectAgentRunTarget is the setup every run command shares: the checked
+// run ID and the project it is addressed under.
+func projectAgentRunTarget(cmd *cobra.Command, args []string) (*projectAgentTarget, string, error) {
+	cmd.SilenceUsage = true
+	id, err := projectAgentRunArg(args)
+	if err != nil {
+		return nil, "", err
+	}
+	t, err := resolveProjectAgentTarget(cmd)
+	if err != nil {
+		return nil, "", err
+	}
+	return t, id, nil
+}
+
+// readProjectAgentRun reads one run; out may be nil when only its existence
+// matters.
+func readProjectAgentRun(ctx context.Context, t *projectAgentTarget, id string, out *json.RawMessage) error {
+	// A nil *json.RawMessage in an any is not nil: the client would try to
+	// decode into it, so a nil out goes through as an untyped nil.
+	var dst any
+	if out != nil {
+		dst = out
+	}
+	if err := t.client.ProjectConfigRequest(ctx, http.MethodGet, t.runPath(id), nil, nil, dst); err != nil {
+		return fmt.Errorf("read run %s: %w", id, err)
+	}
+	return nil
 }
 
 // projectAgentRunAction runs one request on a run and prints the run the
 // server returns: as served with --json, else through describe.
 func projectAgentRunAction(cmd *cobra.Command, args []string, request func(ctx context.Context, t *projectAgentTarget, id string, out *json.RawMessage) error, describe func(w io.Writer, id string, run api.ProjectAgentRun)) error {
-	cmd.SilenceUsage = true
-	id, err := projectAgentRunArg(args)
-	if err != nil {
-		return err
-	}
-	t, err := resolveProjectAgentTarget(cmd)
+	t, id, err := projectAgentRunTarget(cmd, args)
 	if err != nil {
 		return err
 	}

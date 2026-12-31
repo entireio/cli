@@ -16,11 +16,22 @@ const pluginTaskDriver = `
 import { pathToFileURL } from "node:url"
 import { readFileSync } from "node:fs"
 
+// advanceMs steps move this clock forward.
+// wallMs steps move only the wall clock, as a system clock correction does.
+const realNow = Date.now.bind(Date)
+const realPerfNow = performance.now.bind(performance)
+let skew = 0
+let wallSkew = 0
+Date.now = () => realNow() + skew + wallSkew
+performance.now = () => realPerfNow() + skew
+
 // OPENCODE=1 is set as OpenCode 1 sets it, so the default export is the
 // OpenCode 1 plugin.
 const { default: EntirePlugin } = await import(pathToFileURL(process.argv[2]).href)
 const handlers = await EntirePlugin({ directory: process.cwd() })
 for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
+  if (step.advanceMs) skew += step.advanceMs
+  if (step.wallMs) wallSkew += step.wallMs
   if (step.before) await handlers["tool.execute.before"](step.before, { args: {} })
   if (step.after) await handlers["tool.execute.after"](step.after.input, step.after.output ?? undefined)
   if (step.event) await handlers.event({ event: step.event })
@@ -38,9 +49,32 @@ type taskHook struct {
 func (h taskHook) key() string { return h.Hook + ":" + h.ToolUseID }
 
 // runPluginTaskScenario replays steps against the plugin and returns the
-// subagent hooks it fired, in order. A fake `entire` on PATH records each
-// hook name and its stdin payload.
+// subagent hooks it fired, in order.
 func runPluginTaskScenario(t *testing.T, steps []map[string]any) []taskHook {
+	t.Helper()
+	var hooks []taskHook
+	for _, h := range runPluginV1Scenario(t, steps) {
+		if !strings.HasPrefix(h.Name, "subagent-") {
+			continue
+		}
+		str := func(key string) string { s, _ := h.Payload[key].(string); return s } //nolint:errcheck // absent means empty
+		startedAt, _ := h.Payload["started_at"].(float64)                            //nolint:errcheck // absent means zero
+		hooks = append(hooks, taskHook{h.Name, str("tool_use_id"), str("session_id"), str("subagent_id"), int64(startedAt)})
+	}
+	return hooks
+}
+
+// runPluginV1Scenario replays steps against the OpenCode 1 plugin and returns
+// every hook it fired, in order. A fake `entire` on PATH records each hook
+// name and its stdin payload.
+func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
+	t.Helper()
+	return runPluginV1ScenarioWith(t, "", steps)
+}
+
+// runPluginV1ScenarioWith is runPluginV1Scenario with script as the fake
+// `entire`, or the recording one when script is empty.
+func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any) []v2Hook {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not installed")
@@ -65,7 +99,10 @@ func runPluginTaskScenario(t *testing.T, steps []map[string]any) []taskHook {
 			t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\nprintf '%s\\t' \"$3\" >> " + logPath + "\ncat >> " + logPath + "\n"
+	if script == "" {
+		// One append per hook, so hooks the plugin does not await cannot interleave.
+		script = "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+	}
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -86,23 +123,18 @@ func runPluginTaskScenario(t *testing.T, steps []map[string]any) []taskHook {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var hooks []taskHook
+	var hooks []v2Hook
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		name, body, ok := strings.Cut(sc.Text(), "\t")
-		if !ok || !strings.HasPrefix(name, "subagent-") {
+		if !ok {
 			continue
 		}
-		var p struct {
-			SessionID  string `json:"session_id"`
-			ToolUseID  string `json:"tool_use_id"`
-			SubagentID string `json:"subagent_id"`
-			StartedAt  int64  `json:"started_at"`
-		}
-		if err := json.Unmarshal([]byte(body), &p); err != nil {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(body), &payload); err != nil {
 			t.Fatalf("bad %s payload %q: %v", name, body, err)
 		}
-		hooks = append(hooks, taskHook{name, p.ToolUseID, p.SessionID, p.SubagentID, p.StartedAt})
+		hooks = append(hooks, v2Hook{name, payload})
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)

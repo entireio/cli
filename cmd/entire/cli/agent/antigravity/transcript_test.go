@@ -139,14 +139,16 @@ func TestPrepareTranscript_RefusesPathOutsideBrainDir(t *testing.T) {
 // TestPrepareTranscript_SiblingSurfaceBrainDirs: the Antigravity IDE and the
 // 2.0 app load the same .agents/hooks.json but keep their own brain beside the
 // CLI's (~/.gemini/antigravity-ide/brain, ~/.gemini/antigravity/brain), and
-// their Stop payloads point there. The placeholder must land in those stores
-// too, or the turn end fails with "transcript file not found".
+// their Stop payloads point there, as do sessions of the ACP server that
+// clients such as T3 Code run (~/.gemini/antigravity-acp/brain). The
+// placeholder must land in those stores too, or the turn end fails with
+// "transcript file not found".
 func TestPrepareTranscript_SiblingSurfaceBrainDirs(t *testing.T) {
 	brainTranscriptPath(t)
 	geminiDir := filepath.Dir(filepath.Dir(os.Getenv(antigravityTestBrainDirEnv)))
 
 	a := &AntigravityAgent{}
-	for _, surface := range []string{"antigravity-ide", "antigravity"} {
+	for _, surface := range []string{"antigravity-ide", "antigravity", "antigravity-acp"} {
 		path := a.ResolveSessionFile(filepath.Join(geminiDir, surface, "brain"), "conv-"+surface)
 		if err := a.PrepareTranscript(context.Background(), path); err != nil {
 			t.Fatalf("%s: PrepareTranscript: %v", surface, err)
@@ -169,13 +171,52 @@ func TestPrepareTranscript_RefusesUnknownSurfaceBrainDir(t *testing.T) {
 	if !errors.Is(err, agent.ErrOutsideSessionStore) {
 		t.Fatalf("PrepareTranscript() error = %v, want agent.ErrOutsideSessionStore", err)
 	}
-	for _, surface := range []string{"antigravity-cli", "antigravity-ide", "antigravity"} {
+	for _, surface := range []string{"antigravity-cli", "antigravity-ide", "antigravity", "antigravity-acp"} {
 		if want := filepath.Join(geminiDir, surface, "brain"); !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %s", err, want)
 		}
 	}
 	if _, statErr := os.Lstat(path); !os.IsNotExist(statErr) {
 		t.Fatalf("a placeholder must not be created outside the known stores; Lstat err = %v", statErr)
+	}
+}
+
+// TestPrepareTranscript_GeminiHomeRelocatesBrains: a host that runs agy under
+// a private GEMINI_HOME (T3 Code does) gets hook payloads whose transcriptPath
+// lies in that home's brains, and agy passes GEMINI_HOME to the hook. Those
+// paths are accepted, and the default ~/.gemini brains are not, since agy
+// wrote nothing there.
+func TestPrepareTranscript_GeminiHomeRelocatesBrains(t *testing.T) {
+	t.Setenv(antigravityTestBrainDirEnv, "")
+	home := filepath.Join(t.TempDir(), "providers", "antigravity", "profile")
+	t.Setenv("GEMINI_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+
+	a := &AntigravityAgent{}
+	if got, err := a.SessionHome(); err != nil || got != home {
+		t.Fatalf("SessionHome() = %q, %v; want %q", got, err, home)
+	}
+	path := a.ResolveSessionFile(filepath.Join(home, "antigravity-acp", "brain"), "conv")
+	if err := a.PrepareTranscript(context.Background(), path); err != nil {
+		t.Fatalf("PrepareTranscript(%s): %v", path, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("placeholder not created: %v", err)
+	}
+
+	defaultHome := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-acp", "brain")
+	err := a.PrepareTranscript(context.Background(), a.ResolveSessionFile(defaultHome, "conv"))
+	if !errors.Is(err, agent.ErrOutsideSessionStore) {
+		t.Fatalf("PrepareTranscript under the unused default home: error = %v, want agent.ErrOutsideSessionStore", err)
+	}
+}
+
+// TestSessionHome_RefusesRelativeGeminiHome: a relative GEMINI_HOME would name
+// a different folder in each process, so it is refused, as for other agents.
+func TestSessionHome_RefusesRelativeGeminiHome(t *testing.T) {
+	t.Setenv("GEMINI_HOME", "relative/profile")
+	if _, err := (&AntigravityAgent{}).SessionHome(); err == nil {
+		t.Fatal("SessionHome() accepted a relative GEMINI_HOME")
 	}
 }
 

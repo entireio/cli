@@ -8,6 +8,12 @@ type sessionInfoRaw struct {
 	SessionID string `json:"session_id"`
 }
 
+// sessionIntentRaw is the session-intent payload: a bash call's command.
+type sessionIntentRaw struct {
+	SessionID string `json:"session_id"`
+	Command   string `json:"command"`
+}
+
 // turnStartRaw matches the JSON payload for turn-start (user prompt submission).
 type turnStartRaw struct {
 	SessionID string `json:"session_id"`

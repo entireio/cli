@@ -997,7 +997,7 @@ func saveReviewProfileConfig(ctx context.Context, profileName string, agents map
 			defaultName = profileName
 		}
 	}
-	return writeRawReviewProfiles(path, raw, profiles, defaultName)
+	return writeRawReviewProfiles(ctx, path, raw, profiles, defaultName)
 }
 
 func pickReviewJudgeAgentPreference(ctx context.Context, review map[string]settings.ReviewConfig, current string) (string, error) {

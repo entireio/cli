@@ -73,3 +73,32 @@ Enter to confirm · Esc to cancel`
 		t.Fatal("the workspace trust dialog does offer an affirmative option")
 	}
 }
+
+// Claude Code 2.1.341 lowercased the footer and added a hooks warning; the
+// dialog must still be recognized so startup walks to Yes.
+const claudeWorkspaceTrustPaneLowercase = `Quick safety check: Is this a project you created or one you trust?
+
+⚠ This folder configures hooks that can run commands without asking, declared
+in .claude/settings.json
+
+❯ No, exit
+  Yes, I trust this folder
+
+enter to confirm · esc to cancel`
+
+func TestClaudeStartupIsDialog_IgnoresFooterCase(t *testing.T) {
+	t.Parallel()
+
+	if !claudeStartupIsDialog(claudeWorkspaceTrustPane) {
+		t.Fatal("the capitalized footer must be recognized as a dialog")
+	}
+	if !claudeStartupIsDialog(claudeWorkspaceTrustPaneLowercase) {
+		t.Fatal("the lowercase footer from Claude Code 2.1.341 must be recognized as a dialog")
+	}
+	if claudeStartupSelectionIsYes(claudeWorkspaceTrustPaneLowercase) {
+		t.Fatal("the lowercase trust dialog still defaults to No")
+	}
+	if claudeStartupIsDialog("❯ ") {
+		t.Fatal("the bare input prompt is not a dialog")
+	}
+}

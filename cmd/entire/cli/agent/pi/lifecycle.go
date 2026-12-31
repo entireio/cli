@@ -28,6 +28,12 @@ const (
 	HookNameBeforeAgentStart = "before_agent_start"
 	HookNameAgentEnd         = "agent_end"
 	HookNameSessionShutdown  = "session_shutdown"
+	// HookNameSessionIntent is not a Pi event: the extension sends it from a
+	// successful tool_result for a bash command that holds the session intent
+	// marker, noted at its tool_call, and, at most every few minutes, from any
+	// other tool_result without a command, which shows the session is still
+	// running.
+	HookNameSessionIntent = "session_intent"
 )
 
 // HookNames returns the verbs registered as `entire hooks pi <name>`.
@@ -37,11 +43,21 @@ func (a *PiAgent) HookNames() []string {
 		HookNameBeforeAgentStart,
 		HookNameAgentEnd,
 		HookNameSessionShutdown,
+		HookNameSessionIntent,
 	}
 }
 
-// Compile-time assertion that Pi can inject context into the model.
-var _ agent.ContextInjector = (*PiAgent)(nil)
+// Compile-time assertions that Pi can inject context into the model and
+// stores what it injects.
+var (
+	_ agent.ContextInjector    = (*PiAgent)(nil)
+	_ agent.TurnAnchorInjector = (*PiAgent)(nil)
+)
+
+// StoresInjectedContext reports that Pi stores each injection in the session
+// as a `custom_message` of type `entire-context`, so the per-turn anchor can be
+// found again in the session log.
+func (a *PiAgent) StoresInjectedContext() bool { return true }
 
 // InjectionEvent reports that Pi injects model context at TurnStart
 // (before_agent_start) — the only Pi event where the embedded extension can
@@ -74,6 +90,12 @@ type piHookPayload struct {
 	SessionID   string              `json:"session_id,omitempty"`
 	Prompt      string              `json:"prompt,omitempty"`
 	SkillEvents []piSkillEventInput `json:"skill_events,omitempty"`
+	// Command is a bash call's command, on session_intent only.
+	Command string `json:"command,omitempty"`
+	// Reason is why Pi shut the session down, and TargetSessionFile the
+	// session it switches to, on session_shutdown only.
+	Reason            string `json:"reason,omitempty"`
+	TargetSessionFile string `json:"target_session_file,omitempty"`
 }
 
 type piSkillEventInput struct {
@@ -141,22 +163,15 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 	}
 	payload := *parsed
 
-	sessionID := payload.SessionID
-	if sessionID == "" {
-		sessionID = extractSessionIDFromPath(payload.SessionFile)
-	}
+	sessionID := payloadSessionID(payload)
 
 	now := time.Now()
 
 	// A sessionless payload names no session we can track. It must not borrow a
 	// repo-global session identity — see docs/architecture/agent-guide.md for how
 	// a nested `pi --no-session` subagent thereby claimed its parent's session.
-	//
-	// session_shutdown is exempt: the extension sends it with no session identity at
-	// all, and the no-op handler below preserves the contract that it is not a
-	// SessionEnd event. Same shape as Copilot CLI's subordinate-session guard
-	// (copilotcli/lifecycle.go).
-	if hookName != HookNameSessionShutdown && sessionID == "" {
+	// Extensions older than session_shutdown's session_file land here too.
+	if sessionID == "" {
 		logging.Debug(ctx, "pi: skipping lifecycle event for sessionless (nested) Pi invocation",
 			slog.String("hook", hookName))
 		return nil, nil //nolint:nilnil // Sessionless/nested Pi — no session to track.
@@ -174,13 +189,18 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// Provide the live Pi session file as SessionRef so state.TranscriptPath
 		// is populated before any mid-turn commits. Without this, the
 		// post-commit hook cannot condense before the first turn end.
+		sessionRef, refused := payload.SessionFile, false
+		if sessionRef != "" && refuseSessionFile(ctx, sessionID, sessionRef) {
+			sessionRef, refused = "", true
+		}
 		return &agent.Event{
-			Type:        agent.TurnStart,
-			SessionID:   sessionID,
-			SessionRef:  payload.SessionFile,
-			Prompt:      payload.Prompt,
-			Timestamp:   now,
-			SkillEvents: piSkillEvents(payload.SkillEvents),
+			Type:              agent.TurnStart,
+			SessionID:         sessionID,
+			SessionRef:        sessionRef,
+			TranscriptRefused: refused,
+			Prompt:            payload.Prompt,
+			Timestamp:         now,
+			SkillEvents:       piSkillEvents(payload.SkillEvents),
 		}, nil
 
 	case HookNameAgentEnd:
@@ -188,22 +208,27 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// strategy has a stable transcript reference even if the user later
 		// deletes Pi sessions. The pi/ subdir avoids colliding with paths
 		// other agents (or test harnesses) stage under .entire/tmp/.
-		sessionRef := captureTranscript(ctx, sessionID, payload.SessionFile)
+		// Outside a repository nothing is staged, so there is no reference
+		// and the model is not read.
+		sessionRef, refused := captureTranscript(ctx, sessionID, payload.SessionFile)
 		return &agent.Event{
-			Type:       agent.TurnEnd,
-			SessionID:  sessionID,
-			SessionRef: sessionRef,
-			Model:      extractModelFromPiSessionFile(sessionRef),
-			Timestamp:  now,
+			Type:              agent.TurnEnd,
+			SessionID:         sessionID,
+			SessionRef:        sessionRef,
+			TranscriptRefused: refused,
+			Model:             extractModelFromPiSessionFile(sessionRef),
+			Timestamp:         now,
 		}, nil
 
+	case HookNameSessionIntent:
+		return agent.SessionIntentOrActivity(sessionID, payload.Command), nil
+
 	case HookNameSessionShutdown:
-		// Pi fires session_shutdown and agent_end on session teardown, and the
-		// TypeScript extension dispatches both via separate `entire hooks pi …`
-		// child processes (execFile is non-blocking). Child-process startup
-		// ordering then decides which event reaches the lifecycle dispatcher
-		// first; if session_shutdown wins, an emitted SessionEnd transitions
-		// the session to "ended" before agent_end can save the linkable
+		// session_shutdown is never a SessionEnd. Pi fires it and agent_end on
+		// session teardown, and the TypeScript extension dispatches each via
+		// its own `entire hooks pi …` child process. If session_shutdown
+		// reached the lifecycle dispatcher first, a SessionEnd would move the
+		// session to "ended" before agent_end could save the linkable
 		// checkpoint, leaving prepare-commit-msg with no session to attach a
 		// trailer to and the user's commit unlinked.
 		//
@@ -211,11 +236,38 @@ func (a *PiAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.
 		// effectively "session over" for any single-turn `pi -p` invocation).
 		// SessionEnd is left for the framework to derive from idle timeout or
 		// the next SessionStart's stale-state cleanup.
-		return nil, nil //nolint:nilnil // intentional: session_shutdown is not a lifecycle event
+		//
+		// Ending the session's intent touches no checkpoint state, so a
+		// session that really closes ends its intent here. A reload, or a
+		// switch back to the same session, keeps the session open.
+		if !piShutdownClosesSession(payload, sessionID) {
+			return nil, nil //nolint:nilnil // the session stays open
+		}
+		return agent.SessionIntentEnd(sessionID), nil
 
 	default:
 		// Unknown / future hooks have no lifecycle significance.
 		return nil, nil //nolint:nilnil // unknown hook = no lifecycle event (acceptable)
+	}
+}
+
+// piShutdownClosesSession reports whether a session_shutdown closes
+// sessionID, the session it names. Pi's reasons are quit, reload, new, resume
+// and fork; an unknown reason closes nothing. The target is compared by
+// session ID and file name, not path: Pi can name the same file relative to
+// its working directory on one side and absolute on the other, and custom
+// file names such as alpha_notes.jsonl and beta_notes.jsonl share an ID.
+func piShutdownClosesSession(p piHookPayload, sessionID string) bool {
+	switch p.Reason {
+	case "quit":
+		return true
+	case "new", "resume", "fork":
+		if extractSessionIDFromPath(p.TargetSessionFile) != sessionID {
+			return true
+		}
+		return p.SessionFile != "" && filepath.Base(p.TargetSessionFile) != filepath.Base(p.SessionFile)
+	default:
+		return false
 	}
 }
 
@@ -236,15 +288,13 @@ const piHookCacheSubdir = "pi"
 // firing; the framework records the cached path as SessionRef in
 // checkpoint metadata, so subsequent operations on hooked sessions go
 // through the recorded path rather than re-resolving via GetSessionDir.
+//
+// Outside a repository it reports false: there is no .entire to stage in,
+// and the current directory is the user's, so nothing is written there.
 func resolveSessionDir(ctx context.Context) (worktreeRoot string, ok bool) {
 	root, err := paths.WorktreeRoot(ctx)
 	if err != nil {
-		//nolint:forbidigo // fallback when no git repo (tests run outside repos)
-		wd, wdErr := os.Getwd()
-		if wdErr != nil {
-			return "", false
-		}
-		root = wd
+		return "", false
 	}
 	return root, true
 }
@@ -270,11 +320,12 @@ func extractModelFromPiSessionFile(path string) string {
 // captureTranscript copies the Pi JSONL session file to
 // <repo>/.entire/tmp/pi/<id>.json so Entire has a stable transcript
 // reference. Returns the path to the cached file, or "" if either input is
-// missing. The pi/ namespace under .entire/tmp/ is intentional — see
-// GetSessionDir / piHookCacheSubdir for the rationale.
-func captureTranscript(ctx context.Context, sessionID, piSessionFile string) string {
+// missing or nothing was captured; refused reports that the file is not a Pi
+// session (checkSessionFile). The pi/ namespace under .entire/tmp/ is
+// intentional — see GetSessionDir / piHookCacheSubdir for the rationale.
+func captureTranscript(ctx context.Context, sessionID, piSessionFile string) (ref string, refused bool) {
 	if sessionID == "" || piSessionFile == "" {
-		return ""
+		return "", false
 	}
 	// sessionID comes from the hook payload and is used to build dst below,
 	// before the lifecycle dispatcher validates it. Validate here at the choke
@@ -283,19 +334,22 @@ func captureTranscript(ctx context.Context, sessionID, piSessionFile string) str
 	if err := validation.ValidateSessionID(sessionID); err != nil {
 		logging.Warn(ctx, "pi: refusing to capture transcript for unsafe session ID",
 			slog.String("session_id", sessionID), slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	worktreeRoot, ok := resolveSessionDir(ctx)
 	if !ok {
-		return ""
+		return "", false
+	}
+	if refuseSessionFile(ctx, sessionID, piSessionFile) {
+		return "", true
 	}
 	root, err := entiredir.OpenAt(worktreeRoot)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	if err := osroot.MkdirAllNoSymlink(root, sessionCacheDir, 0o750); err != nil {
 		logging.Debug(ctx, "pi: session cache mkdir", slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	name := sessionCacheDir + "/" + sessionID + ".json"
 	//nolint:gosec // G703: piSessionFile from trusted Pi extension stdin payload
@@ -303,17 +357,50 @@ func captureTranscript(ctx context.Context, sessionID, piSessionFile string) str
 	if err != nil {
 		logging.Warn(ctx, "pi: capture transcript read failed",
 			slog.String("src", piSessionFile), slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	if err := entiredir.WriteFile(root, name, data, 0o600); err != nil {
 		logging.Warn(ctx, "pi: capture transcript write failed",
 			slog.String("dst", name), slog.String("err", err.Error()))
-		return ""
+		return "", false
 	}
 	// Absolute on purpose: the framework records this as the session's
 	// SessionRef, which travels into checkpoint metadata and back out to
 	// callers that resolve it from anywhere in the repo.
-	return filepath.Join(worktreeRoot, paths.EntireDir, filepath.FromSlash(name))
+	return filepath.Join(worktreeRoot, paths.EntireDir, filepath.FromSlash(name)), false
+}
+
+// refuseSessionFile reports whether path must not be used as sessionID's
+// transcript (checkSessionFile), and logs why.
+func refuseSessionFile(ctx context.Context, sessionID, path string) bool {
+	err := checkSessionFile(path)
+	if err == nil {
+		return false
+	}
+	logging.Warn(ctx, "pi: refusing session file; continuing without a transcript",
+		slog.String("session_id", sessionID),
+		slog.String("path", path),
+		slog.String("reason", err.Error()))
+	return true
+}
+
+// payloadSessionID is the session a payload names: its session_id, else the
+// one in its session file's name (the extension sends only the file).
+func payloadSessionID(payload piHookPayload) string {
+	if payload.SessionID != "" {
+		return payload.SessionID
+	}
+	return extractSessionIDFromPath(payload.SessionFile)
+}
+
+// HookSessionID returns the session a raw hook payload names: its
+// session_id, else the one in its session file's name.
+func (*PiAgent) HookSessionID(raw []byte) string {
+	var payload piHookPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	return payloadSessionID(payload)
 }
 
 // extractSessionIDFromPath extracts the UUID from a Pi session filename.
