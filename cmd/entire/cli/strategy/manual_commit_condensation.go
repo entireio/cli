@@ -1850,30 +1850,19 @@ func storedSessionPrompts(ctx context.Context, store cpkg.PersistentStore, check
 			slog.String("checkpoint_id", checkpointID.String()),
 			slog.String("error", err.Error()))
 	}
-	summary, err := store.Read(ctx, checkpointID)
-	if errors.Is(err, cpkg.ErrCheckpointNotFound) || (err == nil && summary == nil) {
+	index, meta, err := findCheckpointSession(ctx, store, checkpointID, sessionID)
+	if err != nil {
+		warn(err)
+	}
+	if meta == nil {
 		return nil
 	}
+	prompts, err := store.ReadSessionPrompts(ctx, checkpointID, index)
 	if err != nil {
 		warn(err)
 		return nil
 	}
-	for i := range summary.Sessions {
-		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
-		if err != nil {
-			warn(err)
-			continue
-		}
-		if meta == nil || meta.SessionID != sessionID {
-			continue
-		}
-		prompts, err := store.ReadSessionPrompts(ctx, checkpointID, i)
-		if err != nil {
-			warn(err)
-		}
-		return splitPromptContent(prompts)
-	}
-	return nil
+	return splitPromptContent(prompts)
 }
 
 // logCondensationPrompts records which rung of the prompt ladder supplied the
