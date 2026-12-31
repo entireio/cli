@@ -18,7 +18,7 @@ Then start a new Grok session and run `/entire`. If you do not have the CLI, `/e
 | `/entire`, `/entire status` | Show whether this repository is recorded and whether you are logged in |
 | `/entire setup` | Install or update the CLI, after you agree |
 | `/entire enable` | Record Grok sessions in this repository |
-| `/entire login`, `/entire logout` | Log in with a code in your browser, or log out |
+| `/entire login`, `/entire logout` | Log in with a code in your browser, or log out on all your machines (asks first) |
 | `/entire stream` | Show this session live on Entire, after you approve |
 | `/entire stream status`, `/entire stream off` | Check or stop it |
 | `/entire connect` | Show how to connect Entire's hosted server (optional) |
@@ -31,7 +31,7 @@ The `entire-cli` skill does the same when you ask in plain language. It teaches 
 
 The plugin includes Entire's MCP server, `https://mcp.entire.com/mcp`, for trails, changes, findings and history. It is optional and does nothing until you connect it: open `/mcps`, expand `Plugin: entire-cli` with Enter, select `entire` and press `i`. It has its own browser login, separate from the CLI's. Grok keeps that login.
 
-In Grok Bot, the hosted server is the main way to use Entire. Recording and streaming need Grok Build.
+In Grok Bot, the hosted server is the main way to use Entire. When you connect it there, Entire's sign-in page asks to connect Cursor, because Grok Bot connects apps through Cursor. Recording and streaming need Grok Build.
 
 ## What it runs, and where it connects
 

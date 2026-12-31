@@ -13,7 +13,7 @@ First check that the CLI is there with `command -v entire` (`where.exe entire` o
 - **`setup`**: follow "Installing and updating" in the skill, then report status.
 - **`enable`**: follow "Recording Grok sessions" in the skill. Typing this is the user's request to enable this repository.
 - **`login`**: follow "Logging in" in the skill. Typing this is the user's request to log in.
-- **`logout`**: run `entire logout`, then check `entire auth status --json`.
+- **`logout`**: say that this logs out every saved login and ends its CLI sessions on their other machines too, ask whether to go ahead, and wait for the answer. Typing this is not that answer, and if nobody can answer, do not run it. Only after a yes, run `entire logout`, then check `entire auth status --json`.
 - **`stream`, `stream status`, `stream off`**: follow "Streaming a session" in the skill.
 - **`connect`**: follow "The hosted Entire server" in the skill to tell the user how to connect it. This does not need the CLI.
 - **anything else**: treat it as a request about Entire and work it out with `entire agent-help`.
