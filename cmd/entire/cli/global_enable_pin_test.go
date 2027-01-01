@@ -200,3 +200,20 @@ func TestStatusAndDoctor_NameTheHookBinary(t *testing.T) {
 	assert.Contains(t, doctor.String(), "Claude Code user-level hooks: OUT OF DATE (version 2); the next command of "+gone+" rewrites them\n")
 	assert.Contains(t, doctor.String(), "User-level hooks: they run "+gone+", which is missing")
 }
+
+// With global enable on, any command repairs the shell form of the pin
+// record an older CLI left stale by re-pinning through the JSON alone.
+func TestGlobalEnable_RepairsStalePinPathFile(t *testing.T) {
+	entireDir, _, _, out, err := runGlobalCmd(t, true, "", "enable", "--global", "--yes")
+	require.NoError(t, err, out)
+	pathFile := filepath.Join(entireDir, "user-hooks-binary.path")
+	pinned, err := os.ReadFile(pathFile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(pathFile, []byte("/opt/stale/entire\n"), 0o600))
+
+	out, err = runRoot(t, "version")
+	require.NoError(t, err, out)
+	repaired, err := os.ReadFile(pathFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(pinned), string(repaired))
+}

@@ -49,4 +49,4 @@ Read `entire agent-help repo <subcommand>` and `entire agent-help project <subco
 
 ## Session capture
 
-Checkpoints and session capture are set up with `entire enable`, per repository or for every repository with `entire enable --global`; enabling is the user's to run. This plugin does not capture sessions itself.
+Checkpoints and session capture are set up with `entire enable`, per repository or for every repository with `entire enable --global`; enabling is the user's to run. Where capture is turned on, this plugin records a Claude Code session only when no Entire hook in the repository's or the user's Claude settings does, so with the hooks Entire writes a session is normally recorded once.

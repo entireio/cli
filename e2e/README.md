@@ -7,6 +7,7 @@ End-to-end tests for the `entire` CLI against real agents (Claude Code, Antigrav
 ```bash
 mise run test:e2e [filter]                          # run filtered (or omit filter for all agents)
 mise run test:e2e --agent claude-code [filter]       # Claude Code only
+mise run test:e2e --agent claude-code-plugin [filter] # Claude Code recording through the Entire plugin
 mise run test:e2e --agent antigravity [filter]       # Antigravity only
 mise run test:e2e --agent opencode [filter]          # OpenCode only
 mise run test:e2e --agent codex [filter]             # Codex only
@@ -50,6 +51,17 @@ Whether a git hook may prompt is decided from the agent's process alone, as on a
 
 These rules exist because every one of those shortcuts hid a hang users hit: Windows `git commit` from Claude Code and Codex desktop blocked on an invisible prompt (#2725, #2726) while E2E stayed green.
 
+### Claude Code plugin leg
+
+`claude-code-plugin` runs the same suite as `claude-code`, but Claude Code records through the Entire plugin ([`plugins/claude-code/`](../plugins/claude-code/README.md)) instead of the hooks `entire enable` commits:
+
+- Every Claude Code run loads this checkout's plugin with `--plugin-dir` (as `entire@inline`, straight from the checkout, so plugin edits need no reinstall). The runner drops the plugin's own environment inputs (`claudePluginInputEnv` in `e2e/agents/claude_plugin.go`: the `ENTIRE_PLUGIN_*` variables its scripts and the CLI's plugin-scope hooks read, `CLAUDE_PLUGIN_OPTION_ENTIREBINARY`, `CLAUDE_CODE_REMOTE` and `ENTIRE_REVIEW_HOOKS_OWN_SESSION`), and both Claude runners drop `CLAUDE_CODE_PLUGIN_DIRS`, so a developer's own plugins and settings cannot change what runs. The plugin's hooks find the run's `entire` on `PATH`.
+- Repo setup runs `entire enable --agent claude-code` as usual, then `PrepareRepo` removes the Claude Code hooks from `.claude/settings.json` and sets `enabledPlugins["entire@entire"]` there instead. Entire stays enabled for the repository, and the CLI counts the project's `enabledPlugins` entry as opting Claude Code capture in. The hooks must go: while a committed Entire hook can run, the plugin's copy steps aside and the leg would test the committed hooks. No CLI command writes this setup today (repository plugin mode is not shipped); it is the closest per-repository stand-in.
+- `TestClaudePluginProjectCapture` guards that: no hooks in the project, the plugin's presence record (`claude-plugin.json` in `ENTIRE_CONFIG_DIR`) names the loaded plugin version, and a commit still gets a checkpoint. On top of that, the runner's `VerifyRepo` fails any test in the leg whose repository ends with an Entire Claude Code hook (a command running `entire hooks claude-code`) in `.claude/settings.json` or `.claude/settings.local.json`, so no test can pass on committed hooks, or whose run ends with global enable's state (`global_enable` or an enabling `repos` rule, the user-level hook records and pinned binary, or a `claude_capture` choice) in the run's shared `ENTIRE_CONFIG_DIR`, which would give every test user-level hooks.
+- `TestClaudePluginGlobalCapture` covers the shipped path, `entire enable --global --claude-capture=plugin`, in a repository Entire was never enabled in. Global enable writes user-level state for every agent it finds, so the test gives entire, Claude Code and every agent home their own directories (`agent.RelocationEnvVars()`), and runs global enable from a copy of the binary in `~/.cache/entire-e2e-bin`, since it refuses to pin a temporary build. After the commit it checks that the first turn installed Entire's `prepare-commit-msg` and `post-commit` git hooks and no Claude Code hooks in the project. Its repository is enabled only through global enable, so its hooks log under the test's cache directory; the test keeps those logs with its artifacts and checks them for prompts.
+- Unix only: the plugin's hooks need Git Bash on Windows, so the runner does not register there.
+- Not covered: a plugin installed from a marketplace (Claude Code then runs it from its plugin cache), and whether such an installed plugin's hooks run in never-trusted folders. A `--plugin-dir` plugin's hooks do run there, under `-p` too, which is what lets this leg use the suite's untrusted temporary repositories.
+
 ### OpenCode dependency cache
 
 OpenCode setup shares a version-keyed plugin dependency tree under the system
@@ -82,9 +94,10 @@ Run it with `mise run test:e2e:controlplane [filter]`; the task installs the Pla
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `E2E_AGENT` | Runner filter (`claude-code`, `antigravity`, `opencode`, `codex`, `cursor-cli`, `factoryai-droid`, `copilot-cli`, `pi`, `vogon`, `roger-roger`) | all registered |
+| `E2E_AGENT` | Runner filter (`claude-code`, `claude-code-plugin`, `antigravity`, `opencode`, `codex`, `cursor-cli`, `factoryai-droid`, `copilot-cli`, `pi`, `vogon`, `roger-roger`) | all registered |
 | `E2E_ENTIRE_BIN` | Path to a pre-built `entire` binary | builds from source |
-| `E2E_TIMEOUT` | Per-prompt timeout, overriding every runner's own default. A per-test `agents.WithPromptTimeout(...)` still wins over it, and a malformed value is a hard error rather than a silent fall back. | per runner: 60s (codex, copilot-cli), 90s (cursor), 2m (opencode), none (claude-code, droid, pi, vogon, roger-roger — bounded only by the scenario timeout) |
+| `E2E_TIMEOUT` | Per-prompt timeout, overriding every runner's own default. A per-test `agents.WithPromptTimeout(...)` still wins over it, and a malformed value is a hard error rather than a silent fall back. | per runner: 60s (codex, copilot-cli), 90s (cursor), 2m (opencode), none (claude-code, claude-code-plugin, droid, pi, vogon, roger-roger — bounded only by the scenario timeout) |
+| `E2E_CLAUDE_PLUGIN_DIR` | Plugin directory the `claude-code-plugin` runner loads; a relative path is taken from the checkout's root | this checkout's `plugins/claude-code` |
 | `E2E_ANTIGRAVITY_MODEL` | Optional Antigravity model override (slug from `agy models`) | `gemini-3.8-flash-low` |
 | `E2E_KEEP_REPOS` | Set to `1` to preserve temp repos after test | unset |
 | `E2E_CHECKPOINT_STORE` | Checkpoint backend to run the suite against (`git-branch`, `git-refs`). Maps to the `ENTIRE_CHECKPOINTS_PRIMARY` override that every spawned binary/hook honors. | `git-branch` |
@@ -183,7 +196,7 @@ To diagnose: read `console.log` in the failing test's artifact directory. Compar
 
 ## CI Workflows
 
-- **`.github/workflows/e2e.yml`** runs the standard agent suite on pushes to main. Antigravity runs in the standard suite in agy's Gemini API-key mode (see [Antigravity credentials](#antigravity-credentials)).
+- **`.github/workflows/e2e.yml`** runs the standard agent suite on pushes to main. Antigravity runs in the standard suite in agy's Gemini API-key mode (see [Antigravity credentials](#antigravity-credentials)). The `claude-code-plugin` leg runs the suite again with Claude Code recording through the plugin (see [Claude Code plugin leg](#claude-code-plugin-leg)); it shares the Anthropic key with the `claude-code` leg.
 - For debugging a single test, dispatch **`.github/workflows/e2e.yml`** with an agent and the optional `test` regex. An empty regex keeps the normal suite. The filter also reaches Windows when running Claude; selecting another agent skips the Windows Claude job.
 - **`.github/workflows/e2e-controlplane.yml`** runs the control-plane tests on pushes to main and on manual dispatch. Runs are serialized and never cancelled mid-flight, because the shared test account's resources are cleaned up by the test itself.
 
