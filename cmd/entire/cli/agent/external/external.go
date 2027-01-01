@@ -258,17 +258,18 @@ func (e *Agent) HookNames() []string {
 }
 
 // readHookPayload reads one JSON value without waiting for EOF (issue #1398).
-// Forward up to 10 MiB verbatim. In Devin Cloud, hooks can be the only record
-// of a tool call. For larger results, forward just its identity and a notice.
+// Forward up to 10 MiB verbatim. Only hooks that explicitly accept a tool
+// omission notice can use the larger read limit. Never forward the extra data.
 func (e *Agent) readHookPayload(hookName string, stdin io.Reader) ([]byte, error) {
 	const (
-		maxForwardBytes   = 10 << 20
-		maxDevinToolBytes = 16 << 20
-		maxIdentityBytes  = 4 << 10
+		maxForwardBytes  = 10 << 20
+		maxToolBytes     = 16 << 20
+		maxIdentityBytes = 4 << 10
 	)
 	limit := int64(maxForwardBytes)
-	if e.info != nil && e.info.Name == "devin" && hookName == "post-tool-use" {
-		limit = maxDevinToolBytes
+	if e.info != nil && e.info.Capabilities.Hooks && hookName != "" &&
+		slices.Contains(e.info.OversizedToolNoticeHooks, hookName) && slices.Contains(e.info.HookNames, hookName) {
+		limit = maxToolBytes
 	}
 	raw, err := agent.ReadHookInputRawLimited(stdin, limit)
 	if err != nil {
@@ -285,10 +286,10 @@ func (e *Agent) readHookPayload(hookName string, stdin io.Reader) ([]byte, error
 	}
 	var id toolIdentity
 	if err := json.Unmarshal(raw, &id); err != nil {
-		return nil, fmt.Errorf("invalid Devin tool identity: %w", err)
+		return nil, fmt.Errorf("invalid tool identity: %w", err)
 	}
 	if len(id.SessionID)+len(id.PromptID)+len(id.ToolUseID)+len(id.ToolName) > maxIdentityBytes {
-		return nil, fmt.Errorf("oversized Devin tool identity exceeds %d bytes", maxIdentityBytes)
+		return nil, fmt.Errorf("tool identity exceeds %d bytes", maxIdentityBytes)
 	}
 	notice, err := json.Marshal(struct {
 		toolIdentity
@@ -299,7 +300,7 @@ func (e *Agent) readHookPayload(hookName string, stdin io.Reader) ([]byte, error
 		ToolResponse: "[Entire] Tool event too large to record. Input and output omitted.",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("encode Devin tool notice: %w", err)
+		return nil, fmt.Errorf("encode tool notice: %w", err)
 	}
 	return notice, nil
 }

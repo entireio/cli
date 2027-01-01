@@ -76,6 +76,13 @@ Returns agent metadata and declared capabilities.
 
 The `capabilities` object determines which optional subcommands the CLI will call. If a capability is `false` or missing, the CLI will never invoke the corresponding subcommands.
 
+An adapter can optionally set `"oversized_tool_notice_hooks": ["post-tool-use"]`
+in the top-level `info` response. List only hooks that understand the
+tool omission notice described under `parse-hook`. Each name must also
+appear in `hook_names` and `capabilities.hooks` must be true. This field
+is additive in protocol version 1. Older CLIs ignore it. Adapters that
+omit it keep the standard 10 MiB input limit on all hooks.
+
 Optional: `"caller_env_vars": ["MYAGENT_SESSION_ID"]` lists environment variables the agent sets for the commands it runs (uppercase names only). `entire review` uses them to recognise the agent as the caller, so it refuses to approve reviews of someone else's code on the user's behalf and names the agent when one passes `--trust-target`. Agents that set the cross-tool `AI_AGENT` variable are recognised without declaring it.
 
 #### `detect`
@@ -221,9 +228,9 @@ Parses a raw agent hook payload into a structured event.
 
 **Input (stdin):** Raw agent hook payload bytes.
 
-The CLI forwards up to 10 MiB unchanged. Only the `devin` adapter's
-`post-tool-use` hook has an oversized event format. For JSON over 10 MiB
-and up to 16 MiB, the CLI keeps only `session_id` and any nonempty
+The CLI forwards up to 10 MiB unchanged. For hooks that opt in via
+`oversized_tool_notice_hooks`, the CLI can read JSON over 10 MiB and
+up to 16 MiB. In that range, it keeps only `session_id` and any nonempty
 `prompt_id`, `tool_use_id` and `tool_name` fields. Their decoded values
 must total at most 4 KiB. The CLI adds the string `tool_response` value
 `[Entire] Tool event too large to record. Input and output omitted.` so
