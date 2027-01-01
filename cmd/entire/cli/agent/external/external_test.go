@@ -20,6 +20,38 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
 
+func TestParseHookEvent_OversizedDevinTool(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == osWindows {
+		t.Skip("mock plugin is a shell script")
+	}
+	bin := testBinaryDir(t, `#!/bin/sh
+case "$*" in
+  info) echo '{"protocol_version":1,"name":"devin","type":"Devin","capabilities":{"hooks":true}}' ;;
+  "parse-hook --hook post-tool-use") cat >"$0.received" && echo null ;;
+  *) exit 1 ;;
+esac
+`)
+	plugin := newExternalAgent(t, bin)
+	input := `{"tool_input":{"command":"private"},"tool_response":{"output":"` + strings.Repeat("x", 11<<20) +
+		`"},"session_id":"s","prompt_id":"p","tool_use_id":"id","tool_name":"exec"}`
+	if _, err := plugin.ParseHookEvent(t.Context(), "post-tool-use", strings.NewReader(input)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(bin + ".received")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"session_id": "s", "prompt_id": "p", "tool_use_id": "id", "tool_name": "exec",
+		"tool_response": "[Entire] Tool event too large to record. Input and output omitted.",
+	}
+	var got map[string]string
+	if len(data) > 10<<20 || json.Unmarshal(data, &got) != nil || !maps.Equal(got, want) {
+		t.Fatalf("expected only the identity and omission notice on plugin stdin, got %d bytes", len(data))
+	}
+}
+
 func TestReadHookPayloadLimits(t *testing.T) {
 	const (
 		normal  = 10 << 20

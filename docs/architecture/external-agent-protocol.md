@@ -221,6 +221,15 @@ Parses a raw agent hook payload into a structured event.
 
 **Input (stdin):** Raw agent hook payload bytes.
 
+The CLI forwards up to 10 MiB unchanged. Only the `devin` adapter's
+`post-tool-use` hook has an oversized event format. For JSON over 10 MiB
+and up to 16 MiB, the CLI keeps only `session_id` and any nonempty
+`prompt_id`, `tool_use_id` and `tool_name` fields. Their decoded values
+must total at most 4 KiB. The CLI adds the string `tool_response` value
+`[Entire] Tool event too large to record. Input and output omitted.` so
+the adapter can record the omission. Larger inputs and invalid oversized
+events fail before the CLI invokes the adapter.
+
 **Output (stdout):** JSON — the parsed [Event object](#event-object), or `null` if the payload is not relevant.
 
 #### `install-hooks [--force]`
