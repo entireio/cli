@@ -109,7 +109,7 @@ type statusAgents struct {
 
 // resolveStatusAgents finds status's agents, as display names.
 func resolveStatusAgents(ctx context.Context) statusAgents {
-	scopes := resolveAgentHookScopes(ctx)
+	scopes := withGrokBot(ctx, resolveAgentHookScopes(ctx))
 	return statusAgents{
 		project:   agentDisplayNames(scopes.project),
 		userLevel: agentDisplayNames(scopes.userLevel),

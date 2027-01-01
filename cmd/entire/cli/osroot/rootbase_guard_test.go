@@ -35,7 +35,8 @@ var rootOpeners = []string{".OpenRoot(", "osroot.Shared("}
 // (entiredir, gitdir, worktreedir, userdirs, agent.SessionStore) over a new
 // root; those exist so a call site does not have to decide what its base is.
 var allowedRootBases = map[string]string{
-	"cmd/entire/cli/agent/codex/codex.go": "configured Codex session and archive roots, resolved independently of hook-supplied transcript paths",
+	"cmd/entire/cli/agent/grokbot/chat.go": "the Grok Bot app's chat directory, fixed under the user's home by GetSessionDir; read-only, and file names come from listing it because the app hashes them",
+	"cmd/entire/cli/agent/codex/codex.go":  "configured Codex session and archive roots, resolved independently of hook-supplied transcript paths",
 	// The anchors themselves. Each opens exactly one directory, resolved
 	// independently of anything it is later asked to read.
 	"cmd/entire/cli/osroot/osroot.go":            "the registry",

@@ -283,8 +283,14 @@ func (c *CursorAgent) ReassembleTranscript(chunks [][]byte) ([]byte, error) {
 // publishes into the environment of the processes its shell tool spawns,
 // alongside CURSOR_AGENT. It is the same conversation ID every Cursor
 // lifecycle event reports as its session ID, so it resolves against session
-// state without translation.
-func (c *CursorAgent) CallerSessionEnvVar() string { return "CURSOR_CONVERSATION_ID" }
+// state without translation. The Grok Bot app sets the same variable for its
+// own chats, which are not Cursor sessions.
+func (c *CursorAgent) CallerSessionEnvVar() string {
+	if agent.InGrokBot() {
+		return ""
+	}
+	return "CURSOR_CONVERSATION_ID"
+}
 
 var _ agent.IDEHostedAgent = (*CursorAgent)(nil)
 

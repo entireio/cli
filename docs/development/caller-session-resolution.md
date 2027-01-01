@@ -110,6 +110,8 @@ Cursor (`CURSOR_CONVERSATION_ID`), Copilot CLI
 (`COPILOT_AGENT_SESSION_ID`), and pi (`PI_SESSION_ID`). Each was established
 against the shipped agent rather than inferred, and each resolves to the same
 ID that agent's lifecycle events report — so no translation is needed.
+Grok Bot is built on Cursor and sets `CURSOR_CONVERSATION_ID` too, for its own
+chat; `SAND_AGENT=1` (`agent.InGrokBot`) decides which of the two agents claims it.
 
 These names are stated in four places (here, each agent's
 `CallerSessionEnvVar`, the static `agent.callerSessionEnvVars`, and

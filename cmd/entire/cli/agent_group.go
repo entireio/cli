@@ -74,7 +74,7 @@ func runAgentList(ctx context.Context, w io.Writer) error {
 	// Gated: listing names no agent, so it may only run entire-agent-* binaries
 	// in a repo that opted into external_agents.
 	external.DiscoverAndRegister(ctx)
-	scopes := resolveAgentHookScopes(ctx)
+	scopes := withGrokBot(ctx, resolveAgentHookScopes(ctx))
 
 	fmt.Fprintln(w, "Agents:")
 	for _, name := range agent.StringList() {
