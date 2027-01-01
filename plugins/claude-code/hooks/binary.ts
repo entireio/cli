@@ -310,7 +310,7 @@ function isAbsoluteWindowsDir(dir: string): boolean {
  */
 const LOCAL_EXE = "Set the Entire binary option in /config to the full path of a local `entire.exe`.";
 
-/** The stream plugin's lookup would run `runs` (or no binary known to be bin) rather than bin. */
+/** The stream plugin's lookup would run `runs` rather than bin. */
 function windowsShadowed(bin: string, runs: string): StreamChildPath {
   return {
     unavailable:
