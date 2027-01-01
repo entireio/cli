@@ -179,7 +179,7 @@ export async function userHome($: EngineInterface): Promise<string | undefined> 
   return home || profile || undefined;
 }
 
-async function sessionPlatform($: EngineInterface): Promise<string | undefined> {
+export async function sessionPlatform($: EngineInterface): Promise<string | undefined> {
   try {
     return (await $.session.info()).platform;
   } catch {

@@ -180,6 +180,8 @@ type World = {
   writes: [string, string][];
   /** Paths that are symbolic links. */
   links: Set<string>;
+  /** Paths in files that are directories. */
+  dirs: Set<string>;
   /** Where a symbolic link to a binary lands, by its path: $.fs.stat's realPath (any other existing path lands on itself). */
   realPaths: Record<string, string>;
   /** Variables whose $.env.set the engine holds, with why. */
@@ -199,6 +201,18 @@ type World = {
 
 // The engine beneath the plugin: each spawn takes the next of `children`,
 // each run answers from `answers`.
+// The test engine runs on a POSIX host, where a Windows path is relative: it
+// reaches the file-system handlers under the host's working directory, and
+// is taken back out here (a relative Windows path too, so a test can see it
+// looked at).
+function fsPath(path: string): string {
+  const drive = /^\/.*?\/([A-Za-z]:[\\/].*)$/.exec(path)?.[1];
+  if (drive !== undefined) return drive;
+  const back = path.indexOf("\\");
+  if (!path.startsWith("/") || back < 0) return path;
+  return path.slice(path.lastIndexOf("/", back) + 1);
+}
+
 function world(on: On, children: Child[], sessionId = SID): World {
   const w: World = {
     statuses: [],
@@ -222,6 +236,7 @@ function world(on: On, children: Child[], sessionId = SID): World {
     contents: {},
     writes: [],
     links: new Set(),
+    dirs: new Set(),
     realPaths: {},
     envDeny: {},
     sessionId,
@@ -262,12 +277,14 @@ function world(on: On, children: Child[], sessionId = SID): World {
     return { value: e.ifVersion !== undefined ? { isSet: true, version } : undefined };
   });
   on("fs.stat", (_, e) => {
-    const text = w.contents[e.path];
-    const target = w.realPaths[e.path];
-    if (text === undefined && target === undefined && !w.files.has(e.path)) throw new Error(`ENOENT: ${e.path}`);
-    const isLink = w.links.has(e.path) || target !== undefined;
-    const stat = { kind: "file" as const, size: text?.length ?? 0, mtimeMs: 0, isLink, version: w.versions[e.path] ?? 1 };
-    return { value: e.resolve ? { ...stat, realPath: target ?? e.path } : stat };
+    const path = fsPath(e.path);
+    const text = w.contents[path];
+    const target = w.realPaths[path];
+    if (text === undefined && target === undefined && !w.files.has(path)) throw new Error(`ENOENT: ${path}`);
+    const isLink = w.links.has(path) || target !== undefined;
+    const kind = w.dirs.has(path) ? ("dir" as const) : ("file" as const);
+    const stat = { kind, size: text?.length ?? 0, mtimeMs: 0, isLink, version: w.versions[path] ?? 1 };
+    return { value: e.resolve ? { ...stat, realPath: target ?? path } : stat };
   });
   on("fs.rename", (_, e) => {
     const text = w.contents[e.from];
@@ -324,8 +341,9 @@ function world(on: On, children: Child[], sessionId = SID): World {
     return { value: {} };
   });
   on("fs.exists", (_, e) => {
-    if (w.unreadable.has(e.path)) throw new Error(`EACCES: ${e.path}`);
-    return { value: w.files.has(e.path) || e.path in w.contents || e.path in w.realPaths };
+    const path = fsPath(e.path);
+    if (w.unreadable.has(path)) throw new Error(`EACCES: ${path}`);
+    return { value: w.files.has(path) || path in w.contents || path in w.realPaths };
   });
   on("process.hookEnv", () => ({ value: w.hookEnv }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
@@ -764,6 +782,7 @@ for (const [name, bin] of WINDOWS_OTHER_NAMES) {
 
 test("a command name entire.exe on a Windows PATH keeps the session's PATH for the stream child", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("C:\\Entire\\entire.exe");
   w.env.PATH = "C:\\Windows;C:\\Entire";
   mock.clock(on);
 
@@ -771,6 +790,156 @@ test("a command name entire.exe on a Windows PATH keeps the session's PATH for t
   expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
   expect(w.spawned[0]?.[0]).toBe("entire.exe");
   expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+});
+
+// The stream plugin's lookup (exec.LookPath) tries every PATHEXT extension
+// in each entry before the next, so a command name is taken for the same
+// binary only when that lookup lands on an entire.exe.
+const WINDOWS_COMMAND_NAMES: [string, string, Record<string, string>, string[], string | undefined][] = [
+  // [case, PATH, extra env, files, the file the lookup runs when it is not an entire.exe]
+  ["an entire.com in an earlier entry", "C:\\Shims;C:\\CLI", {}, ["C:\\Shims\\entire.com", "C:\\CLI\\entire.exe"], "C:\\Shims\\entire.com"],
+  ["an entire.cmd shim in an earlier entry", "C:\\npm;C:\\CLI", {}, ["C:\\npm\\entire.cmd", "C:\\CLI\\entire.exe"], "C:\\npm\\entire.cmd"],
+  ["an entire.com beside the entire.exe", "C:\\CLI", {}, ["C:\\CLI\\entire.com", "C:\\CLI\\entire.exe"], "C:\\CLI\\entire.com"],
+  ["a PATHEXT that tries .cmd first", "C:\\CLI", { PATHEXT: ".CMD;.EXE" }, ["C:\\CLI\\entire.cmd", "C:\\CLI\\entire.exe"], "C:\\CLI\\entire.cmd"],
+  // A relative entry is never looked in: exec.LookPath refuses a hit there,
+  // so the child starts nothing rather than run another binary's rules.
+  ["an entire.com in a relative entry", "bin;C:\\CLI", {}, ["bin\\entire.com", "C:\\CLI\\entire.exe"], undefined],
+  // exec.LookPath skips directories.
+  ["a directory named entire.com in an earlier entry", "C:\\Odd;C:\\CLI", {}, ["C:\\Odd\\entire.com", "C:\\CLI\\entire.exe"], undefined],
+  ["a PATHEXT that tries .exe first", "C:\\CLI", { PATHEXT: ".EXE;.COM" }, ["C:\\CLI\\entire.com", "C:\\CLI\\entire.exe"], undefined],
+  ["an empty entry and a quoted one with a ;", ';"C:\\Tools;Beta";C:\\Other', {}, ["C:\\Tools;Beta\\entire.exe", "C:\\Other\\entire.com"], undefined],
+];
+
+for (const bin of ["entire.exe", "entire"]) {
+  for (const [name, path, env, files, runs] of WINDOWS_COMMAND_NAMES) {
+    test(`the command name ${bin} on a Windows PATH with ${name} ${runs ? "starts no stream" : "keeps the session's PATH"}`, { options: { entireBinary: bin } }, async ($, on) => {
+      const w = world(on, [child([liveLine(SID)])]);
+      w.platform = "windows";
+      for (const file of files) w.files.add(file);
+      if (name.startsWith("a directory")) w.dirs.add(files[0] ?? "");
+      w.env.PATH = path;
+      Object.assign(w.env, env);
+      mock.clock(on);
+
+      await start($);
+      const text = (await entire($, "stream")).text;
+      if (runs === undefined) {
+        expect(text).toMatch(/Streaming this session/);
+        expect(w.spawned[0]?.[0]).toBe(bin);
+        expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+        return;
+      }
+      expect(text).toBe(
+        `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which would run ${runs}, not ${bin}, ` +
+          `the binary whose redaction rules apply. Set the Entire binary option in /config to the full path of an \`entire.exe\` ` +
+          `with no other \`entire\` program (such as \`entire.com\` or \`entire.cmd\`) beside it.`,
+      );
+      expect(w.spawned).toEqual([]);
+    });
+  }
+}
+
+// A POSIX PATH can hold a `;` or a `\` as well: off Windows, `entire` from
+// PATH keeps the session's PATH whatever it looks like.
+test("entire from a macOS PATH with a backslash in it keeps the session's PATH", async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("/usr/local/bin/entire");
+  w.env.PATH = "/usr/local/bin:/Users/u/My\\ Tools/bin;old";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+  expect(w.spawned[0]?.[0]).toBe("entire");
+  expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+});
+
+test("a configured network-share entire.exe starts no stream, pointing to a local one", { options: { entireBinary: "\\\\corp\\tools\\entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  // $.fs never touches a network location.
+  w.unreadable.add("\\\\corp\\tools\\entire.com");
+  w.env.PATH = "C:\\Windows";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toBe(
+    "Streaming not started: could not look at \\\\corp\\tools\\entire.com to find which `entire` runs." +
+      " Set the Entire binary option in /config to the full path of a local `entire.exe`.",
+  );
+  expect(w.spawned).toEqual([]);
+});
+
+test("the command name entire.exe with no entire on a Windows PATH starts no stream", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.env.PATH = "C:\\Windows";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toBe(
+    "Streaming not started: could not find `entire` on PATH to check that the stream plugin's `entire` is entire.exe.",
+  );
+  expect(w.spawned).toEqual([]);
+});
+
+test("an entire on a Windows PATH the module cannot look at starts no stream for a command name", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("C:\\CLI\\entire.exe");
+  w.unreadable.add("C:\\Share\\entire.com");
+  w.env.PATH = "C:\\Share;C:\\CLI";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toBe(
+    "Streaming not started: could not look at C:\\Share\\entire.com on PATH to find which `entire` runs." +
+      " Set the Entire binary option in /config to the full path of a local `entire.exe`.",
+  );
+  expect(w.spawned).toEqual([]);
+});
+
+test("a configured Windows entire.exe with an entire.com beside it starts no stream", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("C:\\Pinned\\entire.com");
+  w.env.PATH = "C:\\Windows";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/^Streaming not started: .*which would run C:\\Pinned\\entire\.com, not C:\\Pinned\\entire\.exe, /);
+  expect(w.spawned).toEqual([]);
+});
+
+test("a configured Windows entire.exe keeps its place when PATHEXT tries .exe before .com", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("C:\\Pinned\\entire.com");
+  w.env.PATH = "C:\\Windows";
+  w.env.PATHEXT = ".EXE;.COM";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+  expect(w.spawnEnv[0]?.PATH).toBe("C:\\Pinned;C:\\Windows");
+});
+
+test("a configured Windows entire.exe under a PATHEXT without .exe starts no stream", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.env.PATH = "C:\\Windows";
+  w.env.PATHEXT = ".COM;.BAT";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/^Streaming not started: .*which would not run C:\\Pinned\\entire\.exe, /);
+  expect(w.spawned).toEqual([]);
+});
+
+test("a PATHEXT the module cannot read starts no stream on Windows", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.env.PATH = "C:\\Windows";
+  mock.clock(on);
+
+  await start($);
+  w.gates["env:PATHEXT"] = failedLookup();
+  expect((await entire($, "stream")).text).toBe(
+    "Streaming not started: could not read the session's PATHEXT to check that the stream plugin's `entire` is C:\\Pinned\\entire.exe.",
+  );
+  expect(w.spawned).toEqual([]);
 });
 
 test("a command name other than entire on a Windows PATH starts no stream", { options: { entireBinary: "entire-beta" } }, async ($, on) => {
@@ -1227,15 +1396,22 @@ test("/entire login on Linux without D-Bus asks, and a file choice is kept in co
   expect(res.text).toMatch(/^Entire will keep your login in a file: "token_store": "file" is now set in .*config\.json\.\nOpen https:\/\//);
 });
 
-test("/entire login keeps an existing config.json's settings when it adds the file store", async ($, on) => {
+// A config.json already there is the person's own, and no replacement could
+// be made conditional on their editor's changes: it is left as it is.
+test("/entire login leaves an existing config.json as it is and says what to add", async ($, on) => {
   const w = world(on, [child(DEVICE_LINES)]);
   noKeyring(w);
   w.contents[CONFIG] = '{"no_auto_update":true}\n';
   w.askAnswer = FILE_CHOICE;
   mock.clock(on);
 
-  await entire($, "login");
-  expect(JSON.parse(w.contents[CONFIG] ?? "")).toEqual({ no_auto_update: true, token_store: "file" });
+  const res = await entire($, "login");
+  expect(w.contents[CONFIG]).toBe('{"no_auto_update":true}\n');
+  expect(w.writes).toEqual([]);
+  expect(w.renames).toEqual([]);
+  expect(w.spawnEnv[0]?.ENTIRE_TOKEN_STORE).toBe("file");
+  const said = `Entire will keep this login in a file for this session only: add "token_store": "file" to ${CONFIG} so later sessions find it.\nOpen https://`;
+  expect(res.text?.slice(0, said.length)).toBe(said);
 });
 
 test("/entire login asks on WSL without D-Bus too", async ($, on) => {
@@ -1254,17 +1430,12 @@ test("/entire login keeps the file choice where ENTIRE_CONFIG_DIR points", async
   const w = world(on, [child(DEVICE_LINES)]);
   noKeyring(w);
   w.env.ENTIRE_CONFIG_DIR = "/srv/entire/";
-  w.contents["/srv/entire/config.json"] = '{"no_auto_update":true}';
   w.askAnswer = FILE_CHOICE;
   mock.clock(on);
 
   const res = await entire($, "login");
-  expect(JSON.parse(w.contents["/srv/entire/config.json"] ?? "")).toEqual({ no_auto_update: true, token_store: "file" });
+  expect(w.writes).toEqual([["/srv/entire/config.json", '{"token_store":"file"}\n']]);
   expect(w.contents[CONFIG]).toBeUndefined();
-  // Replaced by rename from a temporary file of its own, never rewritten in place.
-  expect(w.writes.length).toBe(1);
-  expect(w.writes[0]?.[0]).toMatch(/^\/srv\/entire\/config\.json\.[0-9a-z]+-[0-9a-z]+\.tmp$/);
-  expect(w.renames).toEqual([[w.writes[0]?.[0], "/srv/entire/config.json"]]);
   expect(res.text).toMatch(/^Entire will keep your login in a file: "token_store": "file" is now set in .*config\.json\.\nOpen https:\/\//);
 });
 
@@ -1282,29 +1453,15 @@ test("/entire login saves nothing under a relative ENTIRE_CONFIG_DIR, and says s
   expect(res.text).toMatch(/\nOpen https:\/\//);
 });
 
-test("/entire login leaves a linked config.json alone", async ($, on) => {
+test("two logins creating config.json at once: one writes it, and the other counts it as saved", async ($, on) => {
   const w = world(on, [child(DEVICE_LINES)]);
   noKeyring(w);
-  w.contents[CONFIG] = "{}";
-  w.links.add(CONFIG);
   w.askAnswer = FILE_CHOICE;
-  mock.clock(on);
-
-  const res = await entire($, "login");
-  expect(w.writes).toEqual([]);
-  expect(res.text).toMatch(new RegExp(`for this session only: put .* in ${CONFIG}`));
-});
-
-test("two logins adding the file store at once each write a temporary file of their own", async ($, on) => {
-  const w = world(on, [child(DEVICE_LINES)]);
-  noKeyring(w);
-  w.contents[CONFIG] = '{"no_auto_update":true}\n';
-  w.askAnswer = FILE_CHOICE;
-  // The first temporary file's write is held until the second login is done.
+  // The first login's write is held until the second login is done.
   const g = gate();
   let held = false;
   w.writeGate = (path) => {
-    if (held || !path.endsWith(".tmp")) return undefined;
+    if (held || path !== CONFIG) return undefined;
     held = true;
     return g.promise;
   };
@@ -1317,53 +1474,55 @@ test("two logins adding the file store at once each write a temporary file of th
   const second = await entire($, "login");
   expect(second.text).toMatch(/^Entire will keep your login in a file: "token_store": "file" is now set/);
   g.open();
-  const firstText = (await first).text;
-
-  const tmps = w.writes.map(([path]) => path);
-  expect(tmps.length).toBe(2);
-  expect(tmps.every((path) => path.startsWith(`${CONFIG}.`) && path.endsWith(".tmp"))).toBe(true);
-  expect(tmps[0]).not.toBe(tmps[1]);
-  // The other writer set it meanwhile: saved, without replacing its file.
-  expect(firstText).toMatch(/"token_store": "file" is now set/);
-  expect(w.renames.length).toBe(1);
-  expect(JSON.parse(w.contents[CONFIG] ?? "")).toEqual({ no_auto_update: true, token_store: "file" });
-  expect(Object.keys(w.contents).filter((path) => path.endsWith(".tmp"))).toEqual([]);
+  expect((await first).text).toMatch(/^Entire will keep your login in a file: "token_store": "file" is now set/);
+  expect(w.writes).toEqual([[CONFIG, '{"token_store":"file"}\n']]);
 });
 
-test("/entire login replaces nothing when config.json changed after it was read", async ($, on) => {
+test("/entire login leaves a config.json another writer created meanwhile as it is", async ($, on) => {
   const w = world(on, [child(DEVICE_LINES)]);
   noKeyring(w);
-  w.contents[CONFIG] = '{"no_auto_update":true}\n';
   w.askAnswer = FILE_CHOICE;
-  // Someone edits config.json while the temporary file is written.
+  // Someone creates config.json just before the login's own write.
   w.writeGate = (path) => {
-    if (!path.endsWith(".tmp")) return undefined;
-    w.contents[CONFIG] = '{"no_auto_update":false}\n';
-    w.versions[CONFIG] = (w.versions[CONFIG] ?? 1) + 1;
+    if (path === CONFIG) w.contents[CONFIG] = '{"no_auto_update":false}\n';
     return undefined;
   };
   mock.clock(on);
 
   const res = await entire($, "login");
-  expect(res.text).toMatch(/^Entire will keep this login in a file for this session only/);
-  expect(w.renames).toEqual([]);
+  expect(res.text).toContain(`for this session only: add "token_store": "file" to ${CONFIG}`);
   expect(w.contents[CONFIG]).toBe('{"no_auto_update":false}\n');
-  expect(w.removes).toEqual([w.writes[0]?.[0]]);
+  expect(w.writes).toEqual([]);
 });
 
-test("/entire login whose temporary file cannot be written removes no other writer's file", async ($, on) => {
+test("/entire login whose own create is cut short says the file needs replacing", async ($, on) => {
   const w = world(on, [child(DEVICE_LINES)]);
   noKeyring(w);
-  w.contents[CONFIG] = '{"no_auto_update":true}\n';
-  w.contents[`${CONFIG}.tmp`] = "another writer's";
-  w.writeError = (path) => (path.endsWith(".tmp") ? "ENOSPC: no space left on device" : undefined);
+  // The create leaves an empty config.json behind and rejects.
+  w.writeGate = (path) => {
+    if (path === CONFIG) w.contents[CONFIG] = "";
+    return undefined;
+  };
+  w.writeError = (path) => (path === CONFIG ? "ENOSPC: no space left on device" : undefined);
   w.askAnswer = FILE_CHOICE;
   mock.clock(on);
 
   const res = await entire($, "login");
-  expect(res.text).toMatch(/^Entire will keep this login in a file for this session only/);
-  expect(w.contents[CONFIG]).toBe('{"no_auto_update":true}\n');
-  expect(w.contents[`${CONFIG}.tmp`]).toBe("another writer's");
+  expect(res.text).toContain(
+    `for this session only: replace ${CONFIG}, which is not a regular file holding a JSON object now, with {"token_store": "file"} so later sessions find it.`,
+  );
+});
+
+test("/entire login whose config.json cannot be created says where to put the choice", async ($, on) => {
+  const w = world(on, [child(DEVICE_LINES)]);
+  noKeyring(w);
+  w.writeError = (path) => (path === CONFIG ? "EACCES: permission denied" : undefined);
+  w.askAnswer = FILE_CHOICE;
+  mock.clock(on);
+
+  const res = await entire($, "login");
+  expect(res.text).toContain(`for this session only: put {"token_store": "file"} in ${CONFIG} so later sessions find it.`);
+  expect(w.contents[CONFIG]).toBeUndefined();
   expect(w.removes).toEqual([]);
 });
 
@@ -1440,6 +1599,11 @@ for (const [name, setup] of [
   ["Linux whose config.json already chose a store", (w: World) => {
     noKeyring(w);
     w.contents[CONFIG] = '{"token_store":"keyring"}';
+  }],
+  ["Linux whose config.json is a link (the CLI refuses it before any login)", (w: World) => {
+    noKeyring(w);
+    w.contents[CONFIG] = "{}";
+    w.links.add(CONFIG);
   }],
   ["Linux whose config.json does not parse (the CLI refuses it before any login)", (w: World) => {
     noKeyring(w);

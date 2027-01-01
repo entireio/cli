@@ -1885,3 +1885,126 @@ exec /bin/ln "$@"
 		}
 	}
 }
+
+// A directory at the install target, or a link to one, is refused before
+// anything moves: mv would otherwise put the new binary inside it and
+// succeed, reporting a CLI that cannot run. A git-remote-entire already
+// there does not make that directory count as another session's finished
+// install.
+func TestClaudePluginSessionStart_DirectoryAtInstallTargetInstallsNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, setup := range map[string]func(t *testing.T, h *pluginHook) string{
+		"directory": func(t *testing.T, h *pluginHook) string {
+			t.Helper()
+			target := filepath.Join(h.installDir, "entire")
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		},
+		"link_to_directory": func(t *testing.T, h *pluginHook) string {
+			t.Helper()
+			target := t.TempDir()
+			if err := os.MkdirAll(h.installDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(h.installDir, "entire")); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		},
+		"directory_beside_a_helper": func(t *testing.T, h *pluginHook) string {
+			t.Helper()
+			target := filepath.Join(h.installDir, "entire")
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeExecutable(t, filepath.Join(h.installDir, "git-remote-entire"), "#!/bin/sh\necho old-remote\n")
+			return target
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newPluginHook(t).cloud()
+			h.env["ENTIRE_PLUGIN_RELEASE_BASES"] = writePluginReleaseOrigin(t, "latest", "")
+			target := setup(t, h)
+			helper := filepath.Join(h.installDir, "git-remote-entire")
+			helperBefore, helperErr := os.ReadFile(helper)
+
+			ctx := h.run()
+
+			if !strings.Contains(ctx, "automatic install failed") {
+				t.Errorf("context does not report the failed install:\n%s", ctx)
+			}
+			if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+				t.Errorf("%s holds %v (err=%v), want it left empty", target, entries, err)
+			}
+			helperAfter, err := os.ReadFile(helper)
+			if helperErr != nil {
+				if !os.IsNotExist(err) {
+					t.Errorf("installed git-remote-entire beside the refused entire (err=%v)", err)
+				}
+			} else if err != nil || string(helperAfter) != string(helperBefore) {
+				t.Errorf("git-remote-entire changed to %q (err=%v), want %q", helperAfter, err, helperBefore)
+			}
+			if _, err := os.Lstat(filepath.Join(h.installDir, pluginManagedMarker)); !os.IsNotExist(err) {
+				t.Errorf("wrote the install marker (err=%v)", err)
+			}
+		})
+	}
+}
+
+// A directory at the plugin's link name is never replaced by moving the new
+// link inside it: the link fails, nothing is exported, and the note names
+// the binary's own path.
+func TestClaudePluginSessionStart_DirectoryAtLinkNameIsNotExported(t *testing.T) {
+	t.Parallel()
+
+	h := newPluginHook(t)
+	option := writeFixtureEntireIn(t, filepath.Join(t.TempDir(), "tools"))
+	h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = option
+	linkDir := filepath.Join(h.pluginData, "pinned-bin")
+	target := filepath.Join(linkDir, "entire")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := h.run()
+
+	if !strings.Contains(ctx, "It is `"+option+"`, which your shell commands do not find as `entire`") {
+		t.Errorf("context does not name the binary's path:\n%s", ctx)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Errorf("%s holds %v (err=%v), want it left empty", target, entries, err)
+	}
+	if env := h.envFileContent(); strings.Contains(env, linkDir) {
+		t.Errorf("env file exports the link directory:\n%s", env)
+	}
+}
+
+// An earlier session's link whose target has since become a directory is
+// replaced, not moved into: the link directory holds only the plugin's own
+// links, so the state clears itself.
+func TestClaudePluginSessionStart_StaleLinkToDirectoryIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	h := newPluginHook(t)
+	option := writeFixtureEntireIn(t, filepath.Join(t.TempDir(), "tools"))
+	h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = option
+	linkDir := filepath.Join(h.pluginData, "pinned-bin")
+	stale := t.TempDir()
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stale, filepath.Join(linkDir, "entire")); err != nil {
+		t.Fatal(err)
+	}
+
+	h.run()
+
+	h.requireShellRunsThroughLink(option)
+	if entries, err := os.ReadDir(stale); err != nil || len(entries) != 0 {
+		t.Errorf("%s holds %v (err=%v), want it left empty", stale, entries, err)
+	}
+}

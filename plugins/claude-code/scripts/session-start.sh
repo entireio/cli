@@ -464,6 +464,14 @@ fetch_from_origin() {
 	return 0
 }
 
+# replace_file TMP DEST moves TMP onto DEST in one step. mv -f would move
+# TMP into a directory standing at DEST (or one a link there leads to) and
+# succeed, so a directory there fails instead, leaving TMP to the caller.
+replace_file() {
+	[ -d "$2" ] && return 1
+	mv -f "$1" "$2"
+}
+
 # stage_binary SRC TMP copies SRC to TMP, a staging name beside its target,
 # and makes it executable. Leaves nothing behind on failure.
 stage_binary() {
@@ -484,6 +492,12 @@ stage_binary() {
 # when even that fails.
 place_pair() {
 	local src=$1 dir=$2 helper=$3 tmp_entire tmp_helper="" backup=""
+	# Refused before anything moves (install_cli checked before downloading;
+	# this holds for any other caller): DIR keeps the pair it had.
+	if [ -d "$dir/entire" ]; then
+		log "cannot install entire into $dir: $dir/entire is a directory"
+		return 1
+	fi
 	tmp_entire="$dir/.entire.entire-plugin.$$"
 	if ! stage_binary "$src/entire" "$tmp_entire"; then
 		log "cannot stage entire in $dir"
@@ -508,13 +522,13 @@ place_pair() {
 				return 1
 			fi
 		fi
-		if ! mv -f "$tmp_helper" "$dir/git-remote-entire"; then
+		if ! replace_file "$tmp_helper" "$dir/git-remote-entire"; then
 			rm -f "$tmp_entire" "$tmp_helper" "$backup"
 			log "cannot move git-remote-entire into $dir"
 			return 1
 		fi
 	fi
-	if mv -f "$tmp_entire" "$dir/entire"; then
+	if replace_file "$tmp_entire" "$dir/entire"; then
 		[ -z "$backup" ] || rm -f "$backup"
 		return 0
 	fi
@@ -547,7 +561,7 @@ own_stranded_helper() {
 			done <"$dir/$MANAGED_MARKER"
 		fi
 		printf 'helper_sha256=%s\n' "$sha"
-	} >"$tmp" && mv -f "$tmp" "$dir/$MANAGED_MARKER"; then
+	} >"$tmp" && replace_file "$tmp" "$dir/$MANAGED_MARKER"; then
 		return 0
 	fi
 	rm -f "$tmp"
@@ -628,7 +642,7 @@ write_marker() {
 	if sha=$(sha256_of "$dir/entire") &&
 		printf 'requested=%s\nresolved=%s\nsha256=%s\nhelper_sha256=%s\n' \
 			"$ref" "${ENTIRE_PLUGIN_RESOLVED_REF:-$ref}" "$sha" "$helper_sha" >"$tmp" &&
-		mv -f "$tmp" "$dir/$MANAGED_MARKER"; then
+		replace_file "$tmp" "$dir/$MANAGED_MARKER"; then
 		return 0
 	fi
 	rm -f "$tmp"
@@ -682,11 +696,17 @@ install_cli() {
 		fi
 	fi
 	if [ "$#" -lt 2 ]; then
-		if [ -x "$dir/entire" ] && [ -x "$dir/git-remote-entire" ]; then
+		# usable_file, not -x: a directory passes -x.
+		if usable_file "$dir/entire" && usable_file "$dir/git-remote-entire"; then
 			return 0 # another session finished first
 		fi
 	elif [ "$(marker_content "$dir")" != "$2" ]; then
 		return 0 # another session updated it first
+	fi
+	# Before any download: place_pair would refuse it anyway.
+	if [ -d "$dir/entire" ]; then
+		log "cannot install entire into $dir: $dir/entire is a directory"
+		return 1
 	fi
 
 	ENTIRE_PLUGIN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/entire-plugin.XXXXXX") || return 1
@@ -856,7 +876,8 @@ refresh_managed_copy() {
 }
 
 # link_into SRC DIR NAME places a symlink to SRC at DIR/NAME, replacing
-# what is there atomically. Fails where symlinks cannot be made, never
+# what is there atomically. Fails where a directory stands at DIR/NAME, and
+# where symlinks cannot be made, never
 # falling back to a copy: a copy would go stale, and `entire enable
 # --global` recognizes only a link (MSYS's ln -s copies by default, hence
 # the -L check).
@@ -867,9 +888,14 @@ link_into() {
 	# it point to itself.
 	[ "$src" -ef "$dir/$name" ] && return 0
 	mkdir -p "$dir" 2>/dev/null || return 1
+	# An earlier link whose target has since become a directory is removed
+	# (DIR holds only the plugin's own links); a real directory is refused.
+	if [ -L "$dir/$name" ] && [ -d "$dir/$name" ]; then
+		rm -f "$dir/$name" 2>/dev/null || return 1
+	fi
 	tmp="$dir/.$name.entire-plugin.$$"
 	rm -f "$tmp"
-	if ln -s "$src" "$tmp" 2>/dev/null && [ -L "$tmp" ] && mv -f "$tmp" "$dir/$name"; then
+	if ln -s "$src" "$tmp" 2>/dev/null && [ -L "$tmp" ] && replace_file "$tmp" "$dir/$name"; then
 		return 0
 	fi
 	rm -f "$tmp"

@@ -15,7 +15,7 @@
 // The module only looks for files; it never runs a candidate to check it.
 
 import type { EngineInterface } from "claude-code";
-import { configDir, isAbsolutePath } from "./shared.ts";
+import { configDir, isAbsolutePath, sessionPlatform } from "./shared.ts";
 
 /** The record the CLI reads: compact JSON, `{"path":"<absolute path>"}`. */
 const PIN_JSON_FILE = "user-hooks-binary.json";
@@ -123,7 +123,8 @@ export type StreamChildPath = { path?: string } | { unavailable: string };
  * does not move past it, since the child's own lookup would not either. Only
  * the child gets the PATH, so Claude's own shell commands are not handed a
  * whole shared bin directory. A Windows path, or a command name on a Windows
- * PATH, follows windowsChildPath's rules instead.
+ * PATH (`entire` too, when the session runs on Windows), follows
+ * windowsChildPath's rules instead.
  */
 export async function streamChildPath(
   $: EngineInterface,
@@ -131,8 +132,11 @@ export async function streamChildPath(
   path: string | undefined,
   dataDir: string | undefined,
 ): Promise<StreamChildPath> {
-  if (bin === "entire") return {};
-  if (isAbsolutePath(bin) ? !bin.startsWith("/") : path !== undefined && isWindowsPath(path)) return windowsChildPath(bin, path);
+  const windows = isAbsolutePath(bin) ? !bin.startsWith("/") : path !== undefined && isWindowsPath(path);
+  // `entire` goes through the Windows lookup only on Windows itself: a POSIX
+  // PATH can hold a `;` or a `\` too, and there `entire` from PATH is bin.
+  if (bin === "entire" && (!windows || (await sessionPlatform($)) !== "windows")) return {};
+  if (windows) return windowsChildPath($, bin, path);
   if (path === undefined) return unreadablePath(bin);
   let target = bin;
   if (!isAbsolutePath(bin)) {
@@ -158,30 +162,155 @@ export async function streamChildPath(
 
 /**
  * The child's PATH on native Windows. The stream plugin finds `entire` with
- * Go's exec.LookPath, which tries the PATHEXT extensions in each
- * `;`-separated entry, so:
+ * Go's exec.LookPath: in each `;`-separated entry in turn, `entire` with each
+ * PATHEXT extension in PATHEXT's order (.com, .exe, .bat, .cmd without one),
+ * so an `entire.com` or an `entire.cmd` shim can come before `entire.exe`.
+ * That lookup is walked here (windowsLookPath), and:
  *   - a binary named `entire.exe` (any case) puts its own directory first,
- *     where that lookup finds it; when it is the PATH's first `entire`
- *     already, that changes nothing it runs. A directory with a `;` in its
- *     name goes in double quotes, which that lookup strips;
- *   - the command name `entire.exe` keeps the session's PATH, as `entire`
- *     does: the PATH is not searched, so an `entire.cmd` or `entire.bat` in
- *     an earlier entry would win that lookup for either;
- *   - any other name, or a PATH that could not be read, starts nothing.
+ *     unless an `entire` there with an extension PATHEXT tries before .exe
+ *     (or no .exe at all) would win. A directory with a `;` in its name goes
+ *     in double quotes, which that lookup strips;
+ *   - the command name `entire.exe` or `entire` keeps the session's PATH,
+ *     but only when that lookup lands on an `entire.exe`: that is then the
+ *     first `entire.exe` on PATH, the one a lookup of the name by PATH order
+ *     runs. Anything else (an `entire.com` or a shim first, no `entire` at
+ *     all, an entry that cannot be looked at first) starts nothing, as the
+ *     module cannot tell which binary it runs. A relative entry is never
+ *     looked in (it would be read against the session's directory, a
+ *     repository's own files): exec.LookPath refuses a hit there, so the
+ *     child would start nothing rather than run other rules;
+ *   - any other name, or a PATH or PATHEXT that could not be read, starts
+ *     nothing.
+ * A lookup that tries the working directory or the program's own directory
+ * before PATH is not modelled: an `entire` there is the person's own.
  * A renamed binary has no pinned-bin route here: that link is named `entire`,
  * without the `.exe` the lookup needs, and is made only where real symbolic
  * links work.
  */
-function windowsChildPath(bin: string, path: string | undefined): StreamChildPath {
+async function windowsChildPath($: EngineInterface, bin: string, path: string | undefined): Promise<StreamChildPath> {
   const cut = Math.max(bin.lastIndexOf("\\"), bin.lastIndexOf("/"));
-  if (bin.slice(cut + 1).toLowerCase() !== "entire.exe") return otherName(bin, "entire.exe");
-  if (cut < 0) return {};
+  const name = bin.slice(cut + 1).toLowerCase();
+  if (name !== "entire.exe" && !(cut < 0 && name === "entire")) return otherName(bin, "entire.exe");
   if (path === undefined) return unreadablePath(bin);
+  const exts = await pathExts($);
+  if (exts === undefined) {
+    return { unavailable: `Streaming not started: could not read the session's PATHEXT to check that the stream plugin's \`entire\` is ${bin}.` };
+  }
+  if (cut < 0) {
+    const found = await windowsLookPath($, path, exts);
+    if (found === undefined) {
+      return { unavailable: `Streaming not started: could not find \`entire\` on PATH to check that the stream plugin's \`entire\` is ${bin}.` };
+    }
+    if (!found.checked) {
+      return { unavailable: `Streaming not started: could not look at ${found.at} on PATH to find which \`entire\` runs. ${LOCAL_EXE}` };
+    }
+    return found.ext === ".exe" ? {} : windowsShadowed(bin, found.at);
+  }
   // `C:` alone is the drive's working directory, not its root.
   const dir = /^[A-Za-z]:$/.test(bin.slice(0, cut)) ? bin.slice(0, cut + 1) : bin.slice(0, cut);
+  // Only the extensions tried before .exe can shadow bin in its own directory.
+  const exe = exts.indexOf(".exe");
+  if (exe < 0) return windowsShadowed(bin, undefined);
+  const before = await windowsFindIn($, dir, exts.slice(0, exe));
+  if (before !== undefined) {
+    return before.checked
+      ? windowsShadowed(bin, before.at)
+      : { unavailable: `Streaming not started: could not look at ${before.at} to find which \`entire\` runs. ${LOCAL_EXE}` };
+  }
   // Windows names cannot hold `"`, so quoting is always possible.
   const entry = dir.includes(";") ? `"${dir}"` : dir;
   return { path: path ? `${entry};${path}` : entry };
+}
+
+/**
+ * PATHEXT's extensions as exec.LookPath takes them: lowercased, each given a
+ * leading dot, empty ones skipped; Go's own list when PATHEXT is unset or
+ * empty. Undefined when it could not be read.
+ */
+async function pathExts($: EngineInterface): Promise<string[] | undefined> {
+  let raw: string | undefined;
+  try {
+    raw = await $.env.get("PATHEXT");
+  } catch {
+    return undefined;
+  }
+  if (!raw) return [".com", ".exe", ".bat", ".cmd"];
+  return raw
+    .toLowerCase()
+    .split(";")
+    .filter((e) => e !== "")
+    .map((e) => (e.startsWith(".") ? e : `.${e}`));
+}
+
+type WindowsHit = { at: string; ext: string; checked: boolean };
+
+/**
+ * Where exec.LookPath finds `entire` on a Windows PATH: the first absolute
+ * entry, in filepath.SplitList's reading (split on `;` outside double
+ * quotes, quotes dropped, empty entries skipped), holding `entire` with one
+ * of exts, or the first that could not be looked at, where the search stops
+ * as for firstOnPath. Relative entries are passed over (windowsChildPath).
+ */
+async function windowsLookPath($: EngineInterface, path: string, exts: string[]): Promise<WindowsHit | undefined> {
+  for (const dir of splitWindowsPath(path)) {
+    if (!isAbsoluteWindowsDir(dir)) continue;
+    const hit = await windowsFindIn($, dir, exts);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** The first `entire<ext>` in dir that is not a directory, in exts' order, or the first that could not be looked at. */
+async function windowsFindIn($: EngineInterface, dir: string, exts: string[]): Promise<WindowsHit | undefined> {
+  const base = /[\\/]$/.test(dir) ? dir : `${dir}\\`;
+  for (const ext of exts) {
+    const at = `${base}entire${ext}`;
+    try {
+      if ((await $.fs.exists(at)) && (await $.fs.stat(at)).kind !== "dir") return { at, ext, checked: true };
+    } catch {
+      return { at, ext, checked: false };
+    }
+  }
+  return undefined;
+}
+
+/** A Windows PATH's entries as Go's filepath.SplitList reads them, empty ones left out. */
+function splitWindowsPath(path: string): string[] {
+  const entries: string[] = [];
+  let entry = "";
+  let quoted = false;
+  for (const c of path) {
+    if (c === '"') quoted = !quoted;
+    else if (c === ";" && !quoted) {
+      entries.push(entry);
+      entry = "";
+    } else entry += c;
+  }
+  entries.push(entry);
+  return entries.filter((e) => e !== "");
+}
+
+/** A drive-absolute (`C:\x`, `C:/x`) or network (`\\server\share`) directory. */
+function isAbsoluteWindowsDir(dir: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(dir) || /^[\\/]{2}[^\\/]/.test(dir);
+}
+
+/**
+ * The way out when a place the lookup reaches cannot be looked at ($.fs
+ * never touches a network location): a local binary's own directory goes
+ * first on the child's PATH.
+ */
+const LOCAL_EXE = "Set the Entire binary option in /config to the full path of a local `entire.exe`.";
+
+/** The stream plugin's lookup would run `runs` (or no binary known to be bin) rather than bin. */
+function windowsShadowed(bin: string, runs: string | undefined): StreamChildPath {
+  const what = runs ? `would run ${runs}, not ${bin}` : `would not run ${bin}`;
+  return {
+    unavailable:
+      `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which ${what}, ` +
+      `the binary whose redaction rules apply. Set the Entire binary option in /config to the full path of an \`entire.exe\` ` +
+      `with no other \`entire\` program (such as \`entire.com\` or \`entire.cmd\`) beside it.`,
+  };
 }
 
 function unreadablePath(bin: string): StreamChildPath {
