@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -727,4 +728,321 @@ func missingEntireHooks(repoRoot string) []string {
 		}
 	}
 	return missing
+}
+
+// A Windows host where the sh probe fails cannot run the sh wrapper at all, so
+// the entry also carries Codex's native Windows form: Codex prefers that field
+// on Windows, and a host with no sh has nothing else it can run.
+func TestInstallHooks_WindowsWithoutSHWritesCommandWindows(t *testing.T) {
+	restore := agentpkg.SetWindowsHookProbeForTesting(testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	t.Cleanup(restore)
+	tempDir := setupTestEnv(t)
+
+	if _, err := (&CodexAgent{}).InstallHooks(context.Background(), false); err != nil {
+		t.Fatalf("InstallHooks() error = %v", err)
+	}
+
+	hooksFile, _ := readHooksFile(t, tempDir)
+	want := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	for _, group := range hooksFile.Hooks.Stop {
+		for _, hook := range group.Hooks {
+			require.Equal(t, want, hook.Command)
+			require.Equal(t, want, hook.CommandWindows)
+		}
+	}
+}
+
+// A second install on that host writes nothing: the entry already has both
+// fields, so `entire enable` does not rewrite the file and Codex does not ask
+// for approval again.
+func TestInstallHooks_WindowsWithoutSHIsIdempotent(t *testing.T) {
+	restore := agentpkg.SetWindowsHookProbeForTesting(testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	t.Cleanup(restore)
+	setupTestEnv(t)
+
+	ag := &CodexAgent{}
+	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
+		t.Fatalf("InstallHooks() error = %v", err)
+	}
+	count, err := ag.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, 0, count)
+}
+
+// A host that runs the sh wrapper writes one form, and an entry that carries a
+// Windows form from another host is rewritten back to it — main's "one form per
+// host" still holds wherever the wrapper runs.
+func TestInstallHooks_ShHostWritesNoCommandWindows(t *testing.T) {
+	restore := agentpkg.SetWindowsHookProbeForTesting(testWindowsOS, func(context.Context, string) bool {
+		return true
+	})
+	t.Cleanup(restore)
+	tempDir := setupTestEnv(t)
+
+	if _, err := (&CodexAgent{}).InstallHooks(context.Background(), false); err != nil {
+		t.Fatalf("InstallHooks() error = %v", err)
+	}
+	hooksFile, _ := readHooksFile(t, tempDir)
+	for _, group := range hooksFile.Hooks.Stop {
+		for _, hook := range group.Hooks {
+			require.Empty(t, hook.CommandWindows)
+		}
+	}
+}
+
+// The inspection treats an entry whose Windows field does not match the form
+// this host writes as not current, so `entire doctor` offers the fix.
+func TestManagedHookIsCurrent_RequiresMatchingCommandWindows(t *testing.T) {
+	t.Parallel()
+	forms := hookForms{command: "entire hooks codex stop", commandWindows: "entire hooks codex stop"}
+	groups := []MatcherGroup{{
+		Hooks: []HookEntry{{Type: codexCommandHandlerType, Command: forms.command, Timeout: defaultHookTimeoutSec}},
+	}}
+	require.False(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
+
+	groups[0].Hooks[0].CommandWindows = forms.commandWindows
+	require.True(t, managedHookIsCurrent(groups, forms, defaultHookTimeoutSec))
+}
+
+// installOverStopHandlers installs Entire's hooks, on a Windows host where the
+// sh probe fails, into a hooks.json whose one Stop group holds handlers, and
+// returns that group's handlers as written.
+func installOverStopHandlers(t *testing.T, handlers ...string) []json.RawMessage {
+	t.Helper()
+	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	tempDir := setupTestEnv(t)
+	existing := `{"hooks": {"Stop": [{"matcher": null, "hooks": [` + strings.Join(handlers, ", ") + `]}]}}`
+	codexDir := filepath.Join(tempDir, ".codex")
+	require.NoError(t, os.MkdirAll(codexDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(codexDir, HooksFileName), []byte(existing), 0o600))
+
+	_, err := (&CodexAgent{}).InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	_, data := readHooksFile(t, tempDir)
+	var document struct {
+		Hooks map[string][]codexRawMatcherGroup `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &document))
+	require.Len(t, document.Hooks["Stop"], 1)
+	return document.Hooks["Stop"][0].Hooks
+}
+
+// An install from before Entire wrote commandWindows gets the field on a
+// Windows host with no sh, and the user's own handler after it stays as it
+// was, in the same slot: Entire models only the fields it writes, so
+// re-encoding the handler would drop async, statusMessage and a "timeout": 0,
+// and Codex keys each handler's approval on its slot. A second copy of the
+// older handler is dropped rather than upgraded beside the first.
+func TestInstallHooks_WindowsWithoutSHUpgradeKeepsUserHandlers(t *testing.T) {
+	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	oldEntire, err := json.Marshal(HookEntry{Type: codexCommandHandlerType, Command: stop, Timeout: defaultHookTimeoutSec})
+	require.NoError(t, err)
+	// The user added a status message to Entire's own handler.
+	oldEntireWithStatus := strings.TrimSuffix(string(oldEntire), "}") + `,"statusMessage":"Saving"}`
+	userHook := `{"command": "my-hook", "type": "command", "async": true, "statusMessage": "Checking", "timeout": 0}`
+
+	handlers := installOverStopHandlers(t, oldEntireWithStatus, userHook, string(oldEntire))
+	require.Len(t, handlers, 2)
+	var entire map[string]any
+	require.NoError(t, json.Unmarshal(handlers[0], &entire))
+	require.Equal(t, map[string]any{
+		"type": codexCommandHandlerType, "command": stop, "commandWindows": stop,
+		"timeout": float64(defaultHookTimeoutSec), "statusMessage": "Saving",
+	}, entire)
+	require.JSONEq(t, userHook, string(handlers[1]))
+}
+
+// Codex also reads commandWindows as command_windows, and rejects a handler
+// that has both. An Entire handler that carries its Windows form under the
+// alias is current when the alias holds the wanted form, so it is left as it
+// was; one whose alias holds another form is rewritten with the canonical
+// field alone.
+func TestInstallHooks_WindowsWithoutSHReadsTheCommandWindowsAlias(t *testing.T) {
+	stop := agentpkg.WrapProductionSilentHookCommandForOS("entire hooks codex stop", true)
+	for _, tc := range []struct {
+		name  string
+		alias string
+		want  map[string]any
+	}{
+		{
+			name:  "alias holds the wanted form",
+			alias: stop,
+			want: map[string]any{
+				"type": codexCommandHandlerType, "command": stop, commandWindowsAlias: stop,
+				"timeout": float64(defaultHookTimeoutSec),
+			},
+		},
+		{
+			name:  "alias holds another form",
+			alias: "old-wrapper.cmd",
+			want: map[string]any{
+				"type": codexCommandHandlerType, "command": stop, "commandWindows": stop,
+				"timeout": float64(defaultHookTimeoutSec),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := json.Marshal(map[string]any{
+				"type": codexCommandHandlerType, "command": stop, commandWindowsAlias: tc.alias,
+				"timeout": defaultHookTimeoutSec,
+			})
+			require.NoError(t, err)
+
+			handlers := installOverStopHandlers(t, string(handler))
+			require.Len(t, handlers, 1)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(handlers[0], &got))
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// A rewrite that would take hooks.json past the size every reader accepts is
+// refused, leaving the file as it was rather than replacing a file Entire can
+// read with one it cannot.
+func TestInstallHooks_RefusesToWriteAnOversizedHooksFile(t *testing.T) {
+	withCodexHookEnvironmentFunc(t, testWindowsOS, func(context.Context, string) bool {
+		return false
+	})
+	tempDir := setupTestEnv(t)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooksPath), 0o750))
+	contents := `{"padding":"` + strings.Repeat("x", maxHooksFileBytes-100) + `"}`
+	require.NoError(t, os.WriteFile(hooksPath, []byte(contents), 0o600))
+
+	_, err := (&CodexAgent{}).InstallHooks(context.Background(), false)
+	require.ErrorContains(t, err, "would exceed 1048576 bytes")
+	data, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.Equal(t, contents, string(data))
+}
+
+// A handler read from hooks.json is written back as read while its modeled
+// fields are unchanged. Once Entire changes one of them, the fields it does
+// not model are still written beside the modeled ones.
+func TestHookEntryMarshalJSON_KeepsUnmodeledFieldsOfAReadHandler(t *testing.T) {
+	t.Parallel()
+	const handler = `{"type": "command", "command": "my-hook", "async": true, "statusMessage": "Checking", "timeout": 0}`
+	var entry HookEntry
+	require.NoError(t, json.Unmarshal([]byte(handler), &entry))
+
+	kept, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, handler, string(kept))
+
+	entry.Timeout = 5
+	changed, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "async": true, "statusMessage": "Checking", "timeout": 5}`, string(changed))
+
+	var timed HookEntry
+	require.NoError(t, json.Unmarshal([]byte(`{"type": "command", "command": "my-hook", "statusMessage": "Checking", "timeout": 30}`), &timed))
+	timed.Timeout = 0
+	cleared, err := json.Marshal(timed)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "statusMessage": "Checking"}`, string(cleared))
+}
+
+// encoding/json reads keys without regard to case, so a key that folds to a
+// modeled one is replaced by the modeled field, not written beside it.
+func TestHookEntryMarshalJSON_ReplacesAModeledKeyInAnotherCase(t *testing.T) {
+	t.Parallel()
+	var entry HookEntry
+	require.NoError(t, json.Unmarshal([]byte(`{"type": "command", "Command": "my-hook", "statusMessage": "Checking"}`), &entry))
+	entry.CommandWindows = "my-hook.cmd"
+
+	changed, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "commandWindows": "my-hook.cmd", "statusMessage": "Checking"}`, string(changed))
+}
+
+// A handler that sets commandWindows only through Codex's command_windows alias
+// reads as having that field. Written back unchanged it keeps the alias; once
+// Entire changes the field, the canonical key replaces the alias rather than
+// joining it, since Codex rejects a handler with both.
+func TestHookEntryMarshalJSON_ReplacesTheCommandWindowsAlias(t *testing.T) {
+	t.Parallel()
+	const handler = `{"type": "command", "command": "my-hook", "command_windows": "my-hook.cmd", "statusMessage": "Checking"}`
+	var entry HookEntry
+	require.NoError(t, json.Unmarshal([]byte(handler), &entry))
+	require.Equal(t, "my-hook.cmd", entry.CommandWindows)
+
+	kept, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, handler, string(kept))
+
+	entry.CommandWindows = "new-hook.cmd"
+	changed, err := json.Marshal(entry)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type": "command", "command": "my-hook", "commandWindows": "new-hook.cmd", "statusMessage": "Checking"}`, string(changed))
+}
+
+// compactHooksFileNearLimit returns tempDir's installed hooks.json as compact
+// JSON with a padding array whose short elements leave the file under
+// maxHooksFileBytes by about headroom bytes. Indented, each element takes a line
+// of its own, which takes the file well past the limit.
+func compactHooksFileNearLimit(t *testing.T, tempDir string, headroom int) string {
+	t.Helper()
+	installed, err := os.ReadFile(filepath.Join(tempDir, ".codex", HooksFileName))
+	require.NoError(t, err)
+	var compact bytes.Buffer
+	require.NoError(t, json.Compact(&compact, installed))
+	padding := strings.TrimSuffix(strings.Repeat(`"x",`, (maxHooksFileBytes-compact.Len()-headroom)/4), ",")
+	contents := strings.TrimSuffix(compact.String(), "}") + `,"padding":[` + padding + `]}`
+	require.LessOrEqual(t, len(contents), maxHooksFileBytes)
+	return contents
+}
+
+// Removing Entire's hooks from a compact file just under the limit would take
+// it past the limit if indented, so it is written compact instead: the hooks
+// are removed and the file stays readable.
+func TestUninstallHooks_WritesCompactJSONWhenIndentingWouldPassTheLimit(t *testing.T) {
+	tempDir := setupTestEnv(t)
+	ag := &CodexAgent{}
+	_, err := ag.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	require.NoError(t, os.WriteFile(hooksPath, []byte(compactHooksFileNearLimit(t, tempDir, 40)), 0o600))
+
+	require.NoError(t, ag.UninstallHooks(context.Background()))
+
+	data, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(data), maxHooksFileBytes)
+	var document struct {
+		Padding []string `json:"padding"`
+	}
+	require.NoError(t, json.Unmarshal(data, &document))
+	require.NotEmpty(t, document.Padding)
+	installed, err := ag.AreHooksInstalled(context.Background())
+	require.NoError(t, err)
+	require.False(t, installed)
+}
+
+// Installing into a compact file that indenting would take past the limit
+// writes it compact too, when Entire's hooks fit that way.
+func TestInstallHooks_WritesCompactJSONWhenIndentingWouldPassTheLimit(t *testing.T) {
+	tempDir := setupTestEnv(t)
+	hooksPath := filepath.Join(tempDir, ".codex", HooksFileName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooksPath), 0o750))
+	padding := strings.TrimSuffix(strings.Repeat(`"x",`, (maxHooksFileBytes-64<<10)/4), ",")
+	require.NoError(t, os.WriteFile(hooksPath, []byte(`{"padding":[`+padding+`]}`), 0o600))
+
+	ag := &CodexAgent{}
+	_, err := ag.InstallHooks(context.Background(), false)
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(hooksPath)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(data), maxHooksFileBytes)
+	installed, err := ag.AreHooksInstalled(context.Background())
+	require.NoError(t, err)
+	require.True(t, installed)
 }
