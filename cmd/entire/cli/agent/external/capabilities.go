@@ -45,6 +45,10 @@ type wrappedAgentWithProtectedFiles struct {
 
 func (w *wrappedAgent) DeclaredCapabilities() agent.DeclaredCaps { return w.caps }
 
+// CaptureDataDir returns the adapter's declaration. Validate the component
+// before using it as a filesystem name.
+func (w *wrappedAgent) CaptureDataDir() string { return w.ea.info.CaptureDataDir }
+
 // --- agent.Agent ---
 
 func (w *wrappedAgent) Name() types.AgentName { return w.ea.Name() }

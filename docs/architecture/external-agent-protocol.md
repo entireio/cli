@@ -83,6 +83,11 @@ appear in `hook_names` and `capabilities.hooks` must be true. This field
 is additive in protocol version 1. Older CLIs ignore it. Adapters that
 omit it keep the standard 10 MiB input limit on all hooks.
 
+The optional top-level `capture_data_dir` field names one directory directly
+under the Git common directory. The CLI currently uses it for Devin cleanup
+when repository hooks are absent. The adapter owns the contents and cleanup.
+Older CLIs ignore this field.
+
 Optional: `"caller_env_vars": ["MYAGENT_SESSION_ID"]` lists environment variables the agent sets for the commands it runs (uppercase names only). `entire review` uses them to recognise the agent as the caller, so it refuses to approve reviews of someone else's code on the user's behalf and names the agent when one passes `--trust-target`. Agents that set the cross-tool `AI_AGENT` variable are recognised without declaring it.
 
 #### `detect`
@@ -273,9 +278,11 @@ the user needs in order to act to stderr — the CLI captures it and shows it
 verbatim.
 
 Devin's personal plugin can record sessions without installing repository
-hooks in `.devin/hooks.v1.json`. Its adapter stores these captures in
-`<git-common-dir>/entire-devin`, shared by linked worktrees. Keep this
-path in sync with `transcriptSubdir` in the adapter's `internal/devin/paths.go`.
+hooks in `.devin/hooks.v1.json`. Its adapter advertises the shared capture
+directory as `"capture_data_dir": "entire-devin"`. For older Devin adapters
+that omit the field or leave it empty, the CLI checks `entire-devin`.
+The CLI ignores unsafe names, nested paths and symlinks. It never falls
+back to the old directory for an invalid nonempty declaration.
 After `are-hooks-installed` reports `false`, both `entire agent remove devin`
 and `entire disable --uninstall` still invoke `uninstall-hooks` once if that
 directory exists. A failed probe skips the call and fails removal.

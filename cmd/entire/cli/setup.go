@@ -32,6 +32,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/settings/usersettings"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 	"github.com/entireio/cli/cmd/entire/cli/uiform"
+	"github.com/entireio/cli/cmd/entire/cli/validation"
 	"github.com/entireio/cli/cmd/entire/cli/vercelconfig"
 	"github.com/entireio/cli/cmd/entire/cli/worktreedir"
 
@@ -2246,20 +2247,28 @@ func localExists(ctx context.Context) bool {
 	return settings.IsSetUpLocal(ctx)
 }
 
-// This directory is the recorder's transcriptSubdir in
-// entire-agent-devin/internal/devin/paths.go. See the uninstall-hooks contract
-// in docs/architecture/external-agent-protocol.md before changing either side.
-const devinCaptureDir = "entire-devin"
-
-func hasDevinCaptureData(ctx context.Context) bool {
-	if ctx.Err() != nil {
+func hasDevinCaptureData(ctx context.Context, ag agent.Agent) bool {
+	if ctx.Err() != nil || ag.Name() != devinAgentName || !external.IsExternal(ag) {
 		return false
 	}
-	dir, err := session.GetGitCommonDir(ctx)
-	if err != nil || dir == "" {
+	provider, ok := ag.(interface{ CaptureDataDir() string })
+	if !ok {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(dir, devinCaptureDir))
+	name := provider.CaptureDataDir()
+	if name == "" {
+		// Keep checking sessions saved by adapters predating capture_data_dir.
+		name = "entire-devin"
+	}
+	if validation.ValidateFileNameComponent(name) != nil {
+		return false
+	}
+	root, err := gitdir.Open(ctx)
+	if err != nil {
+		return false
+	}
+	// With exactly one component, Lstat never follows a plugin-supplied link.
+	info, err := root.Lstat(name)
 	return err == nil && info.IsDir()
 }
 
@@ -2270,7 +2279,7 @@ func devinCaptureGuard(ctx context.Context, state agentHookState) agent.HookSupp
 		return nil
 	}
 	ag, err := agent.Get(devinAgentName)
-	if err != nil || !external.IsExternal(ag) || !hasDevinCaptureData(ctx) {
+	if err != nil || !hasDevinCaptureData(ctx, ag) {
 		return nil
 	}
 	hs, ok := agent.AsHookSupport(ag)
@@ -2312,7 +2321,7 @@ func runRemoveAgent(ctx context.Context, w io.Writer, name string) error {
 		return fmt.Errorf("failed to remove %s hooks: %w", ag.Type(), err)
 	}
 	if !installed {
-		if types.AgentName(name) == devinAgentName && external.IsExternal(ag) && hasDevinCaptureData(ctx) {
+		if hasDevinCaptureData(ctx, ag) {
 			if err := hookAgent.UninstallHooks(ctx); err != nil {
 				return fmt.Errorf("failed to check Devin capture data: %w", err)
 			}
