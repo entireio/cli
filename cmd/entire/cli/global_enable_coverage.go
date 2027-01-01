@@ -59,10 +59,10 @@ func uncoveredDetectedAgents(ctx context.Context) []string {
 
 // userHookAgentDisplayNames lists the agents global enable covers, for the
 // notice that names what it does not.
-func userHookAgentDisplayNames() []string {
+func userHookAgentDisplayNames(ctx context.Context) []string {
 	var names []string
 	for _, installer := range userHookInstallers() {
-		names = append(names, string(installer.Type()))
+		names = append(names, globalEnableAgentLabel(ctx, installer))
 	}
 	return names
 }
@@ -84,7 +84,7 @@ func uncoveredAgentsAdvice(uncovered []string) string {
 // global enable alone.
 func writeGlobalEnableCoverage(ctx context.Context, w io.Writer) {
 	fmt.Fprintf(w, "Global enable records %s. Other agents need 'entire enable --agent <name>' in each repository.\n",
-		strings.Join(userHookAgentDisplayNames(), ", "))
+		strings.Join(userHookAgentDisplayNames(ctx), ", "))
 	s, err := LoadEntireSettings(ctx)
 	if err != nil {
 		return

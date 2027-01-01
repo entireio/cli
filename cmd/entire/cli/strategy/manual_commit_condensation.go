@@ -897,6 +897,13 @@ func (s *ManualCommitStrategy) condenseSession(ctx context.Context, repo *git.Re
 		return recovery.result, recovery.err
 	}
 
+	// An amend in the same turn writes the checkpoint again after the commit
+	// before it used up prompt.txt, and the write replaces all the session has
+	// there: carry the prompts over.
+	if len(sessionData.Prompts) == 0 {
+		sessionData.Prompts = storedSessionPrompts(ctx, store, checkpointID, state.SessionID)
+	}
+
 	writeOpts, newSkillEvents := buildCondensationWriteOptions(
 		ctx, repo, state, sessionData, redactedTranscript, extractedAssets,
 		taskPayloads, checkpointID,
@@ -1863,6 +1870,30 @@ func resolveCondensationPrompts(ctx context.Context, ag agent.Agent, transcript 
 		}
 	}
 	return resolvePromptsFromLateFlushedTranscript(ctx, ag, transcriptPath, offset)
+}
+
+// storedSessionPrompts returns the prompts sessionID already has in checkpointID,
+// or nil when the checkpoint or session is not stored yet.
+func storedSessionPrompts(ctx context.Context, store cpkg.PersistentStore, checkpointID id.CheckpointID, sessionID string) []string {
+	warn := func(err error) {
+		logging.Warn(logging.WithComponent(ctx, "checkpoint"), "cannot read the checkpoint being written; prompts it may have are not kept",
+			slog.String("session_id", sessionID),
+			slog.String("checkpoint_id", checkpointID.String()),
+			slog.String("error", err.Error()))
+	}
+	index, meta, err := findCheckpointSession(ctx, store, checkpointID, sessionID)
+	if err != nil {
+		warn(err)
+	}
+	if meta == nil {
+		return nil
+	}
+	prompts, err := store.ReadSessionPrompts(ctx, checkpointID, index)
+	if err != nil {
+		warn(err)
+		return nil
+	}
+	return splitPromptContent(prompts)
 }
 
 // logCondensationPrompts records which rung of the prompt ladder supplied the

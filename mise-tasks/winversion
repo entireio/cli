@@ -21,7 +21,7 @@ generate() {
         -skip-versioninfo
         -translation 1033 -charset 1200
         -company "Entire"
-        -copyright "Copyright (c) 2026 Entire Inc."
+        -copyright "Copyright (c) 2027 Entire Inc."
         -description "$desc"
         -product-name "Entire CLI"
         -internal-name "$original_name"
