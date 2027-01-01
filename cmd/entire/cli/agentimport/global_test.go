@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/entireio/cli/cmd/entire/cli/testutil/gitenv"
 	"github.com/go-git/go-git/v6/x/plugin"
 	"github.com/go-git/go-git/v6/x/plugin/config"
 )
@@ -22,6 +23,10 @@ func TestMain(m *testing.M) {
 	}); err != nil {
 		panic(fmt.Errorf("failed to register config storers: %w", err))
 	}
+	// The loader covers only go-git's in-process reads; the git this
+	// package's tests spawn reads the host config unless the process is
+	// isolated too.
+	gitenv.IsolateMain()
 
 	// Cursor discovery consults ~/.cursor/chats; point it at an empty
 	// location so no test reads the developer's real Cursor sessions. Tests
