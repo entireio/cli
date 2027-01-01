@@ -18,6 +18,7 @@ on:
           - copilot-cli
           - roger-roger
           - codex
+          - grok
       test:
         description: 'Test name filter (regex; empty runs the full suite)'
         required: false
@@ -61,7 +62,7 @@ jobs:
             # always fetches the latest release, which has executed them since
             # 1.1.25. With the optional ANTIGRAVITY_GOOGLE_APPLICATION_CREDENTIALS_JSON
             # secret the leg runs on ADC instead.
-            echo 'agents=["claude-code","opencode","opencode-2","factoryai-droid","cursor-cli","copilot-cli","roger-roger","codex","antigravity"]' >> "$GITHUB_OUTPUT"
+            echo 'agents=["claude-code","opencode","opencode-2","factoryai-droid","cursor-cli","copilot-cli","roger-roger","codex","antigravity","grok"]' >> "$GITHUB_OUTPUT"
           fi
 
   e2e-tests:
@@ -180,6 +181,21 @@ jobs:
             codex)       retry 'curl -fsSL --compressed https://chatgpt.com/codex/install.sh | sh' ;;
             cursor-cli)  retry 'curl https://cursor.com/install -fsS --compressed | bash' ;;
             factoryai-droid) retry 'curl -fsSL --compressed https://app.factory.ai/cli | sh' ;;
+            grok)
+              # Grok 2, which a Cursor CLI update switches people to. Its
+              # channel has no installer: this is the download that update makes.
+              retry '
+                base=https://x.ai/cli/unified
+                version=$(curl -fsSL --compressed "$base/latest" | tr -d "[:space:]")
+                file="agent-host-$version-linux-x86_64"
+                cd "$(mktemp -d)"
+                curl -fsSL "$base/$file" -o "$file"
+                curl -fsSL --compressed "$base/$file.sha256" | sha256sum --check -
+                mkdir -p "$HOME/.local/bin"
+                install -m 755 "$file" "$HOME/.local/bin/grok"
+                "$HOME/.local/bin/grok" --version
+              '
+              ;;
             copilot-cli) retry 'curl -fsSL --compressed https://gh.io/copilot-install | bash' ;;
             roger-roger) ;; # installed by mise (see mise.toml)
           esac
@@ -231,11 +247,12 @@ jobs:
           # only the credentials its own agent uses: a compromised release of
           # one agent must not be able to read another provider's key. The
           # opencode runners and droid's BYOK settings both use the Anthropic
-          # key; FACTORY_API_KEY is droid's own auth. Keep this list and the
+          # key; FACTORY_API_KEY is droid's own auth; Grok 2 signs in with a
+          # Cursor account. Keep this list and the
           # one in the next step identical.
           ANTHROPIC_API_KEY: ${{ contains(fromJSON('["claude-code","opencode","opencode-2","factoryai-droid"]'), matrix.agent) && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
-          CURSOR_API_KEY: ${{ matrix.agent == 'cursor-cli' && secrets.CURSOR_API_KEY || '' }}
+          CURSOR_API_KEY: ${{ contains(fromJSON('["cursor-cli","grok"]'), matrix.agent) && secrets.CURSOR_API_KEY || '' }}
           FACTORY_API_KEY: ${{ matrix.agent == 'factoryai-droid' && secrets.FACTORY_API_KEY || '' }}
           # agy's API-key mode. nightly-e2e.yml and e2e-windows.yml wire it too.
           GEMINI_API_KEY: ${{ matrix.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
@@ -257,7 +274,7 @@ jobs:
           # Scoped per leg; see the Bootstrap agent step.
           ANTHROPIC_API_KEY: ${{ contains(fromJSON('["claude-code","opencode","opencode-2","factoryai-droid"]'), matrix.agent) && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
-          CURSOR_API_KEY: ${{ matrix.agent == 'cursor-cli' && secrets.CURSOR_API_KEY || '' }}
+          CURSOR_API_KEY: ${{ contains(fromJSON('["cursor-cli","grok"]'), matrix.agent) && secrets.CURSOR_API_KEY || '' }}
           FACTORY_API_KEY: ${{ matrix.agent == 'factoryai-droid' && secrets.FACTORY_API_KEY || '' }}
           GEMINI_API_KEY: ${{ matrix.agent == 'antigravity' && secrets.GEMINI_API_KEY || '' }}
           E2E_CODEX_MODEL: ${{ matrix.agent == 'codex' && 'gpt-6-luna' || '' }}

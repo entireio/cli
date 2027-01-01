@@ -45,8 +45,8 @@ func (g *Grok) PromptPattern() string { return `❯` }
 func (g *Grok) TimeoutMultiplier() float64 { return 1.5 }
 
 func (g *Grok) Bootstrap() error {
-	if os.Getenv("CI") != "" && os.Getenv("XAI_API_KEY") == "" {
-		return errors.New("XAI_API_KEY must be set on CI for Grok E2E tests")
+	if os.Getenv("CI") != "" && os.Getenv("XAI_API_KEY") == "" && os.Getenv("CURSOR_API_KEY") == "" {
+		return errors.New("CURSOR_API_KEY (Grok 2) or XAI_API_KEY (Grok 1) must be set on CI for Grok E2E tests")
 	}
 	return nil
 }
@@ -150,7 +150,7 @@ func seedGrokHome(home, projectDir string) error {
 		return fmt.Errorf("write grok trust store: %w", err)
 	}
 
-	// XAI_API_KEY is read from the environment and needs no file. Otherwise
+	// API keys are read from the environment and need no file. Otherwise
 	// borrow the developer's existing login.
 	if os.Getenv("XAI_API_KEY") != "" {
 		return nil
