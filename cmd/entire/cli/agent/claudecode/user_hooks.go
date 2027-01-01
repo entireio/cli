@@ -495,10 +495,14 @@ func (c *ClaudeCodeAgent) PromptHookMayFireTwice(ctx context.Context) bool {
 	return false
 }
 
-// isScopedUserHookCommand reports whether command carries --scope=user/v<N>,
-// so its hook steps aside on its own where the project install runs.
+// isScopedUserHookCommand reports whether command runs a Claude Code hook
+// scoped user/v<N>, with the flag written `--scope=` or `--scope ` (quoted or
+// not, as claudeCodeHookCalls reads it and the hooks command accepts it), so
+// its hook steps aside on its own where the project install runs.
 func isScopedUserHookCommand(command string) bool {
-	return strings.Contains(command, " --scope="+UserScopePrefix)
+	return slices.ContainsFunc(claudeCodeHookCalls(command), func(call claudeCodeHookCall) bool {
+		return strings.HasPrefix(call.scope, UserScopePrefix)
+	})
 }
 
 // entireHookCommands lists the Entire hook commands in matchers.

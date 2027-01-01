@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,7 +119,10 @@ func TestUserHookBinary_SyncPathFile(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			if tc.json != "" {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, userHookBinaryFile), []byte(`{"path":"`+tc.json+`"}`), 0o600))
+				// Encoded, not pasted: a Windows path's backslashes are JSON escapes.
+				rec, err := json.Marshal(userHookBinaryRecord{Path: tc.json})
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, userHookBinaryFile), rec, 0o600))
 			}
 			if tc.path != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, userHookBinaryPathFile), []byte(tc.path+"\n"), 0o600))

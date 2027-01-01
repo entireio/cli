@@ -260,6 +260,28 @@ func TestPluginCopySuperseded_UserSessionIntentCopy(t *testing.T) {
 	})
 }
 
+// A user-level hook scoped user/v<N> steps aside for any project Entire hook
+// on its event however the flag is written, so the plugin records an event
+// only that user hook would have covered.
+func TestPluginCopySuperseded_UserCopyScopeForms(t *testing.T) {
+	const payload = `{"session_id":"s1","tool_name":"Skill"}`
+	for name, userCommand := range map[string]string{
+		"equals form": projectHookCommandPrefix + "--scope=" + UserScopePrefix + "2 " + HookNamePostTask,
+		"space form":  projectHookCommandPrefix + "--scope " + UserScopePrefix + "2 " + HookNamePostTask,
+		"quoted form": projectHookCommandPrefix + "--scope '" + UserScopePrefix + "2' " + HookNamePostTask,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPluginEnv(t)
+			e.putEntireOnPath(t)
+			writePluginTestSettings(t, e.projectFile(false), nil, testHook{"PostToolUse", "Agent", projectCmd(HookNamePostTask)})
+			writePluginTestSettings(t, e.userFile(), nil, testHook{"PostToolUse", "Skill", userCommand})
+			if (&ClaudeCodeAgent{}).PluginCopySuperseded(context.Background(), HookNamePostTask, []byte(payload)) {
+				t.Error("the plugin defers to a user copy that steps aside for the project's PostToolUse hook")
+			}
+		})
+	}
+}
+
 func TestPluginCopySuperseded(t *testing.T) {
 	stopPayload := `{"session_id":"s1"}`
 	for name, tc := range map[string]struct {

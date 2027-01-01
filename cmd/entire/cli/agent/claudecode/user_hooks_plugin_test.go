@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/internal/flock"
 )
 
 // A profile whose capture moved to the plugin gets no user-level hooks: the
@@ -144,7 +145,7 @@ func TestClearAllClaudeCapture(t *testing.T) {
 	ctx := context.Background()
 	recordPath := filepath.Join(entireDir, PluginPresenceFile)
 
-	cleared, err := ClearAllClaudeCapture(ctx)
+	cleared, err := ClearAllClaudeCapture(ctx, nil)
 	if err != nil || cleared {
 		t.Fatalf("ClearAllClaudeCapture() on no record = %v, %v; want false, nil", cleared, err)
 	}
@@ -160,7 +161,7 @@ func TestClearAllClaudeCapture(t *testing.T) {
 	if err := os.WriteFile(recordPath, []byte(record), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cleared, err = ClearAllClaudeCapture(ctx)
+	cleared, err = ClearAllClaudeCapture(ctx, nil)
 	if err != nil || !cleared {
 		t.Fatalf("ClearAllClaudeCapture() = %v, %v; want true, nil", cleared, err)
 	}
@@ -214,5 +215,48 @@ func TestCapturesThroughPlugin_FollowsTheCurrentProfile(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	if CapturesThroughPlugin() {
 		t.Error("CapturesThroughPlugin() = true for another profile")
+	}
+}
+
+// disable --global's clear re-checks, under the record's lock, that global
+// enable is still off: an enable --global --claude-capture=plugin that turned
+// it back on in the meantime keeps its choice.
+func TestClearAllClaudeCapture_KeepsChoiceWhenWantedNoLongerHolds(t *testing.T) {
+	entireDir, _ := isolatePresence(t)
+	ctx := context.Background()
+	recordPath := filepath.Join(entireDir, PluginPresenceFile)
+	if err := os.WriteFile(recordPath, []byte(`{"profiles": {"/a": {"plugin_version": "0.2.0", "claude_capture": "plugin"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(entireDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	called := false
+	cleared, err := ClearAllClaudeCapture(ctx, func(ctx context.Context) bool {
+		called = true
+		probeCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		if release, err := flock.AcquireContextIn(probeCtx, root, pluginPresenceLock); err == nil {
+			release()
+			t.Error("wanted ran without the record's lock held")
+		}
+		return false
+	})
+	if err != nil || cleared || !called {
+		t.Fatalf("ClearAllClaudeCapture() = %v, %v (wanted called: %v); want false, nil, called", cleared, err, called)
+	}
+	if data, err := os.ReadFile(recordPath); err != nil || !strings.Contains(string(data), `"claude_capture"`) {
+		t.Fatalf("claude_capture cleared although wanted no longer held (err=%v):\n%s", err, data)
+	}
+
+	cleared, err = ClearAllClaudeCapture(ctx, func(context.Context) bool { return true })
+	if err != nil || !cleared {
+		t.Fatalf("ClearAllClaudeCapture() while wanted holds = %v, %v; want true, nil", cleared, err)
+	}
+	if data, err := os.ReadFile(recordPath); err != nil || strings.Contains(string(data), "claude_capture") {
+		t.Fatalf("claude_capture kept while wanted holds (err=%v):\n%s", err, data)
 	}
 }

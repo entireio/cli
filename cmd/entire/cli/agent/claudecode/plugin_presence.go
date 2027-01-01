@@ -181,10 +181,12 @@ func CapturesThroughPlugin() bool {
 }
 
 // ClearAllClaudeCapture clears claude_capture for every profile, keeping the
-// "seen" fields, for `entire disable --global`. Writes only when a profile
-// has one, so a machine that never switched gets no file. Reports whether
-// it cleared any.
-func ClearAllClaudeCapture(ctx context.Context) (bool, error) {
+// "seen" fields, for `entire disable --global`, while wanted (when not nil)
+// still holds under the record's lock: disable passes "global enable is still
+// off", so an `entire enable --global --claude-capture=plugin` that turned it
+// back on meanwhile keeps its choice. Writes only when a profile has one, so
+// a machine that never switched gets no file. Reports whether it cleared any.
+func ClearAllClaudeCapture(ctx context.Context, wanted func(context.Context) bool) (bool, error) {
 	profiles, err := ReadPluginProfiles()
 	if err != nil {
 		return false, err
@@ -194,6 +196,9 @@ func ClearAllClaudeCapture(ctx context.Context) (bool, error) {
 	}
 	cleared := false
 	err = updatePluginPresence(ctx, func(raw *pluginPresence) {
+		if wanted != nil && !wanted(ctx) {
+			return
+		}
 		for key, fields := range raw.profiles {
 			if _, ok := fields[pluginFieldCapture]; !ok {
 				continue

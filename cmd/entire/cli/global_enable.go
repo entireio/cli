@@ -521,8 +521,11 @@ func runDisableGlobal(cmd *cobra.Command) error {
 		}
 	}
 	// The plugin choice goes with global enable: a later `entire enable
-	// --global` starts from user-level hooks again.
-	if cleared, err := claudecode.ClearAllClaudeCapture(ctx); err != nil {
+	// --global` starts from user-level hooks again. Both clears re-check under
+	// their lock that global enable is still off, so a concurrent enable keeps
+	// what it set.
+	stillOff := func(ctx context.Context) bool { return !settings.UserTierEnablesEverywhere(ctx) }
+	if cleared, err := claudecode.ClearAllClaudeCapture(ctx, stillOff); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not forget that global enable records Claude Code sessions through the Entire plugin: %v\n", err)
 	} else if cleared {
 		fmt.Fprintf(w, "Global enable no longer records Claude Code sessions through the Entire plugin (claude_capture in %s cleared); the plugin still records them in repositories turned on otherwise (with `entire enable`, a folder rule, or the project's enabledPlugins).\n", claudePluginRecordPath())
@@ -530,7 +533,6 @@ func runDisableGlobal(cmd *cobra.Command) error {
 	if err := strategy.ClearCrossRepoPointers(); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Could not remove the cross-repository session pointers: %v\n", err)
 	}
-	stillOff := func(ctx context.Context) bool { return !settings.UserTierEnablesEverywhere(ctx) }
 	if err := agent.ClearUserHookBinary(ctx, stillOff); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not forget the entire binary user-level hooks ran: %v\n", err)
 	}

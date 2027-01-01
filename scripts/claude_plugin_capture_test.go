@@ -1099,19 +1099,25 @@ func TestClaudePluginCapture_RelativeOptionIgnored(t *testing.T) {
 func TestClaudePluginCapture_WindowsDriveOption(t *testing.T) {
 	t.Parallel()
 
-	h := newCaptureHook(t)
-	configured, onPath := newPluginFixtureCLI(t), newPluginFixtureCLI(t)
-	option := filepath.Join(t.TempDir(), "entire")
-	configured.write(t, option, pluginProbeCapable, `echo from-option`)
-	onPath.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, `echo from-path`)
-	writeExecutable(t, filepath.Join(h.binDir, "cygpath"), "#!/bin/sh\nprintf '%s\\n' '"+option+"'\n")
-	h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = `C:\Tools\entire.exe`
+	// Both separators: `C:/` holds a `/` but is no relative path.
+	for name, value := range map[string]string{"backslash": `C:\Tools\entire.exe`, "forward_slash": "C:/Tools/entire.exe"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newCaptureHook(t)
+			configured, onPath := newPluginFixtureCLI(t), newPluginFixtureCLI(t)
+			option := filepath.Join(t.TempDir(), "entire")
+			configured.write(t, option, pluginProbeCapable, `echo from-option`)
+			onPath.write(t, filepath.Join(h.binDir, "entire"), pluginProbeCapable, `echo from-path`)
+			writeExecutable(t, filepath.Join(h.binDir, "cygpath"), "#!/bin/sh\nprintf '%s\\n' '"+option+"'\n")
+			h.env["CLAUDE_PLUGIN_OPTION_ENTIREBINARY"] = value
 
-	if out := h.run("stop", "{}"); out != "from-option\n" {
-		t.Fatalf("stdout = %q, want the configured binary", out)
-	}
-	if calls := onPath.calls(t); len(calls) != 0 {
-		t.Errorf("PATH binary was run: %v", calls)
+			if out := h.run("stop", "{}"); out != "from-option\n" {
+				t.Fatalf("stdout = %q, want the configured binary", out)
+			}
+			if calls := onPath.calls(t); len(calls) != 0 {
+				t.Errorf("PATH binary was run: %v", calls)
+			}
+		})
 	}
 }
 
