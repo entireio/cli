@@ -483,6 +483,14 @@ stage_binary() {
 	return 1
 }
 
+# entire_is_directory DIR logs and succeeds when DIR/entire is a directory
+# (or a link to one): nothing is installed there, since a move onto it
+# would put the new binary inside it.
+entire_is_directory() {
+	[ -d "$1/entire" ] || return 1
+	log "cannot install entire into $1: $1/entire is a directory"
+}
+
 # place_pair SRC DIR HELPER puts SRC/entire into DIR, and SRC/git-remote-entire
 # too when HELPER is 1. Both are staged beside their targets before either
 # moves, so a failed copy (a full disk) changes nothing. The helper moves
@@ -492,12 +500,8 @@ stage_binary() {
 # when even that fails.
 place_pair() {
 	local src=$1 dir=$2 helper=$3 tmp_entire tmp_helper="" backup=""
-	# Refused before anything moves (install_cli checked before downloading;
-	# this holds for any other caller): DIR keeps the pair it had.
-	if [ -d "$dir/entire" ]; then
-		log "cannot install entire into $dir: $dir/entire is a directory"
-		return 1
-	fi
+	# Refused before anything moves: DIR keeps the pair it had.
+	entire_is_directory "$dir" && return 1
 	tmp_entire="$dir/.entire.entire-plugin.$$"
 	if ! stage_binary "$src/entire" "$tmp_entire"; then
 		log "cannot stage entire in $dir"
@@ -704,10 +708,7 @@ install_cli() {
 		return 0 # another session updated it first
 	fi
 	# Before any download: place_pair would refuse it anyway.
-	if [ -d "$dir/entire" ]; then
-		log "cannot install entire into $dir: $dir/entire is a directory"
-		return 1
-	fi
+	entire_is_directory "$dir" && return 1
 
 	ENTIRE_PLUGIN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/entire-plugin.XXXXXX") || return 1
 	ref=$(release_ref)

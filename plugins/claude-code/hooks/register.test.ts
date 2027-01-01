@@ -936,16 +936,26 @@ test("a configured Windows entire.exe keeps its place when PATHEXT tries .exe be
   expect(w.spawnEnv[0]?.PATH).toBe("C:\\Pinned;C:\\Windows");
 });
 
-test("a configured Windows entire.exe under a PATHEXT without .exe starts no stream", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
-  const w = world(on, [child([liveLine(SID)])]);
-  w.env.PATH = "C:\\Windows";
-  w.env.PATHEXT = ".COM;.BAT";
-  mock.clock(on);
+// Without .exe in PATHEXT no entire.exe is ever run, so the answer names
+// PATHEXT rather than pointing at another entire.exe.
+for (const [name, bin] of [["a configured Windows entire.exe", "C:\\Pinned\\entire.exe"], ["the command name entire.exe", "entire.exe"]] as const) {
+  test(`${name} under a PATHEXT without .exe starts no stream`, { options: { entireBinary: bin } }, async ($, on) => {
+    const w = world(on, [child([liveLine(SID)])]);
+    w.platform = "windows";
+    w.files.add("C:\\CLI\\entire.com");
+    w.files.add("C:\\CLI\\entire.exe");
+    w.env.PATH = "C:\\CLI";
+    w.env.PATHEXT = ".COM;.BAT";
+    mock.clock(on);
 
-  await start($);
-  expect((await entire($, "stream")).text).toMatch(/^Streaming not started: .*which would not run C:\\Pinned\\entire\.exe, /);
-  expect(w.spawned).toEqual([]);
-});
+    await start($);
+    expect((await entire($, "stream")).text).toBe(
+      "Streaming not started: the session's PATHEXT does not list .exe, so the Entire stream plugin's lookup of `entire` " +
+        `would never run ${bin}, the binary whose redaction rules apply. Add .EXE to PATHEXT.`,
+    );
+    expect(w.spawned).toEqual([]);
+  });
+}
 
 test("a PATHEXT the module cannot read starts no stream on Windows", { options: { entireBinary: "C:\\Pinned\\entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);

@@ -198,6 +198,14 @@ async function windowsChildPath($: EngineInterface, bin: string, path: string | 
   if (exts === undefined) {
     return { unavailable: `Streaming not started: could not read the session's PATHEXT to check that the stream plugin's \`entire\` is ${bin}.` };
   }
+  // Without .exe in PATHEXT the lookup never runs an entire.exe, wherever it is.
+  if (!exts.includes(".exe")) {
+    return {
+      unavailable:
+        `Streaming not started: the session's PATHEXT does not list .exe, so the Entire stream plugin's lookup of \`entire\` ` +
+        `would never run ${bin}, the binary whose redaction rules apply. Add .EXE to PATHEXT.`,
+    };
+  }
   if (cut < 0) {
     const found = await windowsLookPath($, path, exts);
     if (found === undefined) {
@@ -211,9 +219,7 @@ async function windowsChildPath($: EngineInterface, bin: string, path: string | 
   // `C:` alone is the drive's working directory, not its root.
   const dir = /^[A-Za-z]:$/.test(bin.slice(0, cut)) ? bin.slice(0, cut + 1) : bin.slice(0, cut);
   // Only the extensions tried before .exe can shadow bin in its own directory.
-  const exe = exts.indexOf(".exe");
-  if (exe < 0) return windowsShadowed(bin, undefined);
-  const before = await windowsFindIn($, dir, exts.slice(0, exe));
+  const before = await windowsFindIn($, dir, exts.slice(0, exts.indexOf(".exe")));
   if (before !== undefined) {
     return before.checked
       ? windowsShadowed(bin, before.at)
@@ -305,11 +311,10 @@ function isAbsoluteWindowsDir(dir: string): boolean {
 const LOCAL_EXE = "Set the Entire binary option in /config to the full path of a local `entire.exe`.";
 
 /** The stream plugin's lookup would run `runs` (or no binary known to be bin) rather than bin. */
-function windowsShadowed(bin: string, runs: string | undefined): StreamChildPath {
-  const what = runs ? `would run ${runs}, not ${bin}` : `would not run ${bin}`;
+function windowsShadowed(bin: string, runs: string): StreamChildPath {
   return {
     unavailable:
-      `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which ${what}, ` +
+      `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which would run ${runs}, not ${bin}, ` +
       `the binary whose redaction rules apply. Set the Entire binary option in /config to the full path of an \`entire.exe\` ` +
       `with no \`entire\` beside it under an extension PATHEXT tries before \`.exe\` (such as \`entire.com\`).`,
   };
