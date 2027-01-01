@@ -265,6 +265,19 @@ command line the user can run to invoke this subcommand by hand. Write anything
 the user needs in order to act to stderr — the CLI captures it and shows it
 verbatim.
 
+Devin's personal plugin can record sessions without installing repository
+hooks in `.devin/hooks.v1.json`. Its adapter stores these captures in
+`<git-common-dir>/entire-devin`, shared by linked worktrees. Keep this
+path in sync with `transcriptSubdir` in the adapter's `internal/devin/paths.go`.
+After `are-hooks-installed` reports `false`, both `entire agent remove devin`
+and `entire disable --uninstall` still invoke `uninstall-hooks` once if that
+directory exists. A failed probe skips the call and fails removal.
+
+The adapter removes saved captures and must refuse to discard unsaved work.
+Run `entire agent remove devin` successfully before a full uninstall if you
+need that check to finish before other cleanup. A full uninstall continues
+independent cleanup steps even when the adapter returns an error.
+
 #### `are-hooks-installed`
 
 Checks whether hooks are currently installed.

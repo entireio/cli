@@ -2246,23 +2246,38 @@ func localExists(ctx context.Context) bool {
 	return settings.IsSetUpLocal(ctx)
 }
 
-// Devin's global plugin can capture sessions without a repository hooks
-// file. Its adapter must still check for unsaved work before uninstall.
-// Keep the installed-hooks probe strict for routing and setup checks.
+// This directory is the recorder's transcriptSubdir in
+// entire-agent-devin/internal/devin/paths.go. See the uninstall-hooks contract
+// in docs/architecture/external-agent-protocol.md before changing either side.
+const devinCaptureDir = "entire-devin"
+
 func hasDevinCaptureData(ctx context.Context) bool {
-	ag, err := agent.Get(devinAgentName)
-	if err != nil || !external.IsExternal(ag) || ctx.Err() != nil {
-		return false
-	}
-	if _, ok := agent.AsHookSupport(ag); !ok {
+	if ctx.Err() != nil {
 		return false
 	}
 	dir, err := session.GetGitCommonDir(ctx)
 	if err != nil || dir == "" {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(dir, "entire-devin"))
+	info, err := os.Lstat(filepath.Join(dir, devinCaptureDir))
 	return err == nil && info.IsDir()
+}
+
+// A plugin can capture without repository hooks. Only ask it to check saved
+// work separately after a clean negative probe. A failed probe stays unchecked.
+func devinCaptureGuard(ctx context.Context, state agentHookState) agent.HookSupport {
+	if slices.Contains(state.installed, devinAgentName) || slices.Contains(state.uncheckedNames(), devinAgentName) {
+		return nil
+	}
+	ag, err := agent.Get(devinAgentName)
+	if err != nil || !external.IsExternal(ag) || !hasDevinCaptureData(ctx) {
+		return nil
+	}
+	hs, ok := agent.AsHookSupport(ag)
+	if !ok {
+		return nil
+	}
+	return hs
 }
 
 // runRemoveAgent removes hooks for a specific agent.
@@ -2296,7 +2311,14 @@ func runRemoveAgent(ctx context.Context, w io.Writer, name string) error {
 			"agent", name, "error", err)
 		return fmt.Errorf("failed to remove %s hooks: %w", ag.Type(), err)
 	}
-	if !installed && (types.AgentName(name) != devinAgentName || !hasDevinCaptureData(ctx)) {
+	if !installed {
+		if types.AgentName(name) == devinAgentName && external.IsExternal(ag) && hasDevinCaptureData(ctx) {
+			if err := hookAgent.UninstallHooks(ctx); err != nil {
+				return fmt.Errorf("failed to check Devin capture data: %w", err)
+			}
+			fmt.Fprintln(w, "Checked Devin capture data. No repository hooks were installed.")
+			return nil
+		}
 		fmt.Fprintf(w, "%s hooks are not installed.\n", ag.Type())
 		return nil
 	}
@@ -3379,11 +3401,7 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 	// One sweep, threaded onwards: each external plugin costs a subprocess to ask,
 	// and the removal below must act on exactly what the summary showed.
 	agHookState := getAgentHookState(ctx)
-	if !slices.Contains(agHookState.installed, devinAgentName) &&
-		!slices.Contains(agHookState.uncheckedNames(), devinAgentName) &&
-		hasDevinCaptureData(ctx) {
-		agHookState.installed = append(agHookState.installed, devinAgentName)
-	}
+	devinGuard := devinCaptureGuard(ctx, agHookState)
 	// Separate from the sweep above: Gemini CLI is no longer a registered
 	// agent, but the hooks its support installed can outlive everything else
 	// (a partial uninstall that already removed .entire/, say).
@@ -3399,7 +3417,7 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 	// asserting an absence it could not verify. The retired Gemini hooks get
 	// the same treatment when their config could not be read.
 	if !entireDirExists && !gitHooksInstalled && sessionStateCount == 0 &&
-		shadowBranchCount == 0 && len(agHookState.installed) == 0 &&
+		shadowBranchCount == 0 && len(agHookState.installed) == 0 && devinGuard == nil &&
 		len(agHookState.unchecked) == 0 && !geminiHooks && geminiHooksErr == nil {
 		fmt.Fprintln(w, "Entire is not installed in this repository.")
 		return nil
@@ -3413,6 +3431,7 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 			sessionStateCount: sessionStateCount,
 			shadowBranchCount: shadowBranchCount,
 			hookState:         agHookState,
+			devinCaptureOnly:  devinGuard != nil,
 			geminiHooks:       geminiHooks,
 			geminiHooksErr:    geminiHooksErr,
 			userTierExclusion: userTierKeepsRepoOn(ctx),
@@ -3434,6 +3453,9 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 	// tracked across the run; the steps are otherwise isolated from each other.
 	ok := excludeFromUserTier(ctx, p)
 	ok = uninstallAgentHooks(ctx, p, repoRoot, agHookState) && ok
+	if devinGuard != nil {
+		ok = checkDevinCapture(ctx, p, repoRoot, devinGuard) && ok
+	}
 	ok = uninstallRetiredGeminiHooks(p, repoRoot) && ok
 	ok = uninstallGitHooks(ctx, p) && ok
 	ok = uninstallSessionStates(ctx, p) && ok
@@ -3588,6 +3610,7 @@ type uninstallSummary struct {
 	sessionStateCount int
 	shadowBranchCount int
 	hookState         agentHookState
+	devinCaptureOnly  bool
 	// geminiHooks reports Entire hooks left in .gemini/settings.json by removed
 	// Gemini CLI support; geminiHooksErr is set when that file could not be
 	// checked.
@@ -3608,6 +3631,9 @@ func confirmUninstall(p *uninstallPrinter, summary uninstallSummary) (bool, erro
 	rows := make([]explainRow, 0, 8)
 	if len(summary.hookState.installed) > 0 {
 		rows = append(rows, explainRow{Label: "agent hooks", Value: strings.Join(agentDisplayNames(summary.hookState.installed), ", ")})
+	}
+	if summary.devinCaptureOnly {
+		rows = append(rows, explainRow{Label: "Devin capture data", Value: "remove captures if all work is saved"})
 	}
 	// Its own row, not folded into the one above: that row asserts hooks are
 	// installed, which for these plugins is exactly what we could not find out.
@@ -3843,6 +3869,25 @@ func uninstallAgentHooks(ctx context.Context, p *uninstallPrinter, repoRoot stri
 	}
 
 	return !builtinProblem && !externalProblem
+}
+
+func checkDevinCapture(ctx context.Context, p *uninstallPrinter, repoRoot string, guard agent.HookSupport) bool {
+	if ctx.Err() != nil {
+		return uninstallAgentHooksInterrupted(p)
+	}
+	err := p.runTimed("Checking Devin capture data", func() error { return guard.UninstallHooks(ctx) })
+	if err != nil {
+		if ctx.Err() != nil {
+			return uninstallAgentHooksInterrupted(p)
+		}
+		p.stepFailed("Failed to check Devin capture data")
+		p.warnUnder("%v", err)
+		p.warnUnderDetail("Save any pending work before retrying 'entire disable --uninstall'. To retry the capture check directly, run")
+		p.warnUnderDetail("  %s", pluginUninstallCommand(repoRoot, devinAgentName))
+		return false
+	}
+	p.step("Checked Devin capture data")
+	return true
 }
 
 // uninstallRetiredGeminiHooks removes the Entire hook entries that removed

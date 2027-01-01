@@ -1395,6 +1395,88 @@ func installExternalAgentPluginForUninstall(t *testing.T, agentName string, hook
 	t.Setenv("PATH", externalDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// The recorder's transcriptSubdir lives in the Git common directory. Use the
+// literal here so a CLI change to the adapter's on-disk contract fails this test.
+// Each subtest isolates the registry, working directory and PATH.
+func TestDevinCaptureRemoval(t *testing.T) {
+	for _, action := range []string{"remove", "uninstall"} {
+		for _, tc := range []struct {
+			name                                 string
+			data, installed, probeFails, refuses bool
+			calls                                int
+		}{
+			{name: "plugin only", data: true, calls: 1},
+			{name: "no data"},
+			{name: "unchecked", data: true, probeFails: true},
+			{name: "repository hooks", data: true, installed: true, calls: 1},
+			{name: "unsaved work", data: true, refuses: true, calls: 1},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				installExternalAgentPluginForUninstall(t, "devin", tc.installed)
+				if tc.data {
+					if err := os.Mkdir(filepath.Join(".git", "entire-devin"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				log := filepath.Join(t.TempDir(), "calls")
+				t.Setenv("ENTIRE_TEST_EXEC_LOG", log)
+				if tc.probeFails {
+					t.Setenv("ENTIRE_TEST_PROBE", "fail")
+				}
+				if tc.refuses {
+					t.Setenv("ENTIRE_TEST_FAIL_UNINSTALL_HOOKS", "1")
+				}
+				var out, errOut bytes.Buffer
+				var err error
+				if action == "remove" {
+					err = runRemoveAgent(t.Context(), &out, "devin")
+				} else {
+					err = runUninstall(t.Context(), &out, &errOut, true)
+				}
+				if (err != nil) != (tc.probeFails || tc.refuses) {
+					t.Fatalf("removal error = %v, stdout=%s stderr=%s", err, out.String(), errOut.String())
+				}
+				calls, readErr := os.ReadFile(log)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if strings.Count(string(calls), "are-hooks-installed") != 1 || strings.Count(string(calls), "uninstall-hooks") != tc.calls {
+					t.Errorf("expected one probe and %d uninstall calls, got %s", tc.calls, calls)
+				}
+				if tc.data && !tc.installed && !tc.probeFails {
+					if strings.Contains(out.String(), "Removed devin Agent hooks") || strings.Contains(errOut.String(), "hooks are still installed") {
+						t.Errorf("claimed hooks existed with only capture data: %s %s", out.String(), errOut.String())
+					}
+					if tc.refuses {
+						if !strings.Contains(fmt.Sprint(err)+errOut.String(), "mock uninstall-hooks failure") {
+							t.Errorf("missing adapter refusal: %v %s", err, errOut.String())
+						}
+						if action == "uninstall" && !strings.Contains(errOut.String(), "entire-agent-devin uninstall-hooks") {
+							t.Errorf("missing adapter recovery command: %s", errOut.String())
+						}
+					} else if !strings.Contains(out.String(), "Checked Devin capture data") {
+						t.Errorf("missing capture check result: %s", out.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRunUninstall_DevinCaptureSummary(t *testing.T) {
+	installExternalAgentPluginForUninstall(t, "devin", false)
+	if err := os.Mkdir(filepath.Join(".git", "entire-devin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := runUninstall(t.Context(), &out, &errOut, false); err == nil || !strings.Contains(errOut.String(), "Re-run with --force") {
+		t.Fatalf("expected confirmation guard, got %v: %s", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Devin capture data") || strings.Contains(out.String(), "agent hooks") {
+		t.Errorf("capture data should be listed separately: %s", out.String())
+	}
+}
+
 // TestRunUninstall_RemovesExternalAgentHooks pins that `entire disable
 // --uninstall` actually uninstalls an external agent's hooks. The uninstall
 // path reaches the plugin only through the registry, so without discovery the
