@@ -782,6 +782,7 @@ for (const [name, bin] of WINDOWS_OTHER_NAMES) {
 
 test("a command name entire.exe on a Windows PATH keeps the session's PATH for the stream child", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
+  w.platform = "windows";
   w.files.add("C:\\Entire\\entire.exe");
   w.env.PATH = "C:\\Windows;C:\\Entire";
   mock.clock(on);
@@ -832,7 +833,7 @@ for (const bin of ["entire.exe", "entire"]) {
       expect(text).toBe(
         `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which would run ${runs}, not ${bin}, ` +
           `the binary whose redaction rules apply. Set the Entire binary option in /config to the full path of an \`entire.exe\` ` +
-          `with no other \`entire\` program (such as \`entire.com\` or \`entire.cmd\`) beside it.`,
+          `with no \`entire\` beside it under an extension PATHEXT tries before \`.exe\` (such as \`entire.com\`).`,
       );
       expect(w.spawned).toEqual([]);
     });
@@ -853,6 +854,21 @@ test("entire from a macOS PATH with a backslash in it keeps the session's PATH",
   expect(w.spawnEnv[0]?.PATH).toBeUndefined();
 });
 
+// Off Windows a command name is found by `:` whatever the PATH holds, so
+// entire.exe there is a plain POSIX name.
+test("a command name entire.exe on a macOS PATH with a ; in it is found by POSIX lookup", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
+  const w = world(on, [child([liveLine(SID)])]);
+  w.files.add("/opt/bin/entire.exe");
+  w.realPaths["/opt/bin/entire"] = "/opt/bin/entire.exe";
+  w.env.PATH = "/opt/bin:/home/u/tools;old";
+  mock.clock(on);
+
+  await start($);
+  expect((await entire($, "stream")).text).toMatch(/Streaming this session/);
+  expect(w.spawned[0]?.[0]).toBe("entire.exe");
+  expect(w.spawnEnv[0]?.PATH).toBeUndefined();
+});
+
 test("a configured network-share entire.exe starts no stream, pointing to a local one", { options: { entireBinary: "\\\\corp\\tools\\entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
   // $.fs never touches a network location.
@@ -870,6 +886,7 @@ test("a configured network-share entire.exe starts no stream, pointing to a loca
 
 test("the command name entire.exe with no entire on a Windows PATH starts no stream", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
+  w.platform = "windows";
   w.env.PATH = "C:\\Windows";
   mock.clock(on);
 
@@ -882,6 +899,7 @@ test("the command name entire.exe with no entire on a Windows PATH starts no str
 
 test("an entire on a Windows PATH the module cannot look at starts no stream for a command name", { options: { entireBinary: "entire.exe" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
+  w.platform = "windows";
   w.files.add("C:\\CLI\\entire.exe");
   w.unreadable.add("C:\\Share\\entire.com");
   w.env.PATH = "C:\\Share;C:\\CLI";
@@ -944,6 +962,7 @@ test("a PATHEXT the module cannot read starts no stream on Windows", { options: 
 
 test("a command name other than entire on a Windows PATH starts no stream", { options: { entireBinary: "entire-beta" } }, async ($, on) => {
   const w = world(on, [child([liveLine(SID)])]);
+  w.platform = "windows";
   w.env.PATH = "C:\\Windows;C:\\Beta";
   mock.clock(on);
 

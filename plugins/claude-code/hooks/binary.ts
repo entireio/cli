@@ -123,8 +123,8 @@ export type StreamChildPath = { path?: string } | { unavailable: string };
  * does not move past it, since the child's own lookup would not either. Only
  * the child gets the PATH, so Claude's own shell commands are not handed a
  * whole shared bin directory. A Windows path, or a command name on a Windows
- * PATH (`entire` too, when the session runs on Windows), follows
- * windowsChildPath's rules instead.
+ * PATH when the session runs on Windows, follows windowsChildPath's rules
+ * instead.
  */
 export async function streamChildPath(
   $: EngineInterface,
@@ -132,10 +132,12 @@ export async function streamChildPath(
   path: string | undefined,
   dataDir: string | undefined,
 ): Promise<StreamChildPath> {
-  const windows = isAbsolutePath(bin) ? !bin.startsWith("/") : path !== undefined && isWindowsPath(path);
-  // `entire` goes through the Windows lookup only on Windows itself: a POSIX
-  // PATH can hold a `;` or a `\` too, and there `entire` from PATH is bin.
-  if (bin === "entire" && (!windows || (await sessionPlatform($)) !== "windows")) return {};
+  // A command name goes through the Windows lookup only on Windows itself: a
+  // POSIX PATH can hold a `;` or a `\` too, and there it is found by `:`.
+  const windows = isAbsolutePath(bin)
+    ? !bin.startsWith("/")
+    : path !== undefined && isWindowsPath(path) && (await sessionPlatform($)) === "windows";
+  if (bin === "entire" && !windows) return {};
   if (windows) return windowsChildPath($, bin, path);
   if (path === undefined) return unreadablePath(bin);
   let target = bin;
@@ -309,7 +311,7 @@ function windowsShadowed(bin: string, runs: string | undefined): StreamChildPath
     unavailable:
       `Streaming not started: the Entire stream plugin runs \`entire\` from PATH, which ${what}, ` +
       `the binary whose redaction rules apply. Set the Entire binary option in /config to the full path of an \`entire.exe\` ` +
-      `with no other \`entire\` program (such as \`entire.com\` or \`entire.cmd\`) beside it.`,
+      `with no \`entire\` beside it under an extension PATHEXT tries before \`.exe\` (such as \`entire.com\`).`,
   };
 }
 
