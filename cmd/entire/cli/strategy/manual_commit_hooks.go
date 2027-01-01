@@ -1368,25 +1368,40 @@ func (s *ManualCommitStrategy) checkpointSessionFiles(ctx context.Context, repo 
 		warn(err)
 		return nil
 	}
-	summary, err := store.Read(ctx, checkpointID)
-	if errors.Is(err, checkpoint.ErrCheckpointNotFound) || (err == nil && summary == nil) {
-		return nil
-	}
+	_, meta, err := findCheckpointSession(ctx, store, checkpointID, sessionID)
 	if err != nil {
 		warn(err)
+	}
+	if meta == nil {
 		return nil
 	}
+	return meta.FilesTouched
+}
+
+// findCheckpointSession returns the index and metadata of sessionID in
+// checkpointID. The metadata is nil when the checkpoint or session is not stored
+// yet. A session that cannot be read is skipped and reported in err, also when
+// the one looked for is found.
+func findCheckpointSession(ctx context.Context, store checkpoint.PersistentStore, checkpointID id.CheckpointID, sessionID string) (int, *checkpoint.Metadata, error) {
+	summary, err := store.Read(ctx, checkpointID)
+	if errors.Is(err, checkpoint.ErrCheckpointNotFound) || (err == nil && summary == nil) {
+		return 0, nil, nil
+	}
+	if err != nil {
+		return 0, nil, fmt.Errorf("read checkpoint: %w", err)
+	}
+	var errs []error
 	for i := range summary.Sessions {
 		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
 		if err != nil {
-			warn(err)
+			errs = append(errs, fmt.Errorf("read session %d metadata: %w", i, err))
 			continue
 		}
 		if meta != nil && meta.SessionID == sessionID {
-			return meta.FilesTouched
+			return i, meta, errors.Join(errs...)
 		}
 	}
-	return nil
+	return 0, nil, errors.Join(errs...)
 }
 
 // shouldCondenseWithOverlapCheck returns true if the session should be condensed

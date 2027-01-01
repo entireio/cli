@@ -32,14 +32,17 @@ var testOverrideConsts = map[string]string{
 // variable, with the reason. An entry here must not name where an agent keeps
 // its per-user state; that belongs in relocationEnvVars.
 var nonRelocationReads = map[string]string{
-	"configDirEnv":                "ENTIRE_ANTIGRAVITY_CONFIG_DIR, Entire's own override, refused when relative",
-	"statusDirEnv":                "ENTIRE_ANTIGRAVITY_STATUS_DIR, Entire's own snapshot cache override, refused when relative",
-	`"OPENCODE_CONFIG_CONTENT"`:   "inline config merged into the generation config handed to opencode, not a location",
-	`"CLAUDE_PROJECT_DIR"`:        "the Claude session's launch directory, exported to hooks; only decides which project settings file a user-level hook defers to",
-	"ReviewHooksOwnSessionEnvVar": "Entire's own marker for a review session whose injected settings carry Entire's hooks, not a location",
-	"agentHostEnv":                "GROK_AGENT_HOST_BACKEND, which Grok 2 sets in its hooks; only tells which Grok runs them, not a location",
-	`"GROK_FOLDER_TRUST"`:         "Grok's switch for folder trust, not a location; only decides whether Grok runs a project's hooks",
-	"adcCredentialsEnvVar":        "GOOGLE_APPLICATION_CREDENTIALS, a credential file agy reads, not where it keeps state; checked only so a value the user set is inherited unchanged",
+	"configDirEnv":                   "ENTIRE_ANTIGRAVITY_CONFIG_DIR, Entire's own override, refused when relative",
+	"statusDirEnv":                   "ENTIRE_ANTIGRAVITY_STATUS_DIR, Entire's own snapshot cache override, refused when relative",
+	`"OPENCODE_CONFIG_CONTENT"`:      "inline config merged into the generation config handed to opencode, not a location",
+	`"CLAUDE_PROJECT_DIR"`:           "the Claude session's launch directory, exported to hooks; only decides which project settings file a user-level hook defers to",
+	"ReviewHooksOwnSessionEnvVar":    "Entire's own marker for a review session whose injected settings carry Entire's hooks, not a location",
+	"PluginFreshInstallEnvVar":       "Entire's own marker, set by its Claude Code plugin, that the plugin installed the CLI during this SessionStart, not a location",
+	"PluginSessionContextFileEnvVar": "a file the Entire plugin's SessionStart script wrote for this hook, read bounded; not where Claude Code keeps state",
+	"PluginRootEnvVar":               "CLAUDE_PLUGIN_ROOT, the Entire plugin's own installed directory Claude Code exports to plugin hooks; read only for the plugin manifest's version, not where Claude Code keeps state",
+	"agentHostEnv":                   "GROK_AGENT_HOST_BACKEND, which Grok 2 sets in its hooks; only tells which Grok runs them, not a location",
+	`"GROK_FOLDER_TRUST"`:            "Grok's switch for folder trust, not a location; only decides whether Grok runs a project's hooks",
+	"adcCredentialsEnvVar":           "GOOGLE_APPLICATION_CREDENTIALS, a credential file agy reads, not where it keeps state; checked only so a value the user set is inherited unchanged",
 }
 
 // TestAgentEnvReadsGoThroughResolveHome pins that no agent reads a relocation

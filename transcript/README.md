@@ -6,6 +6,55 @@ into the Entire Transcript Format and reads that format into typed Go values.
 The library is versioned with CLI releases. Its API and the format may change;
 consumers should pin a version.
 
+## Bounded Pi accounting
+
+`ReadPiAccounting` is an opt-in, final-only native Pi reader, independent of the
+stored transcript format and display APIs:
+
+```go
+accounting, err := transcript.ReadPiAccounting(reader, transcript.PiAccountingOptions{
+    MaxLineBytes: 1024 * 1024,
+    MaxEntries: 100_000,
+    MaxChargedBytes: 64 * 1024 * 1024,
+    ToolInputKeys: []string{"path", "command"}, // caller policy, in priority order
+    MaxToolInputBytes: 16_384,
+})
+```
+
+It returns visible user/assistant messages on the final active branch, in first
+message-entry order, with native IDs/timestamps, per-call `Usage`, and ordered
+tool IDs/normalized names. A nil `Usage` means unreported; reported zero remains
+nonnil on a visible message. There are no prose, image, result-output, status or
+timing fields. Native full-entry/block validation precedes projection; malformed
+blocks do not hide valid siblings (unlike the older v0.12.2 Pi converter).
+
+All three limits must be positive; there is no unlimited mode. Lines of
+`MaxLineBytes` **or more** fail (excluding newline, including CR); the maximum
+allowed option is 10 MiB. Blank-only input succeeds. Otherwise the first
+nonblank line must be a positive-version Pi session header; invalid headers
+fail. `Lines` counts physical lines, including blanks and final unterminated
+lines. `Entries` counts every valid topology event with an ID, including
+non-message entries and repeated IDs. Invalid full messages can still move
+the branch tip; valid invisible replacements remove earlier visible messages.
+
+`ChargedBytes` is cumulative logical charging, **not measured heap usage**:
+currently 256 bytes per topology event plus its ID/parent bytes; visible
+message role/timestamp/model bytes; and 128 bytes per tool plus its ID/name/input
+bytes. Replacements receive no refund. These private charges bound cardinality
+as well as retained scalars; JSON decoding can temporarily use a multiple of one
+bounded line. No raw argument object or discarded body is retained.
+
+Input selection skips absent/non-string/empty values, taking the first nonempty
+JSON string by caller key priority, without trimming. Duplicate JSON keys use
+the last decoded value. The selected string is copied and capped in decoded
+UTF-8 bytes at a rune boundary; `InputTruncated` reports whether it exceeded the
+cap. Empty keys select no input; nonempty keys require a positive input cap.
+Absent message/tool slices are nil. The reader never closes the caller's stream.
+All errors return a nil result, never partial success. Resource failures support
+`errors.As` to `*transcript.PiAccountingLimitError` (`line_bytes`, `entries`, or
+`charged_bytes`, with line/limit/observed); line observations are lower bounds
+because scanning stops at the cap. I/O errors remain available via `errors.Is`.
+
 ## Entire Transcript Format v1
 
 The format has been called the "compact transcript" (CLI code, metadata key

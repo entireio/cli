@@ -25,6 +25,11 @@ import "strings"
 // colon is otherwise arbitrary user text.
 const entireSkillNamespace = "entire:"
 
+// renamedEntireSkillNamespace is the namespace of the same skills since
+// entireio/skills renamed its Claude Code plugin to "entire-skills". Both names
+// stay in use: older installs and other agents still say "entire:".
+const renamedEntireSkillNamespace = "entire-skills:"
+
 // scaffoldedAgentHelpSkill is the skill `entire enable --agent-help-skill`
 // writes (.claude/skills/entire/SKILL.md and the codex equivalent).
 // It is installed unnamespaced, under Entire's own name.
@@ -39,7 +44,12 @@ const scaffoldedSearchSkill = "entire-search"
 // entireSkillNames are the leaf names shipped by the "entire" plugin.
 //
 // Upstream is entireio/skills (marketplace plugin "entire"); entireio/
-// claude-plugins ships an "explain" command under the same namespace. This
+// claude-plugins ships an "explain" command under the same namespace, and
+// this repository's Claude Code plugin (plugins/claude-code, also named
+// "entire") ships "entire-cli". Its skill names must not repeat an
+// entireio/skills name, since both plugins qualify them as "entire:<name>";
+// scripts/claude_plugin_layout_test.go keeps a copy of the upstream names
+// to enforce that. This
 // list is hand-maintained across repositories, so a skill released upstream
 // before this list is updated reports as unlistedEntireSkill rather than
 // vanishing into customSkillCategory — see skillNameForTelemetry.
@@ -47,6 +57,7 @@ const scaffoldedSearchSkill = "entire-search"
 //nolint:gochecknoglobals // package-level allowlist, mirroring officialPlugins.
 var entireSkillNames = map[string]struct{}{
 	"address-findings":  {},
+	"entire-cli":        {},
 	"explain":           {},
 	"recall":            {},
 	"replay":            {},
@@ -85,14 +96,18 @@ func skillNameForTelemetry(name string) string {
 		return name
 	}
 	leaf, namespaced := strings.CutPrefix(name, entireSkillNamespace)
+	if !namespaced {
+		leaf, namespaced = strings.CutPrefix(name, renamedEntireSkillNamespace)
+	}
 	if !namespaced || leaf == "" {
 		return customSkillCategory
 	}
 	if _, ok := entireSkillNames[leaf]; ok {
-		// Sent verbatim (e.g. "entire:search") so the namespace is preserved
-		// and a plugin invocation stays distinguishable from the scaffolded
-		// skill above.
-		return name
+		// Sent with the namespace (e.g. "entire:search") so a plugin
+		// invocation stays distinguishable from the scaffolded skill above.
+		// The renamed plugin reports under the same name, so a skill's usage
+		// stays one series across the rename.
+		return entireSkillNamespace + leaf
 	}
 	return unlistedEntireSkill
 }
