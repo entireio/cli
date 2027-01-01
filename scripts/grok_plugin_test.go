@@ -70,6 +70,7 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 	}
 	want := read(filepath.Join(grokPluginDir, "plugin.json"))
 	got := read(filepath.Join(grokPluginDir, ".cursor-plugin", "plugin.json"))
+	want["skills"] = "./skills/"
 	want["mcpServers"] = "./.mcp.json"
 	want["hooks"] = map[string]any{"hooks": map[string]any{}}
 	if !reflect.DeepEqual(got, want) {

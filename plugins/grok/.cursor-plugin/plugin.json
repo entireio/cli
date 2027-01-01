@@ -10,6 +10,7 @@
   "repository": "https://github.com/entireio/cli",
   "license": "MIT",
   "keywords": ["entire", "entire cli", "entire checkpoints", "entire trails"],
+  "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "hooks": {
     "hooks": {}
