@@ -209,6 +209,9 @@ func (g *Grok) RunPrompt(ctx context.Context, dir string, prompt string, opts ..
 	if cfg.Model != "" {
 		args = append(args, "-m", cfg.Model)
 	}
+	if cfg.ResumeSessionID != "" {
+		args = append(args, "--resume", cfg.ResumeSessionID)
+	}
 	args = append(args, "-p", prompt)
 
 	env := append(agentEnv(os.Environ(), "GROK_HOME"),

@@ -108,9 +108,11 @@ the turn waited for.
 
 ## E2E
 
-`mise run test:e2e --agent grok` makes paid calls. It needs `XAI_API_KEY` or a
-Grok login, and gives each run its own `GROK_HOME` with the folder trusted and
-the Claude Code and Cursor hooks off. It is not in CI, which has no key.
+`mise run test:e2e --agent grok` makes paid calls. It needs `CURSOR_API_KEY`
+(Grok 2), `XAI_API_KEY` or a Grok login, and gives each run its own `GROK_HOME`
+with the folder trusted and the Claude Code and Cursor hooks off. The `grok` leg
+of `e2e.yml` runs the latest Grok 2 with the `cursor-cli` leg's key. Nothing in
+CI runs Grok 1.
 
 Grok's installer also links a binary named `agent`, Cursor CLI's name. With both
 installed, check which one `agent --version` reports before running the
