@@ -2296,7 +2296,7 @@ func runRemoveAgent(ctx context.Context, w io.Writer, name string) error {
 			"agent", name, "error", err)
 		return fmt.Errorf("failed to remove %s hooks: %w", ag.Type(), err)
 	}
-	if !installed && !(types.AgentName(name) == devinAgentName && hasDevinCaptureData(ctx)) {
+	if !installed && (types.AgentName(name) != devinAgentName || !hasDevinCaptureData(ctx)) {
 		fmt.Fprintf(w, "%s hooks are not installed.\n", ag.Type())
 		return nil
 	}
