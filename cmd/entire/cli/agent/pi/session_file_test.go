@@ -1,0 +1,152 @@
+package pi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/entireio/cli/cmd/entire/cli/agent"
+)
+
+const (
+	piHeaderLine = `{"type":"session","version":3,"id":"abc-123"}` + "\n"
+	sqliteBytes  = "SQLite format 3\x00\x10\x00\x01\x01\x00\n\x00binary\n"
+)
+
+// sessionFileCase is a session file and the reason it is refused, nil when it
+// is accepted. A nil content means the file does not exist.
+type sessionFileCase struct {
+	name    string
+	file    string
+	content []byte
+	want    error
+}
+
+func sessionFileCases() []sessionFileCase {
+	return []sessionFileCase{
+		{"valid header", "t_abc-123.jsonl", []byte(piHeaderLine + `{"type":"message"}` + "\n"), nil},
+		{"valid header after blank lines", "t_abc-123.jsonl", []byte("\n \r\n" + piHeaderLine), nil},
+		{"valid header without a newline", "t_abc-123.jsonl", []byte(strings.TrimSpace(piHeaderLine)), nil},
+		{"valid header under a database extension", "abc-123.db", []byte(piHeaderLine), nil},
+		{"missing jsonl", "t_abc-123.jsonl", nil, nil},
+		{"empty jsonl", "t_abc-123.jsonl", []byte{}, nil},
+		{"SQLite magic", "abc-123.sqlite", []byte(sqliteBytes), errSessionFileSQLite},
+		{"SQLite magic under a jsonl name", "t_abc-123.jsonl", []byte(sqliteBytes), errSessionFileSQLite},
+		{"missing sqlite", "abc-123.sqlite", nil, errSessionFileExtension},
+		{"empty sqlite", "abc-123.SQLite", []byte{}, errSessionFileExtension},
+		{"missing db", "abc-123.db", nil, errSessionFileExtension},
+		{"garbage", "t_abc-123.jsonl", []byte("\x01\x02 not json\n" + piHeaderLine), errSessionFileNoHeader},
+		{"JSON without a session header", "t_abc-123.jsonl", []byte(`{"type":"message","id":"m1"}` + "\n" + piHeaderLine), errSessionFileNoHeader},
+		{"JSON that is not an object", "t_abc-123.jsonl", []byte(`["session"]` + "\n"), errSessionFileNoHeader},
+		{"first line over the read limit", "t_abc-123.jsonl", []byte(`{"type":"session","x":"` + strings.Repeat("a", agent.TranscriptHeadSize) + `"}`), errSessionFileNoHeader},
+	}
+}
+
+func (c sessionFileCase) write(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, c.file)
+	if c.content != nil {
+		require.NoError(t, os.WriteFile(path, c.content, 0o600))
+	}
+	return path
+}
+
+func hookPayload(t *testing.T, hook, sessionFile string) *bytes.Reader {
+	t.Helper()
+	data, err := json.Marshal(map[string]string{"type": hook, "session_id": "abc-123", "session_file": sessionFile, "prompt": "hi"})
+	require.NoError(t, err)
+	return bytes.NewReader(data)
+}
+
+func TestCheckSessionFile(t *testing.T) {
+	t.Parallel()
+	for _, tt := range sessionFileCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, checkSessionFile(tt.write(t, t.TempDir())), tt.want)
+		})
+	}
+}
+
+func TestParseHookEvent_BeforeAgentStartChecksSessionFile(t *testing.T) {
+	t.Parallel()
+	for _, tt := range sessionFileCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := tt.write(t, t.TempDir())
+			ev, err := (&PiAgent{}).ParseHookEvent(context.Background(), HookNameBeforeAgentStart, hookPayload(t, HookNameBeforeAgentStart, path))
+			require.NoError(t, err)
+			require.Equal(t, agent.TurnStart, ev.Type)
+			require.Equal(t, "hi", ev.Prompt)
+			require.Equal(t, tt.want != nil, ev.TranscriptRefused)
+			if tt.want != nil {
+				path = ""
+			}
+			require.Equal(t, path, ev.SessionRef)
+		})
+	}
+}
+
+func TestParseHookEvent_AgentEndChecksSessionFile(t *testing.T) {
+	// Cannot use t.Parallel — t.Chdir.
+	for _, tt := range sessionFileCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := chdirRepo(t)
+			path := tt.write(t, t.TempDir())
+			ev, err := (&PiAgent{}).ParseHookEvent(context.Background(), HookNameAgentEnd, hookPayload(t, HookNameAgentEnd, path))
+			require.NoError(t, err)
+			require.Equal(t, agent.TurnEnd, ev.Type)
+			require.Equal(t, tt.want != nil, ev.TranscriptRefused)
+
+			captured, readErr := os.ReadFile(filepath.Join(dir, ".entire", "tmp", "pi", "abc-123.json"))
+			if tt.want != nil || tt.content == nil {
+				require.Empty(t, ev.SessionRef)
+				require.ErrorIs(t, readErr, os.ErrNotExist, "nothing may be captured")
+				return
+			}
+			require.NotEmpty(t, ev.SessionRef)
+			require.NoError(t, readErr)
+			require.Equal(t, tt.content, captured)
+		})
+	}
+}
+
+// Every reader of a session file refuses it, so a path an older CLI recorded
+// is not read either.
+func TestSessionFileReadersRefuse(t *testing.T) {
+	t.Parallel()
+	a := &PiAgent{}
+	readers := map[string]func(path string) error{
+		"ReadTranscript": func(p string) error { _, err := a.ReadTranscript(p); return err },
+		"ReadSession": func(p string) error {
+			_, err := a.ReadSession(&agent.HookInput{SessionID: "abc-123", SessionRef: p})
+			return err
+		},
+		"GetTranscriptPosition": func(p string) error { _, err := a.GetTranscriptPosition(p); return err },
+		"ExtractModifiedFilesFromOffset": func(p string) error {
+			_, _, err := a.ExtractModifiedFilesFromOffset(context.Background(), p, 0)
+			return err
+		},
+		"ExtractPrompts": func(p string) error { _, err := a.ExtractPrompts(p, 0); return err },
+	}
+	for name, read := range readers {
+		for _, tt := range sessionFileCases() {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				err := read(tt.write(t, t.TempDir()))
+				switch {
+				case tt.want != nil:
+					require.ErrorIs(t, err, tt.want)
+				case tt.content != nil:
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}

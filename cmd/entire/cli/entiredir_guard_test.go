@@ -56,6 +56,9 @@ var entireDirCheckExemptions = map[string]string{
 	"entire service-account": "control-plane only",
 
 	"entire personal-repo": "the personal store lives under the per-user data dir, used outside any repository",
+
+	"entire hooks claude-code plugin-capabilities": "prints a fixed capability line for the Entire plugin; reads no repo state, " +
+		"and the plugin probes from any directory, so a broken repo there must not hide what this binary supports",
 }
 
 // collectExemptions walks the tree and returns every command path whose own

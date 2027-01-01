@@ -1368,25 +1368,40 @@ func (s *ManualCommitStrategy) checkpointSessionFiles(ctx context.Context, repo 
 		warn(err)
 		return nil
 	}
-	summary, err := store.Read(ctx, checkpointID)
-	if errors.Is(err, checkpoint.ErrCheckpointNotFound) || (err == nil && summary == nil) {
-		return nil
-	}
+	_, meta, err := findCheckpointSession(ctx, store, checkpointID, sessionID)
 	if err != nil {
 		warn(err)
+	}
+	if meta == nil {
 		return nil
 	}
+	return meta.FilesTouched
+}
+
+// findCheckpointSession returns the index and metadata of sessionID in
+// checkpointID. The metadata is nil when the checkpoint or session is not stored
+// yet. A session that cannot be read is skipped and reported in err, also when
+// the one looked for is found.
+func findCheckpointSession(ctx context.Context, store checkpoint.PersistentStore, checkpointID id.CheckpointID, sessionID string) (int, *checkpoint.Metadata, error) {
+	summary, err := store.Read(ctx, checkpointID)
+	if errors.Is(err, checkpoint.ErrCheckpointNotFound) || (err == nil && summary == nil) {
+		return 0, nil, nil
+	}
+	if err != nil {
+		return 0, nil, fmt.Errorf("read checkpoint: %w", err)
+	}
+	var errs []error
 	for i := range summary.Sessions {
 		meta, err := store.ReadSessionMetadata(ctx, checkpointID, i)
 		if err != nil {
-			warn(err)
+			errs = append(errs, fmt.Errorf("read session %d metadata: %w", i, err))
 			continue
 		}
 		if meta != nil && meta.SessionID == sessionID {
-			return meta.FilesTouched
+			return i, meta, errors.Join(errs...)
 		}
 	}
-	return nil
+	return 0, nil, errors.Join(errs...)
 }
 
 // shouldCondenseWithOverlapCheck returns true if the session should be condensed
@@ -3260,6 +3275,9 @@ func sessionLacksCondensableContent(state *SessionState) bool {
 	if state.HasPendingWork() {
 		return false
 	}
+	if state.TranscriptRefused {
+		return false // condenses to a files/prompt-only checkpoint
+	}
 	if state.TranscriptPath == "" {
 		return true
 	}
@@ -4251,6 +4269,16 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 
 	logCtx := logging.WithComponent(ctx, "checkpoint")
 
+	if state.TranscriptRefused {
+		// The checkpoints were written without a transcript and none is coming.
+		logging.Info(logCtx, "finalize: transcript refused, nothing to add",
+			slog.String("session_id", state.SessionID),
+			slog.Int("checkpoint_count", len(state.TurnCheckpointIDs)),
+		)
+		state.TurnCheckpointIDs = nil
+		return 0
+	}
+
 	logging.Info(logCtx, "finalizing turn checkpoints with full transcript",
 		slog.String("session_id", state.SessionID),
 		slog.Int("checkpoint_count", len(state.TurnCheckpointIDs)),
@@ -4321,6 +4349,11 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		)
 		markFinalizeIncomplete(state)
 		return 1
+	}
+	if refuseTranscript(logCtx, ag, state, fullTranscript, transcriptPath) {
+		// A path recorded before the hooks refused such files.
+		state.TurnCheckpointIDs = nil
+		return 0
 	}
 
 	// Open repository (needed for the checkpoint store)

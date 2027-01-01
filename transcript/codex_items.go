@@ -21,6 +21,8 @@ type codexItemToolUse struct {
 	Input json.RawMessage `json:"input"`
 }
 
+const codexCommandTool = "Bash"
+
 type codexCommandInput struct {
 	Command string `json:"command"`
 }
@@ -101,7 +103,7 @@ func codexItemRecords(it codexitem.Item, turnCWD string) []Record {
 		}
 		return codexMessageRecords(it, TypeAssistant, []codexTextBlock{{Type: BlockText, Text: it.Text}})
 	case codexitem.KindCommand:
-		name, input = "Bash", codexCommandInput{Command: it.Command}
+		name, input = codexCommandTool, codexCommandInput{Command: it.Command}
 		switch {
 		case done:
 			result.Output, result.ExitCode, result.CWD = it.Output, it.ExitCode, it.CWD

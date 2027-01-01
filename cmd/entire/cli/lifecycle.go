@@ -317,7 +317,7 @@ func handleLifecycleSessionStart(ctx context.Context, ag agent.Agent, event *age
 			message += unreadableUserSettingsBannerSuffix(ctx, ag.Name())
 			message += sessionIntentBannerSuffix(ctx, ag, event.SessionID)
 			message += overlapCheckBannerSuffix(ctx, ag, event.SessionID)
-			if err := writer.WriteHookResponse(message); err != nil {
+			if err := writeSessionStartResponse(ctx, ag, writer, message); err != nil {
 				hookResponseSpan.RecordError(err)
 				hookResponseSpan.End()
 				return fmt.Errorf("failed to write hook response: %w", err)
@@ -1239,7 +1239,9 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 			)
 		}
 		appendedSkillEvents = appendEventSkillEventsToState(&skillEventSource, state)
-		if state.Kind == before.Kind &&
+		refusalChanged := applyTranscriptRefusal(ag, event, state)
+		if !refusalChanged &&
+			state.Kind == before.Kind &&
 			state.ReviewPrompt == before.ReviewPrompt &&
 			slices.Equal(state.ReviewSkills, before.ReviewSkills) &&
 			state.InvestigateRunID == before.InvestigateRunID &&
@@ -1293,28 +1295,17 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	}
 
 	transcriptRef := event.SessionRef
-	if transcriptRef == "" {
+	if transcriptRef == "" && !event.TranscriptRefused {
 		endTurnWithoutTranscript(ctx, ag, event, sessionID)
 		return nil
 	}
+	recordTranscriptRefusal(ctx, ag, event)
 
-	// If agent implements TranscriptPreparer, materialize the transcript file.
-	// This must run BEFORE fileExists: agents like OpenCode lazily fetch transcripts
-	// via `opencode export`, so the file doesn't exist until PrepareTranscript creates it.
-	// Claude Code's PrepareTranscript just flushes (always succeeds). Agents without
-	// TranscriptPreparer (e.g. Droid) are unaffected.
 	_, prepareSpan := perf.Start(ctx, "prepare_and_validate_transcript")
-	if preparer, ok := agent.AsTranscriptPreparer(ag); ok {
-		if err := preparer.PrepareTranscript(ctx, transcriptRef); err != nil {
-			logging.Warn(logCtx, "failed to prepare transcript",
-				slog.String("error", err.Error()))
-		}
-	}
-
-	if !fileExists(transcriptRef) {
-		prepareSpan.RecordError(fmt.Errorf("transcript file not found: %s", transcriptRef))
+	if err := prepareTurnTranscript(ctx, logCtx, ag, transcriptRef); err != nil {
+		prepareSpan.RecordError(err)
 		prepareSpan.End()
-		return fmt.Errorf("transcript file not found: %s", transcriptRef)
+		return err
 	}
 
 	// Early check: bail out quickly if the repo has no commits yet.
@@ -1367,28 +1358,12 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 	// was killed mid-write left a full-size copy here that nothing else reaps.
 	strategy.RemoveStaleSessionTemps(ctx, entireRoot, sessionID)
 
-	// Copy transcript to session directory
-	transcriptData, err := ag.ReadTranscript(transcriptRef)
+	transcriptData, err := storeTurnTranscript(logCtx, ag, entireRoot, sessionName, transcriptRef)
 	if err != nil {
 		copySpan.RecordError(err)
 		copySpan.End()
-		return fmt.Errorf("failed to read transcript: %w", err)
+		return err
 	}
-	// Sanitize before writing: this copy is what condensation falls back to when
-	// the live transcript is unreadable, and its size is the growth baseline's
-	// coordinate (strategy.storedTranscriptSize). See agent.TranscriptSanitizer
-	// for why order matters. The agent's own rollout is untouched.
-	storedTranscript := agent.SanitizeTranscriptForStorage(ag, transcriptData)
-	logFile := sessionName + "/" + paths.TranscriptFileName
-	if err := entiredir.WriteFile(entireRoot, logFile, storedTranscript, 0o600); err != nil {
-		copySpan.RecordError(err)
-		copySpan.End()
-		return fmt.Errorf("failed to write transcript: %w", err)
-	}
-	logging.Debug(logCtx, "copied transcript",
-		slog.String("path", sessionDir+"/"+paths.TranscriptFileName),
-		slog.Int("raw_bytes", len(transcriptData)),
-		slog.Int("stored_bytes", len(storedTranscript)))
 	copySpan.End()
 
 	// Load pre-prompt state (captured on TurnStart)
@@ -1713,6 +1688,110 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 			slog.String("error", cleanupErr.Error()))
 	}
 	return nil
+}
+
+// prepareTurnTranscript materializes the transcript of an agent that
+// implements TranscriptPreparer, then requires the file to exist. In that
+// order: OpenCode's file does not exist until its PrepareTranscript exports it.
+// A turn whose transcript was refused (transcriptRef "") has none to prepare.
+func prepareTurnTranscript(ctx, logCtx context.Context, ag agent.Agent, transcriptRef string) error {
+	if transcriptRef == "" {
+		return nil
+	}
+	if preparer, ok := agent.AsTranscriptPreparer(ag); ok {
+		if err := preparer.PrepareTranscript(ctx, transcriptRef); err != nil {
+			logging.Warn(logCtx, "failed to prepare transcript",
+				slog.String("error", err.Error()))
+		}
+	}
+	if !fileExists(transcriptRef) {
+		return fmt.Errorf("transcript file not found: %s", transcriptRef)
+	}
+	return nil
+}
+
+// storeTurnTranscript copies the turn's transcript to the session's metadata
+// directory and returns the transcript as read. For a turn whose transcript was
+// refused (transcriptRef "") it stores nothing, and removes a copy that an
+// earlier CLI version stored of the refused file.
+func storeTurnTranscript(logCtx context.Context, ag agent.Agent, entireRoot *os.Root, sessionName, transcriptRef string) ([]byte, error) {
+	logFile := sessionName + "/" + paths.TranscriptFileName
+	if transcriptRef == "" {
+		head, err := agent.ReadStoredTranscriptHead(entireRoot, logFile)
+		if err != nil || agent.CheckTranscriptFormat(ag, head) == nil {
+			return nil, nil //nolint:nilerr // no readable copy, or a usable one: leave it
+		}
+		if err := osroot.RemoveNoSymlinks(entireRoot, logFile); err != nil {
+			logging.Warn(logCtx, "failed to remove stored copy of a refused transcript",
+				slog.String("error", err.Error()))
+		}
+		return nil, nil
+	}
+
+	transcriptData, err := ag.ReadTranscript(transcriptRef)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read transcript: %w", err)
+	}
+	// Sanitize before writing: this copy is what condensation falls back to when
+	// the live transcript is unreadable, and its size is the growth baseline's
+	// coordinate (strategy.storedTranscriptSize). See agent.TranscriptSanitizer
+	// for why order matters. The agent's own rollout is untouched.
+	storedTranscript := agent.SanitizeTranscriptForStorage(ag, transcriptData)
+	if err := entiredir.WriteFile(entireRoot, logFile, storedTranscript, 0o600); err != nil {
+		return nil, fmt.Errorf("failed to write transcript: %w", err)
+	}
+	logging.Debug(logCtx, "copied transcript",
+		slog.String("path", paths.EntireDir+"/"+logFile),
+		slog.Int("raw_bytes", len(transcriptData)),
+		slog.Int("stored_bytes", len(storedTranscript)))
+	return transcriptData, nil
+}
+
+// applyTranscriptRefusal makes state match whether event's transcript was
+// refused, and reports whether that changed it. A refusal also drops a path
+// recorded before the agent refused the file; a usable path ends the refusal and
+// takes the dropped path's place.
+// Another agent's forwarded hook says nothing about the session's transcript.
+func applyTranscriptRefusal(ag agent.Agent, event *agent.Event, state *strategy.SessionState) bool {
+	if state.AgentType != "" && state.AgentType != ag.Type() {
+		return false
+	}
+	switch {
+	case event.TranscriptRefused:
+		if state.TranscriptRefused && state.TranscriptPath == "" {
+			return false
+		}
+		state.TranscriptRefused, state.TranscriptPath = true, ""
+		return true
+	case state.TranscriptRefused && event.SessionRef != "":
+		state.TranscriptRefused = false
+		if state.TranscriptPath == "" {
+			state.TranscriptPath = event.SessionRef
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// recordTranscriptRefusal records whether a turn end's transcript was refused,
+// before the turn-end transition finalizes this turn's checkpoints: from no
+// recorded path to a refused file, and with a transcript that became usable
+// during the turn.
+func recordTranscriptRefusal(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if _, ok := agent.AsTranscriptFormatChecker(ag); !ok {
+		return
+	}
+	err := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
+		if !applyTranscriptRefusal(ag, event, state) {
+			return strategy.ErrMutationSkip
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, strategy.ErrStateNotFound) {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "failed to record refused transcript",
+			slog.String("session_id", event.SessionID), slog.String("error", err.Error()))
+	}
 }
 
 // saveTurnSteps saves a turn's step in the hook's worktree (when it changed
