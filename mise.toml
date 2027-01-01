@@ -36,6 +36,15 @@ run = "scripts/test-release-origins.sh"
 description = "Test the events built from GitHub release download counts"
 run = "scripts/test-publish-release-downloads.sh"
 
+[tasks."test:claude-plugin"]
+description = "Type-check and test the Claude Code plugin's TypeScript module (needs the claude CLI; no login, no model calls)"
+# validate --strict type-checks hooks/*.ts; plugin test runs hooks/*.test.ts.
+run = [
+  "claude plugin validate --strict plugins/claude-code",
+  "claude plugin validate --strict .",
+  "claude plugin test plugins/claude-code",
+]
+
 [tasks.check]
 description = "Run formatting, linting, and CI tests"
 depends = ["fmt", "lint", "test:ci"]

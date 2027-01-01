@@ -274,6 +274,18 @@ jobs:
             mise run test:e2e --agent "$RUNNER_AGENT" "$TEST_FILTER"
           fi
 
+      # The Claude Code plugin's TypeScript module against the latest Claude
+      # Code, which this leg installed. ci.yml's required test-claude-plugin
+      # job runs the same task on a pinned, checksummed release; this step is
+      # what catches a Claude Code release that breaks the young plugin APIs
+      # the module uses. No login and no model call, so it gets no key. It
+      # runs whatever the E2E tests did, and fails the leg on its own.
+      - name: Claude Code plugin module on the latest Claude Code
+        if: ${{ !cancelled() && matrix.agent == 'claude-code' }}
+        run: |
+          claude --version
+          mise run test:claude-plugin
+
       # opencode writes nothing to stdout or stderr while it stalls during
       # startup, so a hung `opencode run` reaches us as an empty-output SIGKILL
       # naming no cause — which is exactly how the 2026-09-03 red streak looked

@@ -198,6 +198,8 @@ Copilot, and OpenCode rather than using Unix shell installers.
 
 Every E2E workflow installs the latest release of each agent. Do not pin an agent version, not even to get a red run green. E2E exists to tell us when an agent release breaks our integration, and a pin hides exactly that release. When a new release breaks a leg, fix the integration, or report the breakage upstream and leave the leg red. Do not install an older version instead.
 
+Outside the E2E workflows, `ci.yml`'s required `test-claude-plugin` job pins Claude Code to one release checked against a fixed SHA-256, so a required PR check never runs an installer script or a binary that changed after review. That pin does not hide a breaking release: the `claude-code` leg of `e2e.yml` runs the same `mise run test:claude-plugin` against the latest Claude Code it installs. Do not remove either side.
+
 Separate legs per major version are the one exception. Each leg installs the latest release of its own major: the `opencode` leg installs `opencode-ai` (OpenCode 1) and `opencode-2` installs `@opencode/cli` (OpenCode 2). The "Check OpenCode major version" step fails a leg that resolves the other major, so if a package moves to the next major, the leg goes red instead of silently testing the wrong one. Antigravity cannot be pinned at all, because agy updates itself in place on launch.
 
 Because each leg runs whatever its vendor ships that day, each leg gets only its own agent's credentials, and bootstraps only its own agent (`go run ./e2e/bootstrap <agent>`). A new agent's key goes into the `e2e.yml` Bootstrap agent and Run E2E Tests steps, gated on that agent's legs.
