@@ -903,6 +903,9 @@ func (s *ManualCommitStrategy) condenseSession(ctx context.Context, repo *git.Re
 	if len(sessionData.Prompts) == 0 {
 		sessionData.Prompts = storedSessionPrompts(ctx, store, checkpointID, state.SessionID)
 	}
+	if len(sessionData.Prompts) == 0 && len(sessionData.Transcript) > 0 && stampedFor && o.writtenByCommit != "" {
+		sessionData.Prompts = messageOnlyAmendPrompts(ctx, repo, store, state, checkpointID, o.writtenByCommit)
+	}
 
 	writeOpts, newSkillEvents := buildCondensationWriteOptions(
 		ctx, repo, state, sessionData, redactedTranscript, extractedAssets,
@@ -1870,6 +1873,53 @@ func resolveCondensationPrompts(ctx context.Context, ag agent.Agent, transcript 
 		}
 	}
 	return resolvePromptsFromLateFlushedTranscript(ctx, ag, transcriptPath, offset)
+}
+
+// With "commit --amend -m", Git reports the same prepare-commit-msg source as
+// a new commit. The agent can get a fresh checkpoint after its prompt was
+// already consumed. Only post-commit can verify a message-only replacement.
+func messageOnlyAmendPrompts(ctx context.Context, repo *git.Repository, store cpkg.PersistentStore, state *SessionState, next id.CheckpointID, writtenBy string) []string {
+	prior := state.LastCheckpointID
+	if !state.Phase.IsActive() || state.TurnID == "" || prior.IsEmpty() || prior == next {
+		return nil
+	}
+	entries := headReflog(ctx)
+	if len(entries) == 0 || reflogAction(entries[0].msg) != "commit (amend)" {
+		return nil
+	}
+	change := entries[0]
+	if change.newHash.String() != writtenBy || change.oldHash.String() != state.BaseCommit {
+		return nil
+	}
+	old, err := repo.CommitObject(change.oldHash)
+	if err != nil || old.NumParents() > 1 || !slices.Equal(LinkedCheckpoints(ctx, old.Message), []id.CheckpointID{prior}) {
+		return nil
+	}
+	current, err := repo.CommitObject(change.newHash)
+	if err != nil || current.TreeHash != old.TreeHash || !slices.Equal(current.ParentHashes, old.ParentHashes) ||
+		!slices.Equal(LinkedCheckpoints(ctx, current.Message), []id.CheckpointID{next}) {
+		return nil
+	}
+	deleted, err := cpkg.LoadDeletedCheckpoints(ctx)
+	if err != nil || deleted.Contains(prior) {
+		return nil
+	}
+	summary, err := store.Read(ctx, prior)
+	if err != nil || summary == nil || len(summary.Sessions) != 1 || !slices.Contains(summary.WrittenByCommits, state.BaseCommit) {
+		return nil
+	}
+	meta, prompts, err := store.ReadSessionMetadataAndPrompts(ctx, prior, 0)
+	if err != nil || meta == nil || meta.CheckpointID != prior || meta.SessionID != state.SessionID ||
+		meta.TurnID != state.TurnID || meta.Agent != state.AgentType {
+		return nil
+	}
+	// A prior checkpoint can hold more than one prompt. Do not guess which
+	// one belongs to this turn.
+	saved := splitPromptContent(prompts)
+	if len(saved) != 1 {
+		return nil
+	}
+	return saved
 }
 
 // storedSessionPrompts returns the prompts sessionID already has in checkpointID,
