@@ -18,8 +18,9 @@
 //   child gets ENTIRE_TOKEN_STORE=file, no question asked.
 // - Linux or WSL without a D-Bus session (SSH boxes, containers) most likely
 //   has no usable keyring either: the person is asked once, and a file
-//   choice is saved as "token_store" in the CLI's config.json so every later
-//   `entire` finds the login.
+//   choice is saved as "token_store" in a new config.json for the CLI, so
+//   every later `entire` finds the login. A config.json already there is
+//   never rewritten: the person is told what to add.
 // - Anywhere else, or when the person or config already chose: the CLI's
 //   default.
 
@@ -285,6 +286,8 @@ async function keyringUnlikely($: EngineInterface): Promise<false | string | und
     if (await $.env.get("ENTIRE_TOKEN_STORE")) return false;
     const path = await configPath($);
     if (path && (await $.fs.exists(path))) {
+      // The CLI refuses a linked config.json as it does an unparsable one.
+      if ((await $.fs.stat(path)).isLink) return false;
       const parsed = parseConfig(await $.fs.read(path));
       if (parsed === undefined || "token_store" in parsed) return false;
     }
@@ -317,6 +320,13 @@ function parseConfig(text: string): Record<string, unknown> | undefined {
  * findable by every later `entire` (Claude's commands, hooks, git-remote-entire),
  * and sets ENTIRE_TOKEN_STORE for this session either way. Answers a line for
  * the person when the choice could not be saved.
+ *
+ * Only a config.json that is not there yet is written, by one writer alone
+ * (`ifVersion: 0`). One already there is left as it is: the CLI never writes
+ * config.json, so whoever does (the person's editor, another session) could
+ * change it between any check and a replacement, and the replacement would
+ * drop that change. Nothing can make a replacement conditional on such a
+ * writer, so the person is told what to add instead.
  */
 async function rememberFileStore($: EngineInterface, path: string | undefined): Promise<string> {
   // The child gets it in its own environment regardless; a held or refused
@@ -327,69 +337,34 @@ async function rememberFileStore($: EngineInterface, path: string | undefined): 
   } catch {
     sessionKeeps = false;
   }
-  const where = path ?? "the Entire config.json";
-  const unsaved = sessionKeeps
-    ? `Entire will keep this login in a file for this session only: put {"token_store": "file"} in ${where} so later sessions find it.`
-    : `Entire will keep this login in a file, but later \`entire\` commands will not find it until you put {"token_store": "file"} in ${where}.`;
-  if (!path) return unsaved;
+  const unsaved = (how: string) =>
+    sessionKeeps
+      ? `Entire will keep this login in a file for this session only: ${how} so later sessions find it.`
+      : `Entire will keep this login in a file, but later \`entire\` commands will not find it until you ${how}.`;
+  if (!path) return unsaved('put {"token_store": "file"} in the Entire config.json');
   try {
-    if (!(await $.fs.exists(path))) {
-      const created = await $.fs.write(path, '{"token_store":"file"}\n', { ifVersion: 0 });
-      if (created.isSet) return savedNote(path);
-      // Another writer created it meanwhile: add to what it wrote.
-    }
-    return (await mergeFileStore($, path)) ? savedNote(path) : unsaved;
+    if ((await $.fs.write(path, '{"token_store":"file"}\n', { ifVersion: 0 })).isSet) return savedNote(path);
   } catch {
-    return unsaved;
+    // A link or a directory there, or no write possible: looked at below.
   }
-}
-
-/**
- * Adds "token_store": "file" to an existing config.json, keeping its other
- * keys. Every `entire` reads the file, and a plain write can leave it empty or
- * half written (for good, when it fails), so the new text goes to a temporary
- * file of this writer's own, created exclusively, and lands by rename; only
- * while config.json still stands as it was read: when another writer changed
- * it meanwhile, nothing is replaced, and it counts as saved only if that
- * writer set the file store too. Answers whether the file store is set.
- */
-async function mergeFileStore($: EngineInterface, path: string): Promise<boolean> {
-  const before = await $.fs.stat(path);
-  // The CLI refuses a linked config.json; leave one alone.
-  if (before.isLink) return false;
-  const parsed = parseConfig(await $.fs.read(path));
-  if (parsed === undefined) return false;
-  if (parsed.token_store === "file") return true;
-  const tmp = `${path}.${uniqueSuffix()}.tmp`;
-  let written = false;
+  // There already, or created by another writer meanwhile: saved only when
+  // it sets the file store itself (the CLI refuses a linked config.json).
+  // What is not a JSON object there now (a write cut short, this one's own
+  // included, or a link) is named as such: adding to it would not help.
+  let there = false;
+  let parsed: Record<string, unknown> | undefined;
   try {
-    const created = await $.fs.write(tmp, `${JSON.stringify({ ...parsed, token_store: "file" }, null, 2)}\n`, { ifVersion: 0 });
-    if (!created.isSet) return false;
-    written = true;
-    const now = await $.fs.stat(path);
-    if (now.isLink || !sameFile(before, now)) {
-      return parseConfig(await $.fs.read(path))?.token_store === "file";
-    }
-    await $.fs.rename(tmp, path);
-    written = false;
-    return true;
-  } finally {
-    // Only this writer's own temporary file, never another's.
-    if (written) await $.fs.remove(tmp).catch(() => undefined);
+    const stat = await $.fs.stat(path);
+    there = true;
+    parsed = stat.isLink ? undefined : parseConfig(await $.fs.read(path));
+  } catch {
+    // Unreadable: not saved.
   }
-}
-
-/** A name no other writer, in this session or another, picks at the same time. */
-function uniqueSuffix(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-type FileStamp = { version?: number; mtimeMs: number; size: number };
-
-/** Whether a file still stands as it did: by version where the engine gives one, else by time and size. */
-function sameFile(a: FileStamp, b: FileStamp): boolean {
-  if (a.version !== undefined && b.version !== undefined) return a.version === b.version;
-  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+  if (parsed?.token_store === "file") return savedNote(path);
+  if (!there) return unsaved(`put {"token_store": "file"} in ${path}`);
+  return unsaved(
+    parsed ? `add "token_store": "file" to ${path}` : `replace ${path}, which is not a regular file holding a JSON object now, with {"token_store": "file"}`,
+  );
 }
 
 function savedNote(path: string): string {
