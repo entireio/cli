@@ -93,6 +93,8 @@ func hookUnchanged(root *os.Root, name string, class hookClassification) bool {
 		return carriesEntireMarker(root, name)
 	case hookAbsent:
 		return !hookFileExists(root, name)
+	case hookInline:
+		return false // inline hooks never go through a standalone wrapper write
 	}
 	return false
 }
@@ -362,10 +364,10 @@ func sameHookFile(root *os.Root, a, b string) bool {
 	return errA == nil && errB == nil && bytes.Equal(dataA, dataB)
 }
 
-// carriesEntireMarker: name is a regular file containing Entire's marker.
+// carriesEntireMarker identifies standalone Entire hooks that may be replaced.
 func carriesEntireMarker(root *os.Root, name string) bool {
 	data, err := osroot.ReadFileNoFollow(root, name)
-	return err == nil && bytes.Contains(data, []byte(entireHookMarker))
+	return err == nil && bytes.Contains(data, []byte(entireHookMarker)) && !hasInlineHook(string(data))
 }
 
 // Header lines of pre-commit's wrapper and of prek's, which reimplements

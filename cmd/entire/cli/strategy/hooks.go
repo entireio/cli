@@ -59,8 +59,9 @@ func ManagedGitHookNames() []string {
 
 // hookSpec defines a git hook's name and content template (without chain call).
 type hookSpec struct {
-	name    string
-	content string
+	name      string
+	content   string
+	indexMode string // empty for hooks outside the index
 }
 
 // GetGitDir returns the actual git directory path by delegating to git itself.
@@ -383,6 +384,8 @@ const (
 	hookAbsent hookClassification = iota
 	// hookOurs: a regular file carrying Entire's marker.
 	hookOurs
+	// hookInline: a project hook with an Entire block after its shebang.
+	hookInline
 	// hookForeign: something that is not Entire's -- a script another tool or
 	// the user wrote, or a symlink, which Entire never installs.
 	hookForeign
@@ -410,7 +413,11 @@ func classifyExistingHook(root *os.Root, name string) (hookClassification, error
 	data, err := osroot.ReadFileNoFollow(root, name)
 	switch {
 	case err == nil:
-		if strings.Contains(string(data), entireHookMarker) {
+		content := string(data)
+		if hasInlineHook(content) {
+			return hookInline, nil
+		}
+		if strings.Contains(content, entireHookMarker) {
 			return hookOurs, nil
 		}
 		return hookForeign, nil
@@ -939,6 +946,9 @@ func installGitHooks(ctx context.Context, silent, absolutePath, onlyStale bool) 
 			return hookStateIn(root, spec.name) == GitHooksCurrent
 		})
 	}
+	if err := indexGitHooks(ctx, root.Name(), specs); err != nil {
+		return 0, err
+	}
 	installedCount, err := installHooks(ctx, lockRoot, root, hooksDir, specs, time.Now())
 	if err != nil {
 		return installedCount, err
@@ -975,90 +985,109 @@ func installHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string,
 	}
 	installedCount := 0
 	for _, spec := range specs {
-		backupName := spec.name + backupSuffix
-
-		reclaimed, err := reclaimFromPreCommit(root, spec.name)
+		written, err := installHook(ctx, root, hooksDir, spec, now)
 		if err != nil {
-			return installedCount, fmt.Errorf("failed to take %s back from pre-commit or prek: %w", spec.name, err)
-		}
-		if reclaimed {
-			fmt.Fprintf(stderrWriter, "[entire] pre-commit or prek had moved Entire's %s hook to %s%s; Entire's hook is back and runs that manager's hook after it.\n", spec.name, spec.name, legacySuffix)
-			logging.Info(ctx, "git hook reclaimed from pre-commit or prek", slog.String("hook", spec.name))
-		}
-		wrapped, err := reclaimFromWrappers(root, spec.name)
-		if err != nil {
-			return installedCount, fmt.Errorf("failed to take %s back from the hook manager that moved it: %w", spec.name, err)
-		}
-		if wrapped.changed() {
-			var older []string
-			if len(wrapped.placeholder) > 0 {
-				older = olderCopiesOf(root, spec.name)
-			}
-			fmt.Fprint(stderrWriter, wrapped.notice(spec.name, older))
-			logging.Info(ctx, "git hook reclaimed from a hook manager's wrapper", slog.String("hook", spec.name),
-				slog.String("user_hook_copies", strings.Join(wrapped.userHook, ",")),
-				slog.String("placeholder_copies", strings.Join(wrapped.placeholder, ",")))
-		}
-
-		// Back up existing non-Entire hooks. A symlinked hook is one of those:
-		// Entire never installs a link, so it belongs to the user or another
-		// tool. Refusing to read through it must not mean quietly replacing it,
-		// and the backup keeps the link itself, which the generated chain call
-		// then invokes exactly as it would a script.
-		//
-		// A hook that cannot be classified at all stops the install for that
-		// hook rather than being treated as absent; see classifyExistingHook.
-		class, classErr := classifyExistingHook(root, spec.name)
-		if classErr != nil {
-			return installedCount, unclassifiableHookError(hooksDir, spec.name, classErr)
-		}
-		if class == hookForeign {
-			action, older, err := prepareHookBackup(root, spec.name, now)
-			if err != nil {
-				return installedCount, fmt.Errorf("failed to back up %s: %w", spec.name, err)
-			}
-			switch action {
-			case backupCreated:
-				fmt.Fprintf(stderrWriter, "[entire] Your %s hook still runs, after Entire's (moved to %s).\n",
-					spec.name, filepath.Join(hooksDir, backupName))
-				logging.Info(ctx, "git hook backed up", slog.String("hook", spec.name))
-			case backupRotated:
-				fmt.Fprintf(stderrWriter, "[entire] %s changed since Entire backed it up. The current version now runs after Entire's; the older copy was kept as %s and no longer runs.\n", spec.name, older)
-				logging.Warn(ctx, "git hook backup rotated; the older copy no longer runs", slog.String("hook", spec.name), slog.String("older_copy", older))
-			case backupReplacedSame:
-			}
-		}
-
-		moved, err := refreshMovedEntireHooks(root, spec.name, spec.content)
-		if err != nil {
-			return installedCount, fmt.Errorf("failed to update the copy of Entire's %s hook another tool moved aside: %w", spec.name, err)
-		}
-		if len(moved) > 0 {
-			logging.Info(ctx, "updated moved copies of Entire's git hook", slog.String("hook", spec.name), slog.String("copies", strings.Join(moved, ",")))
-		}
-
-		// Chain to the backup, unless it is Entire's own hook, which would call itself.
-		content := spec.content
-		if hookFileExists(root, backupName) && !carriesEntireMarker(root, backupName) {
-			content = generateChainedContent(spec.content, spec.name)
-		}
-
-		afterHookBackup(spec.name)
-		if !hookUnchanged(root, spec.name, class) {
-			return installedCount, fmt.Errorf("%w: %s changed while Entire was installing its hook; "+
-				"it was left as it is, so re-run 'entire enable' to back it up and chain to it",
-				errHookChangedDuringInstall, filepath.Join(hooksDir, spec.name))
-		}
-
-		written, err := writeHookFile(root, spec.name, content)
-		if err != nil {
-			return installedCount, fmt.Errorf("failed to install %s hook: %w", spec.name, err)
+			return installedCount, err
 		}
 		if written {
 			installedCount++
 		}
 	}
 	return installedCount, nil
+}
+
+func installHook(ctx context.Context, root *os.Root, hooksDir string, spec hookSpec, now time.Time) (bool, error) {
+	if spec.indexMode != "" {
+		handled, written, err := installTrackedHook(root, spec)
+		if err != nil || handled {
+			return written, err
+		}
+	}
+	backupName := spec.name + backupSuffix
+
+	reclaimed, err := reclaimFromPreCommit(root, spec.name)
+	if err != nil {
+		return false, fmt.Errorf("failed to take %s back from pre-commit or prek: %w", spec.name, err)
+	}
+	if reclaimed {
+		fmt.Fprintf(stderrWriter, "[entire] pre-commit or prek had moved Entire's %s hook to %s%s; Entire's hook is back and runs that manager's hook after it.\n", spec.name, spec.name, legacySuffix)
+		logging.Info(ctx, "git hook reclaimed from pre-commit or prek", slog.String("hook", spec.name))
+	}
+	wrapped, err := reclaimFromWrappers(root, spec.name)
+	if err != nil {
+		return false, fmt.Errorf("failed to take %s back from the hook manager that moved it: %w", spec.name, err)
+	}
+	if wrapped.changed() {
+		var older []string
+		if len(wrapped.placeholder) > 0 {
+			older = olderCopiesOf(root, spec.name)
+		}
+		fmt.Fprint(stderrWriter, wrapped.notice(spec.name, older))
+		logging.Info(ctx, "git hook reclaimed from a hook manager's wrapper", slog.String("hook", spec.name),
+			slog.String("user_hook_copies", strings.Join(wrapped.userHook, ",")),
+			slog.String("placeholder_copies", strings.Join(wrapped.placeholder, ",")))
+	}
+
+	// Back up existing non-Entire hooks. A symlinked hook is one of those:
+	// Entire never installs a link, so it belongs to the user or another
+	// tool. Refusing to read through it must not mean quietly replacing it,
+	// and the backup keeps the link itself, which the generated chain call
+	// then invokes exactly as it would a script.
+	//
+	// A hook that cannot be classified at all stops the install for that
+	// hook rather than being treated as absent; see classifyExistingHook.
+	class, classErr := classifyExistingHook(root, spec.name)
+	if classErr != nil {
+		return false, unclassifiableHookError(hooksDir, spec.name, classErr)
+	}
+	if class == hookInline {
+		// The file may have been removed from the index since installation.
+		_, written, err := installTrackedHook(root, spec)
+		return written, err
+	}
+	if class == hookForeign {
+		action, older, err := prepareHookBackup(root, spec.name, now)
+		if err != nil {
+			return false, fmt.Errorf("failed to back up %s: %w", spec.name, err)
+		}
+		switch action {
+		case backupCreated:
+			fmt.Fprintf(stderrWriter, "[entire] Your %s hook still runs, after Entire's (moved to %s).\n",
+				spec.name, filepath.Join(hooksDir, backupName))
+			logging.Info(ctx, "git hook backed up", slog.String("hook", spec.name))
+		case backupRotated:
+			fmt.Fprintf(stderrWriter, "[entire] %s changed since Entire backed it up. The current version now runs after Entire's; the older copy was kept as %s and no longer runs.\n", spec.name, older)
+			logging.Warn(ctx, "git hook backup rotated; the older copy no longer runs", slog.String("hook", spec.name), slog.String("older_copy", older))
+		case backupReplacedSame:
+		}
+	}
+
+	moved, err := refreshMovedEntireHooks(root, spec.name, spec.content)
+	if err != nil {
+		return false, fmt.Errorf("failed to update the copy of Entire's %s hook another tool moved aside: %w", spec.name, err)
+	}
+	if len(moved) > 0 {
+		logging.Info(ctx, "updated moved copies of Entire's git hook", slog.String("hook", spec.name), slog.String("copies", strings.Join(moved, ",")))
+	}
+
+	// Chain to the backup, unless it is Entire's own hook, which would call itself.
+	content := spec.content
+	if hookFileExists(root, backupName) && !carriesEntireMarker(root, backupName) {
+		content = generateChainedContent(spec.content, spec.name)
+	}
+
+	afterHookBackup(spec.name)
+	if !hookUnchanged(root, spec.name, class) {
+		return false, fmt.Errorf("%w: %s changed while Entire was installing its hook; "+
+			"it was left as it is, so re-run 'entire enable' to back it up and chain to it",
+			errHookChangedDuringInstall, filepath.Join(hooksDir, spec.name))
+	}
+
+	written, err := writeHookFile(root, spec.name, content)
+	if err != nil {
+		return false, fmt.Errorf("failed to install %s hook: %w", spec.name, err)
+	}
+	return written, nil
 }
 
 // writeHookFile writes a hook file if it doesn't exist or has different content.
@@ -1169,6 +1198,14 @@ func removeHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string, 
 				hook, classErr, hook, backupSuffix)
 			continue
 		}
+		if class == hookInline {
+			if err := removeInlineHook(root, hook); err != nil {
+				removeErrors = append(removeErrors, fmt.Sprintf("%s: %v", hook, err))
+			} else {
+				res.Removed++
+			}
+			continue
+		}
 		hookIsOurs := class == hookOurs
 		hookExists := class != hookAbsent
 
@@ -1192,18 +1229,12 @@ func removeHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string, 
 			res.Removed++
 		}
 
-		// Restore .pre-entire backup if it exists
-		if hookFileExists(root, backupName) {
-			if hookExists && !hookIsOurs {
-				// A non-Entire hook is present — don't overwrite it with the backup
-				fmt.Fprintf(stderrWriter, "[entire] Warning: %s was modified since install; backup %s%s left in place\n", hook, hook, backupSuffix)
-			} else {
-				if err := root.Rename(backupName, hook); err != nil {
-					removeErrors = append(removeErrors, fmt.Sprintf("restore %s%s: %v", hook, backupSuffix, err))
-				} else {
-					res.Restored = append(res.Restored, hook)
-				}
-			}
+		restored, err := restoreHookBackup(root, hook, hookExists && !hookIsOurs)
+		switch {
+		case err != nil:
+			removeErrors = append(removeErrors, err.Error())
+		case restored:
+			res.Restored = append(res.Restored, hook)
 		}
 	}
 
@@ -1214,6 +1245,21 @@ func removeHooks(ctx context.Context, lockRoot, root *os.Root, hooksDir string, 
 		return res, fmt.Errorf("failed to remove hooks: %s", strings.Join(removeErrors, "; "))
 	}
 	return res, nil
+}
+
+func restoreHookBackup(root *os.Root, hook string, foreignHookPresent bool) (bool, error) {
+	backup := hook + backupSuffix
+	if !hookFileExists(root, backup) {
+		return false, nil
+	}
+	if foreignHookPresent {
+		fmt.Fprintf(stderrWriter, "[entire] Warning: %s was modified since install; backup %s left in place\n", hook, backup)
+		return false, nil
+	}
+	if err := root.Rename(backup, hook); err != nil {
+		return false, fmt.Errorf("restore %s: %w", backup, err)
+	}
+	return true, nil
 }
 
 // generateChainedContent appends a chain call to the base hook content,
@@ -1264,10 +1310,12 @@ fi
 `, chainComment, guard, guard, guard, preCommitHeader, backup, prekHeader, backup, keep, keep, redirect, backup, backup, redirect)
 }
 
-func generatePostRewriteChainedContent(baseContent string) string {
-	const original = `hooks git post-rewrite "$1" 2>/dev/null || true`
-	const replacement = `hooks git post-rewrite "$1" < "$_entire_stdin" 2>/dev/null || true`
+const (
+	postRewriteInvocation       = `hooks git post-rewrite "$1" 2>/dev/null || true`
+	postRewriteInvocationReplay = `hooks git post-rewrite "$1" < "$_entire_stdin" 2>/dev/null || true`
+)
 
+func generatePostRewriteChainedContent(baseContent string) string {
 	replayPrefix := `#!/bin/sh
 _entire_stdin="$(mktemp "${TMPDIR:-/tmp}/entire-post-rewrite.XXXXXX")"
 cat > "$_entire_stdin"
@@ -1275,7 +1323,7 @@ trap 'rm -f "$_entire_stdin"' EXIT
 `
 
 	body := strings.TrimPrefix(baseContent, "#!/bin/sh\n")
-	body = strings.Replace(body, original, replacement, 1)
+	body = strings.Replace(body, postRewriteInvocation, postRewriteInvocationReplay, 1)
 
 	return replayPrefix + body + "\n" + chainCall(postRewriteHook, ` < "$_entire_stdin"`)
 }
