@@ -28,6 +28,8 @@ const externalHookAnnotation = "entire_external_agent_hook"
 // developer's machine have names made of words, such as snowy-efraasia.
 var devinCloudSessionID = regexp.MustCompile(`^devin-[0-9a-f]{32}$`)
 
+const devinCloudRepoEnv = "ENTIRE_DEVIN_CLOUD_REPO"
+
 // runHookInRepo runs `entire <args>` in dir and returns what it printed to
 // stderr. Swappable in tests.
 var runHookInRepo = func(ctx context.Context, dir string, args []string, stdin []byte) ([]byte, error) {
@@ -55,6 +57,7 @@ var runHookInRepo = func(ctx context.Context, dir string, args []string, stdin [
 // without this such a hook fails as an unknown agent and the session is never
 // recorded. A prompt does not say which repository it is about. So each one
 // follows the session, and a checkpoint is only made where Devin commits.
+// A cloud environment can restrict delivery to one child directory by name.
 //
 // It covers only cloud sessions, whose machine is set up for the repositories
 // they work on. On a developer's machine a session started in a folder of
@@ -115,7 +118,13 @@ func reposRecordingExternalAgents(ctx context.Context, parent string) []string {
 		return nil // nothing to choose from: the hook stays where it fired
 	}
 	var repos []string
+	target, scoped := os.LookupEnv(devinCloudRepoEnv)
 	for _, entry := range entries {
+		// Compare the name exactly before touching a repository. Empty names,
+		// path fragments and missing targets must never broaden the selection.
+		if scoped && entry.Name() != target {
+			continue
+		}
 		dir := filepath.Join(parent, entry.Name())
 		if entry.IsDir() && holdsEntireRepo(dir) && moveTo(dir) && recordsExternalAgents(ctx, dir) {
 			repos = append(repos, dir)

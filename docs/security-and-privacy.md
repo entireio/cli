@@ -540,6 +540,21 @@ entry resolves against the process's working directory, which for a git hook is
 whatever repository the caller was standing in, so a file committed to that
 repository would otherwise be a binary Entire executes.
 
+### Devin cloud hooks above multiple repositories
+
+When Devin fires a cloud hook in the directory above its clones, Entire sends
+the event to every direct child repository with Entire and external agents
+enabled. Each can retain prompts and tool output locally. Its checkpoints
+can include text from other repositories in the same session.
+
+To route these events to one clone, set `ENTIRE_DEVIN_CLOUD_REPO` in the
+environment inherited by the hooks before starting the session. For
+`~/repos/my-app`, set it to `my-app`. An empty value, a missing directory,
+a path such as `./my-app`, or a clone without local opt-in selects nothing.
+Unset it to restore delivery to all eligible clones. This selects where the
+session is saved. A prompt or tool result can still describe other repositories.
+Hooks that already run inside a repository use its normal local settings.
+
 ## Why agent instruction fields are local-only
 
 Every review `prompt` (per-agent and judge, in

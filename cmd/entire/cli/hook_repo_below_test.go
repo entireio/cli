@@ -42,6 +42,7 @@ func newRepoBelow(t *testing.T, parent, name, settings string) string {
 // Uses t.Chdir — do NOT add t.Parallel().
 func TestEnterRepoBelow(t *testing.T) {
 	gitenv.IsolateRepository(t)
+	unsetEnv(t, devinCloudRepoEnv)
 	devinStop := []string{"devin", "stop"}
 	tests := map[string]struct {
 		setup func(t *testing.T, parent string)
@@ -77,6 +78,37 @@ func TestEnterRepoBelow(t *testing.T) {
 			},
 			want:   "app",
 			others: []string{"web", "zoo"},
+		},
+		"cloud target among enabled siblings": {
+			setup: func(t *testing.T, p string) {
+				t.Helper()
+				t.Setenv(devinCloudRepoEnv, "web app")
+				newRepoBelow(t, p, "api", externalAgentsOn)
+				newRepoBelow(t, p, "web app", externalAgentsOn)
+			},
+			want: "web app",
+		},
+		"target lacks local opt-in": {
+			setup: func(t *testing.T, p string) {
+				t.Helper()
+				t.Setenv(devinCloudRepoEnv, "web")
+				newRepoBelow(t, p, "api", externalAgentsOn)
+				newRepoBelow(t, p, "web", `{"enabled":true}`)
+			},
+		},
+		"empty cloud target": {
+			setup: func(t *testing.T, p string) {
+				t.Helper()
+				t.Setenv(devinCloudRepoEnv, "")
+				newRepoBelow(t, p, "api", externalAgentsOn)
+			},
+		},
+		"cloud target with path components": {
+			setup: func(t *testing.T, p string) {
+				t.Helper()
+				t.Setenv(devinCloudRepoEnv, "app/../api")
+				newRepoBelow(t, p, "api", externalAgentsOn)
+			},
 		},
 		"none": {setup: func(*testing.T, string) {}},
 		"a grant that is committed": {
@@ -180,6 +212,7 @@ func stubRunHookInRepo(t *testing.T, run func(dir string, args []string, stdin [
 // t.Chdir — do NOT add t.Parallel().
 func TestEnterRepoBelow_FailureElsewhereIsReported(t *testing.T) {
 	gitenv.IsolateRepository(t)
+	unsetEnv(t, devinCloudRepoEnv)
 	parent := t.TempDir()
 	app := newRepoBelow(t, parent, "app", externalAgentsOn)
 	newRepoBelow(t, parent, "web", externalAgentsOn)
@@ -202,6 +235,7 @@ func TestEnterRepoBelow_FailureElsewhereIsReported(t *testing.T) {
 // Only the hooks Devin fires for itself move. Uses t.Chdir — do NOT add t.Parallel().
 func TestEnterRepoBelow_OtherCommandsStay(t *testing.T) {
 	gitenv.IsolateRepository(t)
+	unsetEnv(t, devinCloudRepoEnv)
 	parent := t.TempDir()
 	newRepoBelow(t, parent, "app", externalAgentsOn)
 	t.Chdir(parent)
@@ -222,6 +256,7 @@ func TestEnterRepoBelow_OtherCommandsStay(t *testing.T) {
 // Devin's cloud runs hooks in the directory the repositories are cloned into.
 func TestHooksCmd_ExternalAgentHookFiredAboveItsRepository(t *testing.T) {
 	// Cannot use t.Parallel: mutates $PATH, cwd, env, and the agent registry.
+	unsetEnv(t, devinCloudRepoEnv)
 	pluginDir, _, runLog := setupDevinPluginTest(t)
 	prependPath(t, pluginDir)
 	parent := t.TempDir()
