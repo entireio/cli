@@ -136,6 +136,31 @@ func TestGrokAdapter_MatchesConvert(t *testing.T) {
 	}
 }
 
+// A last line without its newline is held until Flush, which reads it once.
+func TestGrokAdapter_FlushReadsTrailingLine(t *testing.T) {
+	t.Parallel()
+	in := `{"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}
+{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"bye"}}}}`
+	opts := Options{Agent: "grok", CLIVersion: "1.0"}
+	want, err := Convert([]byte(in), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := NewGrokAdapter()
+	records := adapter.Feed([]byte(in))
+	if n := adapter.Lines(); n != 1 {
+		t.Errorf("lines before Flush = %d, want 1", n)
+	}
+	records = append(records, adapter.Flush()...)
+	got, err := Fold(records, opts)
+	if err != nil || string(got) != string(want) {
+		t.Errorf("got %s (err %v), want %s", got, err, want)
+	}
+	if again := adapter.Flush(); len(again) != 0 || adapter.Lines() != 2 {
+		t.Errorf("second Flush = %v, lines = %d; want none and 2", again, adapter.Lines())
+	}
+}
+
 // /rewind undoes a turn and every later one; the next prompt reuses its index.
 func TestConvert_GrokRewind(t *testing.T) {
 	t.Parallel()

@@ -348,7 +348,7 @@ func NewGrokAdapter() *GrokAdapter {
 
 // Feed consumes the next chunk of the transcript and returns the records
 // implied by every line it completed. A trailing partial line is held until a
-// later chunk completes it.
+// later chunk completes it, or until Flush.
 func (a *GrokAdapter) Feed(chunk []byte) []Record {
 	a.reader.out = nil
 	a.lines.feed(chunk, func(line []byte) bool {
@@ -356,6 +356,23 @@ func (a *GrokAdapter) Feed(chunk []byte) []Record {
 		return true
 	})
 	return a.reader.out
+}
+
+// Flush treats a held partial line as complete. Call it only once the
+// transcript is final; while Grok is still writing, a partial line is usually
+// an unfinished write.
+func (a *GrokAdapter) Flush() []Record {
+	a.reader.out = nil
+	if line := a.lines.flush(); line != nil {
+		a.reader.update(line)
+	}
+	return a.reader.out
+}
+
+// Lines returns the number of source lines consumed so far, a partial one
+// only once Flush has consumed it.
+func (a *GrokAdapter) Lines() int {
+	return a.reader.line
 }
 
 // grokMessage is one message: a prompt, or the text the model wrote and the
