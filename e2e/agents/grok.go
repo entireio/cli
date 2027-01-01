@@ -166,6 +166,13 @@ func seedGrokHome(home, projectDir string) error {
 	return nil
 }
 
+func (g *Grok) NewHome(string) (string, error) {
+	home, _, err := grokHome()
+	return home, err
+}
+
+func (g *Grok) HomeEnv(home string) []string { return []string{"GROK_HOME=" + home} }
+
 func (g *Grok) RunPrompt(ctx context.Context, dir string, prompt string, opts ...Option) (Output, error) {
 	cfg := &runConfig{}
 	for _, o := range opts {
@@ -179,11 +186,15 @@ func (g *Grok) RunPrompt(ctx context.Context, dir string, prompt string, opts ..
 	promptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	home, cleanup, err := grokHome()
-	if err != nil {
-		return Output{}, fmt.Errorf("create grok home: %w", err)
+	home := cfg.Home
+	if home == "" {
+		var cleanup func()
+		home, cleanup, err = grokHome()
+		if err != nil {
+			return Output{}, fmt.Errorf("create grok home: %w", err)
+		}
+		defer cleanup()
 	}
-	defer cleanup()
 
 	absDir, err := filepath.Abs(dir)
 	if err != nil {

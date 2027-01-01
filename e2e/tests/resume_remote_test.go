@@ -74,6 +74,13 @@ func TestResumeFromClonedRepo(t *testing.T) {
 
 		// Run resume from the clone — should fetch metadata and succeed.
 		out, err := entire.Resume(cloneDir, "feature")
+		if s.Agent.Name() == "grok" && err != nil {
+			// Grok 2 resumes from a database that is not in the checkpoint, so
+			// a teammate is told why instead of getting a session that won't open.
+			require.Contains(t, out, "can only resume a session on the machine that ran it")
+			assert.True(t, testutil.CheckpointsPresent(cloneDir), "checkpoint metadata should exist locally after resume")
+			return
+		}
 		require.NoError(t, err, "entire resume failed in clone: %s", out)
 
 		current := testutil.GitOutput(t, cloneDir, "branch", "--show-current")
@@ -95,6 +102,7 @@ func TestResumeFromClonedRepo(t *testing.T) {
 // (fetch updates local to latest).
 func TestResumeMetadataBranchAlreadyLocal(t *testing.T) {
 	testutil.ForEachAgent(t, 3*time.Minute, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
+		opts, homeEnv := localSessionHome(t, s)
 		mainBranch := testutil.GitOutput(t, s.Dir, "branch", "--show-current")
 
 		// Commit files from `entire enable` so main has a clean working tree.
@@ -105,7 +113,7 @@ func TestResumeMetadataBranchAlreadyLocal(t *testing.T) {
 		s.Git(t, "checkout", "-b", "feature")
 
 		_, err := s.RunPrompt(t, ctx,
-			"create a file at docs/hello.md with a paragraph about greetings. Do not ask for confirmation, just make the change.")
+			"create a file at docs/hello.md with a paragraph about greetings. Do not ask for confirmation, just make the change.", opts...)
 		if err != nil {
 			t.Fatalf("agent failed: %v", err)
 		}
@@ -118,7 +126,7 @@ func TestResumeMetadataBranchAlreadyLocal(t *testing.T) {
 		// The metadata branch exists locally (was created during commit).
 		s.Git(t, "checkout", mainBranch)
 
-		out, err := entire.Resume(s.Dir, "feature")
+		out, err := entire.ResumeWithEnv(s.Dir, "feature", homeEnv)
 		require.NoError(t, err, "entire resume failed: %s", out)
 
 		current := testutil.GitOutput(t, s.Dir, "branch", "--show-current")
