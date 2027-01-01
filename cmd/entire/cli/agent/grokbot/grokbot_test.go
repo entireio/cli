@@ -24,5 +24,9 @@ func TestExcerptForCommit_OnlyFromTheChatItself(t *testing.T) {
 	t.Setenv(chatIDEnvVar, "another-chat")
 	t.Setenv(requestIDEnvVar, "r1")
 	_, err := (&Agent{}).ExcerptForCommit(t.Context(), agent.CommitExcerptRequest{SessionID: testChat})
-	require.Error(t, err)
+	if Supported() {
+		require.ErrorContains(t, err, "from that chat")
+	} else {
+		require.ErrorContains(t, err, "only on a Mac")
+	}
 }

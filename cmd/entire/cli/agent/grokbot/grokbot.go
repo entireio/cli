@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
@@ -44,8 +45,11 @@ var (
 	_ agent.CallerSessionIdentifier = (*Agent)(nil)
 )
 
-// Supported reports whether the app's chats can be read on this OS.
-func Supported() bool { return runtime.GOOS == "darwin" }
+// Supported reports whether the app's chats can be read on this OS. Tests write
+// their own chats, so they run on Linux too, where CI is.
+func Supported() bool {
+	return runtime.GOOS == "darwin" || (testing.Testing() && runtime.GOOS != "windows")
+}
 
 func (*Agent) Name() types.AgentName   { return agent.AgentNameGrokBot }
 func (*Agent) Type() types.AgentType   { return agent.AgentTypeGrokBot }

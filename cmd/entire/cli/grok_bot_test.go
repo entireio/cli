@@ -26,7 +26,7 @@ const grokBotChat = "138447e7-0982-4760-9be8-94655d67fe34"
 func setupGrokBot(t *testing.T, requests ...string) {
 	t.Helper()
 	if !grokbot.Supported() {
-		t.Skip("Grok Bot is recorded only on macOS")
+		t.Skip("the chat files have no Windows location")
 	}
 	setupAttachTestRepo(t)
 	t.Setenv("HOME", t.TempDir())
@@ -115,6 +115,22 @@ func TestGrokBotAttach_SavesOnlyNewRequestsForThisRepo(t *testing.T) {
 	require.NotContains(t, out, "add one.txt")
 	require.NotContains(t, out, "shorter")
 	require.Equal(t, 1, headCheckpointCount(t))
+}
+
+// A pushed commit's checkpoint uploads at once, so turning recording on is not
+// enough, even when the commit already has a checkpoint to join.
+func TestGrokBotAttach_PushedCommitStillAsks(t *testing.T) {
+	setupGrokBot(t, "add one.txt")
+	require.NoError(t, settings.SetRecordGrokBot(context.Background(), true))
+	commitAt(t, "one.txt")
+	out, err := attachHeadless(t, "attach-before-push", attachOptions{})
+	require.NoError(t, err, out)
+	pushToOrigin(t)
+
+	var buf bytes.Buffer
+	err = runAttach(context.Background(), &buf, &buf, grokBotChat, agent.AgentNameGrokBot, attachOptions{})
+	require.ErrorContains(t, err, "--force", buf.String())
+	require.NotContains(t, buf.String(), "Pushed checkpoint metadata")
 }
 
 func TestGrokBotSetting_CommittedValueIsIgnored(t *testing.T) {

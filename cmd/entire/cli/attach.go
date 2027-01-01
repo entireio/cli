@@ -296,8 +296,9 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	}
 	ag, transcriptPath, transcriptData, window := src.agent, src.path, src.data, src.window
 	// Turning on recording for an excerpting agent was the user's agreement to
-	// link its latest commit. Uploading right away for a pushed one still asks.
-	if src.excerpt && opts.Commit == "" && plan.mode != attachRecordLink {
+	// link its latest commit. For a pushed commit, which can upload right away,
+	// it still asks.
+	if src.excerpt && opts.Commit == "" && plan.mode != attachRecordLink && plan.remote == "" {
 		opts.Force = true
 	}
 
