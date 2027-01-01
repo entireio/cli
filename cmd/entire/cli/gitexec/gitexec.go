@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -39,4 +40,45 @@ func HeadSHA(ctx context.Context, repoRoot string) (string, error) {
 		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// AppendConfigEnv appends config entries (key, value) as GIT_CONFIG_* env vars.
+//
+// Existing GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries are preserved; the new
+// ones are appended from the next free index and GIT_CONFIG_COUNT is updated
+// accordingly. This keeps caller-injected git config (e.g., safe.directory,
+// custom CA settings) intact.
+func AppendConfigEnv(baseEnv []string, entries [][2]string) []string {
+	if len(entries) == 0 {
+		return baseEnv
+	}
+	existingCount := 0
+	for _, e := range baseEnv {
+		rest, ok := strings.CutPrefix(e, "GIT_CONFIG_COUNT=")
+		if !ok {
+			continue
+		}
+		if n, err := strconv.Atoi(rest); err == nil && n > 0 {
+			existingCount = n
+		}
+	}
+
+	// Strip the old GIT_CONFIG_COUNT entry (we'll emit a new one) but keep
+	// GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* entries in place.
+	env := make([]string, 0, len(baseEnv)+1+2*len(entries))
+	for _, e := range baseEnv {
+		if strings.HasPrefix(e, "GIT_CONFIG_COUNT=") {
+			continue
+		}
+		env = append(env, e)
+	}
+
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", existingCount+len(entries)))
+	for i, entry := range entries {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", existingCount+i, entry[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", existingCount+i, entry[1]),
+		)
+	}
+	return env
 }

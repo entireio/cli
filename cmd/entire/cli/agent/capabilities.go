@@ -63,6 +63,7 @@ type CapabilityDeclarer interface {
 //   - TaskTranscriptMatcher
 //   - ToolInvocationScanner
 //   - TranscriptFetcher
+//   - TranscriptFormatChecker
 //   - TranscriptSanitizer
 //   - TurnAnchorInjector
 //   - TurnEndHookTimeouter
@@ -237,6 +238,22 @@ func SanitizeTranscriptForStorage(ag Agent, data []byte) []byte {
 		return data
 	}
 	return sanitized
+}
+
+// AsTranscriptFormatChecker returns the agent as TranscriptFormatChecker if it
+// implements the interface. Built-in only, like TranscriptSanitizer.
+func AsTranscriptFormatChecker(ag Agent) (TranscriptFormatChecker, bool) {
+	return builtinCapability[TranscriptFormatChecker](ag)
+}
+
+// CheckTranscriptFormat returns why data must not be stored as a transcript of
+// ag, or nil for an agent that does not check.
+func CheckTranscriptFormat(ag Agent, data []byte) error {
+	c, ok := AsTranscriptFormatChecker(ag)
+	if !ok {
+		return nil
+	}
+	return c.CheckTranscriptFormat(data) //nolint:wrapcheck // the error is the agent's stated reason
 }
 
 // AsTranscriptFetcher returns the agent as TranscriptFetcher if it implements

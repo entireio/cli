@@ -232,7 +232,7 @@ func TestCaptureTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dst := captureTranscript(context.Background(), "abc-123", src)
+	dst, _ := captureTranscript(context.Background(), "abc-123", src)
 	if dst == "" {
 		t.Fatal("captureTranscript returned empty path")
 	}
@@ -251,10 +251,10 @@ func TestCaptureTranscript(t *testing.T) {
 func TestCaptureTranscript_MissingInputs(t *testing.T) {
 	// Cannot use t.Parallel — t.Chdir.
 	chdirRepo(t)
-	if got := captureTranscript(context.Background(), "", "/some/path"); got != "" {
+	if got, _ := captureTranscript(context.Background(), "", "/some/path"); got != "" {
 		t.Errorf("empty session id should return empty, got %q", got)
 	}
-	if got := captureTranscript(context.Background(), "abc", ""); got != "" {
+	if got, _ := captureTranscript(context.Background(), "abc", ""); got != "" {
 		t.Errorf("empty session file should return empty, got %q", got)
 	}
 }
@@ -279,7 +279,7 @@ func TestCaptureTranscript_RejectsTraversalSessionID(t *testing.T) {
 	}
 
 	for _, bad := range []string{"../victim", "/etc/passwd", "..", "a/b"} {
-		if got := captureTranscript(context.Background(), bad, src); got != "" {
+		if got, _ := captureTranscript(context.Background(), bad, src); got != "" {
 			t.Errorf("captureTranscript(%q) = %q, want \"\" (unsafe ID must be refused)", bad, got)
 		}
 	}

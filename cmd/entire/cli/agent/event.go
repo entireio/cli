@@ -95,6 +95,13 @@ type Event struct {
 	// SessionRef is an agent-specific reference to the transcript (typically a file path).
 	SessionRef string
 
+	// TranscriptRefused, on TurnStart and TurnEnd, means the agent named a
+	// session file that is not in its transcript format, so SessionRef is
+	// empty. Unlike an event that simply has no transcript, the turn's files
+	// are still recorded and its commits still get checkpoints, without a
+	// transcript.
+	TranscriptRefused bool
+
 	// Prompt is the user's prompt text (populated on TurnStart events).
 	Prompt string
 

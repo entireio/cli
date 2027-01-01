@@ -82,8 +82,22 @@ type rolloutSubAgentActivity struct {
 // item_completed line whose item it can read (Kind other included) and that
 // has an ID.
 func DecodeRollout(line []byte) (Item, bool) {
+	return decodeRollout(line, "item_completed")
+}
+
+// DecodeRolloutStart reads an item at issue time. The regular rollout
+// decoder remains completion-only for consumers building compact messages.
+func DecodeRolloutStart(line []byte) (Item, bool) {
+	it, ok := decodeRollout(line, "item_started")
+	if ok {
+		it.Status = StatusInProgress
+	}
+	return it, ok
+}
+
+func decodeRollout(line []byte, event string) (Item, bool) {
 	var l rolloutLine
-	if err := json.Unmarshal(line, &l); err != nil || l.Type != "event_msg" || l.Payload.Type != "item_completed" {
+	if err := json.Unmarshal(line, &l); err != nil || l.Type != "event_msg" || l.Payload.Type != event {
 		return Item{}, false
 	}
 	var head rolloutItem
