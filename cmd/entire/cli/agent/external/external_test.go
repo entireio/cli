@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,59 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
+
+func TestReadHookPayloadLimits(t *testing.T) {
+	const (
+		normal  = 10 << 20
+		maxTool = 16 << 20
+		maxName = 4096 - len("s1p1call1")
+	)
+	// Run these serially. Each subtest decodes a large JSON value.
+	for _, tc := range []struct {
+		name, agent, hook, tool string
+		size                    int
+		wantErr                 bool
+	}{
+		{"verbatim at limit", "devin", "post-tool-use", "exec", normal, false},
+		{"omit only tool data", "devin", "post-tool-use", "exec", normal + 1, false},
+		{"at both limits", "devin", "post-tool-use", strings.Repeat("x", maxName), maxTool, false},
+		{"oversized identity", "devin", "post-tool-use", strings.Repeat("x", maxName+1), normal + 1, true},
+		{"oversized hook", "devin", "post-tool-use", "exec", maxTool + 1, true},
+		{"other hook", "devin", "pre-tool-use", "exec", normal + 1, true},
+		{"other agent", "other", "post-tool-use", "exec", normal + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Agent{info: &InfoResponse{Name: tc.agent}}
+			prefix := `{ "tool_input": {"command":"sensitive"}, "unknown":"private", "tool_response":{"output":"`
+			suffix := `"}, "session_id":"s1", "prompt_id":"p1", "tool_use_id":"call1", "tool_name":"` + tc.tool + `"}`
+			input := prefix + strings.Repeat("x", tc.size-len(prefix)-len(suffix)) + suffix
+			raw, err := e.readHookPayload(tc.hook, strings.NewReader(input))
+			if tc.wantErr {
+				if err == nil || len(raw) != 0 {
+					t.Fatalf("expected rejection, got %d bytes and error %v", len(raw), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.size <= normal {
+				if string(raw) != input {
+					t.Error("ordinary hook changed")
+				}
+				return
+			}
+			want := map[string]string{
+				"session_id": "s1", "prompt_id": "p1", "tool_use_id": "call1", "tool_name": tc.tool,
+				"tool_response": "[Entire] Tool event too large to record. Input and output omitted.",
+			}
+			var got map[string]string
+			if len(raw) > normal || json.Unmarshal(raw, &got) != nil || !maps.Equal(got, want) {
+				t.Errorf("expected only the tool identity and omission notice, got %d bytes", len(raw))
+			}
+		})
+	}
+}
 
 // testBinaryDir creates a temp directory with a mock entire-agent-test binary.
 // The binary is a shell script implementing the protocol.

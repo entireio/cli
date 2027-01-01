@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2245,6 +2246,25 @@ func localExists(ctx context.Context) bool {
 	return settings.IsSetUpLocal(ctx)
 }
 
+// Devin's global plugin can capture sessions without a repository hooks
+// file. Its adapter must still check for unsaved work before uninstall.
+// Keep the installed-hooks probe strict for routing and setup checks.
+func hasDevinCaptureData(ctx context.Context) bool {
+	ag, err := agent.Get(devinAgentName)
+	if err != nil || !external.IsExternal(ag) || ctx.Err() != nil {
+		return false
+	}
+	if _, ok := agent.AsHookSupport(ag); !ok {
+		return false
+	}
+	dir, err := session.GetGitCommonDir(ctx)
+	if err != nil || dir == "" {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(dir, "entire-devin"))
+	return err == nil && info.IsDir()
+}
+
 // runRemoveAgent removes hooks for a specific agent.
 func runRemoveAgent(ctx context.Context, w io.Writer, name string) error {
 	if types.AgentName(name) == retiredGeminiAgentName && !retiredGeminiNameClaimed() {
@@ -2276,7 +2296,7 @@ func runRemoveAgent(ctx context.Context, w io.Writer, name string) error {
 			"agent", name, "error", err)
 		return fmt.Errorf("failed to remove %s hooks: %w", ag.Type(), err)
 	}
-	if !installed {
+	if !installed && !(types.AgentName(name) == devinAgentName && hasDevinCaptureData(ctx)) {
 		fmt.Fprintf(w, "%s hooks are not installed.\n", ag.Type())
 		return nil
 	}
@@ -3359,6 +3379,11 @@ func runUninstall(ctx context.Context, w, errW io.Writer, force bool) error {
 	// One sweep, threaded onwards: each external plugin costs a subprocess to ask,
 	// and the removal below must act on exactly what the summary showed.
 	agHookState := getAgentHookState(ctx)
+	if !slices.Contains(agHookState.installed, devinAgentName) &&
+		!slices.Contains(agHookState.uncheckedNames(), devinAgentName) &&
+		hasDevinCaptureData(ctx) {
+		agHookState.installed = append(agHookState.installed, devinAgentName)
+	}
 	// Separate from the sweep above: Gemini CLI is no longer a registered
 	// agent, but the hooks its support installed can outlive everything else
 	// (a partial uninstall that already removed .entire/, say).
