@@ -11,11 +11,12 @@ import (
 
 // --- Grok Build format support ---
 //
-// Grok keeps two files per session. updates.jsonl, which Entire stores, is a
+// Grok 1 keeps two files per session. updates.jsonl, which Entire stores, is a
 // stream of JSON-RPC notifications whose payload sits at params.update.
 // chat_history.jsonl holds the model-facing messages; checkpoints written
 // through the external entire-agent-grok plugin contain that one, so both are
-// read. The content, never a file name, decides which is which.
+// read. Grok 2 writes Cursor's transcript format instead (IsGrokAgentHost). The
+// content, never a file name, decides which is which.
 
 // GrokUpdate is one entry of a Grok updates.jsonl.
 type GrokUpdate struct {
@@ -235,6 +236,9 @@ func (m GrokHistoryMessage) prompt() string {
 // updates.jsonl. A slice may start with a cut line, so the first line that
 // parses as either decides.
 func IsGrokHistory(content []byte) bool {
+	if IsGrokAgentHost(content) {
+		return false
+	}
 	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
 		if _, _, ok := ParseGrokUpdate(line); ok {
 			return false
@@ -242,6 +246,30 @@ func IsGrokHistory(content []byte) bool {
 		var message GrokHistoryMessage
 		if json.Unmarshal(line, &message) == nil && message.Type != "" {
 			return true
+		}
+	}
+	return false
+}
+
+// IsGrokAgentHost reports whether content is a Grok 2 transcript: Cursor's line
+// format, a message under a top-level role. Of the lines without a role, only
+// the end-of-turn marker can come before one.
+func IsGrokAgentHost(content []byte) bool {
+	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
+		var entry struct {
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Message json.RawMessage `json:"message"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		if entry.Role != "" && len(entry.Message) > 0 {
+			return true
+		}
+		if len(entry.Params) > 0 || (entry.Type != "" && entry.Type != "turn_ended") {
+			return false
 		}
 	}
 	return false
@@ -261,7 +289,7 @@ func isGrokUpdates(content []byte) bool {
 	return false
 }
 
-// GrokPrompts returns the prompts in content, either format. A prompt undone
+// GrokPrompts returns the prompts in content, either Grok 1 format. A prompt undone
 // by /rewind was still typed, so it is included.
 func GrokPrompts(content []byte) []string {
 	var prompts []string
@@ -273,11 +301,14 @@ func GrokPrompts(content []byte) []string {
 	return prompts
 }
 
-// compactGrok converts either Grok format into the compact format by folding
+// compactGrok converts any Grok format into the compact format by folding
 // its records, so checkpoints and live streams share one path. The whole
 // transcript is read even for a slice, since a /rewind in the slice can undo
 // turns that start before it. A message that spans the start is in the slice.
 func compactGrok(content []byte, opts Options) ([]byte, error) {
+	if IsGrokAgentHost(content) {
+		return foldJSONL(SliceFromLine(content, opts.StartLine), opts, NewCursorAdapter())
+	}
 	r := readGrok(content)
 	f := NewFolder(opts)
 	if _, err := f.Apply(r.out); err != nil {

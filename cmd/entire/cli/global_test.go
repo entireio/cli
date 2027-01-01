@@ -120,6 +120,9 @@ func TestMain(m *testing.M) {
 	for _, name := range agent.RelocationEnvVars() {
 		os.Unsetenv(name)
 	}
+	// Whether Cursor's commands run Grok on the developer's machine must not
+	// reach the output of enable, status or doctor.
+	os.Setenv("CURSOR_CONFIG_DIR", filepath.Join(os.TempDir(), "entire-test-no-cursor-config"))
 
 	// Register a default ConfigSource so tests that call ConfigScoped
 	// (directly or indirectly via Commit/CreateTag) don't fail with

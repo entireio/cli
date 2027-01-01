@@ -393,6 +393,12 @@ func WritesUsageAfterTurnEnd(ag Agent) bool {
 	return ok && writer.WritesUsageAfterTurnEnd()
 }
 
+// MovesTranscripts reports whether ag is a TranscriptMover. Built-in only.
+func MovesTranscripts(ag Agent) bool {
+	_, ok := builtinCapability[TranscriptMover](ag)
+	return ok
+}
+
 // TranscriptMoved reports whether a session of ag moves from one transcript file
 // to another with other lines. Built-in only: external agents keep one file.
 func TranscriptMoved(ag Agent, from, to string) bool {

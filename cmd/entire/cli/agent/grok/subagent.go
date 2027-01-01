@@ -23,8 +23,8 @@ const (
 
 // ParentCountsSubagentUsage implements agent.ParentCountsSubagentUsage: the
 // usage Grok reports for a turn includes the subagents the turn waited for. One
-// that outlives the turn is not counted anywhere yet: Grok writes its usage only
-// after its last hook.
+// that outlives the turn is not counted anywhere yet in Grok 1, which writes its
+// usage only after its last hook.
 func (g *GrokAgent) ParentCountsSubagentUsage() bool { return true }
 
 // ResolveSubagentSession finds the session that started the one behind
@@ -33,6 +33,9 @@ func (g *GrokAgent) ParentCountsSubagentUsage() bool { return true }
 // subagents/<child>/meta.json names both. The parent is usually in the child's
 // group; one whose subagent runs in another worktree is in a different group.
 func (g *GrokAgent) ResolveSubagentSession(sessionRef string) (agent.SubagentSessionLink, bool) {
+	if agentHostDir(sessionRef) != "" {
+		return agentHostParent(sessionRef)
+	}
 	base, err := g.GetSessionBaseDir()
 	if err != nil || sessionRef == "" {
 		return agent.SubagentSessionLink{}, false

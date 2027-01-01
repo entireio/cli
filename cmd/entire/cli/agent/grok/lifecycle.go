@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -61,6 +62,9 @@ func (g *GrokAgent) sessionRef(ctx context.Context, in baseHookInput) string {
 	if in.CWD == "" || in.SessionID == "" {
 		return ""
 	}
+	if runsAgentHost() {
+		return g.agentHostSessionRef(in.CWD, in.SessionID, in.SubagentType != "")
+	}
 	store, err := agent.OpenSessionStore(g, in.CWD)
 	if err != nil {
 		logging.Warn(ctx, "grok: failed to resolve session directory", "err", err)
@@ -97,6 +101,7 @@ func (g *GrokAgent) parseTurnStart(ctx context.Context, stdin io.Reader) (*agent
 		SessionID:  raw.SessionID,
 		SessionRef: g.sessionRef(ctx, raw.baseHookInput),
 		Prompt:     transcriptlib.UnwrapGrokPrompt(raw.Prompt),
+		Model:      g.agentHostModel(raw.SessionID),
 		Timestamp:  parseTime(raw.Timestamp),
 	}, nil
 }
@@ -221,11 +226,13 @@ func (g *GrokAgent) parseToolUse(stdin io.Reader) (*agent.Event, error) {
 	if path == "" {
 		return nil, nil //nolint:nilnil // no file touched, no lifecycle action
 	}
+	// Grok 2 joins two IDs for the call with a newline; the first identifies it.
+	toolUseID, _, _ := strings.Cut(raw.ToolUseID, "\n")
 	return &agent.Event{
 		Type:          agent.ToolUse,
 		SessionID:     raw.SessionID,
 		SessionRef:    raw.TranscriptPath,
-		ToolUseID:     raw.ToolUseID,
+		ToolUseID:     toolUseID,
 		CWD:           raw.CWD,
 		ModifiedFiles: []string{path},
 		Timestamp:     parseTime(raw.Timestamp),

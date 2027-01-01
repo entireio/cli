@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
+	"github.com/entireio/cli/cmd/entire/cli/agent/cursor"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
+	"github.com/entireio/cli/cmd/entire/cli/transcript"
 	transcriptlib "github.com/entireio/cli/transcript"
 )
 
@@ -63,9 +65,14 @@ func countLines(data []byte) int {
 func modifiedFilesFrom(data []byte, startOffset int) ([]string, int) {
 	scoped := transcriptlib.SliceFromLine(data, startOffset)
 	var files []string
-	if transcriptlib.IsGrokHistory(scoped) {
+	switch {
+	case transcriptlib.IsGrokAgentHost(scoped):
+		if lines, err := transcript.ParseFromBytes(scoped); err == nil {
+			files = cursor.ExtractModifiedFiles(lines)
+		}
+	case transcriptlib.IsGrokHistory(scoped):
 		files = transcriptlib.GrokHistoryChangedFiles(scoped)
-	} else {
+	default:
 		for line := range bytes.SplitSeq(scoped, []byte{'\n'}) {
 			if update, _, ok := transcriptlib.ParseGrokUpdate(line); ok {
 				files = append(files, update.ChangedFiles()...)
@@ -94,7 +101,37 @@ func (g *GrokAgent) ExtractPrompts(sessionRef string, fromOffset int) ([]string,
 
 // ExtractPromptsFromTranscript implements agent.TranscriptPromptExtractor.
 func (g *GrokAgent) ExtractPromptsFromTranscript(content []byte, fromOffset int) ([]string, error) {
-	return transcriptlib.GrokPrompts(transcriptlib.SliceFromLine(content, fromOffset)), nil
+	scoped := transcriptlib.SliceFromLine(content, fromOffset)
+	if !transcriptlib.IsGrokAgentHost(scoped) {
+		return transcriptlib.GrokPrompts(scoped), nil
+	}
+	lines, err := transcript.ParseFromBytes(scoped)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse transcript: %w", err)
+	}
+	var prompts []string
+	for _, line := range lines {
+		if line.Type != transcriptlib.TypeUser {
+			continue
+		}
+		if prompt := transcript.ExtractUserContent(line.Message); prompt != "" {
+			prompts = append(prompts, prompt)
+		}
+	}
+	return prompts, nil
+}
+
+// turnUsage is what Grok reports for a turn or, in Grok 2, a whole session.
+type turnUsage transcriptlib.GrokUsage
+
+func (u turnUsage) tokens() *agent.TokenUsage {
+	return &agent.TokenUsage{
+		InputTokens:         agent.NonCacheInput(u.InputTokens, u.CachedReadTokens, u.CacheCreationTokens),
+		CacheReadTokens:     u.CachedReadTokens,
+		CacheCreationTokens: u.CacheCreationTokens,
+		OutputTokens:        u.OutputTokens,
+		APICallCount:        max(u.ModelCalls, 1),
+	}
 }
 
 // CalculateTokenUsage sums the turns completed after fromOffset lines.
@@ -114,38 +151,49 @@ func usageIn(data []byte) *agent.TokenUsage {
 		if !ok || update.Kind != transcriptlib.GrokTurnCompleted || update.Usage == nil {
 			continue
 		}
-		usage := update.Usage
-		total = types.AddTokenUsage(total, &agent.TokenUsage{
-			InputTokens:         agent.NonCacheInput(usage.InputTokens, usage.CachedReadTokens, usage.CacheCreationTokens),
-			CacheReadTokens:     usage.CachedReadTokens,
-			CacheCreationTokens: usage.CacheCreationTokens,
-			OutputTokens:        usage.OutputTokens,
-			APICallCount:        max(usage.ModelCalls, 1),
-		})
+		total = types.AddTokenUsage(total, turnUsage(*update.Usage).tokens())
 	}
 	return total
 }
 
-// NewUsageCounter implements agent.UsageCounterSource. Grok reports usage once
-// per turn, not as a running total, including after a resume.
+// NewUsageCounter implements agent.UsageCounterSource. Grok 1 reports usage once
+// per turn in the transcript, not as a running total, including after a resume.
+// Grok 2 keeps the session's total in a usage.json instead.
 func (g *GrokAgent) NewUsageCounter() agent.UsageCounter { return &usageCounter{} }
 
 type usageCounter struct {
 	Total *agent.TokenUsage `json:"total,omitempty"`
+	// Host and Children are what a usage.json holds: the session's own usage
+	// and each subagent's.
+	Host     *agent.TokenUsage            `json:"host,omitempty"`
+	Children map[string]*agent.TokenUsage `json:"children,omitempty"`
 }
 
 func (u *usageCounter) Files(in agent.CumulativeTokenInput) []agent.UsageFile {
+	if usage := agentHostUsagePath(in.TranscriptPath); usage != "" {
+		return []agent.UsageFile{{Path: in.TranscriptPath, NoRestart: true}, {Path: usage, Whole: true}}
+	}
 	return []agent.UsageFile{{Path: in.TranscriptPath}}
 }
 
-func (u *usageCounter) Add(_ string, data []byte) {
+func (u *usageCounter) Add(path string, data []byte) {
+	if filepath.Base(path) == agentHostUsageName {
+		u.Host, u.Children = agentHostUsage(data)
+		return
+	}
 	u.Total = types.AddTokenUsage(u.Total, usageIn(data))
 }
 
-func (u *usageCounter) Reset(string) { u.Total = nil }
+func (u *usageCounter) Reset(path string) {
+	if filepath.Base(path) == agentHostUsageName {
+		u.Host, u.Children = nil, nil
+		return
+	}
+	u.Total = nil
+}
 
 func (u *usageCounter) Totals(context.Context, agent.CumulativeTokenInput) (*agent.TokenUsage, map[string]*agent.TokenUsage) {
-	return u.Total, nil
+	return types.AddTokenUsage(u.Total, u.Host), u.Children
 }
 
 // ExtractModel returns the last model named in the transcript. Hook payloads
@@ -168,9 +216,12 @@ func (g *GrokAgent) ExtractModel(transcriptData []byte) (string, error) {
 
 // TranscriptMoved reports whether a session moves from the chat_history.jsonl the
 // external entire-agent-grok plugin tracked to updates.jsonl, as one that was
-// open when this agent replaced the plugin does. Line offsets in one file mean
-// nothing in the other.
+// open when this agent replaced the plugin does, or between Grok 1's files and
+// Grok 2's. Line offsets in one file mean nothing in the other.
 func (g *GrokAgent) TranscriptMoved(from, to string) bool {
+	if from != "" && to != "" && (agentHostDir(from) == "") != (agentHostDir(to) == "") {
+		return true
+	}
 	return filepath.Base(from) == historyFileName && filepath.Base(to) == transcriptFileName
 }
 

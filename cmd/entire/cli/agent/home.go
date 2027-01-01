@@ -23,6 +23,8 @@ var relocationEnvVars = []string{
 	"CLAUDE_CONFIG_DIR",
 	"CODEX_HOME",
 	"COPILOT_HOME",
+	// Cursor CLI's configuration, not its transcripts (see GetSessionDir there).
+	"CURSOR_CONFIG_DIR",
 	"FACTORY_HOME_OVERRIDE",
 	// Antigravity's agy: hosts such as T3 Code run it under a private home.
 	"GEMINI_HOME",

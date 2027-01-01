@@ -52,6 +52,18 @@ func ProjectTrusted(ctx context.Context) bool {
 	return false
 }
 
+// AgentHostInUse reports whether Grok 2 has run with this Grok home. Unlike
+// Grok 1, it also holds back the user's own hooks ($GROK_HOME/hooks) in an
+// interactive session until the folder is trusted.
+func AgentHostInUse() bool {
+	home, err := grokHome()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(home, agentHostDirName))
+	return err == nil && info.IsDir()
+}
+
 func readTOML(path string, v any) bool {
 	data, err := agent.UserConfigFile{Path: path}.Read()
 	return err == nil && toml.Unmarshal(data, v) == nil

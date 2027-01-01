@@ -825,7 +825,9 @@ type LateUsageWriter interface {
 
 // TranscriptMover is implemented by agents whose open sessions can move to a
 // transcript file with other lines, so offsets into the old one mean nothing in
-// the new one.
+// the new one. Their hooks can also start a turn without knowing the
+// transcript's path, so one a later hook reports is recorded if the session has
+// none that exists.
 type TranscriptMover interface {
 	Agent
 	TranscriptMoved(from, to string) bool

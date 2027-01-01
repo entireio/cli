@@ -1,8 +1,12 @@
 # Grok Build
 
 xAI's terminal coding agent (`grok`). Not `superagent-ai/grok-cli`, an
-unaffiliated project. Facts below were observed on Grok 1.0.60 unless they cite
-its bundled guide (`~/.grok/docs/user-guide/`).
+unaffiliated project. Facts below were observed on Grok 1.0.60 unless they name
+Grok 2 or cite the bundled guide (`~/.grok/docs/user-guide/`).
+
+Grok 2 (observed on 2.0.31) is built on Cursor's agent host. Its hooks are the
+same, but it stores sessions differently (see Grok 2 below). Updating Cursor CLI
+can install it and point Cursor's `agent` and `cursor-agent` commands at it.
 
 ## Hooks
 
@@ -32,15 +36,23 @@ blocks Grok.
 Grok silently skips a project's hooks until the folder is trusted, with
 `/hooks-trust` or `grok --trust` (stored in `$GROK_HOME/trusted_folders.toml`).
 Trust is per checkout, so each worktree needs it. `entire enable`, `status` and
-`doctor` say when the hooks will be skipped. Hooks in `$GROK_HOME/hooks` are
-always trusted; while a folder is untrusted, those record it if global enable is
-on.
+`doctor` say when the hooks will be skipped. Grok 1 always trusts hooks in
+`$GROK_HOME/hooks`; while a folder is untrusted, those record it if global enable
+is on. Grok 2 holds those back too in an interactive session, but not with `-p`.
 
 ### Other agents' hooks
 
 Grok also runs hooks it finds in Claude Code's and Cursor's settings
 (`[compat.claude]` and `[compat.cursor]` in `config.toml` turn that off). A
-Grok payload always has a top-level `hookEventName`.
+Grok payload always has a top-level `hookEventName`. Grok 2 skips Cursor's hooks
+unless `GROK_CURSOR_HOOK_ENTRIES=1` or `[features] cursor_hook_entries` is set.
+
+### Cursor CLI switched to Grok
+
+Cursor records the switch in `grok-switch.json` in its config directory. When its
+`state` is `active` and a repository has Entire's Cursor hooks but no Grok hooks,
+`entire enable`, `status` and `doctor` say that Cursor's command is no longer
+recorded and point at `entire enable --agent grok`.
 
 ## Transcript
 
@@ -58,6 +70,24 @@ encoded name over 255 bytes becomes a slug and hash, with the path in `.cwd`.
 A session the external plugin was recording moves to `updates.jsonl` at its next
 turn, and its offsets restart there because they count lines of the other file.
 
+### Grok 2
+
+Everything is under `$GROK_HOME/agent-host/`, and hooks run with
+`GROK_AGENT_HOST_BACKEND=1`.
+
+| File | Use |
+| --- | --- |
+| `projects/<project>/agent-transcripts/<ID>/<ID>.jsonl` | The transcript, in Cursor's format. `<project>` is the launch directory with every run of other characters replaced by `-`. |
+| `projects/<project>/agent-transcripts/<ID>/subagents/<child>/<child>.jsonl` | A subagent's transcript. Only this path links it to its parent. |
+| `sessions/<ID>/usage.json` | The session's total tokens and those of each turn. The total includes subagents, whose turns are named `usage:<child>:...`. Written before `Stop`. |
+| `sessions/<ID>/grok-session-model` | The model. |
+
+The path in the first hooks is a guess, since they carry none; a later hook
+corrects it. A Grok 2 session can be resumed only on the machine that ran it,
+because it is resumed from a database Entire does not store.
+
+### Usage and subagents
+
 **Tokens.** `turn_completed.usage` is per turn. `inputTokens` includes
 `cachedReadTokens`, so fresh input is the difference.
 
@@ -70,6 +100,8 @@ the turn waited for.
 - Tokens of a background subagent that finishes after its parent's turn. The
   parent's usage leaves them out, and Grok writes the child's own
   `turn_completed` only after the child's last hook, so nothing counts them.
+  Grok 2 adds them to the parent's `usage.json`.
+- Reading a Grok 2 transcript with the streaming `GrokAdapter`.
 - Injecting context, since Grok has no hook output for it.
 - Identifying the calling session from `GROK_SESSION_ID`; the guide documents it
   for hooks only.

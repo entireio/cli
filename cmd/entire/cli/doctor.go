@@ -229,6 +229,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	// Agent-specific: Grok skips project hooks in a folder it does not trust.
 	checkGrokHookTrust(cmd)
+	checkCursorSwitch(cmd)
 
 	// Global enable: every agent's user-level hooks.
 	checkUserLevelHooks(cmd)

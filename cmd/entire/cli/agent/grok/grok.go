@@ -52,6 +52,8 @@ var (
 	_ agent.UsageCounterSource          = (*GrokAgent)(nil)
 	_ agent.LateUsageWriter             = (*GrokAgent)(nil)
 	_ agent.UserHookInstaller           = (*GrokAgent)(nil)
+
+	_ agent.SessionFileCandidatesProvider = (*GrokAgent)(nil)
 )
 
 func (g *GrokAgent) Name() types.AgentName { return agent.AgentNameGrok }
@@ -89,7 +91,7 @@ func (g *GrokAgent) SessionHome() (string, error) { return grokHome() }
 
 // HomeLayout implements agent.HomeLayoutProvider.
 func (g *GrokAgent) HomeLayout() agent.HomeLayout {
-	return agent.HomeLayout{Stores: []string{sessionsDirName}}
+	return agent.HomeLayout{Stores: []string{sessionsDirName, agentHostProjectsStore}}
 }
 
 const (
@@ -197,9 +199,30 @@ func isUnreservedByte(c byte) bool {
 }
 
 // ResolveSessionFile returns the transcript path for a session.
-// Grok stores it as <sessionDir>/<session-id>/updates.jsonl.
+// Grok 1 stores it as <sessionDir>/<session-id>/updates.jsonl; for Grok 2, whose
+// project directories only a search passes here, see agentHostTranscript.
 func (g *GrokAgent) ResolveSessionFile(sessionDir, agentSessionID string) string {
+	return sessionFile(sessionDir, agentSessionID)
+}
+
+func sessionFile(sessionDir, agentSessionID string) string {
+	if agentHostDir(filepath.Join(sessionDir, agentSessionID)) == filepath.Dir(filepath.Dir(sessionDir)) {
+		return agentHostTranscript(sessionDir, agentSessionID)
+	}
 	return filepath.Join(sessionDir, agentSessionID, transcriptFileName)
+}
+
+// ResolveSessionFileCandidates implements agent.SessionFileCandidatesProvider:
+// a session is also looked for among Grok 2's.
+func (g *GrokAgent) ResolveSessionFileCandidates(sessionDir, agentSessionID string) []string {
+	candidates := []string{sessionFile(sessionDir, agentSessionID)}
+	base := filepath.Dir(sessionDir)
+	if filepath.Base(base) == sessionsDirName {
+		if path := g.findAgentHostTranscript(filepath.Dir(base), agentSessionID); path != "" {
+			candidates = append(candidates, path)
+		}
+	}
+	return candidates
 }
 
 const (
@@ -281,6 +304,9 @@ func (g *GrokAgent) WriteSession(_ context.Context, session *agent.AgentSession)
 	if len(session.NativeData) == 0 {
 		return errors.New("session has no native data to write")
 	}
+	if transcriptlib.IsGrokAgentHost(session.NativeData) {
+		return g.checkAgentHostSession(session.SessionID)
+	}
 	if err := agent.WriteSessionFile(g, session, session.NativeData, 0o600); err != nil {
 		return err //nolint:wrapcheck // already describes the write
 	}
@@ -296,6 +322,20 @@ func (g *GrokAgent) WriteSession(_ context.Context, session *agent.AgentSession)
 	summarySession := *session
 	summarySession.SessionRef = summaryRef
 	return agent.WriteSessionFile(g, &summarySession, summary, 0o600) //nolint:wrapcheck // already describes the write
+}
+
+// checkAgentHostSession reports whether Grok 2 can resume a session. It does so
+// from a database Entire does not store, so only one still on this machine, for
+// which there is nothing to write, can be resumed.
+func (g *GrokAgent) checkAgentHostSession(id string) error {
+	home, err := grokHome()
+	if err != nil {
+		return err
+	}
+	if g.findAgentHostTranscript(home, id) == "" {
+		return fmt.Errorf("Grok Build 2 can only resume a session on the machine that ran it, and %s is not on this one", id) //nolint:staticcheck // starts with the product's name
+	}
+	return nil
 }
 
 // restoredSummary is the part of summary.json Grok needs to load a session.

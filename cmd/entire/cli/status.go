@@ -1446,6 +1446,9 @@ type statusJSON struct {
 	// GrokHooksUntrusted is true when Grok skips the installed hooks because
 	// the user has not trusted this folder in it.
 	GrokHooksUntrusted bool `json:"grok_hooks_untrusted,omitempty"`
+	// CursorSwitchedToGrok is true when Cursor's commands run Grok Build on this
+	// machine and only Cursor's hooks are installed, which Grok skips.
+	CursorSwitchedToGrok bool `json:"cursor_switched_to_grok,omitempty"`
 	// CheckpointPushDisabled is emitted only when Entire is enabled and the
 	// effective push_sessions setting is false. Its absence does not guarantee
 	// that a push can succeed.
@@ -1641,6 +1644,7 @@ func runStatusJSON(ctx context.Context, w io.Writer) error {
 		result.LegacyShadowBranches = legacyShadowBranchCount(ctx)
 		result.CodexHooks = codexHooksStatusFromIssue(inspectCodexHookIssue(ctx))
 		result.GrokHooksUntrusted = grokHooksUntrusted(ctx)
+		result.CursorSwitchedToGrok = cursorSwitchedToGrok(ctx)
 
 		// Same computation as the text path (writeCheckpointSyncLines);
 		// empty fields drop out via omitempty when nothing resolved.

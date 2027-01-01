@@ -8,6 +8,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -783,6 +784,7 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 		slog.Int("deleted", len(deleted)),
 	)
 
+	recordReportedTranscript(ctx, ag, event)
 	if err := strategy.RecordFilesTouched(ctx, event.SessionID, modified, added, deleted); err != nil {
 		logging.Warn(logCtx, "tool-use: failed to record files touched",
 			slog.String("session_id", event.SessionID),
@@ -1300,6 +1302,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		return nil
 	}
 	recordTranscriptRefusal(ctx, ag, event)
+	recordReportedTranscript(ctx, ag, event)
 
 	_, prepareSpan := perf.Start(ctx, "prepare_and_validate_transcript")
 	if err := prepareTurnTranscript(ctx, logCtx, ag, transcriptRef); err != nil {
@@ -1771,6 +1774,31 @@ func applyTranscriptRefusal(ag agent.Agent, event *agent.Event, state *strategy.
 		return true
 	default:
 		return false
+	}
+}
+
+// recordReportedTranscript records the transcript a hook reports for a session
+// whose recorded one is unknown or does not exist, for an agent.TranscriptMover.
+func recordReportedTranscript(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if event.SessionRef == "" || !agent.MovesTranscripts(ag) {
+		return
+	}
+	wrong := func(state *strategy.SessionState) bool {
+		return state.AgentType == ag.Type() && state.TranscriptPath != event.SessionRef &&
+			(state.TranscriptPath == "" || !fileExists(state.TranscriptPath)) && fileExists(event.SessionRef)
+	}
+	if state, err := strategy.LoadSessionState(ctx, event.SessionID); err != nil || state == nil || !wrong(state) {
+		return
+	}
+	if err := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
+		if !wrong(state) {
+			return strategy.ErrMutationSkip
+		}
+		state.TranscriptPath = event.SessionRef
+		return nil
+	}); err != nil {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "failed to record the reported transcript",
+			slog.String("session_id", event.SessionID), slog.String("error", err.Error()))
 	}
 }
 
@@ -3498,7 +3526,7 @@ func saveSubagentSessionTaskStep(ctx context.Context, step subagentSessionStep) 
 		ToolUseID:              step.link.ToolUseID,
 		AgentID:                step.sessionID,
 		StartedAt:              time.Now(),
-		SubagentType:           step.link.SubagentType,
+		SubagentType:           cmp.Or(step.link.SubagentType, step.event.SubagentType),
 		TaskDescription:        step.link.TaskDescription,
 		DeclaredTranscriptPath: step.transcriptRef,
 		Files:                  files,

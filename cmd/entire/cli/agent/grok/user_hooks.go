@@ -22,7 +22,8 @@ const userScopePrefix = "user/v"
 var userVersionPattern = regexp.MustCompile(` hooks grok --scope=` + userScopePrefix + `(\d+) `)
 
 // userHooksFile is ~/.grok/hooks/entire.json. Grok loads every JSON file there
-// in every project without asking for trust, so Entire has one to itself.
+// in every project, so Entire has one to itself. Only Grok 1 does so without
+// asking for trust (see AgentHostInUse).
 func userHooksFile(ctx context.Context) (agent.GeneratedUserFile, error) {
 	home, err := grokHome()
 	if err != nil {

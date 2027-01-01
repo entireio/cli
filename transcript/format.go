@@ -14,7 +14,7 @@ const (
 	FormatCopilot    = "copilot-cli"     // Copilot CLI events JSONL
 	FormatDroid      = "factoryai-droid" // Factory AI Droid JSONL
 	FormatGemini     = "gemini"          // Gemini CLI session JSON
-	FormatGrok       = "grok"            // Grok Build updates.jsonl or chat_history.jsonl
+	FormatGrok       = "grok"            // Grok Build, any of its formats (see grok.go)
 	FormatOpenCode   = "opencode"        // OpenCode export
 	FormatPi         = "pi"              // Pi session JSONL
 )

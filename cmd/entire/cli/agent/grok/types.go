@@ -19,7 +19,10 @@ type baseHookInput struct {
 	PermissionMode string `json:"permissionMode"`
 	PromptID       string `json:"promptId"`
 
-	// TranscriptPath is the absolute path to the session's updates.jsonl.
+	// SubagentType is set in a subagent's own session.
+	SubagentType string `json:"subagentType"`
+
+	// TranscriptPath is the absolute path to the session's transcript.
 	// Absent on session_start and user_prompt_submit (see sessionRef).
 	TranscriptPath string `json:"transcriptPath"`
 }
@@ -47,7 +50,6 @@ type stopInput struct {
 	Reason               string `json:"reason"`
 	StopHookActive       bool   `json:"stopHookActive"`
 	LastAssistantMessage string `json:"lastAssistantMessage"`
-	SubagentType         string `json:"subagentType"`
 }
 
 // stopCancelledInput covers a turn interrupted, refused, or capped. Grok fires
@@ -60,7 +62,6 @@ type stopCancelledInput struct {
 	CancelledBy   string `json:"cancelledBy"`
 	CancelTrigger string `json:"cancelTrigger"`
 	ReasonDetails string `json:"reasonDetails"`
-	SubagentType  string `json:"subagentType"`
 }
 
 // stopFailureInput covers a turn ended by an API error. Also fires instead of
@@ -70,15 +71,12 @@ type stopFailureInput struct {
 
 	Error        string `json:"error"`
 	ErrorDetails string `json:"errorDetails"`
-	SubagentType string `json:"subagentType"`
 }
 
 type sessionEndInput struct {
 	baseHookInput
 
 	Reason string `json:"reason"`
-	// SubagentType is set when the ending session is a child session.
-	SubagentType string `json:"subagentType"`
 }
 
 type compactInput struct {
@@ -91,8 +89,7 @@ type compactInput struct {
 type subagentInput struct {
 	baseHookInput
 
-	SubagentType string `json:"subagentType"`
-	Phase        string `json:"phase"`
+	Phase string `json:"phase"`
 }
 
 type toolUseInput struct {

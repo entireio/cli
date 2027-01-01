@@ -1853,6 +1853,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 			return err
 		}
 	}
+	warnCursorSwitchAfterSetup(ctx, w, agents...)
 	// Setup .entire directory
 	if _, err := setupEntireDirectory(ctx); err != nil {
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
@@ -2446,6 +2447,7 @@ func setupAgentHookSet(ctx context.Context, w io.Writer, agents []agent.Agent, f
 		warnGrokHooksAfterSetup(ctx, w, ag)
 		successful = append(successful, ag)
 	}
+	warnCursorSwitchAfterSetup(ctx, w, successful...)
 	return successful, errs
 }
 
@@ -2705,6 +2707,7 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	}
 	warnCodexHooksAfterSetup(ctx, w, ag)
 	warnGrokHooksAfterSetup(ctx, w, ag)
+	warnCursorSwitchAfterSetup(ctx, w, ag)
 	if err := setupOptionalSearchSkill(ctx, w, ag, opts); err != nil {
 		return err
 	}
