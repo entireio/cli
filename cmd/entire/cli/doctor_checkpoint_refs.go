@@ -7,13 +7,11 @@ import (
 	"log/slog"
 	"sort"
 
-	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/spf13/cobra"
 
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
-	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/strategy"
 )
@@ -40,13 +38,13 @@ import (
 //
 // Elsewhere the check is read-only. A ref under the other spelling there came
 // from another filesystem, and Entire reads and writes it where it is.
-func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
+func checkCheckpointRefShardCase(cmd *cobra.Command, fixes *doctorFixes) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
 
 	repo, err := strategy.OpenRepository(ctx)
 	if err != nil {
-		return // no repository, or unreadable: other checks report that
+		return nil // no repository, or unreadable: other checks report that
 	}
 	defer repo.Close()
 
@@ -54,17 +52,16 @@ func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
 		if pendingErr != nil {
 			logging.Warn(ctx, "doctor: cannot list checkpoint refs; skipping the checkpoint shard spelling check",
 				slog.String("error", pendingErr.Error()))
-			return
+			return nil
 		}
-		reportUppercaseShardRefs(cmd, repo, renames, divergedIDs, force)
-		return
+		return reportUppercaseShardRefs(cmd, renames, divergedIDs, fixes)
 	}
 
 	refs, err := repo.References()
 	if err != nil {
 		logging.Warn(ctx, "doctor: cannot list refs; skipping the checkpoint shard spelling check",
 			slog.String("error", err.Error()))
-		return // the checkpoint checks below report an unreadable ref store
+		return nil // the checkpoint checks below report an unreadable ref store
 	}
 	defer refs.Close()
 
@@ -79,7 +76,7 @@ func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
 	}); err != nil {
 		logging.Warn(ctx, "doctor: cannot read refs; skipping the checkpoint shard spelling check",
 			slog.String("error", err.Error()))
-		return
+		return nil
 	}
 
 	// A split checkpoint has one ref per spelling. earlier lists the refs a
@@ -154,15 +151,18 @@ func checkCheckpointRefShardCase(cmd *cobra.Command, force bool) {
 		fmt.Fprintln(w, "  'git log --oneline <ref>' before removing either:")
 		printCappedList(w, diverged, func(name string) string { return name })
 	}
+	return nil
 }
 
 // reportUppercaseShardRefs is the shard check where git recorded a
 // case-insensitive filesystem. There every checkpoint ref belongs under its
 // lowercase shard (checkpoint.LocalRefName), and doctor can rename the others
-// safely, which the next push would also do.
-func reportUppercaseShardRefs(cmd *cobra.Command, repo *git.Repository, renames []plumbing.ReferenceName, diverged []id.CheckpointID, force bool) {
+// safely, which the next push would also do. The returned error is that
+// rename's, under --force; the report below it is printed either way.
+func reportUppercaseShardRefs(cmd *cobra.Command, renames []plumbing.ReferenceName, diverged []id.CheckpointID, fixes *doctorFixes) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
+	var renameErr error
 
 	if len(renames) > 0 {
 		names := make([]string, 0, len(renames))
@@ -175,14 +175,13 @@ func reportUppercaseShardRefs(cmd *cobra.Command, repo *git.Repository, renames 
 		fmt.Fprintln(w, "  checkpoint across two refs. Entire stores refs under lowercase shards and")
 		fmt.Fprintln(w, "  renames these after the next push:")
 		printCappedList(w, names, func(name string) string { return name })
-		if renameNow(ctx, w, force) {
-			result, err := checkpoint.NormalizeShardSpelling(ctx, repo)
-			if err != nil {
-				fmt.Fprintf(w, "  Renamed %d checkpoint ref(s); the rest keep their names: %v\n", result.Renamed, err)
-			} else {
-				fmt.Fprintf(w, "  Renamed %d checkpoint ref(s).\n", result.Renamed)
-			}
-		}
+		// The rename may run after this check returned and closed its
+		// repository (see doctorFixes), so it opens its own.
+		renameErr = fixes.offer(w, doctorFix{
+			title:    fmt.Sprintf("Rename %d checkpoint ref(s) to their lowercase shard", len(renames)),
+			headless: []string{"  Run `entire doctor --force` to rename them now."},
+			apply:    func() error { return renameUppercaseShardRefs(ctx, w) },
+		})
 	}
 
 	if len(diverged) > 0 {
@@ -202,22 +201,23 @@ func reportUppercaseShardRefs(cmd *cobra.Command, repo *git.Repository, renames 
 		}
 		printCappedList(w, pairs, func(pair string) string { return pair })
 	}
+	return renameErr
 }
 
-// renameNow reports whether doctor should rename the refs now: with --force, or
-// when the user agrees at the prompt. Without a terminal it says how instead.
-func renameNow(ctx context.Context, w io.Writer, force bool) bool {
-	if force {
-		return true
-	}
-	if !interactive.CanPromptInteractively() {
-		fmt.Fprintln(w, "  Run `entire doctor --force` to rename them now.")
-		return false
-	}
-	proceed, err := confirmDoctorFix(ctx, w, "Rename these checkpoint refs now?")
+// renameUppercaseShardRefs renames every checkpoint ref under an uppercase
+// shard to its lowercase one. A rename that stops partway says how far it got
+// and is an error: the refs it left still need the fix.
+func renameUppercaseShardRefs(ctx context.Context, w io.Writer) error {
+	repo, err := strategy.OpenRepository(ctx)
 	if err != nil {
-		logging.Warn(ctx, "doctor: shard rename prompt failed", slog.String("error", err.Error()))
-		return false
+		return fmt.Errorf("open repository: %w", err)
 	}
-	return proceed
+	defer repo.Close()
+	result, err := checkpoint.NormalizeShardSpelling(ctx, repo)
+	if err != nil {
+		fmt.Fprintf(w, "  Renamed %d checkpoint ref(s); the rest keep their names.\n", result.Renamed)
+		return fmt.Errorf("rename checkpoint refs: %w", err)
+	}
+	fmt.Fprintf(w, "  Renamed %d checkpoint ref(s).\n", result.Renamed)
+	return nil
 }

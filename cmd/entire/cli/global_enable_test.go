@@ -780,7 +780,7 @@ func TestGlobalEnableBannerSuffix_OncePerRepo(t *testing.T) {
 func TestCheckGitHooks_GlobalOnlyRepoBeforeFirstSession(t *testing.T) {
 	newGlobalOnlyRepo(t, true)
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkGitHooks(cmd, false))
+	require.NoError(t, checkGitHooks(cmd, newDoctorFixes(false)))
 	assert.NotContains(t, stdout.String(), "NOT INSTALLED")
 	assert.Contains(t, stdout.String(), "first agent session")
 }
@@ -795,7 +795,7 @@ func TestLeftoverGitHooksAfterGlobalDisable(t *testing.T) {
 	require.NoError(t, err)
 
 	cmd, stdout := newTestCmd(t)
-	require.NoError(t, checkGitHooks(cmd, false))
+	require.NoError(t, checkGitHooks(cmd, newDoctorFixes(false)))
 	assert.NotContains(t, stdout.String(), "✓ Git hooks: OK")
 	assert.Contains(t, stdout.String(), "entire disable --uninstall")
 
