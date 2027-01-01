@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
-	"github.com/entireio/cli/cmd/entire/cli/agent/cursor"
 	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/jsonutil"
 	"github.com/entireio/cli/cmd/entire/cli/transcript"
@@ -68,7 +67,7 @@ func modifiedFilesFrom(data []byte, startOffset int) ([]string, int) {
 	switch {
 	case transcriptlib.IsGrokAgentHost(scoped):
 		if lines, err := transcript.ParseFromBytes(scoped); err == nil {
-			files = cursor.ExtractModifiedFiles(lines)
+			files = transcript.CursorModifiedFiles(lines)
 		}
 	case transcriptlib.IsGrokHistory(scoped):
 		files = transcriptlib.GrokHistoryChangedFiles(scoped)
