@@ -139,6 +139,9 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	// on an otherwise-empty remote a forge like GitHub would select it as the
 	// default. Defer publication until the user's own branch exists there.
 	deferAutomaticCheckpointPush := protectFirstUserBranch && deferCheckpointPushOnEmptyRemote(ctx, ps)
+	// Set when this push's OPF decision is to run the rewrite, so the queued
+	// checkpoint refs flushed after v1 get it too without asking again.
+	opfRewriteRefs := false
 
 	// OPF pre-push rewrite: if OPF is configured, resolve the user's
 	// decision (env > settings > prompt > non-TTY auto-run), then
@@ -161,6 +164,7 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 			// "never"). Push regex-only (8-layer) content as-is.
 			logging.Info(ctx, "OPF skipped for this push (user choice or settings)")
 		case OPFRun:
+			opfRewriteRefs = true
 			// The open is its own span: opf_pre_push_rewrite names the rewrite
 			// and nothing else, so its timings stay comparable with every trace
 			// recorded while the repository was opened further up this function.
@@ -191,12 +195,18 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 		}
 	}
 
+	// After OPF, which decides for these refs too, and before the deferral
+	// below: the refs live under refs/entire/, which a forge never picks as
+	// the default branch.
+	refsDelivered := flushQueuedRefsUnderBranchPrimary(ctx, ps, opfRewriteRefs, pendingCapture)
+
 	if deferAutomaticCheckpointPush {
 		// Do this only after OPF has had a chance to rewrite v1: the outer
 		// user push may explicitly include the metadata branch.
 		logging.Info(ctx, "automatic checkpoint push deferred until the remote has a branch",
 			slog.String("remote", ps.remote),
 		)
+		settleBranchPrimaryDelivery(ctx, ps, "", nil, false, refsDelivered)
 		return nil
 	}
 
@@ -225,6 +235,15 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 		}
 	}
 	pushCheckpointsSpan.End()
+	settleBranchPrimaryDelivery(ctx, ps, pendingCapture, deliveredRefs, anyFailed, refsDelivered)
+	return nil
+}
+
+// settleBranchPrimaryDelivery records what a git-branch pre-push delivered:
+// deliveredRefs are the v1 refs that landed, anyFailed says one that was due
+// did not, and refsDelivered says queued checkpoint refs landed (they already
+// committed the capture, see flushQueuedRefsUnderBranchPrimary).
+func settleBranchPrimaryDelivery(ctx context.Context, ps pushSettings, pendingCapture string, deliveredRefs []plumbing.ReferenceName, anyFailed, refsDelivered bool) {
 	deliveredCount := len(deliveredRefs)
 
 	// Delivered: the election may now follow the push that carried it. A push that
@@ -245,11 +264,71 @@ func (s *ManualCommitStrategy) prePush(ctx context.Context, remote string, prote
 	}
 	// Only a push that carried checkpoints can say "they are going somewhere
 	// other than where you said"; the gate and every early return above carry
-	// none, and hintGatedCheckpointSync speaks for the gated case.
-	if deliveredCount > 0 {
+	// none, and hintGatedCheckpointSync speaks for the gated case. Once per
+	// push, whether v1, the queued refs or both carried them.
+	if deliveredCount > 0 || refsDelivered {
 		warnIgnoredCheckpointRemote(ctx, ps)
 	}
-	return nil
+}
+
+// flushQueuedRefsUnderBranchPrimary pushes the checkpoint refs a git-branch
+// clone has queued. Such a clone still writes a checkpoint minted under
+// git-refs, a teammate's that attach joined or one reserved before the primary
+// changed, to that checkpoint's own ref, because readers look for a ULID
+// nowhere else (see checkpoint.kindRoutingStore), and the write queues the ref
+// as it would on git-refs. The v1 branch does not carry it, so without this the
+// ref never left the clone. The checkpoint push policy does not apply to the
+// git-branch backend (CheckpointsHeldForManualPush), so the flush does not read
+// it. Like the git-refs path it is fail-soft: a ref that does not land stays
+// queued for the next push, and the user's push goes on. opfRewrite is this
+// push's OPF decision for v1, so the user is asked once.
+//
+// It reports whether any ref landed, counted as on git-refs, and a delivery
+// commits pendingCapture here: this push may carry no v1 commit at all, or
+// stop at the empty-remote deferral, and the refs reached the remote either
+// way. A v1 delivery later in the same push finds the capture already in
+// force, so it neither saves nor announces it twice.
+func flushQueuedRefsUnderBranchPrimary(ctx context.Context, ps pushSettings, opfRewrite bool, pendingCapture string) bool {
+	repo, err := OpenRepository(ctx)
+	if err != nil {
+		logging.Warn(ctx, "git-branch pre-push: open repo failed; queued checkpoint refs not pushed",
+			slog.String("error", err.Error()))
+		return false
+	}
+	defer repo.Close()
+	queue, err := checkpoint.PushQueueForRepo(ctx, repo)
+	if err != nil {
+		logging.Warn(ctx, "git-branch pre-push: resolve push queue failed; queued checkpoint refs not pushed",
+			slog.String("error", err.Error()))
+		return false
+	}
+	queued, err := queue.PeekEntries()
+	if err != nil {
+		logging.Warn(ctx, "git-branch pre-push: read push queue failed; queued checkpoint refs not pushed",
+			slog.String("error", err.Error()))
+		return false
+	}
+	if len(queued) == 0 {
+		return false
+	}
+	if opfRewrite {
+		if err := RewriteQueuedCheckpointRefsWithOPF(ctx, repo); err != nil {
+			warnOPFCheckpointRefsWithheld(ctx, err)
+			return false
+		}
+	}
+	result, err := flushCheckpointRefsWith(ctx, repo, ps, checkpointRefSelection{}, batchWithinFlushBudget)
+	if err != nil {
+		logging.Warn(ctx, "git-branch pre-push: checkpoint ref push failed; refs left queued",
+			slog.String("error", err.Error()))
+	}
+	if len(result.pushed) == 0 {
+		return false
+	}
+	if pendingCapture != "" {
+		commitCapturedSyncRemote(ctx, pendingCapture)
+	}
+	return true
 }
 
 // opfPrePushDecision resolves the user's OPF decision for this push (env >
@@ -273,7 +352,9 @@ func opfPrePushDecision(ctx context.Context) (OPFDecision, error) {
 // Every path that flushes the queue must pass through here, because skipping it
 // is not the same as an OPFSkip: a skip is a decision the user made for this
 // push and it ships untagged content deliberately, while a missing gate ships
-// exactly the same bytes having never asked.
+// exactly the same bytes having never asked. The one exception already holds
+// this push's decision: the git-branch path asks once for v1 and applies the
+// answer to its queued refs too (flushQueuedRefsUnderBranchPrimary).
 //
 // Reporting belongs to the caller: the pre-push hook warns and carries on,
 // because a checkpoint failure must never block the user's own git push, while
