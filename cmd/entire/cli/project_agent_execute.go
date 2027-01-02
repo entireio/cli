@@ -16,9 +16,9 @@ import (
 	"strings"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
-	"github.com/entireio/cli/cmd/entire/cli/agent/codex"
 	"github.com/entireio/cli/cmd/entire/cli/execx"
 	"github.com/entireio/cli/cmd/entire/cli/gitrepo"
+	"github.com/entireio/cli/cmd/entire/cli/internal/responsesreview"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/internal/entireclient/userdirs"
@@ -37,11 +37,35 @@ type projectAgentExecutor struct {
 	workspace string
 	git       string
 	run       func(context.Context, string, string, []string, []string, string) ([]byte, error)
-	// Exactly one reviewer is prepared, before the first queue request.
-	harness      string
-	reviewClaude func(context.Context, claudecode.RestrictedReview) (json.RawMessage, error)
-	reviewCodex  func(context.Context, codex.RestrictedReview) (json.RawMessage, error)
+	reviewer  projectAgentReviewer
 }
+
+// A reviewer is bound once by the operator. It owns the input preparation
+// policy as well as dispatch; an untrusted claim can select neither.
+type projectAgentReviewer interface {
+	harness() string
+	review(ctx context.Context, claim projectAgentClaim, source projectAgentSource) (json.RawMessage, error)
+}
+
+// projectAgentSource is the private, pinned clone before any checkout.
+type projectAgentSource struct {
+	root *os.Root
+	work string
+	repo string
+	git  func(...string) ([]byte, error)
+}
+
+func (s projectAgentSource) diff(c projectAgentClaim, format ...string) ([]byte, error) {
+	args := []string{"diff-tree", "--no-commit-id", "-r", "--no-ext-diff", "--no-textconv"}
+	args = append(args, format...)
+	return s.git(append(args, c.BaseSHA, c.HeadSHA, "--")...)
+}
+
+type claudeProjectReviewer func(context.Context, claudecode.RestrictedReview) (json.RawMessage, error)
+type codexProjectReviewer func(context.Context, responsesreview.Request) (json.RawMessage, error)
+
+func (claudeProjectReviewer) harness() string { return activityAgentClaude }
+func (codexProjectReviewer) harness() string  { return activityAgentCodex }
 
 func newProjectAgentExecutor(ctx context.Context, harness string) (*projectAgentExecutor, error) {
 	if runtime.GOOS == "windows" {
@@ -54,20 +78,20 @@ func newProjectAgentExecutor(ctx context.Context, harness string) (*projectAgent
 	if !filepath.IsAbs(git) {
 		return nil, errors.New("git must resolve to an absolute executable path")
 	}
-	e := &projectAgentExecutor{git: git, run: runProjectAgentProcess, harness: harness}
+	e := &projectAgentExecutor{git: git, run: runProjectAgentProcess}
 	switch harness {
 	case activityAgentClaude:
 		reviewer, err := claudecode.NewRestrictedReviewer(ctx, runProjectAgentProcess)
 		if err != nil {
 			return nil, fmt.Errorf("prepare restricted reviewer: %w", err)
 		}
-		e.reviewClaude = reviewer.Review
+		e.reviewer = claudeProjectReviewer(reviewer.Review)
 	case activityAgentCodex:
-		reviewer, err := codex.NewRestrictedResponsesReviewer(ctx, os.Getenv("OPENAI_API_KEY"))
+		reviewer, err := responsesreview.New(ctx, os.Getenv("OPENAI_API_KEY"))
 		if err != nil {
 			return nil, fmt.Errorf("prepare Codex reviewer (set OPENAI_API_KEY for --harness codex): %w", err)
 		}
-		e.reviewCodex = reviewer.Review
+		e.reviewer = codexProjectReviewer(reviewer.Review)
 	default:
 		return nil, errors.New("unsupported worker harness")
 	}
@@ -80,12 +104,13 @@ func projectAgentGitEnv() []string {
 		key, _, _ := strings.Cut(entry, "=")
 		// Neither Git nor git-remote-entire needs either provider's credentials.
 		if strings.HasPrefix(key, "GIT_") || strings.HasPrefix(key, "OPENAI_") || strings.HasPrefix(key, "CODEX_") ||
-			key == "PATH" || key == "ANTHROPIC_API_KEY" || key == "CLAUDE_CODE_OAUTH_TOKEN" {
+			key == "LC_ALL" || key == "PATH" || key == "ANTHROPIC_API_KEY" || key == "CLAUDE_CODE_OAUTH_TOKEN" {
 			continue
 		}
 		env = append(env, entry)
 	}
-	return append(env, "PATH="+strings.Join(execx.PathScanDirs(), string(os.PathListSeparator)), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1")
+	// Keep binary patch markers recognizable on localized workers.
+	return append(env, "LC_ALL=C", "PATH="+strings.Join(execx.PathScanDirs(), string(os.PathListSeparator)), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1")
 }
 
 func validateProjectAgentClaim(c projectAgentClaim, harness string) error {
@@ -106,7 +131,7 @@ func (e *projectAgentExecutor) execute(ctx context.Context, c projectAgentClaim)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("review cancelled: %w", err)
 	}
-	if err := validateProjectAgentClaim(c, e.harness); err != nil {
+	if err := validateProjectAgentClaim(c, e.reviewer.harness()); err != nil {
 		return nil, err
 	}
 	root, err := userdirs.CacheRoot()
@@ -137,36 +162,55 @@ func (e *projectAgentExecutor) execute(ctx context.Context, c projectAgentClaim)
 	if err := e.ensureCommits(ctx, repo, gitEnv, gitArgs, c.BaseSHA, c.HeadSHA); err != nil {
 		return nil, err
 	}
-	// A patch-only review never materializes untrusted files on disk.
-	if e.harness == activityAgentClaude {
-		checkout := append(append([]string{}, gitArgs...), "checkout", "--detach", c.HeadSHA, "--")
-		if _, err := e.run(ctx, e.git, repo, gitEnv, checkout, ""); err != nil {
-			return nil, fmt.Errorf("checkout failed: %w", err)
-		}
+	return e.reviewer.review(ctx, c, projectAgentSource{
+		root: root, work: work, repo: repo,
+		git: func(args ...string) ([]byte, error) {
+			return e.run(ctx, e.git, repo, gitEnv, append(gitArgs, args...), "")
+		},
+	})
+}
+
+// A patch-only review never checks out files or falls back to a summary.
+func (review codexProjectReviewer) review(ctx context.Context, c projectAgentClaim, s projectAgentSource) (json.RawMessage, error) {
+	diff, err := s.diff(c, "--patch")
+	if errors.Is(err, errProjectAgentOutputLimit) {
+		return nil, fmt.Errorf("codex requires a full patch; partial reviews are not supported: %w", err)
 	}
-	diff, diffNote, err := e.diff(ctx, repo, gitEnv, gitArgs, c.BaseSHA, c.HeadSHA)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("diff failed: %w", err)
 	}
-	if e.harness == activityAgentCodex {
-		result, err := e.reviewCodex(ctx, codex.RestrictedReview{
-			Prompt: c.Prompt, Model: c.Model, OutputSchema: c.OutputSchema, Diff: diff,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("restricted Codex review: %w", err)
-		}
-		return result, nil
+	result, err := review(ctx, responsesreview.Request{
+		Prompt: c.Prompt, Model: c.Model, OutputSchema: c.OutputSchema, Diff: diff,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("restricted Codex review: %w", err)
 	}
-	if err := osroot.MkdirAllNoSymlink(root, work+"/review", 0o700); err != nil {
+	return result, nil
+}
+
+func (review claudeProjectReviewer) review(ctx context.Context, c projectAgentClaim, s projectAgentSource) (json.RawMessage, error) {
+	if _, err := s.git("checkout", "--detach", c.HeadSHA, "--"); err != nil {
+		return nil, fmt.Errorf("checkout failed: %w", err)
+	}
+	diff, err := s.diff(c, "--stat", "--patch")
+	var diffNote string
+	if errors.Is(err, errProjectAgentOutputLimit) {
+		diff, err = s.diff(c, "--stat")
+		diffNote = " The full patch exceeds 8 MiB, so the diff file only lists changed files; read them in the checkout."
+	}
+	if err != nil {
+		return nil, fmt.Errorf("diff failed: %w", err)
+	}
+	if err := osroot.MkdirAllNoSymlink(s.root, s.work+"/review", 0o700); err != nil {
 		return nil, fmt.Errorf("create review directory: %w", err)
 	}
-	if err := osroot.WriteFile(root, work+"/review/change.diff", diff, 0o600); err != nil {
+	if err := osroot.WriteFile(s.root, s.work+"/review/change.diff", diff, 0o600); err != nil {
 		return nil, fmt.Errorf("write review diff: %w", err)
 	}
-	reviewDir := filepath.Join(dir, "review")
+	reviewDir := filepath.Join(s.root.Name(), filepath.FromSlash(s.work), "review")
 	prompt := c.Prompt + "\nThe diff is in " + filepath.Join(reviewDir, "change.diff") + "." + diffNote + " You cannot run commands."
-	result, err := e.reviewClaude(ctx, claudecode.RestrictedReview{
-		Directory: repo, ReadDir: reviewDir, Prompt: prompt, Model: c.Model, OutputSchema: c.OutputSchema,
+	result, err := review(ctx, claudecode.RestrictedReview{
+		Directory: s.repo, ReadDir: reviewDir, Prompt: prompt, Model: c.Model, OutputSchema: c.OutputSchema,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("restricted review: %w", err)
@@ -194,29 +238,6 @@ func (e *projectAgentExecutor) ensureCommits(ctx context.Context, repo string, e
 		return fmt.Errorf("fetch pinned commits: %w", err)
 	}
 	return nil
-}
-
-// Only Claude can consult the checkout if a full patch exceeds the bound.
-func (e *projectAgentExecutor) diff(ctx context.Context, repo string, env, gitArgs []string, base, head string) ([]byte, string, error) {
-	args := func(format ...string) []string {
-		a := append(append([]string{}, gitArgs...), "diff-tree", "--no-commit-id", "-r", "--no-ext-diff", "--no-textconv")
-		return append(append(a, format...), base, head, "--")
-	}
-	format := args("--patch")
-	if e.harness == activityAgentClaude {
-		format = args("--stat", "--patch")
-	}
-	out, err := e.run(ctx, e.git, repo, env, format, "")
-	if e.harness == activityAgentClaude && errors.Is(err, errProjectAgentOutputLimit) {
-		out, err = e.run(ctx, e.git, repo, env, args("--stat"), "")
-		if err == nil {
-			return out, " The full patch exceeds 8 MiB, so the diff file only lists changed files; read them in the checkout.", nil
-		}
-	}
-	if err != nil {
-		return nil, "", fmt.Errorf("diff failed: %w", err)
-	}
-	return out, "", nil
 }
 
 // Bound output in memory and never surface raw subprocess diagnostics: clone and

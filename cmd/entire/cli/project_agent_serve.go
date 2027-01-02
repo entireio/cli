@@ -86,7 +86,7 @@ repository settings, hooks or MCP servers.
 --harness codex opts into sending the prompt, schema and pinned patch to the
 public OpenAI Responses API using OPENAI_API_KEY (separate API billing). No
 Codex CLI, local login, checkout or tools are used. Requires an explicit model
-in the claim and a full UTF-8 patch of at most 8 MiB.
+in the claim, a strict output schema and a full UTF-8 text patch of at most 8 MiB.
 
 Use one service account per machine. Processes on this machine serialize for the
 same identity and project. Claimed runs are recovered on restart; pending results

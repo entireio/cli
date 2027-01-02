@@ -116,13 +116,24 @@ supports strict structured output; it cannot select a key or endpoint. No
 Only enable this for projects whose review inputs may be sent to OpenAI.
 
 The worker clones without checking out files and passes the patch in memory.
-Empty, non-UTF-8, stat-only or oversized (>8 MiB) patches fail the job rather
-than using a partial review. There is no checkout access for extra context.
-`agent/codex` makes one request with no tools (`tools: []`, `tool_choice: none`),
-`store: false`, truncation disabled and a strict JSON Schema. It refuses redirects,
-tool calls, incomplete output and ambiguous results. In-process secret screening
-rejects flagged inputs and results and fails closed on scanner errors. Screening
-is not a guarantee that a patch contains no secrets.
+Empty, non-UTF-8, binary (including mixed text/binary), stat-only or oversized
+(>8 MiB) patches fail the job. See the local worker error for the reason; the
+worker never transcodes, truncates or substitutes a summary. There is no checkout
+access for extra context.
+
+`internal/responsesreview` makes one request with no tools (`tools: []`,
+`tool_choice: none`), `store: false`, truncation disabled and a strict JSON
+Schema. Each object in the claim schema must declare its properties, require
+all of them and set `additionalProperties: false`. Incompatible claims fail;
+the worker never relaxes strict mode or rewrites the schema. It refuses
+redirects, tool calls, incomplete output and ambiguous results.
+
+In-process secret screening rejects flagged inputs and results and fails closed
+on scanner errors. If the worker reports `failed secret screening`, inspect the
+patch, prompt and schema locally. High-entropy test keys or base64 fixtures may
+trigger the scanners even if they are harmless. Standard `go.sum` and npm
+integrity digests are exempt from the entropy check only. No raw matched values
+are logged or published. Screening cannot guarantee the absence of secrets.
 
 The worker never launches `codex exec`. Its read-only sandbox still permits
 commands and out-of-tree reads. On codex-cli 0.132.0, disabling shell tools,
