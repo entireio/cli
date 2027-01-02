@@ -46,6 +46,8 @@ This section is only for Grok Bot, where the environment variable `SAND_AGENT` i
   It links the messages behind the commit, from this chat, to the commit. It may add a line to the commit message, and it prints what it saved. Do this without being asked: it is part of committing. It does not need `--force`.
 - **A helper cannot link a commit; only you can.** If you hand the work to a helper or subagent, tell it to commit but not push, and not to run `entire`. When it finishes, run the command above yourself in that repository, then push. If you are the helper (`$CURSOR_CONVERSATION_ID` starts with `sand-subagent-`), commit, do not push, and report that the commit still has to be linked and pushed. If a commit is already pushed, leave it: never rewrite pushed commits to link them.
 - If it says that recording is off in this repository, go on and push. Mention it at most once, with the command it gives. Only the user can turn it on, in their own terminal.
+- **When the user asks to turn recording on**, do not run `enable`. Ask them to run `entire enable --agent grokbot` in the repository, in their own terminal, and always include `--agent grokbot`: a plain `entire enable` does not turn on recording for you. First check that `entire enable --help` lists `grokbot`. If it does not, the CLI is too old: say so, and offer to update it first.
+- There is no setting that records your commits in all repositories. Each one needs that command. `entire enable --global` covers coding agents such as Grok Build, not you. If the user asks for all repositories, say this.
 - If `entire` is missing, push anyway, and offer once to install it. If it says `unknown agent: grokbot`, it is too old to record Grok Bot: push anyway, and offer once to update it. Do not try another agent name.
 - If it fails for another reason, still push, and tell the user what it printed. Do not retry with other flags.
 - Do not repeat private things from elsewhere in the chat in your replies about code. Those replies are saved with the commit.
@@ -68,7 +70,9 @@ Then check `entire version`. If the command is installed but not found, its dire
 
 Never run an `entire` binary that comes from the repository you are working in.
 
-## Recording Grok sessions
+## Recording Grok Build sessions
+
+In Grok Bot, follow "In Grok Bot" above instead.
 
 Entire saves a session with the commits it produced, once recording is on. This plugin does not record by itself. Recording can be on for one repository or for all of them.
 

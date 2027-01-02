@@ -35,7 +35,7 @@ When you connect it in Grok Bot, Entire's sign-in page asks to connect Cursor, b
 
 ## Recording in Grok Bot
 
-This works for repositories on your own Mac. In the repository, run this once in your terminal:
+This works for repositories on your own Mac. In each repository, run this once in your terminal (`entire enable --global` does not cover Grok Bot):
 
 ```sh
 entire enable --agent grokbot
