@@ -8,9 +8,31 @@ import (
 // Preflight the strict-output constraints on claim schemas before sending any
 // source. Never silently close an open schema, change optional fields or drop
 // constraints. The provider remains authoritative for model-specific limits.
-func strictObjectSchema(raw jsontext.Value) bool {
+func strictObjectSchema(raw jsontext.Value) (jsontext.Value, bool) {
 	var root map[string]any
-	return len(raw) <= 256<<10 && json.Unmarshal(raw, &root) == nil && root["type"] == "object" && strictSchema(root)
+	if len(raw) > 256<<10 || json.Unmarshal(raw, &root) != nil || root["type"] != "object" {
+		return nil, false
+	}
+	// ReviewChanges.OutputSchema includes this dialect declaration for Claude.
+	// Responses accepts the strict subset, not a dialect selector. Strip only
+	// the known root annotation, preserving nested values and number precision.
+	if dialect, ok := root["$schema"]; ok {
+		if dialect != "http://json-schema.org/draft-07/schema#" {
+			return nil, false
+		}
+		delete(root, "$schema")
+		var fields map[string]jsontext.Value
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil, false
+		}
+		delete(fields, "$schema")
+		clean, err := json.Marshal(fields)
+		if err != nil {
+			return nil, false
+		}
+		raw = clean
+	}
+	return raw, strictSchema(root)
 }
 
 func strictSchema(value any) bool {

@@ -125,7 +125,8 @@ access for extra context.
 `tool_choice: none`), `store: false`, truncation disabled and a strict JSON
 Schema. Each object in the claim schema must declare its properties, require
 all of them and set `additionalProperties: false`. Incompatible claims fail;
-the worker never relaxes strict mode or rewrites the schema. It refuses
+the worker removes only the server’s root Draft 7 `$schema` declaration,
+not any validation constraints. It refuses
 redirects, tool calls, incomplete output and ambiguous results.
 
 In-process secret screening rejects flagged inputs and results and fails closed

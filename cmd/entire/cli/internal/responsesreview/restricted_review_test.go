@@ -103,6 +103,29 @@ func TestRestrictedResponsesContract(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+func TestReviewChangesDraftSevenContract(t *testing.T) {
+	t.Parallel()
+	cfg := restrictedFixture()
+	const fields = `"type":"object","additionalProperties":false,"required":["findings","prior_findings"],"properties":{
+		"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["start_line"],"properties":{"start_line":{"type":["integer","null"]}}}},
+		"prior_findings":{"type":"array","items":{"type":"string"}}}`
+	cfg.OutputSchema = jsontext.Value(`{"$schema":"http://json-schema.org/draft-07/schema#",` + fields + `}`)
+	body, err := restrictedRequestBody(cfg)
+	require.NoError(t, err)
+	var sent struct {
+		Text struct {
+			Format struct {
+				Schema jsontext.Value `json:"schema"`
+			} `json:"format"`
+		} `json:"text"`
+	}
+	require.NoError(t, json.Unmarshal(body, &sent))
+	require.JSONEq(t, `{`+fields+`}`, string(sent.Text.Format.Schema))
+	cfg.OutputSchema = jsontext.Value(`{"$schema":"https://example.invalid/unknown",` + fields + `}`)
+	_, err = restrictedRequestBody(cfg)
+	require.Error(t, err)
+}
+
 func TestRestrictedResponsesInvalidInput(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*Request){
@@ -272,7 +295,8 @@ func TestStrictSchemaNestedConstraints(t *testing.T) {
 		`{"anyOf":[{"type":"string"},{"type":"object"}]}`,
 	} {
 		raw := strings.Replace(string(restrictedFixture().OutputSchema), `{"type":"string"}`, invalid, 1)
-		require.False(t, strictObjectSchema(jsontext.Value(raw)))
+		_, ok := strictObjectSchema(jsontext.Value(raw))
+		require.False(t, ok)
 	}
 }
 
