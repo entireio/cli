@@ -70,6 +70,7 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 	}
 	want := read(filepath.Join(grokPluginDir, "plugin.json"))
 	got := read(filepath.Join(grokPluginDir, ".cursor-plugin", "plugin.json"))
+	want["logo"] = "assets/logo.png"
 	want["skills"] = "./skills/"
 	want["mcpServers"] = "./.mcp.json"
 	want["hooks"] = map[string]any{"hooks": map[string]any{}}
@@ -92,7 +93,7 @@ func TestGrokPlugin_WebManifestsMatch(t *testing.T) {
 func TestGrokPlugin_Files(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "commands/entire.md", "hooks/hooks.json", "plugin.json",
+		".cursor-plugin/plugin.json", ".mcp.json", "README.md", "assets/logo.png", "commands/entire.md", "hooks/hooks.json", "plugin.json",
 		"scripts/stream.mjs", "scripts/stream.test.mjs", "skills/entire-cli/SKILL.md",
 	}
 	pipedDownload := regexp.MustCompile(`(curl|wget|irm)\b[^\n]*\|`)

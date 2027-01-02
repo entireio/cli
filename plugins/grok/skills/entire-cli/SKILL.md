@@ -52,11 +52,11 @@ This section is only for Grok Bot, where the environment variable `SAND_AGENT` i
 - Only work on the user's own Mac is recorded. Work on your cloud computer or by a cloud coding agent is not. Say so if asked.
 - To look things up on Entire, prefer the hosted server. If it is not connected, ask the user to connect this plugin's `entire` app. Recording does not need it.
 - Streaming is for Grok Build only.
-- Your cloud computer is shared by all of the user's Bots. Install the CLI there only when the user asks for something the server cannot do. Before logging it in, tell them that every one of their Bots can then use that login, and wait for their answer.
+- Your cloud computer is shared by all of the user's Bots. Install the CLI there only when the user asks for something the server cannot do. The user has no terminal there, so once they agree, run Entire's Linux installer from https://docs.entire.com/installation yourself. Before logging it in, tell them that every one of their Bots can then use that login, and wait for their answer.
 
 ## Installing and updating
 
-`command -v entire` and `command -v git-remote-entire` show what is installed. Keep an existing install, and update it with whatever installed it.
+`command -v entire` and `command -v git-remote-entire` show what is installed. Keep an existing install. Update it only when the user asks for an update, or something they want needs a newer version. Use whatever installed it, show the user the command first, and run it only after they agree. If nobody can answer in this session, do not install or update anything: give them the command.
 
 If `entire` is missing, show the user the command you would run and what it installs (`entire` and `git-remote-entire`), and run it only after they agree:
 
@@ -96,7 +96,7 @@ Before a start, Grok asks the user to approve what is shared, as whom, where and
 
 ## Logging in
 
-- Check with `entire auth status --json` and read its `logged_in` field: it exits 0 when logged out too.
+- Check with `entire auth status --json` and read its `logged_in` field: it exits 0 when logged out too. If it fails with an `error`, the check itself failed, for example because the server could not be reached. That does not mean logged out: report the error.
 - Logging in is the user's action. Suggest `/entire login`, or do the following when they ask you to log them in.
 - Never run `entire login` in the foreground: it waits up to 15 minutes. Run `entire login --device` in the background, read its output for `Device code:` and the URL after `Login URL:`, and show both, each on its own line. Tell the user to open the URL, check that the code matches, and approve. Then wait for it to exit: `✓ Login complete` means it worked.
 - On Linux without a desktop (`DBUS_SESSION_BUS_ADDRESS` unset) the system keyring usually cannot work. If `ENTIRE_TOKEN_STORE` is unset too, ask whether to keep the login in a file, then stop and wait for their answer. If nobody can answer in this session, do not start the login. If they agree, put `ENTIRE_TOKEN_STORE=file` before the login command, and tell them to set `"token_store": "file"` in Entire's `config.json` so later sessions find it.
@@ -113,6 +113,6 @@ Read `entire agent-help repo <subcommand>` and `entire agent-help project <subco
 - Every Entire-native repository belongs to a project. `entire project list` shows the ones the login can see, and `entire project create` makes one.
 - `entire repo create <name> --project et/<project>` creates a repository. New repositories are private unless `--visibility public` is given.
 - `entire repo list` and `entire repo view` show repositories. `entire repo clone <et/...|gh/...|entire://...> [dir]` clones one.
-- `entire repo mirror add gh/<owner>/<repo>` mirrors a GitHub repository onto Entire.
+- `entire repo mirror add gh/<owner>/<repo>` mirrors a GitHub repository onto Entire, and `entire repo mirror list` shows existing mirrors.
 - To publish a local repository: `entire repo create`, then `entire repo remote add <remote-name> et/<project>/<name>`, then `git push <remote-name> <branch>`. `create` prints these steps, so follow what it prints. Repoint an existing remote such as origin (`--override`) only when the user asks: the old URL it prints is the only record of it.
 - `entire://` URLs need `git-remote-entire` on `PATH`. If git reports `Unable to find remote helper for 'entire'`, say it is missing rather than working around it.
