@@ -257,16 +257,58 @@ func (e *Agent) HookNames() []string {
 	return e.info.HookNames
 }
 
-func (e *Agent) ParseHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
-	const maxParseHookBytes = 10 * 1024 * 1024 // 10 MB
-	// Stream a single (size-bounded) JSON value rather than io.ReadAll, so the
-	// hook never blocks waiting for stdin EOF that some agents don't send on
-	// Windows/Git Bash (issue #1398). The external "parse-hook" contract receives
-	// the host's hook payload — which is JSON — and we forward its raw bytes
-	// verbatim to the subprocess, so a plain byte copy is preserved.
-	raw, err := agent.ReadHookInputRawLimited(stdin, maxParseHookBytes)
+// readHookPayload reads one JSON value without waiting for EOF (issue #1398).
+// Forward up to 10 MiB verbatim. Only hooks that explicitly accept a tool
+// omission notice can use the larger read limit. Never forward the extra data.
+func (e *Agent) readHookPayload(hookName string, stdin io.Reader) ([]byte, error) {
+	const (
+		maxForwardBytes  = 10 << 20
+		maxToolBytes     = 16 << 20
+		maxIdentityBytes = 4 << 10
+	)
+	limit := int64(maxForwardBytes)
+	if e.info != nil && e.info.Capabilities.Hooks && hookName != "" &&
+		slices.Contains(e.info.OversizedToolNoticeHooks, hookName) && slices.Contains(e.info.HookNames, hookName) {
+		limit = maxToolBytes
+	}
+	raw, err := agent.ReadHookInputRawLimited(stdin, limit)
 	if err != nil {
-		return nil, fmt.Errorf("parse-hook: read stdin: %w", err)
+		return nil, fmt.Errorf("read stdin: %w", err)
+	}
+	if len(raw) <= maxForwardBytes {
+		return raw, nil
+	}
+	type toolIdentity struct {
+		SessionID string `json:"session_id"`
+		PromptID  string `json:"prompt_id,omitempty"`
+		ToolUseID string `json:"tool_use_id,omitempty"`
+		ToolName  string `json:"tool_name,omitempty"`
+	}
+	var id toolIdentity
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return nil, fmt.Errorf("invalid tool identity: %w", err)
+	}
+	if len(id.SessionID)+len(id.PromptID)+len(id.ToolUseID)+len(id.ToolName) > maxIdentityBytes {
+		return nil, fmt.Errorf("tool identity exceeds %d bytes", maxIdentityBytes)
+	}
+	notice, err := json.Marshal(struct {
+		toolIdentity
+
+		ToolResponse string `json:"tool_response"`
+	}{
+		toolIdentity: id,
+		ToolResponse: "[Entire] Tool event too large to record. Input and output omitted.",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode tool notice: %w", err)
+	}
+	return notice, nil
+}
+
+func (e *Agent) ParseHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
+	raw, err := e.readHookPayload(hookName, stdin)
+	if err != nil {
+		return nil, fmt.Errorf("parse-hook: %w", err)
 	}
 	stdout, err := e.run(ctx, raw, "parse-hook", "--hook", hookName)
 	if err != nil {

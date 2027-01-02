@@ -26,6 +26,12 @@ type InfoResponse struct {
 	ProtectedFiles  []string           `json:"protected_files"`
 	HookNames       []string           `json:"hook_names"`
 	Capabilities    agent.DeclaredCaps `json:"capabilities"`
+	// OversizedToolNoticeHooks opts listed HookNames into receiving the tool
+	// identity and an omission notice when the raw payload exceeds 10 MiB.
+	OversizedToolNoticeHooks []string `json:"oversized_tool_notice_hooks,omitempty"`
+	// CaptureDataDir names a single child of the Git common directory where
+	// the adapter may keep captures even without installed repository hooks.
+	CaptureDataDir string `json:"capture_data_dir,omitempty"`
 	// CallerEnvVars are environment variables the agent sets for the commands
 	// it runs, so Entire can tell when the agent (not a person) is the caller.
 	// Optional.

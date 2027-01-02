@@ -76,6 +76,18 @@ Returns agent metadata and declared capabilities.
 
 The `capabilities` object determines which optional subcommands the CLI will call. If a capability is `false` or missing, the CLI will never invoke the corresponding subcommands.
 
+An adapter can optionally set `"oversized_tool_notice_hooks": ["post-tool-use"]`
+in the top-level `info` response. List only hooks that understand the
+tool omission notice described under `parse-hook`. Each name must also
+appear in `hook_names` and `capabilities.hooks` must be true. This field
+is additive in protocol version 1. Older CLIs ignore it. Adapters that
+omit it keep the standard 10 MiB input limit on all hooks.
+
+The optional top-level `capture_data_dir` field names one directory directly
+under the Git common directory. The CLI currently uses it for Devin cleanup
+when repository hooks are absent. The adapter owns the contents and cleanup.
+Older CLIs ignore this field.
+
 Optional: `"caller_env_vars": ["MYAGENT_SESSION_ID"]` lists environment variables the agent sets for the commands it runs (uppercase names only). `entire review` uses them to recognise the agent as the caller, so it refuses to approve reviews of someone else's code on the user's behalf and names the agent when one passes `--trust-target`. Agents that set the cross-tool `AI_AGENT` variable are recognised without declaring it.
 
 #### `detect`
@@ -221,6 +233,15 @@ Parses a raw agent hook payload into a structured event.
 
 **Input (stdin):** Raw agent hook payload bytes.
 
+The CLI forwards up to 10 MiB unchanged. For hooks that opt in via
+`oversized_tool_notice_hooks`, the CLI can read JSON over 10 MiB and
+up to 16 MiB. In that range, it keeps only `session_id` and any nonempty
+`prompt_id`, `tool_use_id` and `tool_name` fields. Their decoded values
+must total at most 4 KiB. The CLI adds the string `tool_response` value
+`[Entire] Tool event too large to record. Input and output omitted.` so
+the adapter can record the omission. Larger inputs and invalid oversized
+events fail before the CLI invokes the adapter.
+
 **Output (stdout):** JSON — the parsed [Event object](#event-object), or `null` if the payload is not relevant.
 
 #### `install-hooks [--force]`
@@ -255,6 +276,21 @@ exits non-zero, reports that Entire was not fully removed, and prints the exact
 command line the user can run to invoke this subcommand by hand. Write anything
 the user needs in order to act to stderr — the CLI captures it and shows it
 verbatim.
+
+Devin's personal plugin can record sessions without installing repository
+hooks in `.devin/hooks.v1.json`. Its adapter advertises the shared capture
+directory as `"capture_data_dir": "entire-devin"`. For older Devin adapters
+that omit the field or leave it empty, the CLI checks `entire-devin`.
+The CLI ignores unsafe names, nested paths and symlinks. It never falls
+back to the old directory for an invalid nonempty declaration.
+After `are-hooks-installed` reports `false`, both `entire agent remove devin`
+and `entire disable --uninstall` still invoke `uninstall-hooks` once if that
+directory exists. A failed probe skips the call and fails removal.
+
+The adapter removes saved captures and must refuse to discard unsaved work.
+Run `entire agent remove devin` successfully before a full uninstall if you
+need that check to finish before other cleanup. A full uninstall continues
+independent cleanup steps even when the adapter returns an error.
 
 #### `are-hooks-installed`
 

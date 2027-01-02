@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,109 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/osroot"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
 )
+
+func TestParseHookEvent_OversizedToolNotice(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == osWindows {
+		t.Skip("mock plugin is a shell script")
+	}
+	bin := testBinaryDir(t, `#!/bin/sh
+case "$*" in
+  info) echo '{"protocol_version":1,"name":"test","type":"Test","capabilities":{"hooks":true},"hook_names":["tool-complete"],"oversized_tool_notice_hooks":["tool-complete"]}' ;;
+  "parse-hook --hook tool-complete") cat >"$0.received" && echo null ;;
+  *) exit 1 ;;
+esac
+`)
+	plugin := newExternalAgent(t, bin)
+	input := `{"tool_input":{"command":"private"},"tool_response":{"output":"` + strings.Repeat("x", 11<<20) +
+		`"},"session_id":"s","prompt_id":"p","tool_use_id":"id","tool_name":"exec"}`
+	if _, err := plugin.ParseHookEvent(t.Context(), "tool-complete", strings.NewReader(input)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(bin + ".received")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"session_id": "s", "prompt_id": "p", "tool_use_id": "id", "tool_name": "exec",
+		"tool_response": "[Entire] Tool event too large to record. Input and output omitted.",
+	}
+	var got map[string]string
+	if len(data) > 10<<20 || json.Unmarshal(data, &got) != nil || !maps.Equal(got, want) {
+		t.Fatalf("expected only the identity and omission notice on plugin stdin, got %d bytes", len(data))
+	}
+}
+
+func TestReadHookPayloadLimits(t *testing.T) {
+	const (
+		normal  = 10 << 20
+		maxTool = 16 << 20
+		maxName = 4096 - len("s1p1call1")
+		post    = "post-tool-use"
+		pre     = "pre-tool-use"
+	)
+	enabled := InfoResponse{
+		Name:                     "devin",
+		Capabilities:             agent.DeclaredCaps{Hooks: true},
+		HookNames:                []string{pre, post},
+		OversizedToolNoticeHooks: []string{post},
+	}
+	legacy, unlisted, disabled := enabled, enabled, enabled
+	legacy.OversizedToolNoticeHooks = nil
+	unlisted.HookNames = []string{pre}
+	disabled.Capabilities.Hooks = false
+	// Run these serially. Each subtest decodes a large JSON value.
+	for _, tc := range []struct {
+		name       string
+		info       *InfoResponse
+		hook, tool string
+		size       int
+		wantErr    bool
+	}{
+		{"verbatim at limit", &enabled, post, "exec", normal, false},
+		{"omit only tool data", &enabled, post, "exec", normal + 1, false},
+		{"at both limits", &enabled, post, strings.Repeat("x", maxName), maxTool, false},
+		{"oversized identity", &enabled, post, strings.Repeat("x", maxName+1), normal + 1, true},
+		{"oversized hook", &enabled, post, "exec", maxTool + 1, true},
+		{"other hook", &enabled, pre, "exec", normal + 1, true},
+		{"legacy at limit", &legacy, post, "exec", normal, false},
+		{"legacy without opt-in", &legacy, post, "exec", normal + 1, true},
+		{"unlisted hook", &unlisted, post, "exec", normal + 1, true},
+		{"hooks disabled", &disabled, post, "exec", normal + 1, true},
+		{"missing info", nil, post, "exec", normal + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Agent{info: tc.info}
+			prefix := `{ "tool_input": {"command":"sensitive"}, "unknown":"private", "tool_response":{"output":"`
+			suffix := `"}, "session_id":"s1", "prompt_id":"p1", "tool_use_id":"call1", "tool_name":"` + tc.tool + `"}`
+			input := prefix + strings.Repeat("x", tc.size-len(prefix)-len(suffix)) + suffix
+			raw, err := e.readHookPayload(tc.hook, strings.NewReader(input))
+			if tc.wantErr {
+				if err == nil || len(raw) != 0 {
+					t.Fatalf("expected rejection, got %d bytes and error %v", len(raw), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.size <= normal {
+				if string(raw) != input {
+					t.Error("ordinary hook changed")
+				}
+				return
+			}
+			want := map[string]string{
+				"session_id": "s1", "prompt_id": "p1", "tool_use_id": "call1", "tool_name": tc.tool,
+				"tool_response": "[Entire] Tool event too large to record. Input and output omitted.",
+			}
+			var got map[string]string
+			if len(raw) > normal || json.Unmarshal(raw, &got) != nil || !maps.Equal(got, want) {
+				t.Errorf("expected only the tool identity and omission notice, got %d bytes", len(raw))
+			}
+		})
+	}
+}
 
 // testBinaryDir creates a temp directory with a mock entire-agent-test binary.
 // The binary is a shell script implementing the protocol.
