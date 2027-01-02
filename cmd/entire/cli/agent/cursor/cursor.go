@@ -164,7 +164,7 @@ func (c *CursorAgent) ReadSession(input *agent.HookInput) (*agent.AgentSession, 
 		SessionRef:    input.SessionRef,
 		StartTime:     time.Now(),
 		NativeData:    data,
-		ModifiedFiles: ExtractModifiedFiles(lines),
+		ModifiedFiles: transcript.CursorModifiedFiles(lines),
 	}, nil
 }
 

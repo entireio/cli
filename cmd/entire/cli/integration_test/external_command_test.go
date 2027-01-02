@@ -347,6 +347,7 @@ func TestExternalCommand_EnvFiltered_AgentMarkersPass(t *testing.T) {
 		"CURSOR_CONVERSATION_ID": "c1", "COPILOT_AGENT_SESSION_ID": "g1",
 		"COPILOT_HOME": "/copilot-home", "FACTORY_HOME_OVERRIDE": "/factory-home",
 		"CLAUDE_CONFIG_DIR": "/claude-home", "CODEX_HOME": "/codex-home",
+		"GROK_HOME":           "/grok-home",
 		"PI_CODING_AGENT_DIR": "/pi-home", "PI_CODING_AGENT_SESSION_DIR": "/pi-sessions",
 	}
 	cmd := execx.NonInteractive(context.Background(), getTestBinary(), "envfilter")

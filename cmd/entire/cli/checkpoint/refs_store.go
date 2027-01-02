@@ -124,6 +124,8 @@ func (s *gitRefsStore) Write(ctx context.Context, req WriteRequest) error {
 		return s.backfillTranscript(ctx, UpdateOptions(r))
 	case SessionSummary:
 		return s.backfillSummary(ctx, r.CheckpointID, r.Summary)
+	case SessionLateUsage:
+		return s.backfillLateUsage(ctx, r)
 	case Tasks:
 		return s.backfillTasks(ctx, r)
 	default:
@@ -665,21 +667,35 @@ func (s *gitRefsStore) backfillSummary(ctx context.Context, checkpointID id.Chec
 }
 
 func (s *gitRefsStore) backfillTasks(ctx context.Context, req Tasks) error {
+	return s.backfill(ctx, req.CheckpointID, fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID),
+		func(existing *object.Tree) (plumbing.Hash, error) {
+			return s.applyTasksBackfill(ctx, existing, "", req.Tasks)
+		})
+}
+
+func (s *gitRefsStore) backfillLateUsage(ctx context.Context, req SessionLateUsage) error {
+	return s.backfill(ctx, req.CheckpointID, fmt.Sprintf("Add token usage to checkpoint %s", req.CheckpointID),
+		func(existing *object.Tree) (plumbing.Hash, error) {
+			return s.applyLateUsage(ctx, existing, "", req)
+		})
+}
+
+// backfill commits what apply makes of an existing checkpoint's subtree.
+func (s *gitRefsStore) backfill(ctx context.Context, checkpointID id.CheckpointID, commitMsg string, apply func(existing *object.Tree) (plumbing.Hash, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err //nolint:wrapcheck // Propagating context cancellation
 	}
 
-	return s.updateCheckpointRef(ctx, req.CheckpointID,
+	return s.updateCheckpointRef(ctx, checkpointID,
 		func() (plumbing.Hash, *object.Tree, error) {
-			return s.refBaseForBackfill(ctx, req.CheckpointID)
+			return s.refBaseForBackfill(ctx, checkpointID)
 		},
 		func(parentHash plumbing.Hash, existing *object.Tree) (plumbing.Hash, error) {
-			checkpointSubtree, err := s.applyTasksBackfill(ctx, existing, "", req.Tasks)
+			checkpointSubtree, err := apply(existing)
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
 			authorName, authorEmail := GetGitAuthorFromRepo(s.repo)
-			commitMsg := fmt.Sprintf("Add tasks to checkpoint %s", req.CheckpointID)
 			return CreateCommit(ctx, s.repo, checkpointSubtree, parentHash, commitMsg, authorName, authorEmail)
 		},
 	)

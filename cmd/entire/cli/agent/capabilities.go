@@ -36,6 +36,7 @@ type CapabilityDeclarer interface {
 //   - HookTimeoutRepairer
 //   - IDEHostedAgent
 //   - InventoryAwareExtractor
+//   - LateTranscriptEnder
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
 //   - MissingHookInstaller
@@ -380,6 +381,39 @@ func AsSubagentAwareExtractor(ag Agent) (SubagentAwareExtractor, bool) {
 // subagent boundaries through their own hooks.
 func AsSubagentSessionResolver(ag Agent) (SubagentSessionResolver, bool) {
 	return builtinCapability[SubagentSessionResolver](ag)
+}
+
+// SubagentUsageInParent reports whether ag's parent sessions count their
+// subagents' usage themselves. Built-in only, like AsSubagentSessionResolver.
+func SubagentUsageInParent(ag Agent) bool {
+	counter, ok := builtinCapability[ParentCountsSubagentUsage](ag)
+	return ok && counter.ParentCountsSubagentUsage()
+}
+
+// AsLateTranscriptEnder returns the agent as a LateTranscriptEnder. Built-in
+// only, like WritesUsageAfterTurnEnd.
+func AsLateTranscriptEnder(ag Agent) (LateTranscriptEnder, bool) {
+	return builtinCapability[LateTranscriptEnder](ag)
+}
+
+// WritesUsageAfterTurnEnd reports whether ag is a LateUsageWriter. Built-in
+// only: it matters to sessions with a token ledger, which external agents lack.
+func WritesUsageAfterTurnEnd(ag Agent) bool {
+	writer, ok := builtinCapability[LateUsageWriter](ag)
+	return ok && writer.WritesUsageAfterTurnEnd()
+}
+
+// MovesTranscripts reports whether ag is a TranscriptMover. Built-in only.
+func MovesTranscripts(ag Agent) bool {
+	_, ok := builtinCapability[TranscriptMover](ag)
+	return ok
+}
+
+// TranscriptMoved reports whether a session of ag moves from one transcript file
+// to another with other lines. Built-in only: external agents keep one file.
+func TranscriptMoved(ag Agent, from, to string) bool {
+	mover, ok := builtinCapability[TranscriptMover](ag)
+	return ok && mover.TranscriptMoved(from, to)
 }
 
 // AsSessionBaseDirProvider returns the agent as SessionBaseDirProvider if it implements

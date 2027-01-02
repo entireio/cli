@@ -128,6 +128,14 @@ func TestMain(m *testing.M) {
 		}
 	}
 
+	// Whether Cursor's commands run Grok on the developer's machine must not
+	// reach the output of enable, status or doctor.
+	if err := os.Setenv("CURSOR_CONFIG_DIR", filepath.Join(tmpDir, "no-cursor-config")); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to set CURSOR_CONFIG_DIR: %v\n", err)
+		os.RemoveAll(tmpDir)
+		os.Exit(1)
+	}
+
 	// Resume and attach ask claude for its config home (see
 	// agent.EnableHomeProbes). A spawned binary is not under `go test`, so
 	// without this it would start whatever claude the developer has on PATH;

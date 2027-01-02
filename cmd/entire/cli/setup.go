@@ -1287,7 +1287,7 @@ publish the repository yourself when you're ready.
 
 With --global, Entire is enabled in every repository you work in instead: it
 sets global_enable in your Entire user settings and adds Entire's hooks to the
-user-level config of Claude Code, Codex, Pi and OpenCode. It asks you to agree
+user-level config of Claude Code, Codex, Grok Build, Pi and OpenCode. It asks you to agree
 first (--yes agrees and prints what was agreed to) and does not set up the
 current repository. --checkpoint-backend with --global sets your default
 backend for repositories with no .entire settings file (those Entire is on in
@@ -1426,7 +1426,7 @@ branch if it already has one and uses refs otherwise.`,
 	cmd.Flags().StringSlice(flagRecordOrg, nil, "With --global, record only repositories in this org (host/org, e.g. github.com/entireio; repeatable)")
 	cmd.Flags().Bool(flagRecordAll, false, "With --global, record every repository (clears --org)")
 	cmd.Flags().String(flagClaudeCapture, "", claudeCaptureFlagUsage)
-	cmd.Flags().BoolVar(&enableGlobal, flagGlobal, false, "Enable Entire in every repository you work in for Claude Code, Codex, Pi and OpenCode (sets global_enable in your Entire user settings and installs their user-level hooks)")
+	cmd.Flags().BoolVar(&enableGlobal, flagGlobal, false, "Enable Entire in every repository you work in for Claude Code, Codex, Grok Build, Pi and OpenCode (sets global_enable in your Entire user settings and installs their user-level hooks)")
 	cmd.Flags().BoolVar(&ignoreUntracked, "ignore-untracked", false, "Commit all new files without tracking pre-existing untracked files")
 	cmd.Flags().StringVar(&opts.CheckpointPushRemote, flagCheckpointPushRemote, "", "Git remote for checkpoint uploads (saved to .entire/settings.local.json, even with --project)")
 	cmd.Flags().MarkHidden("ignore-untracked") //nolint:errcheck,gosec // flag is defined above
@@ -1846,6 +1846,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 			reportPrunedStaleHooks(w, ag)
 		}
 		warnCodexHooksAfterSetup(ctx, w, ag)
+		warnGrokHooksAfterSetup(ctx, w, ag)
 		if err := setupOptionalSearchSkill(ctx, w, ag, opts); err != nil {
 			return err
 		}
@@ -1853,6 +1854,7 @@ func runEnableInteractive(ctx context.Context, w io.Writer, agents []agent.Agent
 			return err
 		}
 	}
+	warnCursorSwitchAfterSetup(ctx, w, agents...)
 	// Setup .entire directory
 	if _, err := setupEntireDirectory(ctx); err != nil {
 		return fmt.Errorf("failed to setup .entire directory: %w", err)
@@ -2443,8 +2445,10 @@ func setupAgentHookSet(ctx context.Context, w io.Writer, agents []agent.Agent, f
 			reportPrunedStaleHooks(w, ag)
 		}
 		warnCodexHooksAfterSetup(ctx, w, ag)
+		warnGrokHooksAfterSetup(ctx, w, ag)
 		successful = append(successful, ag)
 	}
+	warnCursorSwitchAfterSetup(ctx, w, successful...)
 	return successful, errs
 }
 
@@ -2703,6 +2707,8 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return fmt.Errorf("failed to setup %s hooks: %w", agentName, err)
 	}
 	warnCodexHooksAfterSetup(ctx, w, ag)
+	warnGrokHooksAfterSetup(ctx, w, ag)
+	warnCursorSwitchAfterSetup(ctx, w, ag)
 	if err := setupOptionalSearchSkill(ctx, w, ag, opts); err != nil {
 		return err
 	}

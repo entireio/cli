@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/redact"
 )
@@ -389,6 +390,28 @@ func TestKindRoutingStore_TasksBackfillReachesLegacyCheckpoint(t *testing.T) {
 	transcript, err := router.ReadTaskTranscript(ctx, hexID, "toolu_01Routed")
 	require.NoError(t, err)
 	assert.Equal(t, "routed subagent\n", string(transcript))
+}
+
+func TestKindRoutingStore_LateUsageReachesLegacyCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	hexID := id.MustCheckpointID("a1b2c3d4e5f6")
+	_, repo, _ := newTestRepo(t)
+	branch := NewGitStore(repo, DefaultV1Refs())
+	refs := newGitRefsStore(repo)
+	writeRoutingCheckpoint(t, branch, hexID, "hex-on-branch")
+	router := newKindRoutingStore(refs, branch, refs, BackendTypeGitRefs, nil)
+
+	usage := &types.TokenUsage{InputTokens: 7}
+	require.NoError(t, router.Write(ctx, SessionLateUsage{CheckpointID: hexID, SessionID: "hex-on-branch", Usage: usage, SessionTotal: usage}))
+	content, err := router.ReadSessionContent(ctx, hexID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, usage, content.Metadata.TokenUsage)
+	assert.Equal(t, "transcript for hex-on-branch", string(content.Transcript))
+
+	require.Error(t, router.Write(ctx, SessionLateUsage{CheckpointID: hexID, SessionID: "another", Usage: usage}),
+		"another session's tokens must not land on the latest one")
 }
 
 func TestKindRoutingStore_TasksBackfillULIDLandsInRefs(t *testing.T) {

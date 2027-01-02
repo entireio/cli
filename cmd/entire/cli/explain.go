@@ -1780,7 +1780,7 @@ func scopeTranscriptForCheckpoint(fullTranscript []byte, startOffset int, agentT
 			return nil
 		}
 		return scoped
-	case agent.AgentTypeCodex, agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeFactoryAIDroid, agent.AgentTypeUnknown:
+	case agent.AgentTypeCodex, agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeFactoryAIDroid, agent.AgentTypeGrok, agent.AgentTypeUnknown:
 		return transcriptlib.SliceFromLine(fullTranscript, startOffset)
 	}
 	return transcriptlib.SliceFromLine(fullTranscript, startOffset)

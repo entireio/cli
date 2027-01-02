@@ -176,6 +176,20 @@ func checkUserConfig(cmd *cobra.Command) error {
 	return NewSilentError(err)
 }
 
+// checkPerUserState is doctor's report outside a repository. These checks read
+// only per-user state, so they still work there: with global enable, doctor run
+// from outside any repository is how a developer checks their user-level hooks,
+// and it is the only place an unreadable user settings file is named. The
+// personal store keeps the sessions started outside any repository.
+func checkPerUserState(cmd *cobra.Command, force bool) {
+	checkUserLevelHooks(cmd)
+	// Claude Code's capture report judges for every project outside a
+	// repository, and the user-level line above points to it.
+	checkClaudePluginCapture(cmd, force)
+	checkUserRedaction(cmd)
+	reportPersonalStore(cmd)
+}
+
 func runSessionsFix(cmd *cobra.Command, force bool) error {
 	// The config check does not need a repository, and doctor is where an
 	// invalid config.json is reported. Most checks below read the repo.
@@ -188,17 +202,7 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	ctx := cmd.Context()
 	if _, err := paths.WorktreeRoot(ctx); err != nil {
-		// The per-user checks among those below read only per-user state, so
-		// they still report here: with global enable, doctor run from outside
-		// any repository is how a developer checks their user-level hooks, and
-		// it is the only place an unreadable user settings file is named. The
-		// personal store keeps the sessions started outside any repository.
-		checkUserLevelHooks(cmd)
-		// Claude Code's capture report judges for every project outside a
-		// repository, and the user-level line above points to it.
-		checkClaudePluginCapture(cmd, force)
-		checkUserRedaction(cmd)
-		reportPersonalStore(cmd)
+		checkPerUserState(cmd, force)
 		cmd.SilenceUsage = true
 		return errors.New("not a git repository")
 	}
@@ -229,6 +233,10 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	// Agent-specific: Codex hook trust state.
 	checkCodexHookTrust(cmd)
+
+	// Agent-specific: Grok skips project hooks in a folder it does not trust.
+	checkGrokHookTrust(cmd)
+	checkCursorSwitch(cmd)
 
 	// Global enable: every agent's user-level hooks.
 	checkUserLevelHooks(cmd)

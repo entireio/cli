@@ -570,7 +570,7 @@ func userSettingsWritable(cmd *cobra.Command) error {
 
 // globalEnableDisclosure is what `entire enable --global` asks the developer
 // to agree to.
-const globalEnableDisclosure = "With global enable on, Entire records your coding agent sessions (Claude Code, Codex, Pi and OpenCode) " +
+const globalEnableDisclosure = "With global enable on, Entire records your coding agent sessions (Claude Code, Codex, Grok Build, Pi and OpenCode) " +
 	"in every git repository you work in, not just ones you ran `entire enable` in. " +
 	"Its session checkpoints are pushed with your git pushes, as in any repository you enabled, and may later leave this machine without a commit as your Entire settings allow. " +
 	"When a session starts in a repository, Entire asks the Entire API whether that repository uses Trails, sending its host, owner and name. " +
@@ -723,7 +723,7 @@ func rejectFlagsWithGlobal(cmd *cobra.Command, allowed ...string) error {
 // hooks lazily), but an agent only calls Entire if its hooks are installed,
 // and a never-enabled repository has no project hooks. So whenever Entire runs
 // with the flag on, it makes sure its hooks are in every in-use agent's
-// user-level config (Claude Code, Codex, Pi, OpenCode). Best effort: this
+// user-level config (Claude Code, Codex, Grok Build, Pi, OpenCode). Best effort: this
 // never fails a command.
 //
 // Only the binary the hooks run keeps them up to date: any other `entire`

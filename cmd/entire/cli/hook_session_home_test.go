@@ -33,6 +33,7 @@ func TestHookSessionID_MatchesTheAgentsParser(t *testing.T) {
 	samples := map[types.AgentName][]sample{
 		agent.AgentNameClaudeCode: {{"session-start", `{"session_id":"claude-1","transcript_path":"/tmp/t.jsonl"}`}},
 		agent.AgentNameCodex:      {{"session-start", `{"session_id":"codex-1","transcript_path":null,"cwd":"/tmp","hook_event_name":"SessionStart","model":"m","source":"startup"}`}},
+		agent.AgentNameGrok:       {{"session-start", `{"hookEventName":"session_start","sessionId":"grok-1","session_id":"grok-1","cwd":"/tmp"}`}},
 		agent.AgentNameOpenCode:   {{"session-start", `{"session_id":"opencode-1"}`}},
 		agent.AgentNamePi: {
 			{"session_start", `{"type":"session_start","session_file":"/tmp/2026-01-01T00-00-00_pi-1.jsonl"}`},

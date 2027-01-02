@@ -283,8 +283,8 @@ func TestCursorAgent_RealSessionContainsToolUseBlocks(t *testing.T) {
 		tool string
 		key  string
 	}{
-		{"Write", "path"},      // creates/overwrites -- FileModificationTools
-		{"StrReplace", "path"}, // in-place edit -- FileModificationTools
+		{"Write", "path"},      // creates/overwrites -- cursorFileTools
+		{"StrReplace", "path"}, // in-place edit -- cursorFileTools
 		{"Read", "path"},
 		{"Grep", "pattern"},
 		{"Glob", "glob_pattern"},
@@ -363,7 +363,7 @@ func TestCursorAgent_ExtractModifiedFilesFromOffset_RealSessionOffsets(t *testin
 
 // TestCursorAgent_ExtractModifiedFiles_IgnoresReadOnlyTools pins that a session
 // which only read and searched attributes no files, so Read/Grep/Glob/Shell cannot
-// drift into FileModificationTools unnoticed.
+// drift into cursorFileTools unnoticed.
 func TestCursorAgent_ExtractModifiedFiles_IgnoresReadOnlyTools(t *testing.T) {
 	t.Parallel()
 
@@ -371,8 +371,8 @@ func TestCursorAgent_ExtractModifiedFiles_IgnoresReadOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseFromFileAtLine() error = %v", err)
 	}
-	if files := ExtractModifiedFiles(lines); files != nil {
-		t.Errorf("ExtractModifiedFiles() = %v, want nil (Glob/Grep/Shell modify nothing we can attribute)", files)
+	if files := transcript.CursorModifiedFiles(lines); files != nil {
+		t.Errorf("CursorModifiedFiles() = %v, want nil (Glob/Grep/Shell modify nothing we can attribute)", files)
 	}
 }
 

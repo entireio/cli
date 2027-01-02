@@ -40,6 +40,8 @@ var nonRelocationReads = map[string]string{
 	"PluginFreshInstallEnvVar":       "Entire's own marker, set by its Claude Code plugin, that the plugin installed the CLI during this SessionStart, not a location",
 	"PluginSessionContextFileEnvVar": "a file the Entire plugin's SessionStart script wrote for this hook, read bounded; not where Claude Code keeps state",
 	"PluginRootEnvVar":               "CLAUDE_PLUGIN_ROOT, the Entire plugin's own installed directory Claude Code exports to plugin hooks; read only for the plugin manifest's version, not where Claude Code keeps state",
+	"agentHostEnv":                   "GROK_AGENT_HOST_BACKEND, which Grok 2 sets in its hooks; only tells which Grok runs them, not a location",
+	`"GROK_FOLDER_TRUST"`:            "Grok's switch for folder trust, not a location; only decides whether Grok runs a project's hooks",
 	"adcCredentialsEnvVar":           "GOOGLE_APPLICATION_CREDENTIALS, a credential file agy reads, not where it keeps state; checked only so a value the user set is inherited unchanged",
 }
 

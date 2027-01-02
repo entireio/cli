@@ -428,6 +428,16 @@ func (s *SessionStore) ReadFile(name string) ([]byte, error) {
 	return osroot.ReadFileNoFollow(root, name) //nolint:wrapcheck // preserved for os.IsNotExist at call sites
 }
 
+// ReadDir lists the directory name in the store ("." for the store itself).
+func (s *SessionStore) ReadDir(name string) ([]os.DirEntry, error) {
+	root, err := s.openRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return osroot.ReadDirNoSymlinks(root, name) //nolint:wrapcheck // preserved for os.IsNotExist at call sites
+}
+
 // WriteFile writes name in the store, creating parent directories. Session
 // layouts nest (Copilot `<id>/events.jsonl`, Cursor `<id>/<id>.jsonl`, Codex
 // `YYYY/MM/DD/`), so the parents are made here rather than at each call site.

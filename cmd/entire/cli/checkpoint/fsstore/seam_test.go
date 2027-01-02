@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cp "github.com/entireio/cli/api/checkpoint"
+	"github.com/entireio/cli/cmd/entire/cli/agent/types"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/testutil"
@@ -20,7 +21,7 @@ import (
 
 // TestSeam_GitPrimaryWithFsMirror exercises the full pluggable seam: a git
 // primary with the fsstore as a configured mirror, driven through
-// checkpoint.Open. It writes all five WriteRequest variants and asserts each
+// checkpoint.Open. It writes all six WriteRequest variants and asserts each
 // lands in BOTH backends, while reads resolve from the git primary.
 //
 // Not parallel: uses t.Chdir so settings + ref resolution target the test repo.
@@ -79,6 +80,11 @@ func TestSeam_GitPrimaryWithFsMirror(t *testing.T) {
 			Transcript: redact.AlreadyRedacted([]byte("subagent transcript")),
 		}},
 	}))
+	// 6. SessionLateUsage: add tokens the agent wrote after the checkpoint.
+	require.NoError(t, stores.Persistent.Write(ctx, cp.SessionLateUsage{
+		CheckpointID: cid, SessionID: sessionID,
+		Usage: &types.TokenUsage{InputTokens: 7}, SessionTotal: &types.TokenUsage{InputTokens: 9},
+	}))
 	// Reads resolve from the git primary.
 	t.Run("git primary", func(t *testing.T) {
 		assertAllVariants(t, stores.Persistent, cid, reservedCID)
@@ -91,7 +97,7 @@ func TestSeam_GitPrimaryWithFsMirror(t *testing.T) {
 	})
 }
 
-// assertAllVariants verifies that all five writes are visible in a backend.
+// assertAllVariants verifies that all six writes are visible in a backend.
 func assertAllVariants(t *testing.T, store cp.PersistentStore, cid, reservedCID id.CheckpointID) {
 	t.Helper()
 	ctx := context.Background()
@@ -111,6 +117,14 @@ func assertAllVariants(t *testing.T, store cp.PersistentStore, cid, reservedCID 
 	require.NoError(t, err)
 	require.NotNil(t, meta.Summary)
 	assert.Equal(t, "intent-x", meta.Summary.Intent)
+
+	// SessionLateUsage landed, in the session and the checkpoint's total.
+	require.NotNil(t, meta.TokenUsage)
+	assert.Equal(t, 7, meta.TokenUsage.InputTokens)
+	require.NotNil(t, meta.SessionTokenUsage)
+	assert.Equal(t, 9, meta.SessionTokenUsage.InputTokens)
+	require.NotNil(t, summary.TokenUsage)
+	assert.Equal(t, 7, summary.TokenUsage.InputTokens)
 
 	// Tasks landed.
 	taskTranscript, err := store.ReadTaskTranscript(ctx, cid, "toolu_01Seam")

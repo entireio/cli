@@ -11,17 +11,34 @@ import (
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/execx"
+	"github.com/entireio/cli/e2e/agents"
 	"github.com/entireio/cli/e2e/entire"
 	"github.com/entireio/cli/e2e/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// localSessionHome returns what makes a prompt's session outlive the prompt, for
+// `entire resume` to find. Only Grok needs it: Grok 2 cannot resume a session
+// from the checkpoint alone, and its runner deletes each prompt's home.
+func localSessionHome(t *testing.T, s *testutil.RepoState) (opts []agents.Option, env []string) {
+	t.Helper()
+	grok, ok := s.Agent.(*agents.Grok)
+	if !ok {
+		return nil, nil
+	}
+	home, err := grok.NewHome(s.Dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	return []agents.Option{agents.WithHome(home)}, grok.HomeEnv(home)
+}
+
 // TestResumeFromFeatureBranch: agent creates a file on a feature branch and
 // user commits, then switches back to main and runs `entire resume feature`.
 // Verifies the branch is switched and the session is restored.
 func TestResumeFromFeatureBranch(t *testing.T) {
 	testutil.ForEachAgent(t, 3*time.Minute, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
+		opts, homeEnv := localSessionHome(t, s)
 		mainBranch := testutil.GitOutput(t, s.Dir, "branch", "--show-current")
 
 		// Commit files from `entire enable` so main has a clean working tree
@@ -33,7 +50,7 @@ func TestResumeFromFeatureBranch(t *testing.T) {
 		s.Git(t, "checkout", "-b", "feature")
 
 		_, err := s.RunPrompt(t, ctx,
-			"create a file at docs/hello.md with a paragraph about greetings. Do not ask for confirmation or approval, just make the change.")
+			"create a file at docs/hello.md with a paragraph about greetings. Do not ask for confirmation or approval, just make the change.", opts...)
 		if err != nil {
 			t.Fatalf("agent failed: %v", err)
 		}
@@ -45,7 +62,7 @@ func TestResumeFromFeatureBranch(t *testing.T) {
 		// Switch back to main and resume the feature branch.
 		s.Git(t, "checkout", mainBranch)
 
-		out, err := entire.Resume(s.Dir, "feature")
+		out, err := entire.ResumeWithEnv(s.Dir, "feature", homeEnv)
 		require.NoError(t, err, "entire resume failed: %s", out)
 
 		current := testutil.GitOutput(t, s.Dir, "branch", "--show-current")
@@ -68,6 +85,7 @@ func TestResumeFromFeatureBranch(t *testing.T) {
 // prompts. Main is reset between format tests.
 func TestResumeSquashMergeMultipleCheckpoints(t *testing.T) {
 	testutil.ForEachAgent(t, 5*time.Minute, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
+		opts, homeEnv := localSessionHome(t, s)
 		mainBranch := testutil.GitOutput(t, s.Dir, "branch", "--show-current")
 
 		// Commit files from `entire enable` so main has a clean working tree
@@ -79,7 +97,7 @@ func TestResumeSquashMergeMultipleCheckpoints(t *testing.T) {
 		s.Git(t, "checkout", "-b", "feature")
 
 		_, err := s.RunPrompt(t, ctx,
-			"create a file at docs/red.md with a paragraph about the colour red. Do not ask for confirmation or approval, just make the change.")
+			"create a file at docs/red.md with a paragraph about the colour red. Do not ask for confirmation or approval, just make the change.", opts...)
 		if err != nil {
 			t.Fatalf("prompt 1 failed: %v", err)
 		}
@@ -90,7 +108,7 @@ func TestResumeSquashMergeMultipleCheckpoints(t *testing.T) {
 		cp1Ref := testutil.CurrentCheckpointRef(t, s.Dir)
 
 		_, err = s.RunPrompt(t, ctx,
-			"create a file at docs/blue.md with a paragraph about the colour blue. Do not ask for confirmation or approval, just make the change.")
+			"create a file at docs/blue.md with a paragraph about the colour blue. Do not ask for confirmation or approval, just make the change.", opts...)
 		if err != nil {
 			t.Fatalf("prompt 2 failed: %v", err)
 		}
@@ -120,7 +138,7 @@ func TestResumeSquashMergeMultipleCheckpoints(t *testing.T) {
 		)
 		s.Git(t, "commit", "-m", githubMsg)
 
-		out, err := entire.Resume(s.Dir, mainBranch)
+		out, err := entire.ResumeWithEnv(s.Dir, mainBranch, homeEnv)
 		require.NoError(t, err, "github format: entire resume failed: %s", out)
 		assert.Contains(t, out, "latest checkpoint",
 			"github format: squash merge should resume the latest checkpoint")
@@ -152,7 +170,7 @@ func TestResumeSquashMergeMultipleCheckpoints(t *testing.T) {
 		fmt.Fprintf(s.ConsoleLog, "> git commit (GIT_EDITOR=true)\n%s\n", commitOut)
 		require.NoError(t, commitErr, "git commit with squash message failed: %s", commitOut)
 
-		out, err = entire.Resume(s.Dir, mainBranch)
+		out, err = entire.ResumeWithEnv(s.Dir, mainBranch, homeEnv)
 		require.NoError(t, err, "git-cli format: entire resume failed: %s", out)
 		assert.Contains(t, out, "latest checkpoint",
 			"git-cli format: squash merge should resume the latest checkpoint")
@@ -197,6 +215,7 @@ func TestResumeNoCheckpointOnBranch(t *testing.T) {
 // older checkpoint despite the newer commits without checkpoints.
 func TestResumeOlderCheckpointWithNewerCommits(t *testing.T) {
 	testutil.ForEachAgent(t, 3*time.Minute, func(t *testing.T, s *testutil.RepoState, ctx context.Context) {
+		opts, homeEnv := localSessionHome(t, s)
 		mainBranch := testutil.GitOutput(t, s.Dir, "branch", "--show-current")
 
 		// Commit files from `entire enable` so main has a clean working tree.
@@ -207,7 +226,7 @@ func TestResumeOlderCheckpointWithNewerCommits(t *testing.T) {
 		s.Git(t, "checkout", "-b", "feature")
 
 		_, err := s.RunPrompt(t, ctx,
-			"create a file at docs/hello.md with a paragraph about greetings. Do not ask for confirmation or approval, just make the change.")
+			"create a file at docs/hello.md with a paragraph about greetings. Do not ask for confirmation or approval, just make the change.", opts...)
 		if err != nil {
 			t.Fatalf("agent failed: %v", err)
 		}
@@ -229,7 +248,7 @@ func TestResumeOlderCheckpointWithNewerCommits(t *testing.T) {
 		// entire.Resume, which bypasses the "older checkpoint" confirmation).
 		s.Git(t, "checkout", mainBranch)
 
-		out, err := entire.Resume(s.Dir, "feature")
+		out, err := entire.ResumeWithEnv(s.Dir, "feature", homeEnv)
 		require.NoError(t, err, "entire resume failed: %s", out)
 
 		current := testutil.GitOutput(t, s.Dir, "branch", "--show-current")

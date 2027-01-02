@@ -28,20 +28,22 @@ import (
 )
 
 // agentUserHomes are the user-level config directories the global-enable
-// tests point Codex, Pi and OpenCode at. None exists unless a test creates
+// tests point Codex, Grok, Pi and OpenCode at. None exists unless a test creates
 // it, so an agent a test does not set up is not in use, and nothing reaches
 // the developer's real agent config.
-type agentUserHomes struct{ codex, pi, xdgConfig string }
+type agentUserHomes struct{ codex, grok, pi, xdgConfig string }
 
 func isolateAgentUserHomes(t *testing.T) agentUserHomes {
 	t.Helper()
 	base := t.TempDir()
 	homes := agentUserHomes{
 		codex:     filepath.Join(base, "codex"),
+		grok:      filepath.Join(base, "grok"),
 		pi:        filepath.Join(base, "pi", "agent"),
 		xdgConfig: filepath.Join(base, "xdg"),
 	}
 	t.Setenv("CODEX_HOME", homes.codex)
+	t.Setenv("GROK_HOME", homes.grok)
 	t.Setenv("PI_CODING_AGENT_DIR", homes.pi)
 	t.Setenv("XDG_CONFIG_HOME", homes.xdgConfig)
 	return homes
@@ -281,7 +283,7 @@ func TestEnableGlobal_WritesTheFlagAndInstallsHooks(t *testing.T) {
 		t.Errorf("enable --global set up the current repository (stat err = %v)", statErr)
 	}
 	assert.Contains(t, out, "Accepted with --yes")
-	assert.Contains(t, out, "records your coding agent sessions (Claude Code, Codex, Pi and OpenCode) in every git repository")
+	assert.Contains(t, out, "records your coding agent sessions (Claude Code, Codex, Grok Build, Pi and OpenCode) in every git repository")
 	assert.NotContains(t, out, "other agents are recorded only where you ran it", "global enable covers every agent")
 	assert.Contains(t, out, "may later leave this machine without a commit", "the consent does not promise sessions leave only with a push")
 	assert.Contains(t, out, "pushed with your git pushes")

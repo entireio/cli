@@ -3684,7 +3684,7 @@ func (s *ManualCommitStrategy) initializeTurn(ctx context.Context, sessionID str
 	var homeAgentType types.AgentType
 	var started StartedTurn
 	turnStartErr := MutateSessionStateOnSaved(ctx, sessionID, func(state *SessionState) error {
-		out, err := startTurnOnExistingState(ctx, repo, state, turnStartInput{
+		out, err := s.startTurnOnExistingState(ctx, repo, state, turnStartInput{
 			sessionID: sessionID, transcriptPath: transcriptPath, userPrompt: userPrompt,
 			model: model, dedupe: dedupe, resolvedAgentType: resolvedAgentType,
 		})
@@ -3759,7 +3759,7 @@ type turnStartOutput struct {
 // base commit, ErrMutationSkip for an adopted-away session, and
 // ErrDuplicateTurnStart for a repeat of the prompt the running turn started
 // from.
-func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *SessionState, in turnStartInput) (turnStartOutput, error) {
+func (s *ManualCommitStrategy) startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *SessionState, in turnStartInput) (turnStartOutput, error) {
 	var out turnStartOutput
 	sessionID, transcriptPath, userPrompt, model, resolvedAgentType :=
 		in.sessionID, in.transcriptPath, in.userPrompt, in.model, in.resolvedAgentType
@@ -3812,13 +3812,19 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 	if userPrompt != "" {
 		state.LastPrompt = truncatePromptForStorage(userPrompt)
 	}
+	// Before the path can change: the last turn ended in the old file.
+	s.SettleLateTranscript(ctx, state)
 	if transcriptPath != "" && state.TranscriptPath != transcriptPath {
+		if ag, agErr := agent.GetByAgentType(resolvedAgentType); agErr == nil && agent.TranscriptMoved(ag, state.TranscriptPath, transcriptPath) {
+			restartTranscriptOffsets(ctx, state, transcriptPath)
+		}
 		state.TranscriptPath = transcriptPath
 	}
 	// Read before the turn's calls: a transcript rewritten since the last
 	// reading (a resume restoring an older copy) still reads lower than
 	// the session's total, which is how the ledger tells it apart.
-	ObserveTokenLedger(ctx, state)
+	s.SettleLateUsage(ctx, state)
+	state.LateUsageCheckpointID = "" // from here on, usage is this turn's
 	remember := updateSessionAgentHome(ctx, state)
 	out.remember, out.homeAgentType = remember, state.AgentType
 	captureSessionOwner(state)
@@ -3838,6 +3844,24 @@ func startTurnOnExistingState(ctx context.Context, repo *git.Repository, state *
 	state.TurnCheckpointIDs = nil
 	out.started = StartedTurn{TurnID: state.TurnID, AgentType: state.AgentType}
 	return out, nil
+}
+
+// restartTranscriptOffsets moves the session's offsets to the end of path, a
+// different file than the one they count lines of. Its usage and files before
+// that point were recorded from the old file or are left out.
+func restartTranscriptOffsets(ctx context.Context, state *SessionState, path string) {
+	position := 0
+	if ag, err := agent.GetByAgentType(state.AgentType); err == nil {
+		if analyzer, ok := agent.AsTranscriptAnalyzer(ag); ok {
+			if position, err = analyzer.GetTranscriptPosition(path); err != nil {
+				logging.Warn(logging.WithComponent(ctx, "hooks"), "failed to read the session's new transcript position",
+					slog.String("session_id", state.SessionID), slog.String("error", err.Error()))
+			}
+		}
+	}
+	state.CheckpointTranscriptStart = position
+	state.SetTokenStart(position)
+	state.CheckpointTranscriptSize = 0
 }
 
 // captureSessionBranch records the branch HEAD currently points at into the
@@ -4037,6 +4061,8 @@ func (s *ManualCommitStrategy) HandleTurnEnd(ctx context.Context, state *Session
 	}
 
 	hadMidTurnCommits := len(state.TurnCheckpointIDs) > 0
+	recordLateUsageCheckpoint(state)
+	recordLateTranscript(state)
 
 	// Finalize all checkpoints from this turn with the full transcript.
 	//
@@ -4263,6 +4289,12 @@ var errTurnEndDeadline = errors.New("turn-end finalize deadline exceeded")
 // capture degradation and keep the affected TurnCheckpointIDs: a repeated
 // Stop in the same turn retries them, and turn start clears them.
 func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, state *SessionState, deadline time.Time) int {
+	return s.finalizeTurnCheckpoints(ctx, state, deadline, func(transcript []byte) []byte { return transcript })
+}
+
+// finalizeTurnCheckpoints is finalizeAllTurnCheckpoints storing only what cut
+// returns of the transcript.
+func (s *ManualCommitStrategy) finalizeTurnCheckpoints(ctx context.Context, state *SessionState, deadline time.Time, cut func([]byte) []byte) int {
 	if len(state.TurnCheckpointIDs) == 0 {
 		return 0 // No mid-turn commits to finalize
 	}
@@ -4355,6 +4387,8 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		state.TurnCheckpointIDs = nil
 		return 0
 	}
+
+	fullTranscript = cut(fullTranscript)
 
 	// Open repository (needed for the checkpoint store)
 	repo, err := OpenRepository(ctx)

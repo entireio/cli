@@ -6,7 +6,7 @@ Entire stores AI session transcripts and metadata in your git repository. This d
 
 ### Where data is stored
 
-When you use Entire with an AI agent (Claude Code, Codex, Antigravity, OpenCode, Cursor, Factory AI Droid, Copilot CLI, Pi), session transcripts, user prompts, and checkpoint metadata are committed to **your own git repository**. They stay out of your working branches' history, but they live in the same repo and travel with it.
+When you use Entire with an AI agent (Claude Code, Codex, Antigravity, OpenCode, Cursor, Factory AI Droid, Copilot CLI, Pi, Grok Build), session transcripts, user prompts, and checkpoint metadata are committed to **your own git repository**. They stay out of your working branches' history, but they live in the same repo and travel with it.
 
 Exactly where depends on the [checkpoint backend](architecture/ref-checkpoint-backend.md) the repo uses:
 
@@ -53,7 +53,7 @@ Resuming a restored session still works: the agent reads its instructions again 
 
 What this does not cover:
 
-- **Other agents.** No injected instruction text was found in Cursor or OpenCode session files. Copilot CLI, Factory AI Droid, Antigravity and external agents have not been examined.
+- **Other agents.** No injected instruction text was found in Cursor or OpenCode session files. Copilot CLI, Factory AI Droid, Antigravity and external agents have not been examined. Grok Build keeps its system prompt in `chat_history.jsonl`, which Entire does not store; a `chat_history.jsonl` the older `entire-agent-grok` plugin recorded has its injected messages blanked when it is stored again.
 - **Pi's own system prompt.** Only the instruction files are blanked; the other sections of Pi's system message (its built-in prompt, tool list and working directory) are kept.
 - **Instruction files the agent reads or edits during a session, or that you @-mention.** A tool call that reads or changes `CLAUDE.md` or a memory file is part of the conversation, and its content is stored like any other tool result. The same goes for a file you @-mention or select in your IDE.
 - **Codex model switches.** The developer message Codex writes when the model changes carries the new model's built-in instructions and is kept.
@@ -583,8 +583,9 @@ selects among profiles whose instruction content is itself gated).
 file (`~/.config/entire/settings.json`) and adds Entire's hooks to the
 user-level config of every supported agent you use: Claude Code
 (`$CLAUDE_CONFIG_DIR/settings.json`), Codex (`$CODEX_HOME/hooks.json`), Pi
-(`$PI_CODING_AGENT_DIR/extensions/entire/index.ts`) and OpenCode
-(`$XDG_CONFIG_HOME/opencode/plugin/entire.ts`). An agent whose config directory
+(`$PI_CODING_AGENT_DIR/extensions/entire/index.ts`), OpenCode
+(`$XDG_CONFIG_HOME/opencode/plugin/entire.ts`) and Grok Build
+(`$GROK_HOME/hooks/entire.json`). An agent whose config directory
 does not exist is skipped, and picked up by the next `entire` command after it
 does. From then on, Entire records those agents' sessions in every git
 repository you work in, not only the ones you ran `entire enable` in. Recorded
@@ -603,7 +604,7 @@ recorded.
 
 **The binary the hooks run.** User-level hooks name the `entire` that ran `entire enable --global` by absolute path, rather than the first `entire` on the agent's PATH: that lookup would happen on every agent event in every repository, so an older install, or one a repository's environment puts first, would run with the hook payload (session IDs, transcript paths, prompts). The path is the `entire` on PATH that resolves to the running binary (the stable entry point, such as Homebrew's `bin/entire`), else the running binary itself. `entire enable --global` refuses a temporary build (`go run`), a binary inside a mise, asdf or Nix store install directory, whose path changes with every version, and a file a git repository tracks, which a pull could replace; an `entire` first on PATH that a repository tracks (a committed `bin/entire` symlink) is passed over. `entire enable` in one repository works from any install. Rerunning `entire enable --global` from another binary moves the hooks to it. Only the pinned binary rewrites the hooks; `entire status` and `entire doctor` name it and flag one that is missing or inside a version manager's directory, and hooks from before pinning, which still run the first `entire` on PATH; `entire doctor` also flags one that is another version or tracked by git. Codex's Windows cmd.exe hooks put the pinned directory first on PATH instead of naming the file, so a missing pinned binary falls back to the next `entire` there. Repository hooks keep the bare `entire`: they are shared across machines.
 
-**Agents global enable does not cover.** Only those four agents have
+**Agents global enable does not cover.** Only those five agents have
 user-level hooks. Antigravity, Copilot CLI, Cursor, Factory AI Droid and
 external agents are recorded only in repositories where `entire enable --agent
 <name>` installed their project hooks. `entire enable --global` says so, and in
@@ -628,7 +629,10 @@ version; OpenCode's plugin does nothing when an Entire plugin of any CLI
 version is in `.opencode/plugin` (or, under OpenCode 1, `.opencode/plugins`)
 between the directory it serves and the repository root. Under OpenCode 2 the
 project plugin must also export `setup`: an older copy without it does not run
-there, so the user-level plugin does. An older project copy otherwise wins, and
+there, so the user-level plugin does; Grok Build's hook command carries
+`--scope=user/v<N>` and exits when `.grok/hooks` has Entire's hooks and the
+folder is trusted in Grok (it skips an untrusted folder's hooks, so the
+user-level ones must run). An older project copy otherwise wins, and
 `doctor` and `status` report it (see Versions). Each check is fresh,
 per event or per load. A prompt that still reaches Entire twice is recorded
 once where a second install can fire it (a user-level `--scope=user` hook, an
@@ -638,7 +642,7 @@ turn-start for the same session, prompt and agent turn ID, while that turn is
 running and within a minute, is skipped. Otherwise Claude Code is not
 deduplicated this way, so the same prompt again is the developer's.
 
-**Versions.** Each user-level entry point records an Entire hook version (Codex, Pi and OpenCode in the file itself; Claude Code in its commands' `--scope` and in Entire's record of its user-level files, `user-hooks.json` under the user config directory). Every command of the pinned `entire` run with global enable on rewrites an outdated user-level copy (with no pinned binary, every `entire` command does). `entire doctor` reports each agent's user-level hooks; a repository's own hooks that are out of date are reported as before, with `entire agent add <agent>` to update them. The first prompt in such a repository installs Entire's git hooks there, and every hook of a session tracked there makes sure `.entire/` has a `.gitignore` that keeps its local files, and itself, out of git. Hooks of a session Entire has no state for there (one started outside the repository whose agent then moved into it) write nothing in it. The self-ignore goes once a settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the way it does from any enabled one. A user settings file Entire cannot read (it does not parse, or is a symlink) turns global enable off everywhere; the next agent session start says so in the session banner (on stderr for agents without one), and `entire status` (`user_settings_error` in `--json`) and `entire doctor` name it.
+**Versions.** Each user-level entry point records an Entire hook version (Codex, Pi, OpenCode and Grok Build in the file itself; Claude Code in its commands' `--scope` and in Entire's record of its user-level files, `user-hooks.json` under the user config directory). Every command of the pinned `entire` run with global enable on rewrites an outdated user-level copy (with no pinned binary, every `entire` command does). `entire doctor` reports each agent's user-level hooks; a repository's own hooks that are out of date are reported as before, with `entire agent add <agent>` to update them. The first prompt in such a repository installs Entire's git hooks there, and every hook of a session tracked there makes sure `.entire/` has a `.gitignore` that keeps its local files, and itself, out of git. Hooks of a session Entire has no state for there (one started outside the repository whose agent then moved into it) write nothing in it. The self-ignore goes once a settings file exists, so `entire enable` still leaves it to commit. Entire contacts entire.io from that repository the way it does from any enabled one. A user settings file Entire cannot read (it does not parse, or is a symlink) turns global enable off everywhere; the next agent session start says so in the session banner (on stderr for agents without one), and `entire status` (`user_settings_error` in `--json`) and `entire doctor` name it.
 
 **Checkpoint backend.** A repository on only through global enable has no
 settings file to choose a backend, so the first time Entire prepares a
@@ -697,7 +701,7 @@ and pointing at `entire disable`; it does not hold or prompt.
   in a repository claimed there (a `repos` entry with `"enabled": true`). Elsewhere it writes
   `.entire/settings.local.json` as before. `entire disable --global` turns the
   flag off everywhere and then removes Entire's user-level hooks from every
-  agent (Claude Code, Codex, Pi, OpenCode), under the lock each install takes
+  agent (Claude Code, Codex, Pi, OpenCode, Grok Build), under the lock each install takes
   (the install re-checks the flag under it, so a concurrent command cannot put
   them back). Repositories you enabled yourself stay enabled through their
   project hooks; one enabled only by a hand-written `repos` entry needs `entire

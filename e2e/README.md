@@ -1,6 +1,6 @@
 # E2E Tests
 
-End-to-end tests for the `entire` CLI against real agents (Claude Code, Antigravity, OpenCode, Codex, Cursor, Factory AI Droid, Copilot CLI).
+End-to-end tests for the `entire` CLI against real agents (Claude Code, Antigravity, OpenCode, Codex, Cursor, Factory AI Droid, Copilot CLI, Grok Build).
 
 ## Commands
 
@@ -94,7 +94,7 @@ Run it with `mise run test:e2e:controlplane [filter]`; the task installs the Pla
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `E2E_AGENT` | Runner filter (`claude-code`, `claude-code-plugin`, `antigravity`, `opencode`, `codex`, `cursor-cli`, `factoryai-droid`, `copilot-cli`, `pi`, `vogon`, `roger-roger`) | all registered |
+| `E2E_AGENT` | Runner filter (`claude-code`, `claude-code-plugin`, `antigravity`, `opencode`, `codex`, `cursor-cli`, `factoryai-droid`, `copilot-cli`, `grok`, `pi`, `vogon`, `roger-roger`) | all registered |
 | `E2E_ENTIRE_BIN` | Path to a pre-built `entire` binary | builds from source |
 | `E2E_TIMEOUT` | Per-prompt timeout, overriding every runner's own default. A per-test `agents.WithPromptTimeout(...)` still wins over it, and a malformed value is a hard error rather than a silent fall back. | per runner: 60s (codex, copilot-cli), 90s (cursor), 2m (opencode), none (claude-code, claude-code-plugin, droid, pi, vogon, roger-roger — bounded only by the scenario timeout) |
 | `E2E_CLAUDE_PLUGIN_DIR` | Plugin directory the `claude-code-plugin` runner loads; a relative path is taken from the checkout's root | this checkout's `plugins/claude-code` |
@@ -108,6 +108,7 @@ Run it with `mise run test:e2e:controlplane [filter]`; the task installs the Pla
 | `GOOGLE_CLOUD_PROJECT` | Optional Antigravity ADC project override | ADC JSON `project_id` |
 | `E2E_ANTIGRAVITY_PROJECT` | Optional Antigravity E2E project override; takes precedence over `GOOGLE_CLOUD_PROJECT` | ADC JSON `project_id` |
 | `OPENAI_API_KEY` | Required for Codex (0.157+; the runner passes `--no-daemon`) | — |
+| `CURSOR_API_KEY` | Required in CI for Cursor and Grok 2 | — |
 | `COPILOT_GITHUB_TOKEN` | Required for Copilot CLI, unless a `copilot login` credential is already stored. `GH_TOKEN` and `GITHUB_TOKEN` also work — Copilot reads all three, in that order of precedence. A `gh auth login` alone is not enough: Copilot does not read gh's config. | — |
 | `E2E_KEEP_AGENT_HOME` | Set to `1` to preserve the isolated `COPILOT_HOME` a session ran under (holds Copilot's own logs) | unset |
 | `E2E_GH_USERNAME` | GitHub test user for the control-plane tests' `entire login --device` | — |

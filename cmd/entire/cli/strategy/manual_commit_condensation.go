@@ -820,8 +820,12 @@ func (s *ManualCommitStrategy) condenseSession(ctx context.Context, repo *git.Re
 	extractDuration := time.Since(extractStart)
 
 	// Read the live transcript now, so a commit in the middle of a turn
-	// stores everything used up to it.
-	if ObserveTokenLedger(ctx, state) {
+	// stores everything used up to it. When this rewrites the checkpoint the
+	// last turn committed (an amend), its late usage belongs in this write.
+	if state.LateUsageCheckpointID == checkpointID.String() {
+		state.LateUsageCheckpointID = ""
+	}
+	if s.SettleLateUsage(ctx, state) {
 		// Child sessions' usage is credited outside the ledger; add it here as
 		// resolveCondensedTokenUsage does, and resetCheckpointWindow rebaselines it.
 		sessionData.TokenUsage = session.WithChildSessionTokens(state.TokenLedger.Pending(), state.PendingChildSessionTokens())
@@ -1284,7 +1288,7 @@ func generateSummary(ctx context.Context, redactedTranscript redact.RedactedByte
 					slog.String("error", sliceErr.Error()))
 			}
 			scopedTranscript = scoped
-		case agent.AgentTypeCodex, agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeFactoryAIDroid, agent.AgentTypeAntigravity, agent.AgentTypeUnknown:
+		case agent.AgentTypeCodex, agent.AgentTypeClaudeCode, agent.AgentTypeCursor, agent.AgentTypeFactoryAIDroid, agent.AgentTypeGrok, agent.AgentTypeAntigravity, agent.AgentTypeUnknown:
 			// Plain JSONL: one record per line, so the stored offset is a
 			// line count. Antigravity is listed only to keep the switch
 			// exhaustive — it scopes through its own metric above, and

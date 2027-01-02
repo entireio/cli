@@ -244,7 +244,7 @@ does not auto-fix: what occupies the path may be someone's data.
 ### Recorded agent homes
 
 Agents with a relocatable home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `GEMINI_HOME`, `PI_CODING_AGENT_DIR`) implement
+`COPILOT_HOME`, `FACTORY_HOME_OVERRIDE`, `GEMINI_HOME`, `GROK_HOME`, `PI_CODING_AGENT_DIR`) implement
 `agent.HomeLayoutProvider`. Antigravity's home (`GEMINI_HOME`, else `~/.gemini`)
 holds one brain per surface (CLI, IDE, 2.0 app, ACP server). Session initialization and every turn start set
 `session.State.AgentHome` to the active home when one of its session stores
@@ -661,12 +661,13 @@ comments at each site say which case applies:
   `$CLAUDE_CONFIG_DIR/settings.json` (else `~/.claude/settings.json`), Codex's
   `$CODEX_HOME/hooks.json` (else `~/.codex/hooks.json`, resolved by
   `resolveCodexHome`, never by project hook discovery), Pi's
-  `$PI_CODING_AGENT_DIR/extensions/entire/index.ts` (else `~/.pi/agent/...`)
-  and OpenCode's `$XDG_CONFIG_HOME/opencode/plugin/entire.ts` (else
-  `~/.config/opencode/...`). These paths are the developer's own (often a
+  `$PI_CODING_AGENT_DIR/extensions/entire/index.ts` (else `~/.pi/agent/...`),
+  OpenCode's `$XDG_CONFIG_HOME/opencode/plugin/entire.ts` (else
+  `~/.config/opencode/...`) and Grok Build's `$GROK_HOME/hooks/entire.json`
+  (else `~/.grok/...`). These paths are the developer's own (often a
   dotfiles checkout), not ones a repository supplies, so `agent.UserConfigFile`
   follows a symlinked file to its target, keeping its mode, and refuses a link
-  that does not resolve; Pi's and OpenCode's directories under the agent's
+  that does not resolve; Pi's, OpenCode's and Grok's directories under the agent's
   home are created with a plain `MkdirAll`. Nothing is created when the agent's
   home is absent. Writes take one lock, `user-hooks.lock` in the `userdirs`
   config root, and record what Entire created (files, directories) and Claude

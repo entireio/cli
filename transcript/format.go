@@ -14,6 +14,7 @@ const (
 	FormatCopilot    = "copilot-cli"     // Copilot CLI events JSONL
 	FormatDroid      = "factoryai-droid" // Factory AI Droid JSONL
 	FormatGemini     = "gemini"          // Gemini CLI session JSON
+	FormatGrok       = "grok"            // Grok Build, any of its formats (see grok.go)
 	FormatOpenCode   = "opencode"        // OpenCode export
 	FormatPi         = "pi"              // Pi session JSONL
 )
@@ -22,7 +23,7 @@ const (
 func KnownFormat(format string) bool {
 	switch format {
 	case FormatClaudeCode, FormatCursor, FormatCodex, FormatCopilot,
-		FormatDroid, FormatGemini, FormatOpenCode, FormatPi:
+		FormatDroid, FormatGemini, FormatGrok, FormatOpenCode, FormatPi:
 		return true
 	}
 	return false
@@ -50,6 +51,8 @@ func detectFormat(content []byte, opts Options) string {
 		return FormatCopilot
 	case isDroidFormat(truncated):
 		return FormatDroid
+	case opts.Agent == FormatGrok, isGrokUpdates(truncated):
+		return FormatGrok
 	}
 	return jsonlFormat(opts.Agent)
 }
@@ -84,6 +87,8 @@ func convertAs(content []byte, format string, opts Options) ([]byte, error) {
 		return compactPi(content, opts)
 	case FormatCodex:
 		return compactCodex(content, opts)
+	case FormatGrok:
+		return compactGrok(content, opts)
 	}
 
 	truncated := SliceFromLine(content, opts.StartLine)

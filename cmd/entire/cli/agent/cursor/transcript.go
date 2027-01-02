@@ -3,12 +3,10 @@ package cursor
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"slices"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/transcript"
@@ -80,46 +78,6 @@ func (c *CursorAgent) ExtractPrompts(sessionRef string, fromOffset int) ([]strin
 	return prompts, nil
 }
 
-// ExtractModifiedFiles extracts the files modified by Cursor tool calls in the
-// given transcript lines, in first-seen order and deduplicated.
-//
-// Cursor records tool_use content blocks in the same shape as Claude Code
-// (message.content[i].type == "tool_use", with name and input), so this mirrors
-// claudecode.ExtractModifiedFiles. The divergences are the tool names and the
-// input key — see FileModificationTools and toolInput.
-func ExtractModifiedFiles(lines []transcript.Line) []string {
-	seen := make(map[string]bool)
-	var files []string
-
-	for i := range lines {
-		if lines[i].Type != transcriptlib.TypeAssistant {
-			continue
-		}
-		var msg transcript.AssistantMessage
-		if err := json.Unmarshal(lines[i].Message, &msg); err != nil {
-			continue
-		}
-		for _, block := range msg.Content {
-			if block.Type != transcriptlib.ContentTypeToolUse {
-				continue
-			}
-			if !slices.Contains(FileModificationTools, block.Name) {
-				continue
-			}
-			var input toolInput
-			if err := json.Unmarshal(block.Input, &input); err != nil {
-				continue
-			}
-			if input.Path == "" || seen[input.Path] {
-				continue
-			}
-			seen[input.Path] = true
-			files = append(files, input.Path)
-		}
-	}
-	return files
-}
-
 // ExtractModifiedFilesFromOffset extracts files modified by tool calls appearing at
 // or after startOffset, and returns the transcript's current line count.
 //
@@ -139,5 +97,5 @@ func (c *CursorAgent) ExtractModifiedFilesFromOffset(_ context.Context, path str
 		return nil, 0, fmt.Errorf("failed to parse transcript: %w", err)
 	}
 
-	return ExtractModifiedFiles(lines), total, nil
+	return transcript.CursorModifiedFiles(lines), total, nil
 }

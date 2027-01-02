@@ -808,6 +808,43 @@ type SubagentSessionResolver interface {
 	ResolveSubagentSession(sessionRef string) (SubagentSessionLink, bool)
 }
 
+// ParentCountsSubagentUsage is implemented by a SubagentSessionResolver whose
+// parent session's own usage can already include its subagents'. Crediting a
+// subagent's usage to the parent would then count it twice.
+type ParentCountsSubagentUsage interface {
+	ParentCountsSubagentUsage() bool
+}
+
+// LateUsageWriter is implemented by agents that write a turn's token usage only
+// after the hook that ends the turn. A checkpoint the agent committed during the
+// turn cannot hold that usage yet, so it is added at the session's next hook.
+type LateUsageWriter interface {
+	Agent
+	WritesUsageAfterTurnEnd() bool
+}
+
+// LateTranscriptEnder is implemented by agents that write the end of a turn's
+// transcript, its final answer included, only after the hook that ends the
+// turn. Checkpoints the agent committed during the turn get it at the session's
+// next hook.
+type LateTranscriptEnder interface {
+	Agent
+	// LateTurnEnd returns where the turn that was ending when the transcript was
+	// from bytes long ends, or false when the transcript does not show it. What
+	// follows is not the turn's: a rewind there can undo it.
+	LateTurnEnd(transcript []byte, from int64) (end int64, ok bool)
+}
+
+// TranscriptMover is implemented by agents whose open sessions can move to a
+// transcript file with other lines, so offsets into the old one mean nothing in
+// the new one. Their hooks can also start a turn without knowing the
+// transcript's path, so one a later hook reports is recorded if the session has
+// none that exists.
+type TranscriptMover interface {
+	Agent
+	TranscriptMoved(from, to string) bool
+}
+
 // SubagentAwareExtractor provides methods for extracting files and tokens including subagents.
 // Agents that support spawning subagents (like Claude Code's Task tool) should implement this
 // to ensure subagent contributions are included in checkpoints.

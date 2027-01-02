@@ -8,6 +8,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -783,6 +784,7 @@ func handleLifecycleToolUse(ctx context.Context, ag agent.Agent, event *agent.Ev
 		slog.Int("deleted", len(deleted)),
 	)
 
+	recordReportedTranscript(ctx, ag, event)
 	if err := strategy.RecordFilesTouched(ctx, event.SessionID, modified, added, deleted); err != nil {
 		logging.Warn(logCtx, "tool-use: failed to record files touched",
 			slog.String("session_id", event.SessionID),
@@ -1300,6 +1302,7 @@ func handleLifecycleTurnEnd(ctx context.Context, ag agent.Agent, event *agent.Ev
 		return nil
 	}
 	recordTranscriptRefusal(ctx, ag, event)
+	recordReportedTranscript(ctx, ag, event)
 
 	_, prepareSpan := perf.Start(ctx, "prepare_and_validate_transcript")
 	if err := prepareTurnTranscript(ctx, logCtx, ag, transcriptRef); err != nil {
@@ -1774,6 +1777,31 @@ func applyTranscriptRefusal(ag agent.Agent, event *agent.Event, state *strategy.
 	}
 }
 
+// recordReportedTranscript records the transcript a hook reports for a session
+// whose recorded one is unknown or does not exist, for an agent.TranscriptMover.
+func recordReportedTranscript(ctx context.Context, ag agent.Agent, event *agent.Event) {
+	if event.SessionRef == "" || !agent.MovesTranscripts(ag) {
+		return
+	}
+	wrong := func(state *strategy.SessionState) bool {
+		return state.AgentType == ag.Type() && state.TranscriptPath != event.SessionRef &&
+			(state.TranscriptPath == "" || !fileExists(state.TranscriptPath)) && fileExists(event.SessionRef)
+	}
+	if state, err := strategy.LoadSessionState(ctx, event.SessionID); err != nil || state == nil || !wrong(state) {
+		return
+	}
+	if err := strategy.MutateSessionState(ctx, event.SessionID, func(state *strategy.SessionState) error {
+		if !wrong(state) {
+			return strategy.ErrMutationSkip
+		}
+		state.TranscriptPath = event.SessionRef
+		return nil
+	}); err != nil {
+		logging.Warn(logging.WithComponent(ctx, "lifecycle"), "failed to record the reported transcript",
+			slog.String("session_id", event.SessionID), slog.String("error", err.Error()))
+	}
+}
+
 // recordTranscriptRefusal records whether a turn end's transcript was refused,
 // before the turn-end transition finalizes this turn's checkpoints: from no
 // recorded path to a refused file, and with a transcript that became usable
@@ -1839,8 +1867,12 @@ func saveTurnSteps(ctx context.Context, strat *strategy.ManualCommitStrategy, st
 // start offset, or else its own out-of-band total since the turn started
 // (Factory AI Droid, whose Worker keeps a token total of its own that the
 // parent's excludes). Its own subagents are not counted, since a task record
-// holds only the subagent's own usage.
+// holds only the subagent's own usage. Nil when the parent's own usage already
+// includes the subagent's (Grok).
 func workerTurnTokenUsage(ctx context.Context, ag agent.Agent, event *agent.Event, preState *PrePromptState, transcriptData []byte) *agent.TokenUsage {
+	if agent.SubagentUsageInParent(ag) {
+		return nil
+	}
 	if event.TokenUsage != nil {
 		return event.TokenUsage
 	}
@@ -3494,7 +3526,7 @@ func saveSubagentSessionTaskStep(ctx context.Context, step subagentSessionStep) 
 		ToolUseID:              step.link.ToolUseID,
 		AgentID:                step.sessionID,
 		StartedAt:              time.Now(),
-		SubagentType:           step.link.SubagentType,
+		SubagentType:           cmp.Or(step.link.SubagentType, step.event.SubagentType),
 		TaskDescription:        step.link.TaskDescription,
 		DeclaredTranscriptPath: step.transcriptRef,
 		Files:                  files,
@@ -3731,7 +3763,9 @@ func markSessionEnded(ctx context.Context, event *agent.Event, sessionID string,
 		// an ended session may never be read again. Copilot can append its
 		// last call's usage only after this hook returns; the session's next
 		// reading (a resume's turn start) counts it.
-		strategy.ObserveTokenLedger(ctx, state)
+		strat := GetStrategy(ctx)
+		strat.SettleLateTranscript(ctx, state)
+		strat.SettleLateUsage(ctx, state)
 		if transErr := strategy.TransitionAndLog(ctx, state, session.EventSessionStop, session.TransitionContext{}, session.NoOpActionHandler{}); transErr != nil {
 			logging.Warn(logging.WithComponent(ctx, "lifecycle"), "session stop transition failed",
 				slog.String("error", transErr.Error()))

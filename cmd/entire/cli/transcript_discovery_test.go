@@ -28,6 +28,7 @@ var homeLayoutEnv = map[types.AgentType]struct {
 	agent.AgentTypeCodex:          {home: "CODEX_HOME", overrides: []string{"ENTIRE_TEST_CODEX_SESSION_DIR"}},
 	agent.AgentTypeCopilotCLI:     {home: "COPILOT_HOME", overrides: []string{"ENTIRE_TEST_COPILOT_SESSION_DIR"}},
 	agent.AgentTypeFactoryAIDroid: {home: "FACTORY_HOME_OVERRIDE", overrides: []string{"ENTIRE_TEST_DROID_PROJECT_DIR"}},
+	agent.AgentTypeGrok:           {home: "GROK_HOME"},
 	agent.AgentTypePi:             {home: "PI_CODING_AGENT_DIR", overrides: []string{"ENTIRE_TEST_PI_SESSION_DIR", "PI_CODING_AGENT_SESSION_DIR"}},
 }
 
