@@ -13,7 +13,7 @@ var _ agent.UserHookInstaller = (*OpenCodeAgent)(nil)
 
 // userHooksVersion is the Entire hook version stamped into the user-level
 // plugin. Bump it when the user-level render changes.
-const userHooksVersion = 1
+const userHooksVersion = 2
 
 var userVersionPattern = regexp.MustCompile(`Entire user-level plugin, hook version (\d+)`)
 

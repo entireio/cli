@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // pluginTaskDriver loads the plugin under Node and replays a scenario of
@@ -28,13 +30,32 @@ performance.now = () => realPerfNow() + skew
 // OPENCODE=1 is set as OpenCode 1 sets it, so the default export is the
 // OpenCode 1 plugin.
 const { default: EntirePlugin } = await import(pathToFileURL(process.argv[2]).href)
-const handlers = await EntirePlugin({ directory: process.cwd() })
-for (const step of JSON.parse(readFileSync(process.argv[3], "utf8"))) {
+const steps = JSON.parse(readFileSync(process.argv[3], "utf8"))
+const parents = steps[0]?.parents
+const client = parents && {session: {get: async ({path}) => {
+  await new Promise(resolve => setTimeout(resolve, 10))
+  return {data: {id: path.id, parentID: parents[path.id]}}
+}}}
+const handlers = await EntirePlugin({ directory: process.cwd(), client })
+for (const step of steps) {
   if (step.advanceMs) skew += step.advanceMs
   if (step.wallMs) wallSkew += step.wallMs
+  if (step.chat) await handlers["chat.message"]?.(step.chat.input, step.chat.output)
+  if (step.shell) await handlers["shell.env"](step.shell, { env: {} })
+  if (step.transform) {
+    const system = step.system ?? ["Agent prompt\n<env>\n  Working directory: /project\n</env>"]
+    const out = {system: [...system]}
+    await handlers["experimental.chat.system.transform"](step.transform, out)
+    if (JSON.stringify(out.system) !== JSON.stringify([...system, ...step.wantSystem])) {
+      throw new Error("unexpected system context for " + step.transform.sessionID + ": " + JSON.stringify(out.system))
+    }
+  }
   if (step.before) await handlers["tool.execute.before"](step.before, { args: {} })
   if (step.after) await handlers["tool.execute.after"](step.after.input, step.after.output ?? undefined)
-  if (step.event) await handlers.event({ event: step.event })
+  if (step.event) {
+    const handled = handlers.event({ event: step.event })
+    if (!step.noWait) await handled
+  }
 }
 `
 
@@ -72,6 +93,11 @@ func runPluginV1Scenario(t *testing.T, steps []map[string]any) []v2Hook {
 	return runPluginV1ScenarioWith(t, "", steps)
 }
 
+const recordV1Hook = `#!/bin/sh
+body=$(cat)
+printf '%s\t%s\n' "$3" "$body" >> "$HOOK_LOG"
+`
+
 // runPluginV1ScenarioWith is runPluginV1Scenario with script as the fake
 // `entire`, or the recording one when script is empty.
 func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any) []v2Hook {
@@ -101,7 +127,7 @@ func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any
 	}
 	if script == "" {
 		// One append per hook, so hooks the plugin does not await cannot interleave.
-		script = "#!/bin/sh\nbody=$(cat)\nprintf '%s\\t%s\\n' \"$3\" \"$body\" >> " + logPath + "\n"
+		script = recordV1Hook
 	}
 	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -110,7 +136,7 @@ func runPluginV1ScenarioWith(t *testing.T, script string, steps []map[string]any
 	cmd := exec.CommandContext(t.Context(), "node", "--experimental-strip-types",
 		filepath.Join(dir, "driver.mjs"), pluginPath, filepath.Join(dir, "steps.json"))
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=1")
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "OPENCODE=1", "HOOK_LOG="+logPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("node driver failed: %v\n%s", err, out)
 	}
@@ -203,6 +229,32 @@ func sessionAborted(sessionID string) map[string]any {
 		"type":       "session.error",
 		"properties": map[string]any{"sessionID": sessionID, "error": map[string]any{"name": "MessageAbortedError"}},
 	}}
+}
+
+// Background launches can return before the first running event, including
+// command subtasks whose hook key is the part ID instead of the call ID.
+func TestPlugin_BackgroundLaunchBeforeRunning(t *testing.T) {
+	t.Parallel()
+	const parent, child = "ses_parent", "ses_child"
+	for _, key := range []string{"call", "part"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			launch := []map[string]any{before(parent, key), after(key, child, true)}
+			started := runPluginTaskScenario(t, launch)
+			require.Len(t, started, 1)
+			require.Equal(t, "subagent-start:"+key, started[0].key())
+			require.Equal(t, child, started[0].ChildID)
+			require.Equal(t, parent, started[0].SessionID)
+			require.Positive(t, started[0].StartedAt)
+
+			running := taskPart(parent, "part", "call", child, "running")
+			hooks := runPluginTaskScenario(t, append(launch, running, childStatus("busy"), childStatus("idle"), running))
+			require.Len(t, hooks, 2)
+			require.Equal(t, "subagent-start:"+key, hooks[0].key())
+			require.Equal(t, "subagent-stop:"+key, hooks[1].key())
+			require.Equal(t, hooks[0].StartedAt, hooks[1].StartedAt)
+		})
+	}
 }
 
 // TestPlugin_TaskStartAndStopPair pins that every subagent-start is matched by

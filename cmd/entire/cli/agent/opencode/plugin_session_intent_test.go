@@ -52,7 +52,7 @@ func v1ToolAfter(sessionID, tool string) map[string]any {
 	}}
 }
 
-// v1ParentUserMessage starts a turn in ses_parent.
+// v1ParentUserMessage saves a user message before the parent begins work.
 func v1ParentUserMessage() map[string]any {
 	return map[string]any{"event": map[string]any{"type": "message.updated", "properties": map[string]any{
 		"info": map[string]any{"id": "msg_parent", "sessionID": "ses_parent", "role": "user"}}}}
@@ -68,7 +68,7 @@ func v1ChildCreated(childID, parentID string) map[string]any {
 func TestPlugin_ToolCallsCheckStillHere(t *testing.T) {
 	t.Parallel()
 	hooks := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
-		v1ParentUserMessage(),
+		v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 		v1ToolAfter("ses_parent", "read"),
 		advance(stillHereCheckMs - 60_000),
 		v1ToolAfter("ses_parent", "grep"),
@@ -105,7 +105,7 @@ func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
 			t.Parallel()
 			all := runPluginV1Scenario(t, []map[string]any{
 				v1ChildCreated("ses_child", "ses_parent"),
-				v1ParentUserMessage(),
+				v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 				advance(stillHereCheckMs + 60_000),
 				call,
 			})
@@ -122,7 +122,7 @@ func TestPlugin_ChildToolCallsCheckStillHereForTheirRoot(t *testing.T) {
 func TestPlugin_IntentEchoIsNotThrottled(t *testing.T) {
 	t.Parallel()
 	all := runPluginV1Scenario(t, []map[string]any{
-		v1ParentUserMessage(),
+		v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 		advance(stillHereCheckMs + 60_000),
 		v1BashAfter("ses_parent", intentEcho),
 		v1BashAfter("ses_parent", `echo "Entire-Session-Intent: ship the docs too"`),
@@ -167,7 +167,7 @@ func TestPlugin_SessionIntentIgnoresChildSession(t *testing.T) {
 func TestPlugin_ClockSetBackDoesNotHoldOffChecks(t *testing.T) {
 	t.Parallel()
 	v1 := stillHereHooks(runPluginV1Scenario(t, []map[string]any{
-		v1ParentUserMessage(),
+		v1ParentUserMessage(), v1Busy("ses_parent"), v1Assistant("ses_parent", "reply", "msg_parent"),
 		setClockBack(60 * 60_000),
 		advance(stillHereCheckMs + 60_000),
 		v1ToolAfter("ses_parent", "read"),
@@ -308,4 +308,24 @@ func TestParseHookEvent_SessionIntent(t *testing.T) {
 	}
 
 	require.Contains(t, ag.HookNames(), HookNameSessionIntent)
+}
+
+// New OpenCode 2 versions call the tool shell. Only a successful shell
+// call in a top-level session may forward its command.
+func TestPluginV2_ShellSessionIntent(t *testing.T) {
+	t.Parallel()
+	command := func(sessionID, tool, status string) map[string]any {
+		return map[string]any{"after": map[string]any{"tool": tool, "sessionID": sessionID, "id": "call", "status": status,
+			"input": map[string]any{"command": intentEcho}}}
+	}
+	hooks := sessionIntentHooks(runPluginV2Scenario(t, map[string]string{"ses_a": "", "child": "ses_a"}, []map[string]any{
+		v2Prompt("ses_a", "work"),
+		v2Prompt("child", "task"),
+		command("ses_a", "shell", "completed"),
+		command("ses_a", "shell", "error"),
+		command("child", "shell", "completed"),
+		command("ses_a", "read", "completed"),
+	}))
+	require.Len(t, hooks, 1)
+	require.Equal(t, map[string]any{"session_id": "ses_a", "command": intentEcho}, hooks[0].Payload)
 }

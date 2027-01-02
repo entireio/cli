@@ -45,7 +45,7 @@ func TestInstallHooks_FreshInstall(t *testing.T) {
 	if !strings.Contains(content, "hooks opencode") {
 		t.Error("plugin file does not contain 'hooks opencode'")
 	}
-	if !strings.Contains(content, `export default process.env.OPENCODE === "1" ? EntirePlugin : { id: "entire", server: EntirePlugin, setup: entireSetup }`) {
+	if !strings.Contains(content, `export default needsLegacyExport() ? EntirePlugin : { id: "entire", server: EntirePlugin, setup: entireSetup }`) {
 		t.Error("plugin file does not export the OpenCode 1 and 2 entry points")
 	}
 	if strings.Contains(content, "export const") {
@@ -81,7 +81,7 @@ func TestInstallHooks_Idempotent(t *testing.T) {
 	}
 }
 
-func TestInstallHooks_SessionStartIsGuardedBySessionSwitch(t *testing.T) {
+func TestInstallHooks_UsesGuardedNodeCommands(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	ag := &OpenCodeAgent{}
@@ -97,22 +97,6 @@ func TestInstallHooks_SessionStartIsGuardedBySessionSwitch(t *testing.T) {
 	}
 
 	content := string(data)
-	guard := "if (resetSessionTracking(session.id)) {"
-	hook := `await callHook("session-start", {`
-
-	guardIdx := strings.Index(content, guard)
-	hookIdx := strings.Index(content, hook)
-
-	if guardIdx == -1 {
-		t.Fatalf("plugin file missing guard %q", guard)
-	}
-	if hookIdx == -1 {
-		t.Fatalf("plugin file missing session-start hook call %q", hook)
-	}
-	if guardIdx >= hookIdx {
-		t.Fatalf("expected guarded session-start call after guard, got guard=%d hook=%d",
-			guardIdx, hookIdx)
-	}
 	if !strings.Contains(content, `if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks opencode ${hookName}`) {
 		t.Fatal("plugin file missing silent production hook command")
 	}
@@ -143,7 +127,7 @@ func TestInstallHooks_TurnStartUsesSyncHook(t *testing.T) {
 	// turn-start is dispatched via fireTurnStart, which fires synchronously
 	// (spawnSync) so session state is ready before any mid-turn commit, and
 	// also captures the hook's stdout to apply Entire's one-time context injection.
-	if !strings.Contains(content, `fireTurnStart({`) {
+	if !strings.Contains(content, `fireTurnStart(sessionID, `) {
 		t.Fatal("plugin file should dispatch turn-start via fireTurnStart")
 	}
 	if !strings.Contains(content, `spawnSync(cmd, args, {`) {
@@ -154,103 +138,6 @@ func TestInstallHooks_TurnStartUsesSyncHook(t *testing.T) {
 	}
 	if strings.Contains(content, `await callHook("turn-start", {`) {
 		t.Fatal("plugin file should not dispatch turn-start via async callHook")
-	}
-}
-
-func TestInstallHooks_AppliesContextInjection(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	ag := &OpenCodeAgent{}
-
-	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
-		t.Fatalf("install failed: %v", err)
-	}
-
-	pluginPath := filepath.Join(dir, ".opencode", "plugin", "entire.ts")
-	data, err := os.ReadFile(pluginPath)
-	if err != nil {
-		t.Fatalf("plugin file not created: %v", err)
-	}
-
-	content := string(data)
-	// The plugin must read the injection envelope from the turn-start hook's
-	// stdout and apply it to the system prompt via the chat system transform.
-	if !strings.Contains(content, `inject_context`) {
-		t.Fatal("plugin file should parse the inject_context envelope")
-	}
-	if !strings.Contains(content, `"experimental.chat.system.transform"`) {
-		t.Fatal("plugin file should apply injection via experimental.chat.system.transform")
-	}
-	if !strings.Contains(content, `output.system.push(pendingInjection)`) {
-		t.Fatal("plugin file should push the injection onto the system prompt")
-	}
-	// Every session-reset site must clear the stashed injection so a session
-	// change cannot leak the prior session's context into the next session.
-	resetSites := []struct{ name, start, end string }{
-		{"resetSessionTracking", "function resetSessionTracking", "return true"},
-		{"session.deleted", `case "session.deleted"`, `callHookSync("session-end"`},
-		{"server.instance.disposed", `case "server.instance.disposed"`, `callHookSync("session-end"`},
-	}
-	for _, site := range resetSites {
-		_, after, found := strings.Cut(content, site.start)
-		if !found {
-			t.Fatalf("plugin file missing reset site %q", site.name)
-		}
-		body, _, _ := strings.Cut(after, site.end)
-		if !strings.Contains(body, `pendingInjection = null`) {
-			t.Fatalf("%s should clear pendingInjection to avoid cross-session leakage", site.name)
-		}
-	}
-}
-
-func TestInstallHooks_MessageUpdatedFallsBackToSessionStart(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	ag := &OpenCodeAgent{}
-
-	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
-		t.Fatalf("install failed: %v", err)
-	}
-
-	pluginPath := filepath.Join(dir, ".opencode", "plugin", "entire.ts")
-	data, err := os.ReadFile(pluginPath)
-	if err != nil {
-		t.Fatalf("plugin file not created: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, `if (msg.sessionID && resetSessionTracking(msg.sessionID)) {`) {
-		t.Fatal("plugin file should bootstrap session tracking from message.updated")
-	}
-	if !strings.Contains(content, `callHookSync("session-start", {`) {
-		t.Fatal("plugin file should dispatch fallback session-start via callHookSync")
-	}
-	if !strings.Contains(content, `session_id: msg.sessionID,`) {
-		t.Fatal("plugin file should pass msg.sessionID in fallback session-start")
-	}
-}
-
-func TestInstallHooks_MessageUpdatedFallsBackToTurnStart(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	ag := &OpenCodeAgent{}
-
-	if _, err := ag.InstallHooks(context.Background(), false); err != nil {
-		t.Fatalf("install failed: %v", err)
-	}
-
-	pluginPath := filepath.Join(dir, ".opencode", "plugin", "entire.ts")
-	data, err := os.ReadFile(pluginPath)
-	if err != nil {
-		t.Fatalf("plugin file not created: %v", err)
-	}
-
-	content := string(data)
-	if !strings.Contains(content, `if (msg.role === "user" && !seenUserMessages.has(msg.id)) {`) {
-		t.Fatal("plugin file should use message.updated as a fallback turn-start source")
-	}
-	if !strings.Contains(content, `prompt: "",`) {
-		t.Fatal("plugin file should send an empty prompt for fallback turn-start")
 	}
 }
 
@@ -450,7 +337,7 @@ func TestInstallHooks_ChildSessionsNeverFireLifecycleHooks(t *testing.T) {
 
 	// The child set is learned from parentID and consulted before the event switch.
 	learn := `if (event.type.startsWith("session.") && info?.parentID && info?.id) trackChild(info.id, info.parentID)`
-	guard := "if (eventSessionID && childSessions.has(eventSessionID)) return"
+	guard := "if (eventSessionID && parentOf.has(eventSessionID)) return"
 	sw := "switch (event.type) {"
 	learnIdx, guardIdx, swIdx := strings.Index(content, learn), strings.Index(content, guard), strings.Index(content, sw)
 	if learnIdx == -1 || guardIdx == -1 || swIdx == -1 {
@@ -469,7 +356,7 @@ func TestInstallHooks_ChildSessionsNeverFireLifecycleHooks(t *testing.T) {
 		t.Fatalf("background completion must be checked before the child guard: finish=%d guard=%d", finishIdx, guardIdx)
 	}
 	// The one-time context injection is for the user's session only.
-	if !strings.Contains(content, "if (input?.sessionID && childSessions.has(input.sessionID)) return") {
+	if !strings.Contains(content, "if (!sessionID || parentOf.has(sessionID)) return") {
 		t.Fatal("system.transform must not spend the parent's injection on a child session")
 	}
 }
@@ -524,8 +411,6 @@ func TestInstallHooks_SubagentHooksFireFromParentTaskSignals(t *testing.T) {
 		`taskStartedAt.set(key, Date.now())`,
 		`taskStartedAt.get(key) ?? taskStartedAt.get(partKey) ?? part.state?.time?.start ?? 0`,
 		`started_at: startedAt`,
-		// a background result injected as a synthetic user part is not a prompt
-		`prompt: part.synthetic === true ? "" : (part.text ?? "")`,
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("plugin missing %q", want)
@@ -548,7 +433,7 @@ func TestCommittedDogfoodPluginIsCurrent(t *testing.T) {
 
 // TestPlugin_SpawnsHooksUnderNode is the #2014 canary: load the installed plugin
 // under Node (Desktop's runtime) and assert hooks actually spawn. Covers both
-// async spawn (session-start via session.created) and sync spawnSync (turn-end
+// async spawn (compaction via session.compacted) and sync spawnSync (turn-end
 // via session.status). Before the child_process fix this threw
 // ReferenceError: Bun is not defined inside a swallowed catch, so hooks
 // silently never ran.
@@ -599,6 +484,16 @@ await handlers.event({
   },
 })
 await handlers.event({
+  event: { type: "message.updated", properties: { info: { id: "m", sessionID: "sess-canary", role: "user" } } },
+})
+await handlers.event({
+  event: { type: "session.status", properties: { status: { type: "busy" }, sessionID: "sess-canary" } },
+})
+await handlers["shell.env"]({ sessionID: "sess-canary" }, { env: {} })
+await handlers.event({
+  event: { type: "session.compacted", properties: { sessionID: "sess-canary" } },
+})
+await handlers.event({
   event: {
     type: "session.status",
     properties: { status: { type: "idle" }, sessionID: "sess-canary" },
@@ -623,7 +518,10 @@ await handlers.event({
 	}
 	marker := string(got)
 	if !strings.Contains(marker, "session-start") {
-		t.Fatalf("expected session-start (async spawn) in marker, got %q\nnode output:\n%s", marker, out)
+		t.Fatalf("expected session-start in marker, got %q\nnode output:\n%s", marker, out)
+	}
+	if !strings.Contains(marker, "compaction") {
+		t.Fatalf("expected compaction (async spawn) in marker, got %q\nnode output:\n%s", marker, out)
 	}
 	if !strings.Contains(marker, "turn-end") {
 		t.Fatalf("expected turn-end (sync spawnSync) in marker, got %q\nnode output:\n%s", marker, out)
