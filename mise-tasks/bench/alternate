@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+#MISE description="Compare one package's benchmarks against a base ref, running base and head alternately (requires benchstat: go install golang.org/x/perf/cmd/benchstat@latest)"
+# Unlike bench:compare, this never checks out another ref or stashes: the base
+# is exported with git archive into a temporary directory, and the head is the
+# working tree as it is, uncommitted changes included. Both test binaries are
+# built first and then run in turns, swapping which goes first each round, so
+# drift in machine load (a shared CI runner, a laptop throttling) lands on both
+# sides instead of on whichever ran second.
+set -euo pipefail
+
+BASE_REF="${BASE_REF:-main}"
+BENCH_PKG="${BENCH_PKG:-./redact}"
+BENCH_PATTERN="${BENCH_PATTERN:-.}"
+BENCH_COUNT="${BENCH_COUNT:-10}"
+BENCH_BENCHTIME="${BENCH_BENCHTIME:-}"
+BENCH_TIMEOUT="${BENCH_TIMEOUT:-10m}"
+# When set, base.txt, head.txt and benchstat.txt are kept in this directory.
+BENCH_OUT="${BENCH_OUT:-}"
+
+case "$BENCH_PKG" in
+  ./*) ;;
+  *) echo "BENCH_PKG must be one package path starting with ./ (got $BENCH_PKG)" >&2; exit 1 ;;
+esac
+case "$BENCH_PKG" in
+  *...*) echo "BENCH_PKG must name one package, not a pattern (got $BENCH_PKG)" >&2; exit 1 ;;
+esac
+if ! [[ "$BENCH_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "BENCH_COUNT must be a positive integer (got $BENCH_COUNT)" >&2
+  exit 1
+fi
+if ! command -v benchstat >/dev/null 2>&1; then
+  echo "benchstat not found. Install with: go install golang.org/x/perf/cmd/benchstat@latest" >&2
+  exit 1
+fi
+
+root=$(git rev-parse --show-toplevel)
+base_sha=$(git -C "$root" rev-parse --verify --end-of-options "${BASE_REF}^{commit}")
+head_sha=$(git -C "$root" rev-parse HEAD)
+pkg="${BENCH_PKG#./}"
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+mkdir "$tmpdir/base"
+git -C "$root" archive "$base_sha" | tar -x -C "$tmpdir/base"
+
+echo "base: $BASE_REF ($base_sha)"
+echo "head: working tree at $head_sha"
+echo "package: $BENCH_PKG, pattern: $BENCH_PATTERN, rounds: $BENCH_COUNT"
+
+# build <label> <tree> compiles the package's test binary from that tree.
+build() {
+  local label="$1" tree="$2"
+  if [ ! -d "$tree/$pkg" ]; then
+    return 1
+  fi
+  (cd "$tree" && go test -c -o "$tmpdir/$label.test" "$BENCH_PKG")
+}
+
+# run_once <label> <tree> appends one round's results. The binary runs from
+# the package directory, as go test would run it, so relative fixture paths
+# resolve inside the same tree it was built from.
+run_once() {
+  local label="$1" tree="$2"
+  local raw="$tmpdir/$label.raw"
+  if ! (cd "$tree/$pkg" && "$tmpdir/$label.test" \
+    -test.run='^$' -test.bench="$BENCH_PATTERN" -test.benchmem -test.count=1 \
+    ${BENCH_BENCHTIME:+-test.benchtime="$BENCH_BENCHTIME"} -test.timeout="$BENCH_TIMEOUT") > "$raw" 2>&1; then
+    echo "$label benchmarks failed:" >&2
+    tail -n 40 "$raw" >&2
+    exit 1
+  fi
+  # A pattern that matches nothing on one side is not an error here; the
+  # check after the rounds requires results on head.
+  grep -E '^(Benchmark.*[[:space:]]+[0-9]|goos:|goarch:|pkg:|cpu:)' "$raw" >> "$tmpdir/$label.txt" || true
+}
+
+build head "$root"
+have_base=true
+if ! build base "$tmpdir/base"; then
+  echo "$BENCH_PKG does not build at $BASE_REF; measuring head only."
+  have_base=false
+fi
+
+for round in $(seq 1 "$BENCH_COUNT"); do
+  echo "round $round/$BENCH_COUNT"
+  if [ "$have_base" = false ]; then
+    run_once head "$root"
+  elif [ $((round % 2)) -eq 1 ]; then
+    run_once base "$tmpdir/base"
+    run_once head "$root"
+  else
+    run_once head "$root"
+    run_once base "$tmpdir/base"
+  fi
+done
+
+if ! grep -q '^Benchmark' "$tmpdir/head.txt" 2>/dev/null; then
+  echo "No benchmark results on head for pattern $BENCH_PATTERN." >&2
+  exit 1
+fi
+
+if [ "$have_base" = true ] && grep -q '^Benchmark' "$tmpdir/base.txt" 2>/dev/null; then
+  (cd "$tmpdir" && benchstat base.txt head.txt) > "$tmpdir/benchstat.txt"
+else
+  (cd "$tmpdir" && benchstat head.txt) > "$tmpdir/benchstat.txt"
+fi
+echo ""
+cat "$tmpdir/benchstat.txt"
+
+if [ -n "$BENCH_OUT" ]; then
+  mkdir -p "$BENCH_OUT"
+  cp "$tmpdir/benchstat.txt" "$BENCH_OUT/"
+  cp "$tmpdir/head.txt" "$BENCH_OUT/"
+  if [ -f "$tmpdir/base.txt" ]; then
+    cp "$tmpdir/base.txt" "$BENCH_OUT/"
+  fi
+fi

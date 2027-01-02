@@ -73,6 +73,18 @@ mise run test:e2e:canary TestFoo   # Run a specific test
 - The binary parses prompts via regex, creates/modifies/deletes files, and fires lifecycle hooks
 - **IMPORTANT: When changing E2E test prompt wording**, the Vogon binary (`e2e/vogon/main.go`) parses prompts with hardcoded regexes. New phrasing may not match existing patterns — always run `mise run test:e2e:canary` after changing prompt text and fix Vogon's parsing if tests fail.
 
+### Benchmarks
+
+```bash
+BASE_REF=main BENCH_PKG=./redact mise run bench:alternate
+```
+
+`bench:alternate` compares one package's benchmarks with a base ref and prints the `benchstat` table. It builds both test binaries first, exporting the base with `git archive`, so it never checks out another ref or touches your working tree. Then it runs base and head in turns, `BENCH_COUNT` rounds (default 10), swapping which goes first each round, so drift in machine load affects both sides. It needs `benchstat` (`go install golang.org/x/perf/cmd/benchstat@latest`). `BENCH_PATTERN` narrows the benchmarks, and `BENCH_OUT` keeps the raw results. `bench:compare` stays for what `bench:alternate` does not do: several packages at once (`BENCH_PKG=./...`) and build tags (`BENCH_TAGS`). It runs one side after the other and checks out the base ref to do it.
+
+CI does not gate on performance. The Redaction Benchmarks workflow (`.github/workflows/redact-bench.yml`) runs `bench:alternate` on `./redact` and writes the table to the job summary. It runs only when you start it from the Actions tab, or add the `bench` label to a pull request, whose merge base is then the base. To rerun it on a labeled pull request, remove the label and add it back. Shared runners are noisy: treat a change under a few percent, or one `benchstat` marks with `~`, as noise.
+
+`BenchmarkRedactJSONLBytes_PIIDense` runs on a synthetic transcript where every line carries PII. `TestPIIDenseFixture_ReachesEveryPIIPath` pins what redaction makes of each fixture sentence. If a redaction change breaks that test, update its expected lines, or change the fixture so each sentence still reaches the path it was written for.
+
 ### Running E2E Tests (Only When Explicitly Requested)
 
 **IMPORTANT: Do NOT run E2E tests proactively.** E2E tests make real API calls to agents, which consume tokens and cost money. Only run them when the user explicitly asks for E2E testing.
