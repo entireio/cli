@@ -95,7 +95,7 @@ func (c *ClaudeCodeAgent) ParseHookEvent(ctx context.Context, hookName string, s
 	if err != nil {
 		return nil, err //nolint:wrapcheck // already describes the hook input
 	}
-	if isGrokPayload(raw) {
+	if isGrokPayload(raw, os.Getenv(grokSessionEnv)) {
 		logging.Debug(ctx, "claude-code: ignoring a hook Grok ran from Claude's settings", slog.String("hook", hookName))
 		return nil, nil //nolint:nilnil // another agent's session
 	}
@@ -106,18 +106,33 @@ func (c *ClaudeCodeAgent) ParseHookEvent(ctx context.Context, hookName string, s
 // hooks in ~/.claude/settings.json itself and copies Claude's snake_case
 // fields, session_id included, beside its own camelCase ones; Claude Code
 // never sends a top-level hookEventName, and VS Code, which does, writes the
-// event as SessionStart where Grok writes session_start. The payload decides
-// rather than GROK_* variables, which a Claude Code started from inside Grok
-// inherits.
+// event as SessionStart where Grok writes session_start.
+//
+// A Grok that spelled the event differently would slip past that, so the
+// session Grok names in GROK_SESSION_ID (grokSession) is a second sign: the
+// payload is Grok's when its session_id is that session. The variable alone
+// decides nothing, since a Claude Code started from inside Grok inherits it
+// but has a session of its own.
+//
 // shouldSkipForwardedHook cannot catch these: Grok's SessionStart and
 // UserPromptSubmit carry no transcript path.
-func isGrokPayload(raw []byte) bool {
+func isGrokPayload(raw []byte, grokSession string) bool {
 	var payload struct {
 		HookEventName string `json:"hookEventName"`
+		SessionID     string `json:"session_id"`
 	}
-	return json.Unmarshal(raw, &payload) == nil && payload.HookEventName != "" &&
-		payload.HookEventName == strings.ToLower(payload.HookEventName)
+	if json.Unmarshal(raw, &payload) != nil {
+		return false
+	}
+	if payload.HookEventName != "" && payload.HookEventName == strings.ToLower(payload.HookEventName) {
+		return true
+	}
+	return grokSession != "" && payload.SessionID == grokSession
 }
+
+// grokSessionEnv is set by Grok Build, for every hook it runs, to the session
+// the hook is about.
+const grokSessionEnv = "GROK_SESSION_ID"
 
 // parseClaudeHookEvent is ParseHookEvent for a payload Claude Code sent.
 func (c *ClaudeCodeAgent) parseClaudeHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
