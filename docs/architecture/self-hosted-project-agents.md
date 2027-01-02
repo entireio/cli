@@ -45,20 +45,30 @@ there is no destructive rollback. Inspect grants after an ambiguous grant error.
 
 ## Foreground execution
 
+Run on macOS or Linux with Git, `git-remote-entire` and `ENTIRE_TOKEN`.
+Choose **one harness per worker**:
+
 ```sh
+# Default: Claude Code. Requires Claude Code with --restricted.
 entire project agent serve --project et/acme
-entire project agent serve --project et/acme --once
+entire project agent serve --project et/acme --harness claude --once
+
+# Opt in to the public OpenAI Responses API. Supply OPENAI_API_KEY separately.
+entire project agent serve --project et/acme --harness codex --once
 ```
 
-Requires macOS or Linux, Git, the installed `git-remote-entire` helper, and Claude
-Code advertising `--restricted`. Claude uses its own local login or explicitly
-provided `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`; runner credentials never
-reach Claude's environment. Windows execution is refused. Unsupported harnesses
-are left unclaimed. `--poll-interval` defaults to five seconds, minimum one second.
-`--once` exits when no supported job exists, or after one job/submission recovery.
+A key in the environment does **not** enable a harness. With no `--harness`,
+the worker only prepares Claude and only claims `claude` jobs. `--harness codex`
+only prepares the API reviewer and only claims `codex` jobs. Other values are
+rejected. Neither the queue nor a claim can switch the provider or credential.
+There is no fallback between providers. Model credentials are excluded from the
+worker's Git subprocesses. `--poll-interval` defaults to five seconds, minimum
+one second. `--once` exits when no matching job exists, or after one job or
+submission recovery.
 
-The saved setup connection (or project resolver) chooses the project's API cell. The worker walks all job
-pages, filters by project and Claude, and claims by run ID. Claims refused with
+The saved setup connection (or project resolver) chooses the project's API cell.
+The worker walks all job pages, filters by project and selected harness (including
+already claimed jobs), and claims by run ID. Claims refused with
 404/409 are skipped for the remainder of that queue scan, including across pages.
 `--once` exits if the scan has no remaining supported jobs. Continuous workers
 start a new scan after processing a job or exhausting the queue, so a temporarily paused repository
@@ -68,43 +78,67 @@ list. Transient requests receive bounded retries. Continuous workers wait for
 the poll interval and resume after transient polling or claim failures, without
 skipping an uncertain claim. `--once` returns the error after bounded retries.
 Authorization and claim identity mismatches stop the worker without publishing
-against an unverified run. A matching run/project with an unsupported harness or
+against an unverified run. A matching run/project with a changed harness or
 missing deadline is never executed: the worker saves and submits a failure, then
 continues serving (`--once` returns the execution error). An uncertain terminal
 submission stops with a retained payload.
 
-Each run:
+Each run uses a private workspace under the user cache root. Git clones the
+credential-free `entire://` URL with the service account, fetches any missing
+pinned commits and computes the base/head diff. Git ignores global/system
+configuration, templates and hooks; external diff/textconv are disabled.
+Submodules are not initialized. A failed preparation prevents model execution.
 
-1. Makes a private workspace under the user cache root and clones the claim's
-   credential-free `entire://` URL using the service-account credentials.
-2. Checks out the full pinned head commit, not a mutable branch, with symlinks
-   represented as ordinary files. Git ignores global/system configuration,
-   templates and hooks; external diff/textconv are disabled. Submodules are not
-   initialized. A failed clone/checkout/diff prevents model execution.
-3. Writes the pinned base/head diff outside the untrusted checkout.
-4. Runs Claude with restricted Read/Grep/Glob tools, strict empty MCP configuration,
-   hooks explicitly disabled, no settings sources (`--setting-sources ""`),
-   and no session persistence. The capability probe also disables settings sources.
-   Prompt text is stdin;
-   schema/model come from the claim. No shell or repository command is run by the
-   model. Restricted mode confines file reads to the checkout and diff directory
-   and ignores user/project/local settings. There is no unrestricted fallback.
-5. Stops execution 30 seconds before the server deadline, saves the completion
-   payload, and publishes the structured result. Failures publish a generic error
-   rather than subprocess output. Output is bounded to 8 MiB. Workspaces are
-   removed on normal return; abrupt termination may leave cache artifacts.
+### Claude Code (default)
 
-The `agent/claudecode` restricted-review entry point owns executable discovery,
-capability checks, argv, the credential allowlist and structured response parsing.
-The CLI worker owns checkout, scheduling and bounded subprocess transport. The
-restricted path reuses Claude response types and error classification, not the
-ordinary reviewer permissions or text-generation auth-helper injection.
+Claude uses its local login or `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`.
+The worker probes restricted-mode capabilities before polling. It checks out the
+pinned head (symlinks as ordinary files), writes the diff outside the checkout,
+and supplies the prompt on stdin. When the patch exceeds 8 MiB, Claude gets a
+file summary instead and can read the checkout.
 
-Installed executables, absolute PATH directories and Claude's managed policy are
-operator-trusted. Isolation relies on Claude's restricted-mode enforcement, not
-an OS sandbox. The model may read repository instructions as untrusted content;
-it cannot execute them. The server validates the returned result against its
-schema and review-domain rules.
+`agent/claudecode` restricts Claude to Read/Grep/Glob in the checkout and diff
+directory, with strict empty MCP configuration, no hooks, no settings sources
+(`--setting-sources ""`, including during the probe), and no session persistence.
+No runner credentials or user auth helpers are imported. Installed executables,
+absolute PATH directories and Claude's managed policy are operator-trusted.
+Isolation relies on Claude's restricted-mode enforcement, not an OS sandbox.
+The model may read repository instructions as untrusted content, not execute them.
+
+### Codex (explicit API opt-in, patch only)
+
+**Data and billing:** `--harness codex` authorizes sending the claim's prompt,
+model, JSON Schema and the pinned patch to `https://api.openai.com/v1/responses`.
+Use a dedicated `OPENAI_API_KEY` from a secret manager. This is separate API
+billing, not a local Codex subscription. The claim must specify a model that
+supports strict structured output; it cannot select a key or endpoint. No
+`CODEX_API_KEY`, local Codex login, proxy environment or URL override is used.
+Only enable this for projects whose review inputs may be sent to OpenAI.
+
+The worker clones without checking out files and passes the patch in memory.
+Empty, non-UTF-8, stat-only or oversized (>8 MiB) patches fail the job rather
+than using a partial review. There is no checkout access for extra context.
+`agent/codex` makes one request with no tools (`tools: []`, `tool_choice: none`),
+`store: false`, truncation disabled and a strict JSON Schema. It refuses redirects,
+tool calls, incomplete output and ambiguous results. In-process secret screening
+rejects flagged inputs and results and fails closed on scanner errors. Screening
+is not a guarantee that a patch contains no secrets.
+
+The worker never launches `codex exec`. Its read-only sandbox still permits
+commands and out-of-tree reads. On codex-cli 0.132.0, disabling shell tools,
+hooks, apps, plugins and web search still left `view_image` and `apply_patch`
+available in a local mock request. Checking events after execution would be too
+late. The API path has no command runner, hooks, MCP, settings, instruction-file
+loading or tool dispatcher.
+
+### Completion
+
+Both harnesses use the claim schema. The server validates the result against
+that schema and review-domain rules. The worker stops execution 30 seconds
+before the server deadline, saves the completion payload with the selected
+harness and claimed model, then submits it. Failures submit a generic error,
+not provider diagnostics. Output is bounded to 8 MiB. Workspaces are removed
+on normal return; abrupt termination may leave cache artifacts.
 
 ## Recovery and shutdown
 
@@ -116,7 +150,9 @@ local workers for the same identity/project. It cannot coordinate the same
 account running on two different machines; provision separate accounts there.
 
 Restarting serve replays the exact pending complete/fail payload before checking
-harness availability or claiming another job. Successful submissions remove it.
+harness availability or claiming another job, even after changing `--harness`.
+Replay uses the service account only; it never invokes a reviewer. Successful
+submissions remove the saved payload.
 404/409 terminal refusals clear it and report that the run can no longer accept
 it; other refusals (including 422 validation errors) retain it for inspection or
 manual repair. Submission failures print the exact pending-file path without
@@ -135,7 +171,8 @@ review; the protocol does not promise exactly-once model execution.
 
 ## Verification
 
-Tests use fake API servers and fake subprocesses: pagination, claim conflicts,
+Tests use fake API servers, model transports and subprocesses: operator opt-in,
+harness mismatches, patch-only reviews, pagination, claim conflicts,
 claimed-job recovery, bounded retry with identical payloads, deadlines, save
 failure, submission retention, clone/checkout/diff failure, output bounds,
 credential filtering and cancellation. No paid model calls or live setup are

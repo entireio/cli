@@ -16,7 +16,7 @@ import (
 
 func TestProjectAgentMalformedClaimReportsFailure(t *testing.T) {
 	t.Parallel()
-	for _, invalid := range []string{"harness", "deadline"} {
+	for _, invalid := range []string{"harness", "deadline", "switch to Claude", "switch to Codex"} {
 		for _, once := range []bool{false, true} {
 			for _, failStatus := range []int{http.StatusOK, http.StatusServiceUnavailable} {
 				name := invalid + "/continuous/" + http.StatusText(failStatus)
@@ -29,12 +29,18 @@ func TestProjectAgentMalformedClaimReportsFailure(t *testing.T) {
 					defer cancel()
 					malformed := agentServeClaim()
 					listed := malformed.projectAgentJob
-					if invalid == "harness" {
+					switch invalid {
+					case "harness":
 						malformed.Harness = "unsupported"
-					} else {
+					case "switch to Claude":
+						listed.Harness = activityAgentCodex
+					case "switch to Codex":
+						malformed.Harness = activityAgentCodex
+					case "deadline":
 						malformed.DeadlineAt = time.Time{}
 					}
 					later := agentServeClaim()
+					later.Harness = listed.Harness
 					later.RunID = "01JABCDEFGHJKMNPQRSTVWXYZ1"
 					var failed, savedBeforeSend atomic.Bool
 					var failures, completions atomic.Int32
@@ -68,6 +74,7 @@ func TestProjectAgentMalformedClaimReportsFailure(t *testing.T) {
 							out.WriteHeader(http.StatusNotFound)
 						}
 					})
+					worker.harness = listed.Harness
 					executions := 0
 					worker.execute = func(_ context.Context, c projectAgentClaim) (json.RawMessage, error) {
 						executions++
