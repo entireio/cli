@@ -89,7 +89,7 @@ E2E tests:
 - See [`e2e/README.md`](../../e2e/README.md) for full documentation (structure, debugging, adding agents)
 - Test agent interactions (creating files, committing, etc.); Vogon and Roger Roger are deterministic canaries rather than real-agent API calls.
 - Validate checkpoint scenarios documented in `docs/architecture/checkpoint-scenarios.md`
-- Select a runner via `E2E_AGENT`: `claude-code`, `opencode`, `codex`, `cursor-cli`, `factoryai-droid`, `copilot-cli`, `pi`, `vogon`, or `roger-roger`. These are the filter names used by registration in `e2e/agents/`, not necessarily the CLI's agent identifiers.
+- Select a runner via `E2E_AGENT`: `claude-code`, `claude-code-plugin` (Claude Code recording through the Entire plugin; see the E2E README), `opencode`, `codex`, `cursor-cli`, `factoryai-droid`, `copilot-cli`, `pi`, `vogon`, or `roger-roger`. These are the filter names used by registration in `e2e/agents/`, not necessarily the CLI's agent identifiers.
 
 **Environment variables:**
 

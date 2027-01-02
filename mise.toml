@@ -1,3 +1,13 @@
+# mise skips releases younger than minimum_release_age (24h by default), and
+# roger-roger is untagged, so its `latest` is its newest commit: for a day
+# after each one, no version passes and every CI job fails in setup. The delay
+# guards against a compromised third-party release; this is our own module.
+[settings]
+minimum_release_age_excludes = [
+  "go:github.com/entireio/roger-roger/cmd/roger-roger",
+  "go:github.com/entireio/roger-roger/cmd/entire-agent-roger-roger",
+]
+
 [tools]
 # Please also keep the version aligned in the go.mod file
 go = { version = '1.27.5', postinstall = "go install github.com/go-delve/delve/cmd/dlv@latest && go install gotest.tools/gotestsum@latest" }
@@ -35,6 +45,15 @@ run = "scripts/test-release-origins.sh"
 [tasks."test:release-downloads"]
 description = "Test the events built from GitHub release download counts"
 run = "scripts/test-publish-release-downloads.sh"
+
+[tasks."test:claude-plugin"]
+description = "Type-check and test the Claude Code plugin's TypeScript module (needs the claude CLI; no login, no model calls)"
+# validate --strict type-checks hooks/*.ts; plugin test runs hooks/*.test.ts.
+run = [
+  "claude plugin validate --strict plugins/claude-code",
+  "claude plugin validate --strict .",
+  "claude plugin test plugins/claude-code",
+]
 
 [tasks.check]
 description = "Run formatting, linting, and CI tests"

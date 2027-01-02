@@ -215,11 +215,14 @@ func agentHookVerbCmd(t *testing.T, agentName string) *cobra.Command {
 
 	for _, sub := range newHooksCmd().Commands() {
 		if sub.Use == agentName {
-			verbs := sub.Commands()
-			if len(verbs) == 0 {
-				t.Fatalf("agent %q has no hook verbs", agentName)
+			// The first lifecycle verb: Claude Code's plugin-capabilities
+			// probe sits beside the verbs but is not one.
+			for _, verb := range sub.Commands() {
+				if verb.Annotations[agentHookAnnotation] == agentHookEnabled {
+					return verb
+				}
 			}
-			return verbs[0]
+			t.Fatalf("agent %q has no hook verbs", agentName)
 		}
 	}
 	t.Fatalf("no hooks subcommand for %q", agentName)

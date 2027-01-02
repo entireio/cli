@@ -28,6 +28,9 @@ type runConfig struct {
 	// agents whose resume after `entire resume` is covered.
 	Home            string
 	ResumeSessionID string
+	// Env is honored only by the Claude Code runners. Its entries come after
+	// the runner's own, so they win over the test process's environment.
+	Env []string
 }
 
 func WithPromptTimeout(d time.Duration) Option {
@@ -39,6 +42,13 @@ func WithPromptTimeout(d time.Duration) Option {
 // caller removes home.
 func WithHome(home string) Option {
 	return func(c *runConfig) { c.Home = home }
+}
+
+// WithEnv adds NAME=value entries to the agent's environment, after the ones
+// the runner sets, for a test that gives the agent its own config directories
+// (the global plugin capture test). Only the Claude Code runners honor it.
+func WithEnv(env ...string) Option {
+	return func(c *runConfig) { c.Env = append(c.Env, env...) }
 }
 
 // WithResume continues sessionID instead of starting a new session.
@@ -142,6 +152,14 @@ type Agent interface {
 // `entire enable` (e.g. extra hook entries for diagnostics). Optional.
 type RepoPreparer interface {
 	PrepareRepo(repoDir string) error
+}
+
+// RepoVerifier is implemented by agents whose repo setup must still hold when
+// a test ends, whatever the test did in between. SetupRepo calls VerifyRepo
+// from the test's cleanup and fails the test when it returns an error.
+// Optional.
+type RepoVerifier interface {
+	VerifyRepo(repoDir string) error
 }
 
 // RepoCleaner is implemented by agents whose PrepareRepo (or prompt runs) leave

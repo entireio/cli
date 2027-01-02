@@ -845,6 +845,12 @@ func TestDiscoverAndRegister_ProjectSettingsGrantDoesNotRunBinaries(t *testing.T
 	t.Setenv("PATH", dir)
 
 	DiscoverAndRegister(ctx)
+	if err := DiscoverAndRegisterNamed(ctx, types.AgentName(name)); err != nil {
+		t.Errorf("DiscoverAndRegisterNamed() = %v, want nil when plugins are not allowed", err)
+	}
+	if err := DiscoverAndRegisterFirst(ctx, types.AgentName(name)); err != nil {
+		t.Errorf("DiscoverAndRegisterFirst() = %v, want nil when plugins are not allowed", err)
+	}
 
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("binary was executed (marker stat err = %v) on a project-file grant, want no scan at all", err)
