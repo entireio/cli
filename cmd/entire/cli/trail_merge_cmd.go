@@ -969,7 +969,9 @@ func printTrailMergeReadiness(w io.Writer, t *api.TrailResource, ref trailMergeR
 	label := func(s string) string { return styles.render(styles.yellow, s) }
 	fmt.Fprintf(w, "%s\n", styles.render(styles.yellow, fmt.Sprintf("%s (%s → %s)", ref.Title(),
 		tuiutil.SanitizeDisplayText(t.Branch), tuiutil.SanitizeDisplayText(t.Base))))
-	printTrailMergeability(w, styles, label, &m.TrailMergeability)
+	// Never finished: whatever the trail's status, the verdict is what the
+	// merge acts on and what explains a refusal.
+	printTrailMergeability(w, styles, label, &m.TrailMergeability, false)
 	if m.ComparisonStatus == trailComparisonAvailable && m.BehindBy > 0 {
 		fmt.Fprintf(w, "  %s%d %s behind its base\n", label("Behind:     "), m.BehindBy, pluralize("commit", m.BehindBy))
 	}

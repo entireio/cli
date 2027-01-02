@@ -188,6 +188,84 @@ func TestProjectTrailShowCurrentMergedChangeGates(t *testing.T) {
 	}
 }
 
+// A merged or closed change the trail was reached through keeps its gate
+// results as history under its status, but shows no readiness, verdict or conflict status: the
+// server resets the first and stops computing the others once a change leaves
+// open. --json leaves out readyForReview and keeps the snapshot as served.
+func TestProjectTrailShowFinishedChangeOmitsLiveState(t *testing.T) {
+	const snapshot = `{"head_sha":"abc1234def","mergeable":false,"conflict_status":"unknown",` +
+		`"checks":{"availability":"not_applicable","runs":[]},` +
+		`"gates":[{"gate_key":"approvals","status":"passed","blocking":true,"rationale":"1 approval(s) recorded"}]}`
+	const heading = "  Gates for widget/7:\n    Status:     "
+	const history = "    Head:       abc1234d\n    Gates:\n" +
+		"      ✓ approvals  passed  1 approval(s) recorded\n    Checks:     not applicable\n"
+	for _, tc := range []struct {
+		name, summary, detail, snapshot string
+		wantText                        string // what follows the status line
+	}{
+		{"merged", "merged", "merged", snapshot, history},
+		{"closed", "closed", "closed", snapshot, history},
+		{"merged since the summary was written", "open", "merged", snapshot, history},
+		{"merged without a snapshot", "merged", "merged", "null", "\nIntent:\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProjectTrailTest(t, func(w http.ResponseWriter, _ *http.Request) {
+				item := projectTrailTestResource()
+				item.Changes[0].Repository, item.Changes[0].RepositoryID, item.Changes[0].Status = "widget", "repo-widget", tc.summary
+				assert.NoError(t, json.NewEncoder(w).Encode(item))
+			})
+			notReady := false
+			change := api.TrailResource{ID: projectTrailTestChange, Number: 7, Branch: "feature/a", Status: tc.detail, ReadyForReview: &notReady,
+				Parent: &api.TrailParentReference{ID: projectTrailTestID, Number: 42, ProjectID: projectTrailTestProject,
+					Host: "gh", Project: "acme", Path: projectTrailTestPath, Jurisdiction: "eu", PrimaryProcessingCell: "project-cell"}}
+			repoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/repos/repo-widget/changes" {
+					assert.NoError(t, json.NewEncoder(w).Encode(api.TrailListResponse{Trails: []api.TrailResource{change}}))
+					return
+				}
+				assert.Equal(t, "/api/v1/repos/repo-widget/changes/7", r.URL.Path)
+				detail := change
+				detail.Mergeability = json.RawMessage(tc.snapshot)
+				assert.NoError(t, json.NewEncoder(w).Encode(detail))
+			}))
+			t.Cleanup(repoServer.Close)
+			old := newTrailAPIClient
+			newTrailAPIClient = func(context.Context, bool, string, string, string) (*api.Client, string, error) {
+				return api.NewClientWithBaseURL("repo-token", repoServer.URL), "repo-widget", nil
+			}
+			t.Cleanup(func() { newTrailAPIClient = old })
+
+			args := []string{"show", "--repo", "gh/acme/widget", "--branch", "feature/a"}
+			text, errOut, err := executeProjectTrailTest(t, args...)
+			require.NoError(t, err)
+			require.Empty(t, errOut)
+			require.Contains(t, text, heading+tc.detail+"\n"+tc.wantText)
+			for _, absent := range []string{"Review:", "Mergeable:", "Conflicts:"} {
+				require.NotContains(t, text, absent)
+			}
+
+			out, _, err := executeProjectTrailTest(t, append(args, "--json")...)
+			require.NoError(t, err)
+			var raw struct {
+				Changes []map[string]json.RawMessage `json:"changes"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &raw))
+			require.Len(t, raw.Changes, 1)
+			require.NotContains(t, raw.Changes[0], "readyForReview")
+			var mg *trailMergeabilityJSON
+			require.NoError(t, json.Unmarshal(raw.Changes[0]["mergeability"], &mg))
+			if tc.snapshot == "null" {
+				require.Nil(t, mg)
+				return
+			}
+			require.NotNil(t, mg, "--json keeps the snapshot")
+			assert.False(t, mg.Mergeable)
+			assert.Equal(t, "unknown", mg.ConflictStatus)
+			assert.Len(t, mg.Gates, 1)
+		})
+	}
+}
+
 // Commands that print a project trail without reading gates omit the key
 // rather than claiming every change is unknown.
 func TestProjectTrailPrintWithoutGatesOmitsKey(t *testing.T) {
@@ -423,16 +501,17 @@ func TestProjectTrailChangeURL(t *testing.T) {
 	}
 }
 
-// Readiness is only recorded behind an approvals gate, so `trail show`
-// reports it for a change with that gate and leaves it out otherwise, where
-// a stored false would wrongly read as a draft.
-func TestReadTrailChangeStateReadinessNeedsApprovalsGate(t *testing.T) {
+// Readiness is only recorded behind an approvals gate and reset once a change
+// is merged or closed, so `trail show` reports it for a live change with that
+// gate and leaves it out otherwise, where a stored false would wrongly read as
+// a draft. A change in the legacy draft status is one, so it keeps its false.
+func TestReadTrailChangeStateReadiness(t *testing.T) {
 	t.Parallel()
 	const withApprovals = `{"mergeable":false,"conflict_status":"clean","checks":{"availability":"available","runs":[]},` +
 		`"gates":[{"gate_key":"approvals","status":"failed","blocking":true,"rationale":"No reviewers have approved this trail"}]}`
 	draft, ready := false, true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resource := api.TrailResource{ID: "trail", ReadyForReview: &draft, Mergeability: json.RawMessage(withApprovals)}
+		resource := api.TrailResource{ID: "trail", Status: "open", ReadyForReview: &draft, Mergeability: json.RawMessage(withApprovals)}
 		switch r.URL.Path {
 		case "/api/v1/trails/gh/acme/widget/1":
 			resource.Number = 1
@@ -440,6 +519,12 @@ func TestReadTrailChangeStateReadinessNeedsApprovalsGate(t *testing.T) {
 			resource.Number, resource.ReadyForReview = 2, &ready
 		case "/api/v1/trails/gh/acme/widget/3":
 			resource.Number, resource.Mergeability = 3, json.RawMessage(projectTrailGatesFixture)
+		case "/api/v1/trails/gh/acme/widget/4":
+			resource.Number, resource.Status = 4, "merged"
+		case "/api/v1/trails/gh/acme/widget/5":
+			resource.Number, resource.Status = 5, "closed"
+		case "/api/v1/trails/gh/acme/widget/6":
+			resource.Number, resource.Status = 6, "draft"
 		default:
 			http.Error(w, "unexpected", http.StatusNotFound)
 			return
@@ -449,7 +534,7 @@ func TestReadTrailChangeStateReadinessNeedsApprovalsGate(t *testing.T) {
 	t.Cleanup(srv.Close)
 	access := &trailRepoAccess{Client: api.NewClientWithBaseURL("tok", srv.URL), BasePath: "/api/v1/trails/gh/acme/widget"}
 
-	for number, want := range map[int]*bool{1: &draft, 2: &ready, 3: nil} {
+	for number, want := range map[int]*bool{1: &draft, 2: &ready, 3: nil, 4: nil, 5: nil, 6: &draft} {
 		state, err := readTrailChangeState(t.Context(), access, number)
 		require.NoError(t, err)
 		require.NotNil(t, state.mergeability, "change %d", number)
@@ -472,6 +557,7 @@ func TestProjectTrailShowTextPrintsReadiness(t *testing.T) {
 	require.Contains(t, render(&draft), "  Gates for widget/7:\n    Review:     draft\n    Mergeable:  unknown\n")
 	require.Contains(t, render(&ready), "    Review:     ready for review\n")
 	require.NotContains(t, render(nil), "Review:")
+	require.NotContains(t, render(&draft), "    Status:", "only a merged or closed change repeats its status")
 }
 
 // Through the whole command: a change with an approvals gate carries its

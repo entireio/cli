@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/api"
+	"github.com/entireio/cli/cmd/entire/cli/trail"
 	"github.com/stretchr/testify/require"
 )
 
@@ -374,7 +375,7 @@ func TestPrintTrailMergeabilityUnknownWhenNil(t *testing.T) {
 	t.Parallel()
 
 	var out bytes.Buffer
-	printTrailMergeability(&out, newStatusStyles(&out), func(s string) string { return s }, nil)
+	printTrailMergeability(&out, newStatusStyles(&out), func(s string) string { return s }, nil, false)
 	require.Equal(t, "  Mergeable:  unknown\n", out.String())
 }
 
@@ -399,7 +400,7 @@ func TestPrintTrailMergeabilityChecksAvailability(t *testing.T) {
 
 			var out bytes.Buffer
 			printTrailMergeability(&out, newStatusStyles(&out), func(s string) string { return s },
-				&api.TrailMergeability{Mergeable: true, ConflictStatus: "clean", Checks: api.TrailChecks{Availability: tt.availability, Runs: tt.runs}})
+				&api.TrailMergeability{Mergeable: true, ConflictStatus: "clean", Checks: api.TrailChecks{Availability: tt.availability, Runs: tt.runs}}, false)
 			text := out.String()
 			require.Contains(t, text, "Mergeable:  yes")
 			require.Contains(t, text, "Gates:      none")
@@ -424,11 +425,33 @@ func TestPrintTrailMergeabilitySanitizesServerText(t *testing.T) {
 		Checks: api.TrailChecks{Availability: "available", Runs: []api.TrailCheckRun{
 			{Name: "lint\n", Status: "completed", Conclusion: &conclusion, DetailsURL: &url},
 		}},
-	})
+	}, false)
 	text := out.String()
 	require.NotContains(t, text, "\x1b")
 	require.NotContains(t, text, "\r")
 	require.NotContains(t, text, "\x07")
 	require.Contains(t, text, "evil second line")
 	require.Equal(t, 6, strings.Count(text, "\n"), "each rendered row must stay on one line:\n%s", text)
+}
+
+// The repository-only `trail show` prints a merged or closed trail's gates as
+// history, without the verdict the server no longer computes for it.
+func TestPrintTrailDetailsFinishedOmitsVerdict(t *testing.T) {
+	t.Parallel()
+
+	snapshot := &api.TrailMergeability{ConflictStatus: "unknown",
+		Gates: []api.TrailGate{{GateKey: "approvals", Status: "passed", Blocking: true}}}
+	for status, live := range map[trail.Status]bool{
+		trail.StatusDraft: true, trail.StatusOpen: true, trail.StatusMerged: false, trail.StatusClosed: false,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			printTrailDetails(&out, &trail.Metadata{Title: "T", Branch: "b", Base: "main", Status: status}, "", snapshot, "")
+			require.Contains(t, out.String(), "✓ approvals  passed")
+			require.Equal(t, live, strings.Contains(out.String(), "Mergeable:"), out.String())
+			require.Equal(t, live, strings.Contains(out.String(), "Conflicts:"), out.String())
+		})
+	}
 }

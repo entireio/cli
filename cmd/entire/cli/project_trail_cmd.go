@@ -108,7 +108,7 @@ func lookupProjectTrailGates(cmd *cobra.Command, target *projectTrailTarget, ite
 			changes = append([]api.ChangeSummary{c}, changes...)
 			continue
 		}
-		if s := trail.Status(c.Status); s == trail.StatusMerged || s == trail.StatusClosed {
+		if trail.Status(c.Status).IsFinished() {
 			continue
 		}
 		changes = append(changes, c)
@@ -138,9 +138,14 @@ func lookupProjectTrailGates(cmd *cobra.Command, target *projectTrailTarget, ite
 // trail: its merge gates snapshot and whether it is ready for review.
 type trailChangeState struct {
 	mergeability *api.TrailMergeability
-	// readyForReview is nil when the server omits it, or when the change has
-	// no approvals gate: readiness is only recorded behind that gate, so a
-	// stored false would wrongly read as a draft.
+	// status is the change's status when the snapshot was read. It comes from
+	// that same read, not the project trail's summary, which can lag behind it.
+	status trail.Status
+	// readyForReview is nil when the server omits it, when the change has no
+	// approvals gate, or when it is merged or closed. Readiness is only
+	// recorded behind that gate and the server resets it once a change is
+	// merged or closed, so in both cases false would wrongly read as a draft.
+	// A change in the legacy draft status keeps its false: it is a draft.
 	readyForReview *bool
 }
 
@@ -156,8 +161,8 @@ func readTrailChangeState(ctx context.Context, access *trailRepoAccess, number i
 	if err != nil {
 		return trailChangeState{}, fmt.Errorf("trail %d: %w", number, err)
 	}
-	state := trailChangeState{mergeability: mg}
-	if mg != nil && slices.ContainsFunc(mg.Gates, func(g api.TrailGate) bool { return g.GateKey == trailApprovalsGateKey }) {
+	state := trailChangeState{mergeability: mg, status: trail.Status(detail.Status)}
+	if !state.status.IsFinished() && mg != nil && slices.ContainsFunc(mg.Gates, func(g api.TrailGate) bool { return g.GateKey == trailApprovalsGateKey }) {
 		state.readyForReview = detail.ReadyForReview
 	}
 	return state, nil
@@ -187,14 +192,17 @@ type projectTrailChangeJSON struct {
 	// snapshot.
 	Mergeability **trailMergeabilityJSON `json:"mergeability,omitempty"`
 	// ReadyForReview is set only by `trail show`, for a change it read that
-	// has an approvals gate: false is a draft. Absent otherwise, since
-	// readiness is not recorded without that gate.
+	// has an approvals gate and is not merged or closed: false is a draft.
+	// Absent otherwise, since readiness is not recorded without that gate and
+	// is reset once the change is merged or closed.
 	ReadyForReview *bool `json:"readyForReview,omitempty"`
 
 	// gates is the snapshot for the human view; gatesLoaded tells a change
-	// whose read returned no snapshot from one that was not read.
+	// whose read returned no snapshot from one that was not read. readStatus
+	// is the status that read returned.
 	gates       *api.TrailMergeability
 	gatesLoaded bool
+	readStatus  trail.Status
 
 	// selector is the change as <repo>/<number>, from the summary's repository
 	// or, for the current change, the one the CLI resolved when the summary
@@ -240,7 +248,7 @@ func printProjectTrail(cmd *cobra.Command, item api.ProjectTrail, current *proje
 		if gates != nil {
 			var state trailChangeState
 			state, entry.gatesLoaded = gates[c.ID]
-			entry.gates, entry.ReadyForReview = state.mergeability, state.readyForReview
+			entry.gates, entry.readStatus, entry.ReadyForReview = state.mergeability, state.status, state.readyForReview
 			snapshot := toTrailMergeabilityJSON(entry.gates)
 			entry.Mergeability = &snapshot
 		}
@@ -355,7 +363,8 @@ func printProjectTrailDetails(w io.Writer, item api.ProjectTrail, changes []proj
 }
 
 // printProjectTrailChangeGates prints each read change's review state and
-// merge gates, indented one level under the change.
+// merge gates, indented one level under the change. A merged or closed change
+// leads with that status, since its gates are then history.
 func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(string) string, changes []projectTrailChangeJSON) {
 	for _, c := range changes {
 		name := c.selector
@@ -372,6 +381,13 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 		fmt.Fprintf(w, "  %s\n", label("Gates for "+name+":"))
 		// Indent the single-trail block one level under its change.
 		var block strings.Builder
+		if c.readStatus.IsFinished() {
+			status := string(c.readStatus)
+			if style, ok := trailStatusColor(styles, c.readStatus); ok {
+				status = styles.render(style, status)
+			}
+			fmt.Fprintf(&block, "  %s%s\n", label("Status:     "), status)
+		}
 		if c.ReadyForReview != nil {
 			review := styles.render(styles.yellow, "draft")
 			if *c.ReadyForReview {
@@ -382,7 +398,7 @@ func printProjectTrailChangeGates(w io.Writer, styles statusStyles, label func(s
 		if line := autoMergeShowLine(c.AutoMerge); line != "" {
 			fmt.Fprintf(&block, "  %s%s\n", label("Auto-merge: "), line)
 		}
-		printTrailMergeability(&block, styles, label, c.gates)
+		printTrailMergeability(&block, styles, label, c.gates, c.readStatus.IsFinished())
 		for line := range strings.Lines(block.String()) {
 			fmt.Fprint(w, "  "+line)
 		}

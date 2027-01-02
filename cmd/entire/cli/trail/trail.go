@@ -58,6 +58,12 @@ func (s Status) IsValid() bool {
 	return false
 }
 
+// IsFinished reports whether the trail is merged or closed. Draft and open are
+// both live: a draft is only not ready for review yet.
+func (s Status) IsFinished() bool {
+	return s == StatusMerged || s == StatusClosed
+}
+
 // ReviewerStatus represents the review status for a reviewer.
 type ReviewerStatus string
 

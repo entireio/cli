@@ -403,7 +403,7 @@ func printTrailDetails(w io.Writer, m *trail.Metadata, webURL string, mergeabili
 	}
 	fmt.Fprintf(w, "  %s%s\n", label("Created: "), m.CreatedAt.Format("2006-01-02T15:04:05Z07:00"))
 	fmt.Fprintf(w, "  %s%s\n", label("Updated: "), m.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"))
-	printTrailMergeability(w, styles, label, mergeability)
+	printTrailMergeability(w, styles, label, mergeability, m.Status.IsFinished())
 	if strings.TrimSpace(bodyText) != "" {
 		fmt.Fprintf(w, "\n%s\n%s\n", label("Description:"), bodyText)
 	}
