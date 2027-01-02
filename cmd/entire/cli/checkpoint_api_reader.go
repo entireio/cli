@@ -294,6 +294,8 @@ func (r *apiCheckpointReader) ReadSessionMetadataAndPrompts(ctx context.Context,
 		Model:            s.Model,
 		Kind:             s.Kind,
 		SkillEvents:      s.SkillEvents,
+		// RemoteSession is not mapped: the checkpoint API does not return
+		// remote_session yet, so API-read checkpoints show no cloud session.
 	}
 	// Absent upstream means "not recorded", which is exactly how a local
 	// checkpoint written before the field existed reads: GetTranscriptStart()

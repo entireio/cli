@@ -224,3 +224,20 @@ func TestStore_TaskRecordsRoundTrip(t *testing.T) {
 	_, err = store.ListTasks(ctx, id.MustCheckpointID("ffffffffffff"))
 	require.ErrorIs(t, err, cp.ErrCheckpointNotFound)
 }
+
+func TestStore_PersistsRemoteSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := New(t.TempDir())
+	cid := id.MustCheckpointID("a1b2c3d4e5f6")
+	rs := &cp.RemoteSession{Provider: "claude-code-cloud", SessionID: "cse_01ABCdef234567", OwnerKind: "bot"}
+
+	require.NoError(t, store.Write(ctx, cp.Session{
+		CheckpointID: cid, SessionID: "s1", Transcript: redact.AlreadyRedacted([]byte("t")),
+		RemoteSession: rs,
+	}))
+
+	meta, err := store.ReadSessionMetadata(ctx, cid, 0)
+	require.NoError(t, err)
+	assert.Equal(t, rs, meta.RemoteSession)
+}

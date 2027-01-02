@@ -460,6 +460,7 @@ func metadataFromWriteOptions(opts cp.WriteOptions) cp.Metadata {
 		ReviewPrompt:                redact.String(opts.ReviewPrompt),
 		InvestigateRunID:            opts.InvestigateRunID,
 		InvestigateTopic:            redact.String(opts.InvestigateTopic),
+		RemoteSession:               opts.RemoteSession,
 	}
 }
 

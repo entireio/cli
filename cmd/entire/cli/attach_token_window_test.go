@@ -10,6 +10,7 @@ import (
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
 	"github.com/entireio/cli/cmd/entire/cli/agent/claudecode"
+	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/proclive"
 	"github.com/entireio/cli/cmd/entire/cli/session"
@@ -212,5 +213,19 @@ func TestAttachWriteOptions_SessionTokenUsage(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, 40, got.OutputTokens)
 	require.Nil(t, opts(&session.State{TokenUsage: &agent.TokenUsage{OutputTokens: 40}}), "per-turn session")
+	require.Nil(t, opts(nil), "new session")
+}
+
+// An attach checkpoint carries the session's recorded cloud identity, and
+// none for a session without one or with no state.
+func TestAttachWriteOptions_RemoteSession(t *testing.T) {
+	t.Parallel()
+	rs := &checkpoint.RemoteSession{Provider: "claude-code-cloud", SessionID: "cse_01ABCdef234567", OwnerKind: "account"}
+	opts := func(state *session.State) *checkpoint.RemoteSession {
+		return attachWriteOptions(context.Background(), attachLinkPlan{}, id.MustCheckpointID("a1b2c3d4e5f6"), false, "s",
+			&claudecode.ClaudeCodeAgent{}, redact.RedactedBytes{}, transcriptMetadata{}, attachTranscriptWindow{}, &GitAuthor{}, nil, state, attachOptions{}, nil).RemoteSession
+	}
+	require.Equal(t, rs, opts(&session.State{RemoteSession: rs}))
+	require.Nil(t, opts(&session.State{}), "local session")
 	require.Nil(t, opts(nil), "new session")
 }

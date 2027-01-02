@@ -645,6 +645,7 @@ func TestCondenseSession_TagsCheckpointSummaryWithHasInvestigation(t *testing.T)
 	state.Kind = session.KindAgentInvestigate
 	state.InvestigateRunID = "0123456789ab"
 	state.InvestigateTopic = "Why is checkout flaky?"
+	state.RemoteSession = &checkpoint.RemoteSession{Provider: "claude-code-cloud", SessionID: "cse_01ABCdef234567", OwnerKind: "account"}
 	require.NoError(t, SaveSessionState(context.Background(), state))
 
 	checkpointID := id.MustCheckpointID("aabbccdd1122")
@@ -691,6 +692,7 @@ func TestCondenseSession_TagsCheckpointSummaryWithHasInvestigation(t *testing.T)
 	require.Equal(t, string(session.KindAgentInvestigate), meta.Kind, "per-session Kind")
 	require.Equal(t, "0123456789ab", meta.InvestigateRunID, "per-session InvestigateRunID")
 	require.Equal(t, "Why is checkout flaky?", meta.InvestigateTopic, "per-session InvestigateTopic")
+	require.Equal(t, state.RemoteSession, meta.RemoteSession, "per-session RemoteSession")
 }
 
 // TestCondenseSession_OutOfBandTokenFallback verifies that for an agent without

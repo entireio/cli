@@ -24,6 +24,7 @@ import (
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/id"
 	"github.com/entireio/cli/cmd/entire/cli/checkpoint/remote"
+	"github.com/entireio/cli/cmd/entire/cli/cloudsession"
 	"github.com/entireio/cli/cmd/entire/cli/interactive"
 	"github.com/entireio/cli/cmd/entire/cli/logging"
 	"github.com/entireio/cli/cmd/entire/cli/palette"
@@ -2171,6 +2172,9 @@ func formatCheckpointHeader(
 	}
 
 	writeRow("session", meta.SessionID)
+	if rs := meta.RemoteSession; rs != nil && rs.Provider == cloudsession.ProviderClaudeCodeCloud && cloudsession.ValidSessionID(rs.SessionID) {
+		writeRow("cloud", "Claude Code cloud session "+rs.SessionID)
+	}
 	writeRow("created", meta.CreatedAt.Format("2006-01-02 15:04:05"))
 	if author.Name != "" {
 		// Some sources carry a display name without an email (the cell reports
