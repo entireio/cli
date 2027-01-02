@@ -2263,6 +2263,10 @@ func runRemoveAgent(ctx context.Context, w io.Writer, name string) error {
 		return NewSilentError(errors.New("wrong agent name"))
 	}
 
+	if ag.Name() == agent.AgentNameGrokBot {
+		return removeGrokBot(ctx, w)
+	}
+
 	hookAgent, ok := agent.AsHookSupport(ag)
 	if !ok {
 		return fmt.Errorf("agent %s does not support hooks", name)
@@ -2414,6 +2418,9 @@ func setupAgentHooks(ctx context.Context, ag agent.Agent, forceHooks bool) (int,
 // Every enable path reports it, so a rewritten config is never called "already
 // installed" or left unmentioned.
 func installAgentHooks(ctx context.Context, ag agent.Agent, forceHooks bool) (installed int, prunedStale bool, err error) {
+	if ag.Name() == agent.AgentNameGrokBot {
+		return 0, false, nil // the app runs no hooks; see enableGrokBotRecording
+	}
 	if reporter, ok := agent.AsStaleHookReporter(ag); ok {
 		prunedStale = reporter.HasStaleManagedHooks(ctx)
 	}
@@ -2671,6 +2678,33 @@ func printWrongAgentError(w io.Writer, name string) {
 	printAgentError(w, fmt.Sprintf("Unknown agent %q.", name))
 }
 
+// checkAgentCanBeSetUp refuses an agent Entire has no way to record.
+func checkAgentCanBeSetUp(ag agent.Agent) error {
+	if ag.Name() == agent.AgentNameGrokBot {
+		return checkGrokBotEnable()
+	}
+	if _, ok := agent.AsHookSupport(ag); !ok {
+		return fmt.Errorf("agent %s does not support hooks", ag.Name())
+	}
+	return nil
+}
+
+// reportInstalledHooks tells the user what setting up ag changed.
+func reportInstalledHooks(w io.Writer, ag agent.Agent, installedHooks int, prunedStaleHooks bool) {
+	switch {
+	case ag.Name() == agent.AgentNameGrokBot:
+		printGrokBotEnabled(w)
+	case installedHooks == 0 && prunedStaleHooks:
+		reportPrunedStaleHooks(w, ag)
+	case installedHooks == 0:
+		fmt.Fprintf(w, "  Hooks for %s already installed\n", ag.Description())
+	case prunedStaleHooks:
+		fmt.Fprintf(w, "  Installed %d hooks for %s and updated outdated ones\n", installedHooks, ag.Description())
+	default:
+		fmt.Fprintf(w, "  Installed %d hooks for %s\n", installedHooks, ag.Description())
+	}
+}
+
 // setupAgentHooksNonInteractive sets up hooks for a specific agent non-interactively.
 // If strategyName is provided, it sets the strategy; otherwise uses default.
 func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Agent, opts EnableOptions) error {
@@ -2681,8 +2715,8 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 
 	agentName := ag.Name()
 	// Check if agent supports hooks
-	if _, ok := agent.AsHookSupport(ag); !ok {
-		return fmt.Errorf("agent %s does not support hooks", agentName)
+	if err := checkAgentCanBeSetUp(ag); err != nil {
+		return err
 	}
 
 	// Checked before any hook is installed, so a refused target changes
@@ -2759,6 +2793,12 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 		return err
 	}
 
+	if agentName == agent.AgentNameGrokBot {
+		if err := enableGrokBotRecording(ctx); err != nil {
+			return err
+		}
+	}
+
 	// Auto-enable external_agents if the agent is external. A separate write,
 	// after the one above and never onto targetSettings, because the loader
 	// honors the grant only from the local file and this target may be the
@@ -2791,16 +2831,7 @@ func setupAgentHooksNonInteractive(ctx context.Context, w io.Writer, ag agent.Ag
 	}
 	strategy.CheckAndWarnHookManagers(ctx, w, hookAbsoluteGitHookPath)
 
-	switch {
-	case installedHooks == 0 && prunedStaleHooks:
-		reportPrunedStaleHooks(w, ag)
-	case installedHooks == 0:
-		fmt.Fprintf(w, "  Hooks for %s already installed\n", ag.Description())
-	case prunedStaleHooks:
-		fmt.Fprintf(w, "  Installed %d hooks for %s and updated outdated ones\n", installedHooks, ag.Description())
-	default:
-		fmt.Fprintf(w, "  Installed %d hooks for %s\n", installedHooks, ag.Description())
-	}
+	reportInstalledHooks(w, ag, installedHooks, prunedStaleHooks)
 	fmt.Fprintln(w, "  ✓ Configured project")
 	fmt.Fprintf(w, "    %s\n", configDisplay)
 

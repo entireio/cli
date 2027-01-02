@@ -128,6 +128,11 @@ attach prints what it is about to do and asks before doing it. Without a
 terminal (an agent or a script) it changes nothing and exits non-zero; show
 the user what it printed, and once they agree, rerun with --force.
 
+Grok Bot is the exception (--agent grokbot, macOS only). The Bot runs attach
+itself after each commit. The user agreed when they ran
+'entire enable --agent grokbot', so the last unpushed commit needs no --force,
+and only the chat messages behind that commit are saved, not the whole chat.
+
 A session can be attached to more than one commit. Each checkpoint records the
 turns since the session's previous checkpoint.
 
@@ -146,8 +151,8 @@ the transcript and prints the detected agent name.`,
 			if len(args) != 1 {
 				return cmd.Help()
 			}
-			if checkDisabledGuard(cmd.Context(), cmd.OutOrStdout()) {
-				return nil
+			if off, err := attachOff(cmd.Context(), cmd.OutOrStdout(), agentFlag); err != nil || off {
+				return err
 			}
 			// Discover external agents so --agent <external-name> is recognized
 			// and so auto-detection can find transcripts from external agents.
@@ -285,27 +290,23 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 	plan.heldForManualPush, plan.policyErr = strategy.CheckpointsHeldForManualPush(ctx)
 	target := plan.target
 
-	// Resolve agent and transcript path.
-	ag, found, err := resolveAgentAndTranscript(logCtx, w, sessionID, agentName, existingState)
+	src, err := loadAttachSource(logCtx, w, errW, sessionID, agentName, existingState)
 	if err != nil {
 		return err
 	}
-	transcriptPath := found.Path
-	agentHome, activeHome := attachAgentHome(logCtx, ag, found)
+	ag, transcriptPath, transcriptData, window := src.agent, src.path, src.data, src.window
+	// Turning on recording for an excerpting agent was the user's agreement to
+	// link its latest commit. For a pushed commit, which can upload right away,
+	// it still asks.
+	if src.excerpt && opts.Commit == "" && plan.mode != attachRecordLink && plan.remote == "" {
+		opts.Force = true
+	}
 
 	var reviewSkills []string
 	if opts.Review {
 		reviewSkills = resolveReviewSkills(opts.ReviewSkillsOverride)
 	}
 
-	transcriptData, err := ag.ReadTranscript(transcriptPath)
-	if err != nil {
-		return fmt.Errorf("failed to read transcript: %w", err)
-	}
-
-	// A session can be attached to several commits. Each checkpoint holds the
-	// turns since the session's previous one, as hook-made checkpoints do.
-	window := attachTranscriptWindowFor(errW, ag, transcriptPath, transcriptData, existingState)
 	meta := extractTranscriptMetadataForAgent(ag, transcriptPath, transcriptData, window.start)
 
 	refs := opts.committedRefs(ctx)
@@ -322,29 +323,7 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 		return err
 	}
 	if cp.holdsSession {
-		fmt.Fprintf(w, "Session %s is already in checkpoint %s on commit %s.\n", sessionID, cp.id, target.Hash.String()[:12])
-		// An earlier attach may have written it but failed to push it; for a
-		// pushed commit, push it now — after the same confirmation as any
-		// other attach, since that sends the transcript.
-		if plan.remote == "" || checkpointOnRemote(ctx, plan.remote, cp.id) {
-			return nil
-		}
-		// Under manual nothing is sent, so there is nothing to confirm; an
-		// unreadable policy sends nothing either, and delivery reports why.
-		if plan.heldForManualPush || plan.policyErr != nil {
-			return redeliverAttachedCheckpoint(ctx, w, errW, plan, cp.id)
-		}
-		warning := []string{
-			fmt.Sprintf("Checkpoint %s, which holds session %s, isn't on %s yet.", cp.id, sessionID, plan.remote),
-			"Pending checkpoints, including this one with the session transcript, are pushed to " + plan.remote + " now.",
-		}
-		if err := confirmAttach(w, errW, warning, opts.Force); err != nil {
-			if errors.Is(err, errAttachDeclined) {
-				return nil
-			}
-			return err
-		}
-		return redeliverAttachedCheckpoint(ctx, w, errW, plan, cp.id)
+		return redeliverHeldSession(ctx, w, errW, plan, cp.id, sessionID, opts.Force)
 	}
 	checkpointID, isExistingCheckpoint := cp.id, cp.existing
 	if window.start > 0 && meta.TurnCount == 0 {
@@ -402,18 +381,20 @@ func runAttach(ctx context.Context, w, errW io.Writer, sessionID string, agentNa
 
 	fmt.Fprintf(w, "Attached session %s\n", sessionID)
 	printAttachFooter(w, meta, tokenUsage)
+	printSavedRequests(w, src.requests)
 	linkErr := finishAttachLink(ctx, w, errW, plan, checkpointID, isExistingCheckpoint)
 
 	// Create or update session state, after any rewrite so a seeded base is
 	// the new HEAD. Seeding BaseCommit makes the session link future commits
 	// on HEAD; an attach to an older commit is about that commit only.
-	seedBase := target.Hash.Equal(headCommit.Hash)
-	if err := saveAttachSessionState(logCtx, repo, existingState, sessionID, ag.Type(), transcriptPath, agentHome, checkpointID, meta, sessionUsage, tokenPos, window.end, opts, reviewSkills, seedBase); err != nil {
+	// An excerpt covers only its own commit too.
+	seedBase := target.Hash.Equal(headCommit.Hash) && !src.excerpt
+	if err := saveAttachSessionState(logCtx, repo, existingState, sessionID, ag.Type(), transcriptPath, src.home, checkpointID, meta, sessionUsage, tokenPos, window.end, opts, reviewSkills, seedBase); err != nil {
 		logging.Warn(logCtx, "failed to save session state", "error", err)
-	} else if activeHome {
+	} else if src.activeHome {
 		// The active home was resolved from the user's environment, so it may
 		// enter the registry; a failure only costs later lookups.
-		if err := agent.RememberAgentHome(ag.Type(), agentHome); err != nil {
+		if err := agent.RememberAgentHome(ag.Type(), src.home); err != nil {
 			logging.Warn(logCtx, "failed to record agent home", "error", err)
 		}
 	}
@@ -584,6 +565,97 @@ type attachTranscriptWindow struct {
 	start, end int
 	// since is the session's previous checkpoint when start > 0.
 	since id.CheckpointID
+}
+
+// redeliverHeldSession handles an attach to a checkpoint that already records
+// the session: nothing is written, and a push that failed earlier is retried.
+func redeliverHeldSession(ctx context.Context, w, errW io.Writer, plan attachLinkPlan, checkpointID id.CheckpointID, sessionID string, force bool) error {
+	fmt.Fprintf(w, "Session %s is already in checkpoint %s on commit %s.\n", sessionID, checkpointID, plan.target.Hash.String()[:12])
+	// An earlier attach may have written it but failed to push it; for a
+	// pushed commit, push it now — after the same confirmation as any
+	// other attach, since that sends the transcript.
+	if plan.remote == "" || checkpointOnRemote(ctx, plan.remote, checkpointID) {
+		return nil
+	}
+	// Under manual nothing is sent, so there is nothing to confirm; an
+	// unreadable policy sends nothing either, and delivery reports why.
+	if plan.heldForManualPush || plan.policyErr != nil {
+		return redeliverAttachedCheckpoint(ctx, w, errW, plan, checkpointID)
+	}
+	warning := []string{
+		fmt.Sprintf("Checkpoint %s, which holds session %s, isn't on %s yet.", checkpointID, sessionID, plan.remote),
+		"Pending checkpoints, including this one with the session transcript, are pushed to " + plan.remote + " now.",
+	}
+	if err := confirmAttach(w, errW, warning, force); err != nil {
+		if errors.Is(err, errAttachDeclined) {
+			return nil
+		}
+		return err
+	}
+	return redeliverAttachedCheckpoint(ctx, w, errW, plan, checkpointID)
+}
+
+// attachSource is the session content an attach stores.
+type attachSource struct {
+	agent  agent.Agent
+	path   string // empty for an excerpt
+	data   []byte
+	window attachTranscriptWindow
+	// home and activeHome: see attachAgentHome.
+	home       string
+	activeHome bool
+	// excerpt: data is only the messages behind the commit, listed in requests.
+	excerpt  bool
+	requests []string
+}
+
+// loadAttachSource finds the session and reads what attach will store: the
+// whole transcript, or an excerpt for an agent.CommitExcerpter.
+func loadAttachSource(ctx context.Context, w, errW io.Writer, sessionID string, agentName types.AgentName, existingState *session.State) (attachSource, error) {
+	if ag, err := resolveAgent(existingState, agentName); err == nil {
+		if excerpter, ok := agent.AsCommitExcerpter(ag); ok {
+			return loadAttachExcerpt(ctx, excerpter, sessionID, existingState)
+		}
+	}
+	ag, found, err := resolveAgentAndTranscript(ctx, w, sessionID, agentName, existingState)
+	if err != nil {
+		return attachSource{}, err
+	}
+	src := attachSource{agent: ag, path: found.Path}
+	src.home, src.activeHome = attachAgentHome(ctx, ag, found)
+	if src.data, err = ag.ReadTranscript(src.path); err != nil {
+		return attachSource{}, fmt.Errorf("failed to read transcript: %w", err)
+	}
+	// A session can be attached to several commits. Each checkpoint holds the
+	// turns since the session's previous one, as hook-made checkpoints do.
+	src.window = attachTranscriptWindowFor(errW, ag, src.path, src.data, existingState)
+	return src, nil
+}
+
+func loadAttachExcerpt(ctx context.Context, ag agent.CommitExcerpter, sessionID string, existingState *session.State) (attachSource, error) {
+	// The command checks this first; here it covers a session already known as
+	// Grok Bot's but attached under another --agent.
+	if on, err := grokBotRecordingOn(ctx); err != nil {
+		return attachSource{}, err
+	} else if !on {
+		return attachSource{}, errors.New("recording Grok Bot is off in this repository")
+	}
+	root, err := paths.WorktreeRoot(ctx)
+	if err != nil {
+		return attachSource{}, fmt.Errorf("find repository folder: %w", err)
+	}
+	req := agent.CommitExcerptRequest{SessionID: sessionID, RepoRoot: root}
+	if existingState != nil {
+		req.After = existingState.CheckpointTranscriptStart
+	}
+	excerpt, err := ag.ExcerptForCommit(ctx, req)
+	if err != nil {
+		return attachSource{}, fmt.Errorf("nothing was recorded: %w", err)
+	}
+	return attachSource{
+		agent: ag, data: excerpt.Transcript, excerpt: true, requests: excerpt.Requests,
+		window: attachTranscriptWindow{end: excerpt.End},
+	}, nil
 }
 
 // attachTranscriptWindowFor starts after the session's previous checkpoint, so

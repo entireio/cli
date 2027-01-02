@@ -26,6 +26,7 @@ type CapabilityDeclarer interface {
 //
 //   - CallerSessionIdentifier
 //   - ChildSessionSubagents
+//   - CommitExcerpter (refuses CapabilityDeclarer agents)
 //   - ContextInjector
 //   - EffectiveHookDiagnostics
 //   - EventHookSuperseder

@@ -170,6 +170,7 @@ const (
 	AgentNameCopilotCLI     types.AgentName = "copilot-cli"
 	AgentNameCursor         types.AgentName = "cursor"
 	AgentNameFactoryAIDroid types.AgentName = "factoryai-droid"
+	AgentNameGrokBot        types.AgentName = "grokbot"
 	AgentNameOpenCode       types.AgentName = "opencode"
 	AgentNamePi             types.AgentName = "pi"
 )
@@ -182,6 +183,7 @@ const (
 	AgentTypeCopilotCLI     types.AgentType = "Copilot CLI"
 	AgentTypeCursor         types.AgentType = "Cursor"
 	AgentTypeFactoryAIDroid types.AgentType = "Factory AI Droid"
+	AgentTypeGrokBot        types.AgentType = "Grok Bot"
 	AgentTypeOpenCode       types.AgentType = "OpenCode"
 	AgentTypePi             types.AgentType = "Pi"
 	AgentTypeUnknown        types.AgentType = "Unknown"

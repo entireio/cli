@@ -30,6 +30,7 @@ func TestTurnEndFinalizeDeadline(t *testing.T) {
 // default without someone deciding it should.
 var turnEndHookTimeoutFallbacks = map[types.AgentName]string{
 	agent.AgentNameCursor:   "Cursor documents only a \"platform default\" hook timeout, with no number",
+	agent.AgentNameGrokBot:  "Grok Bot runs no hooks, so it has no turn end to time out",
 	vogon.AgentNameVogon:    "deterministic test agent with no host process to time it out",
 	agent.AgentNameOpenCode: "OpenCode applies no hook timeout; Entire's plugin blocks on the hook, so the default is the only bound",
 }

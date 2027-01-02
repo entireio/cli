@@ -242,6 +242,11 @@ type EntireSettings struct {
 	// and must not scan $PATH on it.
 	ExternalAgents bool `json:"external_agents,omitempty"`
 
+	// RecordGrokBot lets the Grok Bot app link its commits to the chat messages
+	// behind them. Load() honors it only from an untracked
+	// .entire/settings.local.json. See enforceRecordGrokBotTrust.
+	RecordGrokBot bool `json:"record_grok_bot,omitempty"`
+
 	// AllowSymlinkedAgentDirs lists worktree-relative agent config directories
 	// (".claude", ".codex/…") whose symlinks Entire may follow instead of
 	// refusing. Defaults to empty, which is the strict behaviour.
@@ -983,6 +988,7 @@ func loadMergedSettings(ctx context.Context, settingsFileAbs, preferencesFileAbs
 	// and the deprecated `investigate` key left in settings is not read.
 	enforceOPFCommandTrust(ctx, settings, localSettingsFileAbs, localData)
 	enforceExternalAgentsTrust(ctx, settings, localSettingsFileAbs, localData)
+	enforceRecordGrokBotTrust(ctx, settings, localSettingsFileAbs, localData)
 	applyClonePreferenceAgentConfigs(settings, preferences, localData)
 	enforceAgentPromptTrust(ctx, settings, localSettingsFileAbs, localData, preferences)
 	// allow_symlinked_agent_dirs decides where Entire writes an agent's hook
@@ -1699,6 +1705,9 @@ func mergeScalarFields(settings *EntireSettings, raw map[string]json.RawMessage)
 		return err
 	}
 	if err := mergeRawBool(raw, "external_agents", &settings.ExternalAgents); err != nil {
+		return err
+	}
+	if err := mergeRawBool(raw, recordGrokBotKey, &settings.RecordGrokBot); err != nil {
 		return err
 	}
 	if err := mergeRawBool(raw, "vercel", &settings.Vercel); err != nil {

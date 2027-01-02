@@ -40,6 +40,9 @@ var nonRelocationReads = map[string]string{
 	"PluginFreshInstallEnvVar":       "Entire's own marker, set by its Claude Code plugin, that the plugin installed the CLI during this SessionStart, not a location",
 	"PluginSessionContextFileEnvVar": "a file the Entire plugin's SessionStart script wrote for this hook, read bounded; not where Claude Code keeps state",
 	"PluginRootEnvVar":               "CLAUDE_PLUGIN_ROOT, the Entire plugin's own installed directory Claude Code exports to plugin hooks; read only for the plugin manifest's version, not where Claude Code keeps state",
+	`"SAND_AGENT"`:                   "set by the Grok Bot app in the commands it runs, to tell its chats from Cursor's",
+	"chatIDEnvVar":                   "CURSOR_CONVERSATION_ID, the Grok Bot chat a command runs in",
+	"requestIDEnvVar":                "CURSOR_REQUEST_ID, the Grok Bot message a command runs for",
 	"adcCredentialsEnvVar":           "GOOGLE_APPLICATION_CREDENTIALS, a credential file agy reads, not where it keeps state; checked only so a value the user set is inherited unchanged",
 }
 
