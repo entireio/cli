@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,8 +85,42 @@ func (c *ClaudeCodeAgent) HookNames() []string {
 }
 
 // ParseHookEvent translates a Claude Code hook into a normalized lifecycle Event.
-// Returns nil if the hook has no lifecycle significance.
+// Returns nil if the hook has no lifecycle significance, or if Grok sent it.
 func (c *ClaudeCodeAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
+	if hookName == HookNamePostTodo {
+		// PostTodo is Claude-specific; its own handler reads stdin.
+		return nil, nil //nolint:nilnil // nil event = no lifecycle action
+	}
+	raw, err := agent.ReadHookInputRaw(stdin)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // already describes the hook input
+	}
+	if isGrokPayload(raw) {
+		logging.Debug(ctx, "claude-code: ignoring a hook Grok ran from Claude's settings", slog.String("hook", hookName))
+		return nil, nil //nolint:nilnil // another agent's session
+	}
+	return c.parseClaudeHookEvent(ctx, hookName, bytes.NewReader(raw))
+}
+
+// isGrokPayload reports whether Grok Build sent a hook payload. Grok runs the
+// hooks in ~/.claude/settings.json itself and copies Claude's snake_case
+// fields, session_id included, beside its own camelCase ones; Claude Code
+// never sends a top-level hookEventName, and VS Code, which does, writes the
+// event as SessionStart where Grok writes session_start. The payload decides
+// rather than GROK_* variables, which a Claude Code started from inside Grok
+// inherits.
+// shouldSkipForwardedHook cannot catch these: Grok's SessionStart and
+// UserPromptSubmit carry no transcript path.
+func isGrokPayload(raw []byte) bool {
+	var payload struct {
+		HookEventName string `json:"hookEventName"`
+	}
+	return json.Unmarshal(raw, &payload) == nil && payload.HookEventName != "" &&
+		payload.HookEventName == strings.ToLower(payload.HookEventName)
+}
+
+// parseClaudeHookEvent is ParseHookEvent for a payload Claude Code sent.
+func (c *ClaudeCodeAgent) parseClaudeHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
 	switch hookName {
 	case HookNameSessionStart:
 		return c.parseSessionInfoEvent(stdin, agent.SessionStart)
@@ -111,9 +146,6 @@ func (c *ClaudeCodeAgent) ParseHookEvent(ctx context.Context, hookName string, s
 		return c.parseSubagentStop(ctx, stdin)
 	case HookNameSessionIntent:
 		return c.parseSessionIntent(stdin)
-	case HookNamePostTodo:
-		// PostTodo is Claude-specific; handled outside the generic dispatcher.
-		return nil, nil //nolint:nilnil // nil event = no lifecycle action
 	default:
 		return nil, nil //nolint:nilnil // Unknown hooks have no lifecycle action
 	}
