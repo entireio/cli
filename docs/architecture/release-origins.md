@@ -357,7 +357,7 @@ the resolved version, so a pinned stable tag hides them as a release does.
 
 Both origins report downloads to the `entire-cli` PostHog project, next to the CLI's own telemetry.
 
-**Our origin.** The Worker writes one Analytics Engine data point per request to the `release_origin` dataset: `blob1` kind (`release`, `channel`, `latest`, `other`), `blob2` version, `blob3` file (the channel name for `channel`), `blob4` status, `blob5` country. A PostHog Custom data warehouse source (prefix `cloudflare`) reads it through Cloudflare's SQL API with a read-only token from `cloudflare/api-tokens` in the infra repo, and imports one row per complete day into `cloudflarecustom_release_origin_daily`. The sync is incremental on `day`, so PostHog keeps days after Analytics Engine's ~3-month retention drops them. `requests` arrives as text:
+**Our origin.** The Worker writes one Analytics Engine data point per request to the `release_origin` dataset: `blob1` kind (`release`, `channel`, `latest`, `desktop`, `other`), `blob2` version, `blob3` file (the channel name for `channel`), `blob4` status, `blob5` country, `blob6` client, `blob7` ASN, `blob8` AS organization. The client is the first product token of the User-Agent, such as `curl/8.5.0` or the CLI's own `entire-cli/<version>`, with browsers recorded as `browser` and a missing header as `none`; the raw User-Agent and the IP are not stored. Data points from before 2026-12-29 have empty values for `blob6` to `blob8`. A PostHog Custom data warehouse source (prefix `cloudflare`) reads it through Cloudflare's SQL API with a read-only token from `cloudflare/api-tokens` in the infra repo, and imports one row per complete day into `cloudflarecustom_release_origin_daily`. The sync is incremental on `day`, so PostHog keeps days after Analytics Engine's ~3-month retention drops them. `requests` arrives as text:
 
 ```sql
 SELECT day, sum(toInt(requests)) AS downloads
@@ -366,12 +366,12 @@ WHERE kind = 'release' AND status = '200' AND file LIKE 'entire_%'
 GROUP BY day ORDER BY day
 ```
 
-**GitHub.** Release assets carry only a running `download_count`. The `release-download-stats` workflow runs `scripts/publish-release-downloads.sh` daily, which sends one `github_release_asset_snapshot` event per asset of every stable release (`tag`, `version`, `asset`, `artifact`, `os`, `arch`, `download_count`) with the same `POSTHOG_API_KEY` the release build stamps into the binary. Downloads per day are each snapshot minus the previous one for the same tag and asset; the first snapshot of an asset has nothing to subtract and is left out. Re-uploading an asset under the same name resets its counter, so a snapshot below the previous one counts its whole total. The inner query reads one day more than the outer one reports, so the oldest reported day still has a previous snapshot. A day the workflow missed shows up in the next day's count.
+**GitHub.** Release assets carry only a running `download_count`. The `release-download-stats` workflow runs `scripts/publish-release-downloads.sh` daily, which sends one `github_release_asset_snapshot` event per asset of every stable release (`tag`, `version`, `asset`, `artifact`, `os`, `arch`, `download_count`) with the same `POSTHOG_API_KEY` the release build stamps into the binary. Downloads per day are each snapshot minus the previous one for the same tag and asset; the first snapshot of an asset has nothing to subtract and is left out. Re-uploading an asset under the same name resets its counter, so a snapshot below the previous one counts its whole total. The workflow runs just after midnight UTC, so each difference covers the previous day and is dated there. The inner query starts a day earlier than the outer one reports, so the oldest reported day still has a previous snapshot. A day the workflow missed shows up in the next day's count.
 
 ```sql
-SELECT day, sum(if(total >= previous, total - previous, total)) AS downloads
+SELECT toDate(snap_day) - 1 AS day, sum(if(total >= previous, total - previous, total)) AS downloads
 FROM (
-  SELECT toStartOfDay(timestamp) AS day, properties.tag AS tag, properties.asset AS asset,
+  SELECT toStartOfDay(timestamp) AS snap_day, properties.tag AS tag, properties.asset AS asset,
     max(toInt(properties.download_count)) AS total,
     lagInFrame(max(toInt(properties.download_count)), 1, -1) OVER (
       PARTITION BY properties.tag, properties.asset ORDER BY toStartOfDay(timestamp)
@@ -380,9 +380,9 @@ FROM (
   WHERE event = 'github_release_asset_snapshot'
     AND timestamp >= toStartOfDay(now()) - INTERVAL 91 DAY
     AND properties.artifact = 'cli'
-  GROUP BY day, tag, asset
+  GROUP BY snap_day, tag, asset
 )
-WHERE previous >= 0 AND day >= toStartOfDay(now()) - INTERVAL 90 DAY
+WHERE previous >= 0 AND day >= today() - 90
 GROUP BY day ORDER BY day
 ```
 
