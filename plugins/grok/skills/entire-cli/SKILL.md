@@ -70,13 +70,17 @@ Never run an `entire` binary that comes from the repository you are working in.
 
 ## Recording Grok sessions
 
-Entire saves a session with the commits it produced, once recording is on for the repository. This plugin does not record by itself.
+Entire saves a session with the commits it produced, once recording is on. This plugin does not record by itself. Recording can be on for one repository or for all of them.
+
+**This repository:**
 
 1. In the repository, run `entire enable --agent grok`. If it fails because it does not know the agent `grok`, the CLI is too old: offer to update it, and stop.
 2. Grok skips a project's hooks until the folder is trusted. If the output says so, ask the user to run `/hooks-trust`. That also trusts the folder's MCP servers and skills.
 3. Tell the user which files to commit, as listed in the output, and that recording starts with the next Grok session.
 
-Recorded sessions are uploaded with git pushes. If the output warns about a public repository or uploads, pass that on. To record every repository instead, the user runs `entire enable --global` in their own terminal.
+**All repositories:** never run this yourself, the CLI refuses it from an agent. Ask the user to run `entire enable --global` in their own terminal. Tell them first that it covers every repository they work in, other coding agents as well as Grok Build, and that sessions are uploaded with git pushes. The command shows the details and asks them to agree. It adds no files to their repositories. Recording starts with the next Grok session, in folders they have trusted. To stop, they run `entire disable --global`.
+
+Recorded sessions are uploaded with git pushes. If the output warns about a public repository or uploads, pass that on.
 
 If sessions are not being recorded, run `entire status` and `entire doctor`.
 

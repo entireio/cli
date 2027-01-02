@@ -17,7 +17,7 @@ Then start a new Grok session and run `/entire`. If you do not have the CLI, `/e
 | --- | --- |
 | `/entire`, `/entire status` | Show whether this repository is recorded and whether you are logged in |
 | `/entire setup` | Install or update the CLI, after you agree |
-| `/entire enable` | Record Grok sessions in this repository |
+| `/entire enable` | Record Grok sessions in this repository, or show how to record all of them |
 | `/entire login`, `/entire logout` | Log in with a code in your browser, or log out on all your machines (asks first) |
 | `/entire stream` | Show this session live on Entire, after you approve |
 | `/entire stream status`, `/entire stream off` | Check or stop it |
@@ -55,7 +55,7 @@ Installing the plugin records nothing and uploads nothing. It has instructions a
 - When a session ends, a hook stops its stream.
 - The script needs Node.js 20 or later. Without it, streaming is refused and everything else works. Streaming from inside Grok is for macOS and Linux.
 - The CLI is installed by Homebrew after you agree, or by you with [Entire's installer](https://docs.entire.com/installation).
-- `/entire enable` adds hooks to `.grok/hooks/entire.json` in your repository. Grok runs them only once you trust the folder with `/hooks-trust`. Recorded sessions are uploaded when you push. See [Security and privacy](../../docs/security-and-privacy.md).
+- For one repository, `/entire enable` adds hooks to `.grok/hooks/entire.json` in your repository. Grok runs them only once you trust the folder with `/hooks-trust`. For all repositories, you run `entire enable --global` in your terminal: it asks you to agree, covers your other coding agents too, and keeps its hooks in your home folder. Recorded sessions are uploaded when you push. See [Security and privacy](../../docs/security-and-privacy.md).
 - The CLI connects to `entire.io`, `entire.com` and their subdomains, and to your git remotes. The login stays in your system keyring, or in a file if you choose that.
 
 Recording needs a CLI version with Grok support. On an older one, Grok offers to update it.
