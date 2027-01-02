@@ -1,0 +1,13 @@
+{
+  "name": "entire",
+  "owner": {
+    "name": "Entire"
+  },
+  "plugins": [
+    {
+      "name": "entire-cli",
+      "source": "plugins/grok",
+      "description": "Install and use the Entire CLI from Grok: record Grok Build sessions and Grok Bot chats with the commits they produce, stream Grok Build sessions live, and work with Entire-hosted repositories, projects, trails and checkpoints. Trails and history also work through Entire's hosted MCP server."
+    }
+  ]
+}

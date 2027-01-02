@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "entire": { "type": "http", "url": "https://mcp.entire.com/mcp" }
+  }
+}
