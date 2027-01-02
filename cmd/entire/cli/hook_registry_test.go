@@ -382,6 +382,12 @@ func TestAgentHooksCmd_AttachesHookSessionContext(t *testing.T) {
 			verbs := agentCmd.Commands()
 			require.NotEmpty(t, verbs, "expected hook verbs under %s", agentSubcommand)
 			for _, verb := range verbs {
+				if verb.Annotations[agentHookAnnotation] != agentHookEnabled {
+					// Not a lifecycle verb (Claude Code's plugin-capabilities
+					// probe): it must not get the session context either.
+					require.Nil(t, verb.PersistentPreRun, "%s is not a lifecycle verb", verb.Name())
+					continue
+				}
 				require.NotNil(t, verb.PersistentPreRun,
 					"%s: PersistentPreRun must attach the hook session context", verb.Name())
 				require.Nil(t, verb.PersistentPreRunE,

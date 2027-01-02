@@ -1,0 +1,8 @@
+# Shell scripts and the Claude Code plugin keep LF line endings in every
+# checkout, whatever core.autocrlf says (Git for Windows defaults it to
+# true): a CRLF shebang line makes a script fail to start, and Claude Code
+# runs the plugin's files as they were checked out.
+*.sh text eol=lf
+plugins/claude-code/** text eol=lf
+plugins/claude-code/**/*.png binary
+plugins/claude-code/**/*.jpg binary

@@ -44,6 +44,8 @@ type CapabilityDeclarer interface {
 //   - ModelLister
 //   - OutOfBandTokenSource (refuses CapabilityDeclarer agents)
 //   - PermissionConfigOwner
+//   - PluginCaptureReporter
+//   - PluginCopySuperseder
 //   - ProjectCopySuperseder
 //   - PromptRepeatReporter
 //   - ProtectedFilesProvider
@@ -52,6 +54,7 @@ type CapabilityDeclarer interface {
 //   - SessionBaseDirProvider
 //   - SessionEndBudgeter
 //   - SessionFileCandidatesProvider
+//   - SessionStartContextWriter
 //   - SidecarImageProvider
 //   - SkillDiscoverer
 //   - SkillEventExtractor

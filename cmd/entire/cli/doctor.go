@@ -194,6 +194,9 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 		// it is the only place an unreadable user settings file is named. The
 		// personal store keeps the sessions started outside any repository.
 		checkUserLevelHooks(cmd)
+		// Claude Code's capture report judges for every project outside a
+		// repository, and the user-level line above points to it.
+		checkClaudePluginCapture(cmd, force)
 		checkUserRedaction(cmd)
 		reportPersonalStore(cmd)
 		cmd.SilenceUsage = true
@@ -229,6 +232,10 @@ func runSessionsFix(cmd *cobra.Command, force bool) error {
 
 	// Global enable: every agent's user-level hooks.
 	checkUserLevelHooks(cmd)
+
+	// Global enable: whether Claude Code is recorded by user-level hooks or
+	// the Entire plugin, and the switch between them.
+	checkClaudePluginCapture(cmd, force)
 
 	// Agent-specific: Antigravity title-tee (token-usage surface).
 	checkAntigravityTitleTee(cmd)
