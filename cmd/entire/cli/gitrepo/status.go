@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -8,11 +9,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/entireio/cli/cmd/entire/cli/logging"
+	"github.com/go-git/go-billy/v6"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 )
 
 // Status is the single entry point for reading go-git worktree status; the
@@ -23,11 +27,15 @@ import (
 // Worktree.Status() walks the worktree, so its cost scales with working-set size
 // rather than with the size of the change being inspected — it is the most
 // expensive git read on the hook paths. Avoid calling it more than once per hook.
-func Status(_ context.Context, repo *git.Repository) (git.Status, error) {
+//
+// Paths ignored through $GIT_COMMON_DIR/info/exclude are left out, as git
+// leaves them out; see infoExcludePatterns.
+func Status(ctx context.Context, repo *git.Repository) (git.Status, error) {
 	worktree, err := repo.Worktree()
 	if err != nil {
 		return nil, err //nolint:wrapcheck // callers add their own context
 	}
+	worktree.Excludes = append(worktree.Excludes, infoExcludePatterns(ctx, repo, worktree)...)
 
 	status, err := worktree.Status() //nolint:forbidigo // the sanctioned call site
 	if err != nil {
@@ -36,6 +44,70 @@ func Status(_ context.Context, repo *git.Repository) (git.Status, error) {
 	filterNestedCheckouts(worktree.Filesystem().Root(), status)
 
 	return status, nil
+}
+
+// infoExcludePatterns returns the patterns Status hands to go-git so that its
+// walk honors $GIT_COMMON_DIR/info/exclude. go-git looks for that file through
+// the worktree filesystem, which refuses every path under .git, so it never
+// sees the rules: a directory ignored only there is walked in full and each
+// file in it is reported as untracked.
+//
+// The file is read through the repository storage, which maps info/ to the
+// common directory, so a linked worktree gets the rules git applies to it.
+//
+// go-git gives these patterns the highest priority at the root, above the
+// root .gitignore, while git ranks info/exclude below every .gitignore. The
+// root .gitignore patterns are therefore repeated after them, which restores
+// git's order: without that, `*.log` in info/exclude would hide a file that
+// `!keep.log` in .gitignore re-includes. Nothing is returned, and nothing
+// extra is read, when info/exclude holds no rules.
+//
+// The result can still report more than git does, never less. A negation in
+// the root .gitignore also matches everything below the path it names, so
+// with `/*` and `!/src` there, `src/gen/` in info/exclude stays visible.
+//
+// Reading is best effort. An unreadable file leaves Status as it was before
+// these rules were applied, reporting more rather than failing.
+func infoExcludePatterns(ctx context.Context, repo *git.Repository, worktree *git.Worktree) []gitignore.Pattern {
+	fsStorer, ok := repo.Storer.(interface{ Filesystem() billy.Filesystem })
+	if !ok {
+		return nil
+	}
+	f, err := fsStorer.Filesystem().Open(filepath.Join("info", "exclude"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			logging.Debug(logging.WithComponent(ctx, "gitrepo"), "info/exclude not read; its rules are not applied to status",
+				slog.String("error", err.Error()))
+		}
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	var patterns []gitignore.Pattern
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
+			continue
+		}
+		patterns = append(patterns, gitignore.ParsePattern(line, nil))
+	}
+	if err := scanner.Err(); err != nil {
+		logging.Debug(logging.WithComponent(ctx, "gitrepo"), "info/exclude not read in full; its rules are not applied to status",
+			slog.String("error", err.Error()))
+		return nil
+	}
+	if len(patterns) == 0 {
+		return nil
+	}
+
+	rootPatterns, err := gitignore.DirPatterns(worktree.Filesystem(), nil)
+	if err != nil {
+		logging.Debug(logging.WithComponent(ctx, "gitrepo"), "root .gitignore not read; info/exclude rules are not applied to status",
+			slog.String("error", err.Error()))
+		return nil
+	}
+	return append(patterns, rootPatterns...)
 }
 
 // StatusWalkBudget bounds the wall-clock time of one worktree status read on

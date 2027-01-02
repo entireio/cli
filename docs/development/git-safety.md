@@ -71,6 +71,17 @@ the write-free window it required cost more to maintain than the walk saved (see
 `git log` on `gitrepo/status.go` for the measurements). The turn-start hook
 walks once, in `CapturePrePromptState`.
 
+`gitrepo.Status` also supplies the rules in `$GIT_COMMON_DIR/info/exclude` to
+the walk. go-git cannot read that file through the worktree filesystem, so on
+its own it descends into a directory ignored only there and reports every file
+in it as untracked. The rules rank below every `.gitignore`, as in git. This is
+best effort and errs toward reporting more than git, never less: the rules are
+skipped when the file cannot be read (for example a symlink that leaves the git
+directory), and a negation in the root `.gitignore` such as `!/src` keeps
+everything under `src` visible whatever `info/exclude` says. The user's global
+excludes file (`core.excludesFile`, or git's default `~/.config/git/ignore`) is
+not applied.
+
 Agent-hook capture paths must use `gitrepo.StatusWithBudget` instead: it bounds
 the walk with a wall-clock budget (`gitrepo.StatusWalkBudget`) because go-git's walk is
 not context-cancellable and a pathological worktree (e.g. a stray `git init` in
