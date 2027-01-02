@@ -36,6 +36,7 @@ type CapabilityDeclarer interface {
 //   - HookTimeoutRepairer
 //   - IDEHostedAgent
 //   - InventoryAwareExtractor
+//   - LateTranscriptEnder
 //   - LateTranscriptWriter (refuses CapabilityDeclarer agents)
 //   - LiveSubagentFileReporter
 //   - MissingHookInstaller
@@ -387,6 +388,12 @@ func AsSubagentSessionResolver(ag Agent) (SubagentSessionResolver, bool) {
 func SubagentUsageInParent(ag Agent) bool {
 	counter, ok := builtinCapability[ParentCountsSubagentUsage](ag)
 	return ok && counter.ParentCountsSubagentUsage()
+}
+
+// AsLateTranscriptEnder returns the agent as a LateTranscriptEnder. Built-in
+// only, like WritesUsageAfterTurnEnd.
+func AsLateTranscriptEnder(ag Agent) (LateTranscriptEnder, bool) {
+	return builtinCapability[LateTranscriptEnder](ag)
 }
 
 // WritesUsageAfterTurnEnd reports whether ag is a LateUsageWriter. Built-in

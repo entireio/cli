@@ -3812,6 +3812,8 @@ func (s *ManualCommitStrategy) startTurnOnExistingState(ctx context.Context, rep
 	if userPrompt != "" {
 		state.LastPrompt = truncatePromptForStorage(userPrompt)
 	}
+	// Before the path can change: the last turn ended in the old file.
+	s.SettleLateTranscript(ctx, state)
 	if transcriptPath != "" && state.TranscriptPath != transcriptPath {
 		if ag, agErr := agent.GetByAgentType(resolvedAgentType); agErr == nil && agent.TranscriptMoved(ag, state.TranscriptPath, transcriptPath) {
 			restartTranscriptOffsets(ctx, state, transcriptPath)
@@ -4060,6 +4062,7 @@ func (s *ManualCommitStrategy) HandleTurnEnd(ctx context.Context, state *Session
 
 	hadMidTurnCommits := len(state.TurnCheckpointIDs) > 0
 	recordLateUsageCheckpoint(state)
+	recordLateTranscript(state)
 
 	// Finalize all checkpoints from this turn with the full transcript.
 	//
@@ -4286,6 +4289,12 @@ var errTurnEndDeadline = errors.New("turn-end finalize deadline exceeded")
 // capture degradation and keep the affected TurnCheckpointIDs: a repeated
 // Stop in the same turn retries them, and turn start clears them.
 func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, state *SessionState, deadline time.Time) int {
+	return s.finalizeTurnCheckpoints(ctx, state, deadline, func(transcript []byte) []byte { return transcript })
+}
+
+// finalizeTurnCheckpoints is finalizeAllTurnCheckpoints storing only what cut
+// returns of the transcript.
+func (s *ManualCommitStrategy) finalizeTurnCheckpoints(ctx context.Context, state *SessionState, deadline time.Time, cut func([]byte) []byte) int {
 	if len(state.TurnCheckpointIDs) == 0 {
 		return 0 // No mid-turn commits to finalize
 	}
@@ -4378,6 +4387,8 @@ func (s *ManualCommitStrategy) finalizeAllTurnCheckpoints(ctx context.Context, s
 		state.TurnCheckpointIDs = nil
 		return 0
 	}
+
+	fullTranscript = cut(fullTranscript)
 
 	// Open repository (needed for the checkpoint store)
 	repo, err := OpenRepository(ctx)

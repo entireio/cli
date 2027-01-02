@@ -61,6 +61,7 @@ func TestGrok_LateUsageReachesTheTurnsCheckpoint(t *testing.T) {
 		end := func(input int) {
 			t.Helper()
 			hook("stop", "stop", `,"reason":"end_turn"`)
+			write(fmt.Sprintf(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer %d"}}`, input))
 			write(fmt.Sprintf(`{"sessionUpdate":"turn_completed","usage":{"inputTokens":%d,"outputTokens":1,"modelCalls":1}}`, input))
 		}
 		commit := func(file string) string {
@@ -103,11 +104,19 @@ func TestGrok_LateUsageReachesTheTurnsCheckpoint(t *testing.T) {
 		second := commit("b.txt")
 		end(100)
 		require.Equal(t, -1, input(second), "Grok has not written it yet")
+		require.NotContains(t, stored(second, "0/full.jsonl"), "answer 100", "nor its answer")
+
+		// An undone turn stays in the checkpoints it committed.
+		write(`{"sessionUpdate":"rewind_marker","target_prompt_index":0}`)
 
 		// The next turn adds it, and that turn's own goes to its own commit.
 		start("c.txt")
 		require.Equal(t, -1, input(first))
 		require.Equal(t, 100, input(second))
+		for _, cp := range []string{first, second} {
+			require.Contains(t, stored(cp, "0/full.jsonl"), "answer 100")
+			require.NotContains(t, stored(cp, "0/full.jsonl"), "rewind_marker")
+		}
 		third := commit("c.txt")
 		end(20)
 
@@ -147,6 +156,7 @@ func TestGrok_LateUsageReachesTheTurnsCheckpoint(t *testing.T) {
 		hook("session-end", "session_end", "")
 		hook("session-end", "session_end", "")
 		require.Equal(t, 7, input(fifth))
+		require.Contains(t, stored(fifth, "0/full.jsonl"), "answer 7")
 		require.Equal(t, []int{100, 20, 3}, []int{input(second), input(third), input(fourth)})
 	})
 }

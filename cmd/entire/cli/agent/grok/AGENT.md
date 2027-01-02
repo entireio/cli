@@ -91,6 +91,10 @@ because it is resumed from a database Entire does not store.
 **Tokens.** `turn_completed.usage` is per turn. `inputTokens` includes
 `cachedReadTokens`, so fresh input is the difference.
 
+**Late writes.** Grok 1 writes a turn's final answer and `turn_completed` after
+its Stop hooks. The checkpoints of commits it made in that turn get both at the
+session's next hook.
+
 **Subagents.** A subagent is a session of its own (`session_kind: "subagent"`),
 recorded as a task on its parent. The parent's usage already includes one
 the turn waited for.

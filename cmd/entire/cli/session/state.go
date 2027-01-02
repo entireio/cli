@@ -106,6 +106,13 @@ type CondensationAttempt struct {
 	RecoveryPending bool            `json:"recovery_pending,omitempty"`
 }
 
+// LateTranscript names the checkpoints a finished turn committed and the size
+// its transcript had when the turn's last hook ran.
+type LateTranscript struct {
+	CheckpointIDs []string `json:"checkpoint_ids"`
+	Size          int64    `json:"size"`
+}
+
 // State represents the state of an active session.
 // This is stored in .git/entire-sessions/<session-id>.json
 type State struct {
@@ -221,6 +228,11 @@ type State struct {
 	// for an agent.LateUsageWriter: that turn's tokens are added to it once the
 	// agent has written them. Cleared then, and at the next turn start.
 	LateUsageCheckpointID string `json:"late_usage_checkpoint_id,omitempty"`
+
+	// LateTranscript is set at turn end for an agent.LateTranscriptEnder: the
+	// turn's checkpoints get the end of its transcript once the agent has
+	// written it. Cleared then, and at the next turn start.
+	LateTranscript *LateTranscript `json:"late_transcript,omitempty"`
 
 	// CheckpointIDs is every checkpoint this session contributed to, oldest
 	// first: the session's own checkpoint history. Unlike TurnCheckpointIDs

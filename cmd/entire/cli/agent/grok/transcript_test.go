@@ -285,3 +285,20 @@ func TestChunkAndReassembleRoundTrip(t *testing.T) {
 		t.Errorf("round trip changed the transcript: %d bytes, want %d", len(rejoined), len(original))
 	}
 }
+
+func TestLateTurnEnd(t *testing.T) {
+	t.Parallel()
+	const before = `{"params":{"update":{"sessionUpdate":"turn_completed"}}}` + "\n"
+	const answer = `{"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"bye"}}}}` + "\n"
+	const after = `{"params":{"update":{"sessionUpdate":"rewind_marker","target_prompt_index":0}}}` + "\n"
+	g := &GrokAgent{}
+	from := int64(len(before))
+	if end, ok := g.LateTurnEnd([]byte(before+answer+before+after), from); !ok || end != int64(len(before+answer+before)) {
+		t.Errorf("end = %d, %v", end, ok)
+	}
+	for name, size := range map[string]int64{"turn not completed": from, "file shrank": 1 << 20} {
+		if end, ok := g.LateTurnEnd([]byte(before+answer), size); ok {
+			t.Errorf("%s: end = %d, want none", name, end)
+		}
+	}
+}

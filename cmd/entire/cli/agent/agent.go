@@ -823,6 +823,18 @@ type LateUsageWriter interface {
 	WritesUsageAfterTurnEnd() bool
 }
 
+// LateTranscriptEnder is implemented by agents that write the end of a turn's
+// transcript, its final answer included, only after the hook that ends the
+// turn. Checkpoints the agent committed during the turn get it at the session's
+// next hook.
+type LateTranscriptEnder interface {
+	Agent
+	// LateTurnEnd returns where the turn that was ending when the transcript was
+	// from bytes long ends, or false when the transcript does not show it. What
+	// follows is not the turn's: a rewind there can undo it.
+	LateTurnEnd(transcript []byte, from int64) (end int64, ok bool)
+}
+
 // TranscriptMover is implemented by agents whose open sessions can move to a
 // transcript file with other lines, so offsets into the old one mean nothing in
 // the new one. Their hooks can also start a turn without knowing the
