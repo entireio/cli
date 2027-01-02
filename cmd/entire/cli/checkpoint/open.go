@@ -103,6 +103,11 @@ type Stores struct {
 // file that names it is the one we failed to find. That failure is unreachable
 // from a command in practice: the root pre-run refuses to run at all when the
 // worktree root does not resolve. LoadCheckpointsConfig draws the same line.
+//
+// Open is for a CLI checkout. Its writes sign checkpoint commits as that
+// checkout's settings and the host's git configuration say, and enqueue refs for
+// the CLI's pre-push. A writer outside any checkout, such as a server, uses
+// NewStandaloneRefsStore instead.
 func Open(ctx context.Context, repo *git.Repository, opts OpenOptions) (*Stores, error) {
 	refs := resolveOpenRefs(ctx, opts)
 	env := OpenEnv{Repo: repo, BlobFetcher: opts.BlobFetcher, RefFetcher: opts.RefFetcher, RemoteRefLister: opts.RemoteRefLister, MetadataBranchFetcher: opts.MetadataBranchFetcher, Refs: refs, ReadRemotes: opts.ReadRemotes}
