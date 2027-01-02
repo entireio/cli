@@ -43,3 +43,32 @@ func TestClaudeHooks_IgnoreGrokTurn(t *testing.T) {
 		})
 	}
 }
+
+// A Grok that spelled the event as Claude Code does is still told apart by
+// GROK_SESSION_ID: the session it names is Grok's, and a Claude Code session
+// started from inside Grok, which inherits the variable, is still recorded.
+func TestClaudeHooks_IgnoreGrokSessionFromEnv(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	runner := NewHookRunner(env.RepoDir, env.ClaudeProjectDir, t)
+
+	const grokID = "01a2c3f7-1042-7683-88c8-2b65edf62297"
+	const claudeID = "5b1f0c7e-8a49-4d0f-9d55-3f0a6a4f3c21"
+	send := func(id string) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]string{
+			"hookEventName": "UserPromptSubmit", "session_id": id, "cwd": env.RepoDir, "prompt": "make a file",
+		})
+		require.NoError(t, err)
+		require.NoError(t, runner.runHookInRepoDirWithExtraEnv("user-prompt-submit", payload, []string{"GROK_SESSION_ID=" + grokID}))
+	}
+	send(grokID)
+	send(claudeID)
+
+	state, err := env.GetSessionState(grokID)
+	require.NoError(t, err)
+	require.Nil(t, state)
+	state, err = env.GetSessionState(claudeID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+}

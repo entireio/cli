@@ -54,3 +54,62 @@ func TestParseHookEvent_KeepsOtherHookEventNames(t *testing.T) {
 	require.NotNil(t, event)
 	require.Equal(t, "s1", event.SessionID)
 }
+
+// GROK_SESSION_ID names the session Grok's hook is about. A payload for that
+// session is Grok's however it spells the event; any other session is not,
+// since a Claude Code started from inside Grok inherits the variable.
+func TestIsGrokPayload_SessionFromEnv(t *testing.T) {
+	t.Parallel()
+
+	const grokSession = "01a2c3f7-1042-7683-88c8-2b65edf62297"
+	tests := map[string]struct {
+		payload string
+		env     string
+		want    bool
+	}{
+		"grok's session, event spelled as Claude does": {
+			payload: `{"hookEventName":"SessionStart","session_id":"` + grokSession + `","hook_event_name":"SessionStart"}`,
+			env:     grokSession, want: true,
+		},
+		"grok's session, no hookEventName": {
+			payload: `{"session_id":"` + grokSession + `","hook_event_name":"Stop"}`,
+			env:     grokSession, want: true,
+		},
+		"claude started inside grok": {
+			payload: `{"session_id":"s1","hook_event_name":"SessionStart"}`,
+			env:     grokSession, want: false,
+		},
+		"no variable, no session_id": {
+			payload: `{"hook_event_name":"SessionStart"}`,
+			env:     "", want: false,
+		},
+		"lowercase event without the variable": {
+			payload: `{"hookEventName":"session_start","session_id":"` + grokSession + `"}`,
+			env:     "", want: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, isGrokPayload([]byte(tt.payload), tt.env))
+		})
+	}
+}
+
+// Not parallel: it sets GROK_SESSION_ID for the process.
+func TestParseHookEvent_IgnoresGrokSessionFromEnv(t *testing.T) {
+	const grokSession = "01a2c3f7-1042-7683-88c8-2b65edf62297"
+	t.Setenv(grokSessionEnv, grokSession)
+	ag := &ClaudeCodeAgent{}
+
+	grok := `{"hookEventName":"UserPromptSubmit","session_id":"` + grokSession + `","prompt":"hi"}`
+	event, err := ag.ParseHookEvent(context.Background(), HookNameUserPromptSubmit, strings.NewReader(grok))
+	require.NoError(t, err)
+	require.Nil(t, event)
+
+	claude := `{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi"}`
+	event, err = ag.ParseHookEvent(context.Background(), HookNameUserPromptSubmit, strings.NewReader(claude))
+	require.NoError(t, err)
+	require.NotNil(t, event)
+	require.Equal(t, "s1", event.SessionID)
+}
