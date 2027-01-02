@@ -159,10 +159,8 @@ func ResolveTrustedHome(provider HomeLayoutProvider, home string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("resolve agent home: %w", err)
 	}
-	if active, err := provider.SessionHome(); err == nil {
-		if activeCanonical, err := filepath.EvalSymlinks(filepath.Clean(active)); err == nil && sameDir(activeCanonical, canonical) {
-			return checked, nil
-		}
+	if matchesActiveCanonicalHome(provider, canonical) {
+		return checked, nil
 	}
 	recorded, err := recordedAgentHomes(provider.Type())
 	if err != nil {
@@ -174,6 +172,25 @@ func ResolveTrustedHome(provider HomeLayoutProvider, home string) (string, error
 		}
 	}
 	return "", fmt.Errorf("%q: %w", home, ErrUntrustedAgentHome)
+}
+
+// MatchesActiveHome compares a recorded home with the current profile only.
+// A previously trusted profile need not be the one running this session.
+func MatchesActiveHome(provider HomeLayoutProvider, home string) bool {
+	if requireAbsoluteHome(home) != nil {
+		return false
+	}
+	canonical, err := filepath.EvalSymlinks(filepath.Clean(home))
+	return err == nil && matchesActiveCanonicalHome(provider, canonical)
+}
+
+func matchesActiveCanonicalHome(provider HomeLayoutProvider, canonical string) bool {
+	active, err := provider.SessionHome()
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(active))
+	return err == nil && sameDir(resolved, canonical)
 }
 
 // ActiveHomeHolding reports whether one of the session stores of provider's

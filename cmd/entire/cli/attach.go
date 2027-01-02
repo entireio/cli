@@ -520,6 +520,9 @@ func attachWriteOptions(ctx context.Context, plan attachLinkPlan, checkpointID i
 		// attachTokens read the ledger into existingState.
 		SessionTokenUsage: strategy.SessionTokenUsage(existingState),
 	}
+	if analyzer, ok := agent.AsAttachmentFileAnalyzer(ag); ok && !opts.Review {
+		writeOpts.FilesTouched = analyzer.AttachmentFiles(transcript.Bytes(), window.start, sessionID)
+	}
 	if plan.mode == attachRecordLink && !isExistingCheckpoint {
 		writeOpts.LinkedCommits = []cpkg.LinkedCommit{{SHA: plan.target.Hash.String(), Repo: attachLinkRepo(ctx, plan.holder)}}
 	}

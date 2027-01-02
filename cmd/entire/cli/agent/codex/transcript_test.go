@@ -701,3 +701,22 @@ func TestSanitizePortableTranscript_InstructionBlankingKeepsPromptsAndCompactOut
 	require.NoError(t, err)
 	require.Equal(t, string(rawCompact), string(gotCompact))
 }
+
+func TestCloudStopAndAttachmentShareFileFilter(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"type":"session_meta","payload":{"id":"cloud","originator":"entire-codex-cloud-history-v1"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":{"old.txt":{}}}}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** Add File: fake.txt\n+fake\n*** End Patch\n"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"failed","changes":{"failed.txt":{}}}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":{"src/real.txt":{},"../outside":{},"/absolute":{},"C:\\outside":{}}}}}
+`)
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	ag := &CodexAgent{}
+	files, position, err := ag.ExtractModifiedFilesFromOffset(t.Context(), path, 2)
+	require.NoError(t, err)
+	require.Equal(t, 5, position)
+	require.Equal(t, []string{"src/real.txt"}, files)
+	require.Equal(t, ag.AttachmentFiles(data, 2, "cloud"), files)
+	require.ElementsMatch(t, []string{"old.txt", "src/real.txt"}, analyzeRolloutForTurns(t.Context(), data, nil).ModifiedFiles)
+}

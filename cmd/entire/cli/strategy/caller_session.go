@@ -147,6 +147,12 @@ func ResolveCallerSession(ctx context.Context) ResolvedSession {
 		states = nil
 	}
 
+	return ResolveCallerSessionFromStates(ctx, states)
+}
+
+// ResolveCallerSessionFromStates uses the same provenance rules on a snapshot.
+// Status supplies ListReadOnly so checking capture never sweeps stale sessions.
+func ResolveCallerSessionFromStates(ctx context.Context, states []*SessionState) ResolvedSession {
 	if resolved, ok := resolveCallerIdentity(ctx, states); ok {
 		return resolved
 	}

@@ -174,6 +174,12 @@ func AsTranscriptAnalyzer(ag Agent) (TranscriptAnalyzer, bool) {
 	return declaredCapability[TranscriptAnalyzer](ag, func(c DeclaredCaps) bool { return c.TranscriptAnalyzer })
 }
 
+// AsAttachmentFileAnalyzer uses the transcript analysis gate for file
+// attribution over the redacted bytes of a session attachment.
+func AsAttachmentFileAnalyzer(ag Agent) (AttachmentFileAnalyzer, bool) {
+	return declaredCapability[AttachmentFileAnalyzer](ag, func(c DeclaredCaps) bool { return c.TranscriptAnalyzer })
+}
+
 // AsTranscriptPreparer returns the agent as TranscriptPreparer if it both
 // implements the interface and (for CapabilityDeclarer agents) has declared the capability.
 func AsTranscriptPreparer(ag Agent) (TranscriptPreparer, bool) {

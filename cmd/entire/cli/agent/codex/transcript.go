@@ -312,6 +312,7 @@ func (c *CodexAgent) ExtractModifiedFilesFromOffset(_ context.Context, path stri
 	reader := bufio.NewReader(file)
 	seen := make(map[string]struct{})
 	lineNum := 0
+	extract := extractFilesFromParsedLine
 
 	for {
 		lineData, readErr := reader.ReadBytes('\n')
@@ -320,9 +321,12 @@ func (c *CodexAgent) ExtractModifiedFilesFromOffset(_ context.Context, path stri
 		}
 
 		if len(lineData) > 0 {
+			if lineNum == 0 {
+				extract = rolloutFiles(lineData)
+			}
 			lineNum++
 			if lineNum > startOffset {
-				for _, f := range extractFilesFromLine(lineData) {
+				for _, f := range extractFilesFromLine(lineData, extract) {
 					if _, ok := seen[f]; !ok {
 						seen[f] = struct{}{}
 						files = append(files, f)
@@ -340,12 +344,12 @@ func (c *CodexAgent) ExtractModifiedFilesFromOffset(_ context.Context, path stri
 }
 
 // extractFilesFromLine extracts modified file paths from a single rollout JSONL line.
-func extractFilesFromLine(lineData []byte) []string {
+func extractFilesFromLine(lineData []byte, extract func(rolloutLine) []string) []string {
 	var line rolloutLine
 	if json.Unmarshal(lineData, &line) != nil {
 		return nil
 	}
-	return extractFilesFromParsedLine(line)
+	return extract(line)
 }
 
 // ApplyPatchFiles returns every file path an apply_patch envelope touches,
@@ -525,7 +529,9 @@ func analyzeRolloutForTurns(ctx context.Context, data []byte, observedTurns []st
 	for _, turnID := range observedTurns {
 		knownTurns[turnID] = true
 	}
+	extract := extractFilesFromParsedLine
 	if len(lines) > 0 {
+		extract = rolloutFiles(lines[0])
 		var first rolloutLine
 		if json.Unmarshal(lines[0], &first) == nil && first.Type == rolloutLineTypeSessionMeta {
 			var meta sessionMetaPayload
@@ -560,7 +566,7 @@ func analyzeRolloutForTurns(ctx context.Context, data []byte, observedTurns []st
 			}
 		}
 		if !inherited || localStartOrdinal != nil || knownTurns[openTurn] {
-			for _, file := range extractFilesFromParsedLine(line) {
+			for _, file := range extract(line) {
 				if _, seen := seenFiles[file]; !seen {
 					seenFiles[file] = struct{}{}
 					result.ModifiedFiles = append(result.ModifiedFiles, file)

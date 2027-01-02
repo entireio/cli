@@ -333,7 +333,10 @@ var agentHelpGuidance = map[string]string{
 		"checkpoint_backend is where new checkpoints go and checkpoint_backend_source\n" +
 		"why (env, local, project, user, auto, auto-v1-branch, auto-undecided,\n" +
 		"auto-unresolved, default); user_settings_error says why the user settings file\n" +
-		"is ignored, and user_settings_ignored names parts of it that were dropped.",
+		"is ignored, and user_settings_ignored names parts of it that were dropped.\n" +
+		"When present, codex_cloud reports caller capture evidence. Check its state\n" +
+		"and message before assuming an enabled checkout records hosted turns.\n" +
+		"Check unpushed_checkpoints before discarding a temporary workspace.",
 
 	// Reviewing someone else's branch loads its hooks, MCP servers, and
 	// settings, so approval belongs to the user. The refusal text says the same;

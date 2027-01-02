@@ -1111,6 +1111,32 @@ named `<noun>_group.go` and `<noun>_<verb>.go` respectively.
 
 A group root must fail on an unknown subcommand instead of printing help and exiting 0, so a typo in a script or an agent's tool call does not look like success. Return a help-only group through `requireSubcommand` (in `root.go`); a group with its own `RunE` sets `Args: cobra.NoArgs`. Giving a group a `RunE` makes cobra run the persistent hooks before it, so `requireSubcommand` annotates the group and the root's hooks skip a bare help-only group (`isBareHelpOnlyGroup`): its help stays free of the config and `.entire` checks, telemetry and the version check. A group whose verbs need a git repository uses `requireWorktreeBelow` for its `PersistentPreRunE`, so the bare group still prints its help outside a repository. `TestCommandGroupsRejectUnknownSubcommands` walks the command trees and checks every group; the hidden `entire hooks <agent>` groups stay lenient on purpose, so hook configs written by a newer binary don't break an older one.
 
+### Codex Cloud capture in status
+
+In a configured checkout, `entire status` and `entire status --json` report
+Codex Cloud capture evidence when both `CODEX_CAAS_SESSION_ID` and
+`CODEX_ENVIRONMENT_ID` are nonempty. These are observed environment hints.
+A nested CLI can inherit them. They never enable recording, trust hooks,
+authorize a push, or alter the checkpoint backend.
+
+The optional JSON object `codex_cloud` has a `state` and a human-readable
+`message`. Use the state for automation. The
+[caller resolution rules](caller-session-resolution.md) still apply.
+
+- `unidentified` means no unique Codex caller. Never attribute another
+  worktree's recent session to this caller. `unobserved` means the identified
+  caller has no matching Codex record. Check the profile used by the running
+  host and review `/hooks` where available. A hosted coordinator may not
+  dispatch plugin commands, even when a shell in its workspace lists them.
+- `disabled`, `unavailable`, `worktree_mismatch`, `profile_mismatch`,
+  `ended`, `stale`, `degraded`, and `no_turn` explain why the record cannot
+  establish current capture. See `codex_hooks` for separate trust and
+  discovery diagnostics.
+- `active` reports a recorded turn start. `recorded` reports previously
+  completed turns. Neither proves that every event reached Entire.
+
+See [Verifying Codex Cloud capture and delivery](codex-cloud.md) for the hosted test procedure.
+
 ### `--web` on view and show commands
 
 A `view` / `show` command that has a page in the Entire web app takes

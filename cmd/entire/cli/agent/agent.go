@@ -250,6 +250,17 @@ type ProtectedFilesProvider interface {
 	ProtectedFiles() []string
 }
 
+// AttachmentFileAnalyzer extracts files from the redacted transcript being
+// attached. Unlike reading the live session path, this pins attribution to the
+// exact bytes that will be written and the current checkpoint window.
+type AttachmentFileAnalyzer interface {
+	TranscriptAnalyzer
+	AttachmentFiles(data []byte, start int, sessionID string) []string
+	// RemoteHistory identifies imported transcripts for which local checkout
+	// changes are never evidence of agent edits.
+	RemoteHistory(data []byte) bool
+}
+
 // TranscriptAnalyzer provides format-specific transcript parsing.
 // Agents that implement this get richer checkpoints (transcript-derived file lists,
 // prompts, summaries). Agents that don't still participate in the checkpoint lifecycle

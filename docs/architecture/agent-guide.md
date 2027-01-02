@@ -1426,3 +1426,11 @@ func TestParseHookEvent_MalformedJSON(t *testing.T) {
 ```
 
 </details>
+
+## Codex Cloud history import
+
+The [experimental history importer](../../tools/codex-cloud/main.go) converts completed Cloud turns into explicitly partial Codex rollouts. During session attachment, only completed file-change events from the matching imported session and current checkpoint window contribute to file metadata. Ordinary local rollouts and review attachments keep their existing behavior.
+
+The opt-in [`entire-cloud` launcher](../../tools/codex-cloud/launcher.py) runs locally and saves a private snapshot of the selected thread. It requires a dedicated reader built from a [prepared copy of Codex 0.179.0](../../tools/codex-cloud/prepare.py). The [preview package](../../tools/codex-cloud/package.py) and [installer](../../tools/codex-cloud/install.py) are separate from the plugin.
+
+[Cloud orchestration](https://learn.chatgpt.com/docs/hooks#hooks-with-cloud-orchestration) does not run plugin or project command hooks. CLI login alone cannot record a session. The launcher can capture `run` and `resume` tasks or follow a thread selected through `browser` or `watch`. A snapshot can outlive its watcher. Checkpoint forwarding requires separate opt-in and a matching local commit. It does not update commits made in the VM.
