@@ -756,6 +756,7 @@ func (s *treeWriter) writeSessionToSubdirectory(ctx context.Context, opts WriteO
 		FilesTouched:                filesTouched,
 		Agent:                       opts.Agent,
 		Model:                       opts.Model,
+		Client:                      opts.Client,
 		TurnID:                      opts.TurnID,
 		PreviousCheckpointID:        previousCheckpointID,
 		CrossRepo:                   opts.CrossRepo,

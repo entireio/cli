@@ -443,6 +443,7 @@ func metadataFromWriteOptions(opts cp.WriteOptions) cp.Metadata {
 		FilesTouched:                checkpoint.NormalizeFilesTouched(opts.FilesTouched),
 		Agent:                       opts.Agent,
 		Model:                       opts.Model,
+		Client:                      opts.Client,
 		TurnID:                      opts.TurnID,
 		PreviousCheckpointID:        opts.PreviousCheckpointID,
 		CrossRepo:                   opts.CrossRepo,

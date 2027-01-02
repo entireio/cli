@@ -1025,6 +1025,7 @@ func buildCondensationWriteOptions(
 		AuthorEmail:                 authorEmail,
 		Agent:                       state.AgentType,
 		Model:                       state.ModelName,
+		Client:                      state.Client,
 		TurnID:                      state.TurnID,
 		PreviousCheckpointID:        new(state.PreviousCheckpointIDFor(checkpointID)),
 		TranscriptIdentifierAtStart: state.TranscriptIdentifierAtStart,

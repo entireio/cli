@@ -110,6 +110,19 @@ type Event struct {
 	// and TurnStart/TurnEnd events when the agent provides model info.
 	Model string
 
+	// Client is the allow-listed app the session runs inside (see client.go),
+	// when the agent's own session data names one — e.g. Codex's
+	// session_meta.originator. Empty when unknown.
+	Client string
+
+	// ClientFromSession reports that this agent names its client through its
+	// own session data (Codex: session_meta.originator), so the environment is
+	// never consulted, on this or any other event. An empty Client then means
+	// "not a known client" or "not known yet", never "ask the environment": a
+	// Codex CLI started from a terminal inside T3 Code inherits T3's variables
+	// but is not a T3 Code session.
+	ClientFromSession bool
+
 	// Timestamp is when the event occurred.
 	Timestamp time.Time
 

@@ -103,6 +103,8 @@ type rolloutClassificationResult struct {
 	Classification rolloutClassification
 	Issue          rolloutClassificationIssue
 	Detail         string
+	// Client is the allow-listed app named by session_meta.originator, or "".
+	Client string
 }
 
 // sessionMetaPayload is the payload for type="session_meta" lines.
@@ -113,6 +115,15 @@ type sessionMetaPayload struct {
 	ThreadSource                string          `json:"thread_source"`
 	Source                      json.RawMessage `json:"source"`
 	SubagentHistoryStartOrdinal *int            `json:"subagent_history_start_ordinal,omitempty"`
+	// Originator is the client that started the thread, set by Codex from the
+	// app-server initialize clientInfo (e.g. "T3 Code", "codex_cli_rs").
+	Originator string `json:"originator,omitempty"`
+}
+
+// codexOriginatorClients maps session_meta.originator values to client slugs.
+// Only exact, known originators map; anything else records no client.
+var codexOriginatorClients = map[string]string{
+	"T3 Code": agent.ClientT3Code,
 }
 
 // classifyRolloutDetailed reads only the rollout's session_meta record. Newer
@@ -146,6 +157,14 @@ func classifyRolloutDetailed(path string, roots []string) rolloutClassificationR
 		return rolloutClassificationResult{Classification: rolloutUnknown, Issue: rolloutIssueMalformedMetadata, Detail: "session_meta_payload"}
 	}
 
+	result := classifySessionMeta(meta)
+	result.Client = codexOriginatorClients[meta.Originator]
+	return result
+}
+
+// classifySessionMeta classifies a parsed session_meta payload by its thread
+// source, falling back to the legacy source encoding.
+func classifySessionMeta(meta sessionMetaPayload) rolloutClassificationResult {
 	switch meta.ThreadSource {
 	case threadSourceUser:
 		return rolloutClassificationResult{Classification: rolloutRoot}

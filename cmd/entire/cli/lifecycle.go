@@ -1230,6 +1230,7 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 		// Record a skill event for a leading "/<command>" in the raw prompt. Only
 		// once ownership is known — TurnStart bypasses the owner filter so
 		// InitializeSession can repair it — and never overriding native adapter events.
+		// The client is adopted under the same ownership check.
 		if state.AgentType == "" || state.AgentType == ag.Type() {
 			skillEventSource.SkillEvents = agent.AppendPromptSlashCommandSkillEvent(
 				skillEventSource.SkillEvents,
@@ -1237,11 +1238,13 @@ func handleLifecycleTurnStart(ctx context.Context, ag agent.Agent, event *agent.
 				event.Prompt,
 				event.Timestamp,
 			)
+			adoptEventClient(event, state, os.Getenv)
 		}
 		appendedSkillEvents = appendEventSkillEventsToState(&skillEventSource, state)
 		refusalChanged := applyTranscriptRefusal(ag, event, state)
 		if !refusalChanged &&
 			state.Kind == before.Kind &&
+			state.Client == before.Client &&
 			state.ReviewPrompt == before.ReviewPrompt &&
 			slices.Equal(state.ReviewSkills, before.ReviewSkills) &&
 			state.InvestigateRunID == before.InvestigateRunID &&
@@ -3841,6 +3844,7 @@ func persistEventMetadataToState(event *agent.Event, state *strategy.SessionStat
 	if event.Model != "" {
 		state.ModelName = event.Model
 	}
+	adoptEventClient(event, state, os.Getenv)
 	appendedSkillEvents := appendEventSkillEventsToState(event, state)
 
 	// Persist hook-provided session metrics (e.g., from Cursor hooks)
@@ -3875,6 +3879,22 @@ func persistEventMetadataToState(event *agent.Event, state *strategy.SessionStat
 		state.ContextWindowSize = event.ContextWindowSize
 	}
 	return appendedSkillEvents
+}
+
+// adoptEventClient records the app the session runs inside the first time one
+// is known. The agent's own session data outranks the environment: environment
+// variables are inherited by everything a client spawns, including nested
+// agents and terminals, so when the session data names its originator
+// (event.ClientFromSession) the environment is not consulted at all.
+func adoptEventClient(event *agent.Event, state *strategy.SessionState, getenv func(string) string) {
+	if state.Client != "" {
+		return
+	}
+	client := event.Client
+	if client == "" && !event.ClientFromSession {
+		client = agent.ClientFromEnv(getenv)
+	}
+	state.Client = client
 }
 
 // appendEventSkillEventsToState appends the event's hook-provided skill events

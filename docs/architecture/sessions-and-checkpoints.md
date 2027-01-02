@@ -1237,6 +1237,22 @@ above. It is an anchor for UI display only, not an attribution signal — an
 imported session's local `session.State.BaseCommit` stays empty — and
 pre-existing imported checkpoints are not backfilled with it.
 
+A session's `Metadata` may carry `client` (omitempty): the allow-listed app
+the session ran inside, such as `t3code` for T3 Code, which drives the real
+Claude Code binary through the Claude Agent SDK and Codex through `codex
+app-server`. It sits beside `agent` rather than replacing it; model, tokens
+and transcript still belong to the agent. Session state records it the first
+time it is known and never changes it (`adoptEventClient` in `lifecycle.go`).
+The agent's own session data wins over the environment, because environment
+variables are inherited by nested agents and terminals the client starts.
+Signals, strongest first: Codex's `session_meta.originator` (`"T3 Code"`;
+Codex never consults the environment, on any event, so a Codex CLI started
+from a terminal inside T3 Code records no client), then `ENTIRE_CLIENT=<slug>`, then the presence of
+`T3CODE_THREAD_ID`, which T3 Code sets on every agent it starts (Claude, Pi,
+Copilot, ACP agents); its value is never read. Values outside the allow-list (`agent/client.go`)
+are ignored, so the field needs no redaction. A CLI that predates the field
+drops it if it rewrites that session's metadata.
+
 ### Checkpoint ID Linking
 
 The checkpoint ID is the **stable identifier** that links user commits to metadata across branches.

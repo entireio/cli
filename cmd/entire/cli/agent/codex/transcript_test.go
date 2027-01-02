@@ -292,6 +292,55 @@ func TestExtractFilesFromApplyPatch(t *testing.T) {
 	}
 }
 
+func TestClassifyRollout_Client(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		data       string
+		want       rolloutClassification
+		wantClient string
+	}{
+		{
+			// T3 Code drives `codex app-server`, which records the app-server
+			// client as originator and "vscode" as the source.
+			name:       "T3 Code app-server rollout",
+			data:       `{"type":"session_meta","payload":{"originator":"T3 Code","source":"vscode"}}` + "\n",
+			want:       rolloutRoot,
+			wantClient: agent.ClientT3Code,
+		},
+		{
+			name: "Codex CLI originator",
+			data: `{"type":"session_meta","payload":{"originator":"codex_cli_rs","thread_source":"user"}}` + "\n",
+			want: rolloutRoot,
+		},
+		{
+			name: "originator match is exact",
+			data: `{"type":"session_meta","payload":{"originator":"t3 code","thread_source":"user"}}` + "\n",
+			want: rolloutRoot,
+		},
+		{
+			// A child rollout still reports its originator; the lifecycle
+			// skips child rollouts before the client is used.
+			name:       "child rollout",
+			data:       `{"type":"session_meta","payload":{"originator":"T3 Code","thread_source":"subagent"}}` + "\n",
+			want:       rolloutChild,
+			wantClient: agent.ClientT3Code,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			require.NoError(t, os.WriteFile(path, []byte(tt.data), 0o600))
+			got := classifyRolloutDetailed(path, []string{filepath.Dir(path)})
+			require.Equal(t, tt.want, got.Classification)
+			require.Equal(t, tt.wantClient, got.Client)
+		})
+	}
+}
+
 func TestClassifyApplyPatchPaths(t *testing.T) {
 	t.Parallel()
 

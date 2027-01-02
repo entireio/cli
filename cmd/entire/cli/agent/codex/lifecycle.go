@@ -206,7 +206,10 @@ func (c *CodexAgent) parseSessionInfoEvent(stdin io.Reader, eventType agent.Even
 		SessionRef: derefString(raw.TranscriptPath),
 		CWD:        raw.CWD,
 		Model:      raw.Model,
-		Timestamp:  time.Now(),
+		// Session start and end carry no originator; the turn events decide
+		// the client. The environment must not decide it in the meantime.
+		ClientFromSession: true,
+		Timestamp:         time.Now(),
 	}, nil
 }
 
@@ -215,16 +218,19 @@ func (c *CodexAgent) parseTurnStart(ctx context.Context, stdin io.Reader) (*agen
 	if err != nil {
 		return nil, err
 	}
-	if !c.isRootTurnRollout(ctx, derefString(raw.TranscriptPath)) {
+	root, origin := c.classifyTurnRollout(ctx, derefString(raw.TranscriptPath))
+	if !root {
 		return nil, nil //nolint:nilnil // only confirmed child rollouts are skipped
 	}
 	return &agent.Event{
-		Type:       agent.TurnStart,
-		SessionID:  raw.SessionID,
-		SessionRef: derefString(raw.TranscriptPath),
-		Prompt:     raw.Prompt,
-		Model:      raw.Model,
-		Timestamp:  time.Now(),
+		Type:              agent.TurnStart,
+		SessionID:         raw.SessionID,
+		SessionRef:        derefString(raw.TranscriptPath),
+		Prompt:            raw.Prompt,
+		Model:             raw.Model,
+		Client:            origin.Client,
+		ClientFromSession: true,
+		Timestamp:         time.Now(),
 	}, nil
 }
 
@@ -322,32 +328,38 @@ func (c *CodexAgent) parseTurnEnd(ctx context.Context, stdin io.Reader) (*agent.
 	if err != nil {
 		return nil, err
 	}
-	if !c.isRootTurnRollout(ctx, derefString(raw.TranscriptPath)) {
+	root, origin := c.classifyTurnRollout(ctx, derefString(raw.TranscriptPath))
+	if !root {
 		return nil, nil //nolint:nilnil // only confirmed child rollouts are skipped
 	}
 	return &agent.Event{
-		Type:       agent.TurnEnd,
-		SessionID:  raw.SessionID,
-		SessionRef: derefString(raw.TranscriptPath),
-		Model:      raw.Model,
-		Timestamp:  time.Now(),
+		Type:              agent.TurnEnd,
+		SessionID:         raw.SessionID,
+		SessionRef:        derefString(raw.TranscriptPath),
+		Model:             raw.Model,
+		Client:            origin.Client,
+		ClientFromSession: true,
+		Timestamp:         time.Now(),
 	}, nil
 }
 
-func (c *CodexAgent) isRootTurnRollout(ctx context.Context, path string) bool {
+// classifyTurnRollout reports whether a turn hook belongs to a root rollout
+// and the classification, whose Client is the allow-listed app the rollout's
+// session_meta names.
+func (c *CodexAgent) classifyTurnRollout(ctx context.Context, path string) (bool, rolloutClassificationResult) {
 	classification := classifyRolloutDetailed(path, c.rolloutRoots())
 	switch classification.Classification {
 	case rolloutRoot:
-		return true
+		return true, classification
 	case rolloutChild:
 		logging.Debug(ctx, "codex: skipped root lifecycle mutation for child rollout", slog.String("path", path))
-		return false
+		return false, rolloutClassificationResult{}
 	case rolloutUnknown:
 		logging.Debug(ctx, "codex: preserved root lifecycle event because rollout ownership is unverified",
 			slog.String("category", string(classification.Issue)),
 			slog.String("detail", classification.Detail),
 			slog.String("path", path))
-		return true
+		return true, classification
 	}
-	return false
+	return false, rolloutClassificationResult{}
 }

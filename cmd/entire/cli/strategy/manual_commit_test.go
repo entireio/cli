@@ -2404,6 +2404,7 @@ func TestCondenseSession_CopilotScopedCheckpointMetadataAndSessionBackfill(t *te
 		TranscriptPath:            transcriptPath,
 		AgentType:                 agent.AgentTypeCopilotCLI,
 		ModelName:                 "claude-sonnet-4.6",
+		Client:                    "t3code",
 		CheckpointTranscriptStart: 5,
 	}
 
@@ -2427,6 +2428,9 @@ func TestCondenseSession_CopilotScopedCheckpointMetadataAndSessionBackfill(t *te
 		t.Fatalf("ReadLatestSessionContent() error = %v", err)
 	}
 
+	if content.Metadata.Client != "t3code" {
+		t.Errorf("metadata Client = %q, want t3code from session state", content.Metadata.Client)
+	}
 	if content.Metadata.TokenUsage == nil {
 		t.Fatal("TokenUsage should not be nil")
 	}
