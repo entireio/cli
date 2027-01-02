@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/entireio/cli/cmd/entire/cli/agent"
@@ -25,6 +26,9 @@ const (
 	chatIDEnvVar = "CURSOR_CONVERSATION_ID"
 	// requestIDEnvVar holds the ID of the message being worked on.
 	requestIDEnvVar = "CURSOR_REQUEST_ID"
+	// helperIDPrefix starts the ID of a helper the Bot handed its work to. The
+	// app doesn't say which chat the helper works for.
+	helperIDPrefix = "sand-subagent-"
 )
 
 var errNoTranscriptFile = errors.New("a Grok Bot chat has no transcript file; Entire keeps only the messages behind a commit")
@@ -122,6 +126,10 @@ func (a *Agent) ExcerptForCommit(ctx context.Context, req agent.CommitExcerptReq
 	}
 	if !agent.InGrokBot() || os.Getenv(chatIDEnvVar) != req.SessionID {
 		return agent.CommitExcerpt{}, errors.New("a Grok Bot chat can only be attached by the Bot itself, from that chat")
+	}
+	if strings.HasPrefix(req.SessionID, helperIDPrefix) {
+		return agent.CommitExcerpt{}, fmt.Errorf("a Grok Bot helper can't link a commit, only the Bot itself can. Don't push; finish, and have the Bot run this in %s, then push: entire session attach \"$%s\" --agent %s",
+			req.RepoRoot, chatIDEnvVar, agent.AgentNameGrokBot)
 	}
 	requestID := os.Getenv(requestIDEnvVar)
 	if requestID == "" {

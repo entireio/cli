@@ -98,6 +98,21 @@ func TestExcerpt_LeavesOutOtherPeopleAndBots(t *testing.T) {
 	require.Equal(t, []string{"mine"}, got.Requests)
 }
 
+// After a helper finishes, the Bot's request ID matches no message.
+func TestExcerpt_ResumedBotUsesTheLatestRequestNamingTheRepo(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeChat(t, dir, "chat", testChat, 1,
+		ask(1, "r1", "In "+testRepo+" add a.js"), reply(2, "r1", "On it."), ask(3, "r2", "remind me to buy a present"))
+	got, err := excerpt(t, dir, "resumed", 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"In " + testRepo + " add a.js"}, got.Requests)
+	require.Equal(t, 2, got.End)
+
+	_, err = excerpt(t, dir, "resumed", 2) // already recorded
+	require.ErrorIs(t, err, errMessageNotSaved)
+}
+
 func TestExcerpt_RefusesRatherThanGuesses(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -107,7 +122,7 @@ func TestExcerpt_RefusesRatherThanGuesses(t *testing.T) {
 	}{
 		"message not saved yet": {func(t *testing.T, dir string) {
 			t.Helper()
-			writeChat(t, dir, "chat", testChat, 1, ask(1, "r0", "older, in "+testRepo))
+			writeChat(t, dir, "chat", testChat, 1, ask(1, "r0", "older, about something else"))
 		}, errMessageNotSaved, ""},
 		"no such chat":   {func(*testing.T, string) {}, errChatNotFound, ""},
 		"unknown format": {func(t *testing.T, dir string) { t.Helper(); writeChat(t, dir, "chat", testChat, 2, ask(1, "r1", "hi")) }, errFormatChanged, ""},

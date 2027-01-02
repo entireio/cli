@@ -509,7 +509,7 @@ In a repository enabled only through [global enable](#global-enable-entire-enabl
 
 One Grok Bot chat can cover anything, so Entire never stores the whole chat. After `entire enable --agent grokbot` (macOS only), the Bot links each commit it makes in that repository to:
 
-- the request the commit was made for, and the Bot's replies to it
+- the request the commit was made for, and the Bot's replies to it (if a helper did the work, that is your latest request naming this repository's folder that isn't recorded yet)
 - your earlier requests in the same chat that name this repository's folder and aren't recorded yet, with their replies
 
 Everything else is left out, but a reply that is kept can itself mention something else from the chat. `entire session attach` prints which requests it saved. The switch, `record_grok_bot`, is honored only from an untracked `.entire/settings.local.json`, so a teammate can't turn it on for you. `entire agent remove grokbot` turns it off.

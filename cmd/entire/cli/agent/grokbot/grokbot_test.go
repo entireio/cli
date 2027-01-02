@@ -30,3 +30,15 @@ func TestExcerptForCommit_OnlyFromTheChatItself(t *testing.T) {
 		require.ErrorContains(t, err, "only on a Mac")
 	}
 }
+
+func TestExcerptForCommit_HelperIsToldToLeaveItToTheBot(t *testing.T) {
+	if !Supported() {
+		t.Skip("Grok Bot chats can't be read on this OS")
+	}
+	helper := helperIDPrefix + "1"
+	t.Setenv("SAND_AGENT", "1")
+	t.Setenv(chatIDEnvVar, helper)
+	t.Setenv(requestIDEnvVar, "r1")
+	_, err := (&Agent{}).ExcerptForCommit(t.Context(), agent.CommitExcerptRequest{SessionID: helper, RepoRoot: testRepo})
+	require.ErrorContains(t, err, "have the Bot run this in "+testRepo)
+}

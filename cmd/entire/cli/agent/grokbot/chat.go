@@ -100,6 +100,15 @@ func excerptFrom(ctx context.Context, dir, home, requestID string, req agent.Com
 			break
 		}
 	}
+	// After a helper finishes, the Bot works on under a request ID that no
+	// message has. By now a real message would have been saved.
+	if errors.Is(err, errMessageNotSaved) {
+		if entries, readErr := readChat(dir, req.SessionID); readErr == nil {
+			if excerpt, resumeErr := selectResumed(entries, home, req); resumeErr == nil {
+				return excerpt, nil
+			}
+		}
+	}
 	return agent.CommitExcerpt{}, err
 }
 
@@ -235,6 +244,18 @@ func selectMessages(entries []entry, home, requestID string, req agent.CommitExc
 	}
 	out.Transcript = buf.Bytes()
 	return out, nil
+}
+
+// selectResumed is for a Bot that went on working after a helper finished: its
+// request ID matches no message, so the commit belongs to the latest unrecorded
+// request that names this repository. Without one it refuses.
+func selectResumed(entries []entry, home string, req agent.CommitExcerptRequest) (agent.CommitExcerpt, error) {
+	for _, e := range slices.Backward(entries) {
+		if e.isRequest() && e.RequestID != "" && e.Seq > req.After && e.FromAgent == nil && namesFolder(e.Content, req.RepoRoot, home) {
+			return selectMessages(entries, home, e.RequestID, req)
+		}
+	}
+	return agent.CommitExcerpt{}, errMessageNotSaved
 }
 
 // transcriptLine renders a message as a Claude Code transcript line, the format
