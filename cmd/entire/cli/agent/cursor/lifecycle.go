@@ -1,10 +1,12 @@
 package cursor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"time"
 
@@ -24,8 +26,37 @@ func intFromJSON(n json.Number) int64 {
 }
 
 // ParseHookEvent translates a Cursor hook into a normalized lifecycle Event.
-// Returns nil if the hook has no lifecycle significance.
+// Returns nil if the hook has no lifecycle significance, or if Grok ran it.
 func (c *CursorAgent) ParseHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
+	raw, err := agent.ReadHookInputRaw(stdin)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // already describes the hook input
+	}
+	if isGrokSession(raw) {
+		logging.Debug(ctx, "cursor: ignoring a hook Grok ran from Cursor's settings", slog.String("hook", hookName))
+		return nil, nil //nolint:nilnil // another agent's session
+	}
+	return c.parseCursorHookEvent(ctx, hookName, bytes.NewReader(raw))
+}
+
+// grokSessionEnv is set by Grok Build, for every hook it runs, to the session
+// the hook is about.
+const grokSessionEnv = "GROK_SESSION_ID"
+
+// isGrokSession reports whether Grok Build sent a hook payload. Grok 2 can run
+// the hooks in Cursor's settings with the payload Cursor would send, so only the
+// session ID tells them apart. Both must match: a Cursor CLI started from inside
+// Grok inherits the variable but has a conversation of its own.
+func isGrokSession(raw []byte) bool {
+	id := os.Getenv(grokSessionEnv)
+	var payload struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	return id != "" && json.Unmarshal(raw, &payload) == nil && payload.ConversationID == id
+}
+
+// parseCursorHookEvent is ParseHookEvent for a payload Cursor sent.
+func (c *CursorAgent) parseCursorHookEvent(ctx context.Context, hookName string, stdin io.Reader) (*agent.Event, error) {
 	switch hookName {
 	case HookNameSessionStart:
 		return c.parseSessionStart(stdin)
