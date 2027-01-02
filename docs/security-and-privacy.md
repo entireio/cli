@@ -745,7 +745,7 @@ and pointing at `entire disable`; it does not hold or prompt.
   guard: it detects agents through the environment variables they set, so an
   agent that clears them is not detected. The consent is the user's, and agents
   are told never to run it.
-- Installing takes one lock, `user-hooks.lock` in Entire's user config directory, beside `user-hooks.json`, its record of the files and directories it created in agents' config (only those are removed) and of Claude Code's hook version, and `user-hooks-binary.json`, the pinned binary. Nothing of Entire's own goes in an agent's directory, `user-hooks.json` and the lock are deleted once no record is left, and `entire disable --global` deletes the pin.
+- Installing takes one lock, `user-hooks.lock` in Entire's user config directory, beside `user-hooks.json`, its record of the files and directories it created in agents' config (only those are removed) and of Claude Code's hook version, and `user-hooks-binary.json`, the pinned binary, with `user-hooks-binary.path`, the same path as one line for the Claude Code plugin's scripts. Nothing of Entire's own goes in an agent's directory, `user-hooks.json` and the lock are deleted once no record is left, and `entire disable --global` deletes the pin (both files).
 - `entire disable --global` removes every Entire-shaped hook from Claude
   Code's user settings, including one the user added by hand with the same
   command.

@@ -328,6 +328,217 @@ func gitRepoWith(t *testing.T, target string) string {
 	return repo
 }
 
+// The Entire plugin for Claude Code links the binary it found (here the
+// pinned one) into its data folder and puts that first on the Bash tool's
+// PATH. Global enable run from there pins what the link points to, never the
+// link: a pin to the link breaks with the plugin, and the plugin's next
+// session would link it to itself.
+func TestSelectHookBinary_PassesOverClaudePluginLink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+	brew := filepath.Join(root, "opt/homebrew/bin/entire")
+	pluginLink := claudePluginLinkForTest(t, root, brew)
+	writeClaudePluginLinkMarker(t, filepath.Dir(pluginLink), claudePluginLinkMarkerToken+"\n")
+
+	got, err := selectHookBinary(ctx, pluginLink, []string{pluginLink, brew}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, brew, got, "the plugin link first on PATH stands for what it links to")
+
+	got, err = selectHookBinary(ctx, pluginLink, []string{pluginLink}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, brew, got, "started through the plugin link with nothing else on PATH: the binary it links to")
+
+	// Linux reports the running binary as the resolved file, never the link
+	// it was started through: the link's target still stands for it.
+	cask := filepath.Join(root, "opt/homebrew/Caskroom/entire/0.14.0/entire")
+	got, err = selectHookBinary(ctx, cask, []string{pluginLink}, hookBinaryPlaces{})
+	require.NoError(t, err)
+	assert.Equal(t, brew, got, "the resolved binary, with only the plugin link on PATH: the entry point it links to")
+}
+
+// The plugin may link a versioned path (an option or a pin naming the Cellar
+// or Caskroom file): the user's own stable entry point later on PATH still
+// wins over the link's target.
+func TestSelectHookBinary_StableEntryWinsOverPluginLinkToVersionedPath(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+	cask := filepath.Join(root, "opt/homebrew/Caskroom/entire/0.14.0/entire")
+	brew := filepath.Join(root, "opt/homebrew/bin/entire")
+	pluginLink := claudePluginLinkForTest(t, root, cask)
+	writeClaudePluginLinkMarker(t, filepath.Dir(pluginLink), claudePluginLinkMarkerToken+"\n")
+
+	for _, self := range []string{cask, pluginLink} {
+		got, err := selectHookBinary(ctx, self, []string{pluginLink, brew}, hookBinaryPlaces{})
+		require.NoError(t, err)
+		assert.Equal(t, brew, got, "running as %s", self)
+	}
+}
+
+// A plugin link can name another profile's plugin link (an option copied
+// from `which entire` there): it stands for what the chain ends in, never
+// for a link in another plugin's data folder.
+func TestSelectHookBinary_FollowsChainedPluginLinks(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+	brew := filepath.Join(root, "opt/homebrew/bin/entire")
+	linkA := claudePluginLinkForTest(t, root, brew)
+	writeClaudePluginLinkMarker(t, filepath.Dir(linkA), claudePluginLinkMarkerToken+"\n")
+	linkB := filepath.Join(root, "claude-b/plugins/data/entire-entire", claudePluginLinkDir, entireBinaryName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(linkB), 0o755))
+	require.NoError(t, os.Symlink(linkA, linkB))
+	writeClaudePluginLinkMarker(t, filepath.Dir(linkB), claudePluginLinkMarkerToken+"\n")
+
+	cask := filepath.Join(root, "opt/homebrew/Caskroom/entire/0.14.0/entire")
+	for _, self := range []string{cask, linkB} {
+		got, err := selectHookBinary(ctx, self, []string{linkB}, hookBinaryPlaces{})
+		require.NoError(t, err)
+		assert.Equal(t, brew, got, "running as %s", self)
+	}
+}
+
+// On Linux, with a Nix profile behind the plugin's link, the link's target is
+// the profile entry point, which global enable accepts; the store path the
+// process reports is refused.
+func TestSelectHookBinary_PluginLinkToNixProfileOnLinuxShape(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	ctx := context.Background()
+	root := installLayout(t, "nix/store/x-entire/bin/entire", "home/.nix-profile/bin/entire")
+	profile := filepath.Join(root, "home/.nix-profile/bin/entire")
+	pluginLink := claudePluginLinkForTest(t, root, profile)
+	writeClaudePluginLinkMarker(t, filepath.Dir(pluginLink), claudePluginLinkMarkerToken+"\n")
+	places := hookBinaryPlaces{stores: []versionManagerDir{{what: "a Nix store path", dir: filepath.Join(root, "nix/store")}}}
+
+	got, err := selectHookBinary(ctx, filepath.Join(root, "nix/store/x-entire/bin/entire"), []string{pluginLink}, places)
+	require.NoError(t, err)
+	assert.Equal(t, profile, got)
+}
+
+// claudePluginLinkForTest links target at the plugin's link path under root,
+// as session-start.sh's expose_found does, and returns the link.
+func claudePluginLinkForTest(t *testing.T, root, target string) string {
+	t.Helper()
+	link := filepath.Join(root, "claude/plugins/data/entire-entire", claudePluginLinkDir, entireBinaryName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+	require.NoError(t, os.Symlink(target, link))
+	return link
+}
+
+func writeClaudePluginLinkMarker(t *testing.T, dir, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, claudePluginLinkMarker), []byte(content), 0o644))
+}
+
+// A link counts as the plugin's only beside the marker the plugin writes: a
+// regular file holding the token. Without it (a directory of the user's own
+// named pinned-bin, or one from a plugin build before the marker), the link
+// is an ordinary PATH entry, which the PATH rule pins as the stable entry
+// point it resolves through.
+func TestClaudePluginLinkTarget_RequiresMarker(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("symlinks")
+	}
+	tests := []struct {
+		name   string
+		marker func(t *testing.T, dir string)
+		want   bool
+	}{
+		{name: "marker", want: true, marker: func(t *testing.T, dir string) {
+			t.Helper()
+			writeClaudePluginLinkMarker(t, dir, claudePluginLinkMarkerToken+"\n")
+		}},
+		{name: "marker_without_newline", want: true, marker: func(t *testing.T, dir string) {
+			t.Helper()
+			writeClaudePluginLinkMarker(t, dir, claudePluginLinkMarkerToken)
+		}},
+		{name: "no_marker", marker: func(*testing.T, string) {}},
+		{name: "wrong_token", marker: func(t *testing.T, dir string) {
+			t.Helper()
+			writeClaudePluginLinkMarker(t, dir, "entire-claude-plugin-pinned-bin v2\n")
+		}},
+		{name: "token_with_trailing_content", marker: func(t *testing.T, dir string) {
+			t.Helper()
+			writeClaudePluginLinkMarker(t, dir, claudePluginLinkMarkerToken+"\nx\n")
+		}},
+		{name: "token_then_crlf_and_more", marker: func(t *testing.T, dir string) {
+			t.Helper()
+			writeClaudePluginLinkMarker(t, dir, claudePluginLinkMarkerToken+"\r\nx")
+		}},
+		{name: "marker_is_symlink", marker: func(t *testing.T, dir string) {
+			t.Helper()
+			elsewhere := filepath.Join(t.TempDir(), "marker")
+			require.NoError(t, os.WriteFile(elsewhere, []byte(claudePluginLinkMarkerToken+"\n"), 0o644))
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(dir, claudePluginLinkMarker)))
+		}},
+		{name: "marker_is_directory", marker: func(t *testing.T, dir string) {
+			t.Helper()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, claudePluginLinkMarker), 0o755))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+			brew := filepath.Join(root, "opt/homebrew/bin/entire")
+			pluginLink := claudePluginLinkForTest(t, root, brew)
+			tt.marker(t, filepath.Dir(pluginLink))
+
+			target, ok := claudePluginLinkTarget(pluginLink)
+			assert.Equal(t, tt.want, ok, "recognized as the plugin's link")
+			got, err := selectHookBinary(ctx, pluginLink, []string{pluginLink, brew}, hookBinaryPlaces{})
+			require.NoError(t, err)
+			if tt.want {
+				assert.Equal(t, brew, target)
+				assert.Equal(t, brew, got, "the plugin link is passed over")
+			} else {
+				assert.Empty(t, target)
+				assert.Equal(t, pluginLink, got, "an unmarked link is an ordinary PATH entry")
+			}
+		})
+	}
+
+	// The marker alone is not enough: the link must also be in a directory
+	// named pinned-bin.
+	root := installLayout(t, "opt/homebrew/Caskroom/entire/0.14.0/entire", "opt/homebrew/bin/entire")
+	other := filepath.Join(root, "bin", entireBinaryName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(root, "opt/homebrew/bin/entire"), other))
+	writeClaudePluginLinkMarker(t, filepath.Dir(other), claudePluginLinkMarkerToken+"\n")
+	_, ok := claudePluginLinkTarget(other)
+	assert.False(t, ok, "a marked directory not named pinned-bin")
+}
+
+// session-start.sh writes the marker claudePluginLinkTarget looks for, with
+// this name and token, in the directory named claudePluginLinkDir (the
+// plugin's own tests check what the script writes there).
+func TestClaudePluginLinkMarker_MatchesSessionStart(t *testing.T) {
+	t.Parallel()
+	_, file, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "plugins", "claude-code", "scripts", "session-start.sh"))
+	require.NoError(t, err)
+	script := string(data)
+	assert.Contains(t, script, `PINNED_BIN_MARKER="`+claudePluginLinkMarker+`"`)
+	assert.Contains(t, script, `PINNED_BIN_MARKER_TOKEN="`+claudePluginLinkMarkerToken+`"`)
+	assert.Contains(t, script, `dir="$CLAUDE_PLUGIN_DATA/`+claudePluginLinkDir+`"`)
+}
+
 // An `entire` a repository's environment puts first on PATH, a committed
 // symlink to the running binary, is passed over: a later pull could retarget
 // it. The same holds when the committed symlink is a directory on the way, and
