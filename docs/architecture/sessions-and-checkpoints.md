@@ -632,7 +632,7 @@ store; nothing links its commits yet.
   copy. Refs under `refs/entire/sessions/` without this layout (the
   month-named refs of unreleased builds) are ignored. The tree is
   `metadata.json` (session ID, agent, `entire_session_id` (the key),
-  `log_id`, `revision`, start and update times, prompt count, token usage,
+  `log_id`, `revision`, start and update times, prompt count, token usage (subagents included),
   `ended`, CLI version, redaction rule-set fingerprint, and the stored
   redacted transcript's `prefix_sha256` and `lines`), `prompt.txt` and
   `transcript/NNNNNN.jsonl`. `started_at` is the first write's start time,
