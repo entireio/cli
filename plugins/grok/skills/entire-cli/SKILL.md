@@ -45,7 +45,7 @@ This section is only for Grok Bot, where the environment variable `SAND_AGENT` i
 
   It links the messages behind the commit, from this chat, to the commit. It may add a line to the commit message, and it prints what it saved. Do this without being asked: it is part of committing. It does not need `--force`.
 - If it says that recording is off in this repository, go on and push. Mention it at most once, with the command it gives. Only the user can turn it on, in their own terminal.
-- If `entire` is missing, or does not know the agent `grokbot`, push anyway, and offer once to install or update it.
+- If `entire` is missing, push anyway, and offer once to install it. If it says `unknown agent: grokbot`, it is too old to record Grok Bot: push anyway, and offer once to update it. Do not try another agent name.
 - If it fails for another reason, still push, and tell the user what it printed. Do not retry with other flags.
 - Do not repeat private things from elsewhere in the chat in your replies about code. Those replies are saved with the commit.
 - Only work on the user's own Mac is recorded. Work on your cloud computer or by a cloud coding agent is not. Say so if asked.

@@ -41,6 +41,8 @@ This works for repositories on your own Mac. In the repository, run this once in
 entire enable --agent grokbot
 ```
 
+If it says `Unknown agent "grokbot"`, your CLI is too old to record Grok Bot. Update it and run the command again. Until then the Bot still commits and pushes as usual, without the link.
+
 From then on, the Bot links each commit it makes there to the chat messages behind it: the request, your earlier requests that name that folder, and the Bot's replies. The rest of the chat is left out, but a saved reply can mention something else from it. The choice is yours alone and is not committed. To stop, run `entire agent remove grokbot`.
 
 Work on the Bot's cloud computer or by a cloud coding agent is not recorded, and neither are the commands the Bot runs or its token use.

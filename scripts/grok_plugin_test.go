@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	_ "github.com/entireio/cli/cmd/entire/cli" // registers the built-in agents
+	"github.com/entireio/cli/cmd/entire/cli/agent"
 )
 
 const grokPluginDir = "../plugins/grok"
@@ -149,6 +152,30 @@ func TestGrokPlugin_CommandSectionsExist(t *testing.T) {
 	for _, ref := range refs {
 		if !strings.Contains(skill, "\n## "+ref[1]+"\n") {
 			t.Errorf("skill has no section %q", ref[1])
+		}
+	}
+}
+
+// The plugin tells Grok and the user to run commands that name an agent. The
+// CLI it ships with has to know each of them.
+func TestGrokPlugin_AgentsExist(t *testing.T) {
+	t.Parallel()
+	named := map[string]bool{}
+	for _, path := range []string{"README.md", "commands/entire.md", "skills/entire-cli/SKILL.md"} {
+		text := readGrokPluginFile(t, filepath.Join(grokPluginDir, filepath.FromSlash(path)))
+		for _, match := range regexp.MustCompile(`(?:--agent|agent remove) ([a-z-]+)`).FindAllStringSubmatch(text, -1) {
+			named[match[1]] = true
+		}
+	}
+	for _, want := range []string{"grok", "grokbot"} {
+		if !named[want] {
+			t.Errorf("the plugin no longer names the agent %q", want)
+		}
+	}
+	known := agent.StringList()
+	for name := range named {
+		if !slices.Contains(known, name) {
+			t.Errorf("the plugin uses the agent %q, which the CLI does not have", name)
 		}
 	}
 }
