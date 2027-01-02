@@ -538,12 +538,27 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 	filterSessionsSpan.End()
 
 	if len(sessionsWithContent) == 0 {
-		// No new content — no trailer needed
-		logging.Debug(logCtx, "prepare-commit-msg: no content to link",
-			slog.String("strategy", "manual-commit"),
-			slog.String("source", source),
-			slog.Int("sessions_found", len(sessions)),
-		)
+		// No new content — no trailer needed. Warn if an agent made this
+		// commit so a missing trailer isn't silent (e.g idle-phase shell edits)
+		if provenance.hasAgentEvidence() {
+			phases := make([]string, 0, len(sessions))
+			for _, state := range sessions {
+				phases = append(phases, string(state.Phase))
+			}
+			logging.Warn(logCtx, "prepare-commit-msg: no content to link for agent commit; no trailer added",
+				slog.String("strategy", "manual-commit"),
+				slog.String("source", source),
+				slog.Int("sessions_found", len(sessions)),
+				slog.Any("session_phases", phases),
+			)
+		} else {
+			logging.Debug(logCtx, "prepare-commit-msg: no content to link",
+				slog.String("strategy", "manual-commit"),
+				slog.String("source", source),
+				slog.Int("sessions_found", len(sessions)),
+			)
+		}
+
 		return nil
 	}
 

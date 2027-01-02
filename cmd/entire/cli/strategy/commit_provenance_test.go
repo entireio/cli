@@ -172,3 +172,24 @@ func TestCommitProvenance_IDEHostedOwnerNeedsAClaim(t *testing.T) {
 	provenance = newCommitProvenance(t.Context(), states[:1])
 	require.Equal(t, originAgentMade, provenance.origin("cursor"), "the caller-session variable names the committer")
 }
+
+func TestCommitProvenance_HasAgentEvidence(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		p    commitProvenance
+		want bool
+	}{
+		{"empty", commitProvenance{}, false},
+		{"foreign only", commitProvenance{foreign: map[string]bool{"s1": true}}, false},
+		{"agent made", commitProvenance{agentMade: map[string]bool{"s1": true}}, true},
+		{"shared owner", commitProvenance{shared: map[string]bool{"s1": true}}, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, tc.p.hasAgentEvidence())
+		})
+	}
+}
