@@ -252,13 +252,15 @@ func (keyringStore) Get(service, user string) (string, error) {
 	val, err := callKeyringWithTimeout("get", func() (string, error) {
 		return keyring.Get(service, user)
 	})
-	return checkNotFound(val, err, keyringReachable)
+	val, err = checkNotFound(val, err, keyringReachable)
+	return checkBackend(val, err)
 }
 
 func (keyringStore) Set(service, user, password string) error {
 	_, err := callKeyringWithTimeout("set", func() (string, error) {
 		return "", keyring.Set(service, user, password)
 	})
+	_, err = checkBackend("", err)
 	return err
 }
 
@@ -266,5 +268,6 @@ func (keyringStore) Delete(service, user string) error {
 	_, err := callKeyringWithTimeout("delete", func() (string, error) {
 		return "", keyring.Delete(service, user)
 	})
+	_, err = checkBackend("", err)
 	return err
 }
