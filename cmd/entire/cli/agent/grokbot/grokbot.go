@@ -124,12 +124,13 @@ func (a *Agent) ExcerptForCommit(ctx context.Context, req agent.CommitExcerptReq
 	if !Supported() {
 		return agent.CommitExcerpt{}, errors.New("recording Grok Bot works only on a Mac")
 	}
-	if !agent.InGrokBot() || os.Getenv(chatIDEnvVar) != req.SessionID {
-		return agent.CommitExcerpt{}, errors.New("a Grok Bot chat can only be attached by the Bot itself, from that chat")
-	}
-	if strings.HasPrefix(req.SessionID, helperIDPrefix) {
+	// Checked first: the Bot may have given its helper the chat's ID.
+	if agent.InGrokBot() && strings.HasPrefix(os.Getenv(chatIDEnvVar), helperIDPrefix) {
 		return agent.CommitExcerpt{}, fmt.Errorf("a Grok Bot helper can't link a commit, only the Bot itself can. Don't push; finish, and have the Bot run this in %s, then push: entire session attach \"$%s\" --agent %s",
 			req.RepoRoot, chatIDEnvVar, agent.AgentNameGrokBot)
+	}
+	if !agent.InGrokBot() || os.Getenv(chatIDEnvVar) != req.SessionID {
+		return agent.CommitExcerpt{}, errors.New("a Grok Bot chat can only be attached by the Bot itself, from that chat")
 	}
 	requestID := os.Getenv(requestIDEnvVar)
 	if requestID == "" {

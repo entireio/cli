@@ -1,6 +1,7 @@
 package grokbot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -103,7 +104,8 @@ func TestExcerpt_ResumedBotUsesTheLatestRequestNamingTheRepo(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	writeChat(t, dir, "chat", testChat, 1,
-		ask(1, "r1", "In "+testRepo+" add a.js"), reply(2, "r1", "On it."), ask(3, "r2", "remind me to buy a present"))
+		ask(0, "r0", "older, from before the app saved authors"),
+		by(ask(1, "r1", "In "+testRepo+" add a.js"), "me"), reply(2, "r1", "On it."), by(ask(3, "r2", "remind me to buy a present"), "me"))
 	got, err := excerpt(t, dir, "resumed", 0)
 	require.NoError(t, err)
 	require.Equal(t, []string{"In " + testRepo + " add a.js"}, got.Requests)
@@ -111,6 +113,37 @@ func TestExcerpt_ResumedBotUsesTheLatestRequestNamingTheRepo(t *testing.T) {
 
 	_, err = excerpt(t, dir, "resumed", 2) // already recorded
 	require.ErrorIs(t, err, errMessageNotSaved)
+}
+
+func TestExcerpt_ResumedBotRefusesWhenSeveralPeopleWrote(t *testing.T) {
+	t.Parallel()
+	for name, entries := range map[string][]map[string]any{
+		"teammate last":  {by(ask(1, "r1", "mine: "+testRepo), "me"), by(ask(2, "r2", "theirs: "+testRepo), "them")},
+		"teammate first": {by(ask(1, "r1", "theirs, about something else"), "them"), by(ask(2, "r2", "mine: "+testRepo), "me")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeChat(t, dir, "chat", testChat, 1, entries...)
+			_, err := excerpt(t, dir, "resumed", 0)
+			require.ErrorIs(t, err, errMessageNotSaved)
+		})
+	}
+}
+
+// A current message the app never saved only goes missing; nothing is added.
+func TestExcerpt_UnsavedMessageAddsNothing(t *testing.T) {
+	t.Parallel()
+	saved := []map[string]any{ask(1, "r1", "In "+testRepo+" add a.js"), reply(2, "r1", "Added."), ask(3, "r2", "something private")}
+	late, full := t.TempDir(), t.TempDir()
+	writeChat(t, late, "chat", testChat, 1, saved...)
+	writeChat(t, full, "chat", testChat, 1, append(saved, ask(4, "r3", "now commit it"))...)
+	gotLate, err := excerpt(t, late, "r3", 0)
+	require.NoError(t, err)
+	gotFull, err := excerpt(t, full, "r3", 0)
+	require.NoError(t, err)
+	require.Equal(t, gotFull.Requests[:1], gotLate.Requests)
+	require.True(t, bytes.HasPrefix(gotFull.Transcript, gotLate.Transcript))
 }
 
 func TestExcerpt_RefusesRatherThanGuesses(t *testing.T) {

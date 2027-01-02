@@ -216,8 +216,7 @@ func selectMessages(entries []entry, home, requestID string, req agent.CommitExc
 	}
 	keep := map[string]bool{requestID: true}
 	for _, e := range entries[:current] {
-		if e.isRequest() && e.RequestID != "" && e.Seq > req.After && e.FromAgent == nil &&
-			e.authorID() == entries[current].authorID() && namesFolder(e.Content, req.RepoRoot, home) {
+		if e.isRequest() && e.authorID() == entries[current].authorID() && names(&e, home, req) {
 			keep[e.RequestID] = true
 		}
 	}
@@ -248,14 +247,38 @@ func selectMessages(entries []entry, home, requestID string, req agent.CommitExc
 
 // selectResumed is for a Bot that went on working after a helper finished: its
 // request ID matches no message, so the commit belongs to the latest unrecorded
-// request that names this repository. Without one it refuses.
+// request that names this repository. Without one it refuses, and also when
+// several people wrote in the chat, since nothing says whose request it was.
+//
+// A current message the app never saved looks the same. Then this keeps what
+// selectMessages would have kept, minus that message, so nothing extra is saved.
 func selectResumed(entries []entry, home string, req agent.CommitExcerptRequest) (agent.CommitExcerpt, error) {
-	for _, e := range slices.Backward(entries) {
-		if e.isRequest() && e.RequestID != "" && e.Seq > req.After && e.FromAgent == nil && namesFolder(e.Content, req.RepoRoot, home) {
-			return selectMessages(entries, home, e.RequestID, req)
+	var latest *entry
+	person := ""
+	for i := range entries {
+		e := &entries[i]
+		if !e.isRequest() || e.FromAgent != nil {
+			continue
+		}
+		if id := e.authorID(); id != "" { // older messages have none
+			if person != "" && id != person {
+				return agent.CommitExcerpt{}, errMessageNotSaved
+			}
+			person = id
+		}
+		if names(e, home, req) {
+			latest = e
 		}
 	}
-	return agent.CommitExcerpt{}, errMessageNotSaved
+	if latest == nil {
+		return agent.CommitExcerpt{}, errMessageNotSaved
+	}
+	return selectMessages(entries, home, latest.RequestID, req)
+}
+
+// names reports whether e is an unrecorded request naming this repository.
+func names(e *entry, home string, req agent.CommitExcerptRequest) bool {
+	return e.RequestID != "" && e.Seq > req.After && e.FromAgent == nil && namesFolder(e.Content, req.RepoRoot, home)
 }
 
 // transcriptLine renders a message as a Claude Code transcript line, the format

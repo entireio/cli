@@ -39,6 +39,8 @@ func TestExcerptForCommit_HelperIsToldToLeaveItToTheBot(t *testing.T) {
 	t.Setenv("SAND_AGENT", "1")
 	t.Setenv(chatIDEnvVar, helper)
 	t.Setenv(requestIDEnvVar, "r1")
-	_, err := (&Agent{}).ExcerptForCommit(t.Context(), agent.CommitExcerptRequest{SessionID: helper, RepoRoot: testRepo})
-	require.ErrorContains(t, err, "have the Bot run this in "+testRepo)
+	for _, id := range []string{helper, testChat} { // the Bot may pass on its own chat's ID
+		_, err := (&Agent{}).ExcerptForCommit(t.Context(), agent.CommitExcerptRequest{SessionID: id, RepoRoot: testRepo})
+		require.ErrorContains(t, err, "have the Bot run this in "+testRepo)
+	}
 }
