@@ -309,6 +309,10 @@ func (s *ManualCommitStrategy) prepareAmendCommitMsg(ctx context.Context, commit
 // is enough alone: a follow-up commit may name HEAD's checkpoint, and a new
 // commit by the same author can land in HEAD's second. `--amend
 // --reset-author` carries a new date and is stamped like a new commit.
+//
+// HEAD must also be the committing user's own commit (its author email is the
+// committer's): the trailer of someone else's commit being amended is a link
+// to their checkpoint, and work added to it is stamped like a new commit's.
 func amendsHeadKeepingItsTrailer(ctx context.Context, commitMsgFile, source string) bool {
 	authorDate := os.Getenv("GIT_AUTHOR_DATE")
 	if source != commitSourceMessage || authorDate == "" {
@@ -342,7 +346,34 @@ func amendsHeadKeepingItsTrailer(ctx context.Context, commitMsgFile, source stri
 		return false
 	}
 	own := checkpointSet(LinkedCheckpoints(ctx, commit.Message))
-	return slices.ContainsFunc(kept, func(cpID id.CheckpointID) bool { return own[cpID] })
+	if !slices.ContainsFunc(kept, func(cpID id.CheckpointID) bool { return own[cpID] }) {
+		return false
+	}
+	// Last: the only check that costs a subprocess.
+	committer := committerEmail(ctx)
+	return committer != "" && strings.EqualFold(committer, commit.Author.Email)
+}
+
+// committerEmail returns the email git will record as this commit's committer,
+// resolved by git itself so GIT_COMMITTER_EMAIL and included config count.
+// Empty when git cannot tell.
+func committerEmail(ctx context.Context) string {
+	// The hook's environment is kept: it carries the identity git commits with.
+	out, err := exec.CommandContext(ctx, "git", "var", "GIT_COMMITTER_IDENT").Output()
+	if err != nil {
+		return ""
+	}
+	return identEmail(string(out))
+}
+
+// identEmail returns the email of a git ident line, `Name <email> <date>`.
+func identEmail(ident string) string {
+	start := strings.LastIndex(ident, "<")
+	end := strings.LastIndex(ident, ">")
+	if start < 0 || end < start {
+		return ""
+	}
+	return ident[start+1 : end]
 }
 
 // isHookAuthor reports whether author is the identity git exported to a commit

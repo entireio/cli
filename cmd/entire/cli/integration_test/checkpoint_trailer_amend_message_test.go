@@ -87,6 +87,27 @@ func TestTrailerAuthority_AmendResetAuthorWithMessageKeepingTrailer(t *testing.T
 	require.True(t, advCheckpointStored(env, ids[1].String()), "the stamped trailer gets its checkpoint")
 }
 
+// HEAD was authored by someone else. Its trailer links their checkpoint, so an
+// amend that keeps it and carries this user's session work is stamped like a
+// new commit.
+func TestTrailerAuthority_AmendOfAnotherAuthorsCommitWithMessageKeepingTrailer(t *testing.T) {
+	t.Parallel()
+	env := NewFeatureBranchEnv(t)
+	git := gitWithEntireCommitHooksEnv(t, env)
+	amendMessageActiveTurn(env, "agent.txt", "agent work\n")
+	theirs := amendMessageFirstCommit(t, env, git,
+		[]string{"GIT_AUTHOR_NAME=Teammate", "GIT_AUTHOR_EMAIL=teammate@example.com"}, "agent.txt")
+
+	out, err := git(nil, "commit", "--no-gpg-sign", "--amend", "-m", "Agent change\n\nEntire-Checkpoint: "+theirs)
+	require.NoError(t, err, out)
+
+	final := env.GetCommitMessage(env.GetHeadHash())
+	ids := trailers.ParseAllCheckpointsFromFinalTrailerBlock(final, "")
+	require.Len(t, ids, 2, "an amend of another author's commit is stamped like a new commit: %q", final)
+	require.Equal(t, theirs, ids[0].String())
+	require.True(t, advCheckpointStored(env, ids[1].String()), "the stamped trailer gets its checkpoint")
+}
+
 // A new commit whose message names HEAD's checkpoint is not an amend: it gets
 // a trailer of its own, and HEAD's checkpoint is left alone.
 func TestTrailerAuthority_NewCommitWithMessageNamingHeadsTrailer(t *testing.T) {

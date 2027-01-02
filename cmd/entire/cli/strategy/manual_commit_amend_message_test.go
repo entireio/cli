@@ -37,3 +37,20 @@ func TestIsHookAuthor(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentEmail(t *testing.T) {
+	t.Parallel()
+	tests := map[string]string{
+		"Test User <test@example.com> 1798899544 +0100": "test@example.com",
+		"Angle <Bracket> Name <a@b.c> 1 +0000\n":        "a@b.c",
+		"<> 1798899544 +0100":                           "",
+		"no email here":                                 "",
+		"":                                              "",
+	}
+	for ident, want := range tests {
+		t.Run(ident, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, want, identEmail(ident))
+		})
+	}
+}
