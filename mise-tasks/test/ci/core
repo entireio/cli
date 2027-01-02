@@ -3,7 +3,7 @@
 
 set -eu
 
-parallel="${GO_TEST_PARALLEL:-16}"
+export GO_TEST_PARALLEL="${GO_TEST_PARALLEL:-16}"
 
 packages="$(go list ./... | grep -v '^github.com/entireio/cli/cmd/entire/cli/integration_test$' || true)"
 
@@ -14,4 +14,4 @@ fi
 
 # Newline-separated package output from go list is safe to expand here.
 # shellcheck disable=SC2086
-go test -tags=integration -race -parallel="$parallel" $packages
+scripts/test-race.sh $packages

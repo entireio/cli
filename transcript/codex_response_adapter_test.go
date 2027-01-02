@@ -671,46 +671,58 @@ func codexRandomRollout(r *rand.Rand) []byte {
 // StartLine Convert, match the old converter (but for usage-only content).
 func TestCodexResponseRandomAgainstOracle(t *testing.T) {
 	t.Parallel()
+	const seeds, groups = 500, 10
+	for group := range int64(groups) {
+		t.Run(fmt.Sprintf("group %d", group), func(t *testing.T) {
+			t.Parallel()
+			for seed := group; seed < seeds; seed += groups {
+				checkCodexRandomSeed(t, seed)
+			}
+		})
+	}
+}
+
+// checkCodexRandomSeed is TestCodexResponseRandomAgainstOracle for one seed.
+func checkCodexRandomSeed(t *testing.T, seed int64) {
+	t.Helper()
 	opts := agentOpts("codex")
-	for seed := range int64(500) {
-		content := codexRandomRollout(rand.New(rand.NewSource(seed)))
-		if hasCodexItems(content) {
-			t.Fatalf("seed %d: the rollout takes the item path", seed)
+	content := codexRandomRollout(rand.New(rand.NewSource(seed)))
+	if hasCodexItems(content) {
+		t.Fatalf("seed %d: the rollout takes the item path", seed)
+	}
+	a := NewCodexResponseRolloutAdapter()
+	f := NewFolder(opts)
+	parts := strings.SplitAfter(string(content), "\n")
+	prefix := 0
+	for i, part := range parts {
+		if part == "" {
+			continue
 		}
-		a := NewCodexResponseRolloutAdapter()
-		f := NewFolder(opts)
-		parts := strings.SplitAfter(string(content), "\n")
-		prefix := 0
-		for i, part := range parts {
-			if part == "" {
-				continue
-			}
-			records := a.Feed([]byte(part))
-			if !strings.HasSuffix(part, "\n") {
-				records = append(records, a.Flush()...)
-			}
-			if _, err := f.Apply(records); err != nil {
-				t.Fatalf("seed %d, line %d: Apply: %v\n%s", seed, i+1, err, content)
-			}
-			prefix += len(part)
-			old, err := legacyCompactCodexResponse(content[:prefix], opts)
-			if err != nil {
-				t.Fatalf("seed %d, line %d: old converter: %v", seed, i+1, err)
-			}
-			assertCodexOracleOutput(t, fmt.Sprintf("seed %d, after line %d", seed, i+1), f.Lines(), old)
+		records := a.Feed([]byte(part))
+		if !strings.HasSuffix(part, "\n") {
+			records = append(records, a.Flush()...)
 		}
-		for start := 1; start <= len(parts)+1; start++ {
-			o := opts
-			o.StartLine = start
-			old, err := legacyCompactCodexResponse(content, o)
-			if err != nil {
-				t.Fatalf("seed %d, StartLine %d: old converter: %v", seed, start, err)
-			}
-			got, err := Convert(content, o)
-			if err != nil {
-				t.Fatalf("seed %d, StartLine %d: Convert: %v", seed, start, err)
-			}
-			assertCodexOracleOutput(t, fmt.Sprintf("seed %d, StartLine %d", seed, start), got, old)
+		if _, err := f.Apply(records); err != nil {
+			t.Fatalf("seed %d, line %d: Apply: %v\n%s", seed, i+1, err, content)
 		}
+		prefix += len(part)
+		old, err := legacyCompactCodexResponse(content[:prefix], opts)
+		if err != nil {
+			t.Fatalf("seed %d, line %d: old converter: %v", seed, i+1, err)
+		}
+		assertCodexOracleOutput(t, fmt.Sprintf("seed %d, after line %d", seed, i+1), f.Lines(), old)
+	}
+	for start := 1; start <= len(parts)+1; start++ {
+		o := opts
+		o.StartLine = start
+		old, err := legacyCompactCodexResponse(content, o)
+		if err != nil {
+			t.Fatalf("seed %d, StartLine %d: old converter: %v", seed, start, err)
+		}
+		got, err := Convert(content, o)
+		if err != nil {
+			t.Fatalf("seed %d, StartLine %d: Convert: %v", seed, start, err)
+		}
+		assertCodexOracleOutput(t, fmt.Sprintf("seed %d, StartLine %d", seed, start), got, old)
 	}
 }

@@ -491,20 +491,26 @@ func fetchAndVerify(ctx context.Context, rawURL, asset, wantDigest, stagingDir s
 // copied; .tar.gz/.tgz and .zip archives are searched for an entry whose
 // basename matches entire-<name>[.exe], wherever it sits in the archive.
 func extractPluginBinary(assetPath, name string, destRoot *os.Root, destName string) error {
+	return extractPluginBinaryLimited(assetPath, name, destRoot, destName, maxPluginAssetSize)
+}
+
+// extractPluginBinaryLimited is extractPluginBinary with an explicit cap on the
+// extracted binary, so tests can exceed it without a 512 MiB entry.
+func extractPluginBinaryLimited(assetPath, name string, destRoot *os.Root, destName string, limit int64) error {
 	binName := pluginBinaryPrefix + name
 	lower := strings.ToLower(assetPath)
 	switch {
 	case strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz"):
-		return extractFromTarGz(assetPath, binName, destRoot, destName)
+		return extractFromTarGz(assetPath, binName, destRoot, destName, limit)
 	case strings.HasSuffix(lower, ".zip"):
-		return extractFromZip(assetPath, binName, destRoot, destName)
+		return extractFromZip(assetPath, binName, destRoot, destName, limit)
 	default:
 		src, err := os.Open(assetPath) //nolint:gosec // staging-dir file we just wrote
 		if err != nil {
 			return fmt.Errorf("open asset: %w", err)
 		}
 		defer src.Close()
-		return writeExecutable(destRoot, destName, src)
+		return writeExecutableLimited(destRoot, destName, src, limit)
 	}
 }
 
@@ -616,7 +622,7 @@ func selectTarEntry(archivePath, binName string) (string, error) {
 	return p.best, nil
 }
 
-func extractFromTarGz(archivePath, binName string, destRoot *os.Root, destName string) error {
+func extractFromTarGz(archivePath, binName string, destRoot *os.Root, destName string, limit int64) error {
 	// Two passes: a tar stream cannot seek backwards, so choosing among
 	// candidates means selecting first and extracting second. The cost is one
 	// extra inflation of an archive already capped at maxPluginAssetSize —
@@ -635,7 +641,7 @@ func extractFromTarGz(archivePath, binName string, destRoot *os.Root, destName s
 			return false, nil
 		}
 		found = true
-		return true, writeExecutable(destRoot, destName, r)
+		return true, writeExecutableLimited(destRoot, destName, r, limit)
 	}); err != nil {
 		return err
 	}
@@ -645,7 +651,7 @@ func extractFromTarGz(archivePath, binName string, destRoot *os.Root, destName s
 	return nil
 }
 
-func extractFromZip(archivePath, binName string, destRoot *os.Root, destName string) error {
+func extractFromZip(archivePath, binName string, destRoot *os.Root, destName string, limit int64) error {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
@@ -674,7 +680,7 @@ func extractFromZip(archivePath, binName string, destRoot *os.Root, destName str
 		return fmt.Errorf("open zip entry: %w", err)
 	}
 	defer rc.Close()
-	return writeExecutable(destRoot, destName, rc)
+	return writeExecutableLimited(destRoot, destName, rc, limit)
 }
 
 // fileSHA256 returns the hex SHA-256 of the file at path. Used to record the
