@@ -439,6 +439,10 @@ func (p commitProvenance) withoutForeign(sessions []*SessionState) []*SessionSta
 	return kept
 }
 
+func (p commitProvenance) hasAgentEvidence() bool {
+	return len(p.agentMade) > 0 || len(p.shared) > 0
+}
+
 // currentAncestry walks this process's ancestry; a variable so tests can
 // count the walks.
 var currentAncestry = proclive.CurrentAncestry
