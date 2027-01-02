@@ -44,6 +44,7 @@ This section is only for Grok Bot, where the environment variable `SAND_AGENT` i
   `entire session attach "$CURSOR_CONVERSATION_ID" --agent grokbot`
 
   It links the messages behind the commit, from this chat, to the commit. It may add a line to the commit message, and it prints what it saved. Do this without being asked: it is part of committing. It does not need `--force`.
+- **A helper cannot link a commit; only you can.** If you hand the work to a helper or subagent, tell it to commit but not push, and not to run `entire`. When it finishes, run the command above yourself in that repository, then push. If you are the helper (`$CURSOR_CONVERSATION_ID` starts with `sand-subagent-`), commit, do not push, and report that the commit still has to be linked and pushed. If a commit is already pushed, leave it: never rewrite pushed commits to link them.
 - If it says that recording is off in this repository, go on and push. Mention it at most once, with the command it gives. Only the user can turn it on, in their own terminal.
 - If `entire` is missing, push anyway, and offer once to install it. If it says `unknown agent: grokbot`, it is too old to record Grok Bot: push anyway, and offer once to update it. Do not try another agent name.
 - If it fails for another reason, still push, and tell the user what it printed. Do not retry with other flags.
