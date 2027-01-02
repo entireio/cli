@@ -157,7 +157,7 @@ func rewriteWarning(ctx context.Context, chain []*object.Commit, checkedRemotes 
 	if others := otherRefsContaining(ctx, target); len(others) > 0 {
 		lines = append(lines, "These keep the old commits: "+strings.Join(others, ", "))
 	}
-	yourEmail := yourGitEmail(ctx)
+	yourEmail := strategy.CommitterEmail(ctx)
 	yoursSigned := false
 	var losing []string
 	for _, c := range chain {
@@ -178,21 +178,6 @@ func rewriteWarning(ctx context.Context, chain []*object.Commit, checkedRemotes 
 		lines = append(lines, losing...)
 	}
 	return lines
-}
-
-// yourGitEmail is the email git commits as for the user, from user.email,
-// committer.email or GIT_COMMITTER_EMAIL, or "" when it can't be read.
-func yourGitEmail(ctx context.Context) string {
-	out, err := exec.CommandContext(ctx, "git", "var", "GIT_COMMITTER_IDENT").Output()
-	if err != nil {
-		return ""
-	}
-	_, rest, _ := strings.Cut(string(out), "<")
-	email, _, ok := strings.Cut(rest, ">")
-	if !ok {
-		return ""
-	}
-	return email
 }
 
 // committedBy reports whether email, the user's, is c's committer. Empty never
@@ -228,7 +213,7 @@ func otherRefsContaining(ctx context.Context, target *object.Commit) []string {
 // remapped as git's post-rewrite hook would.
 func rewriteWithTrailer(ctx context.Context, w io.Writer, chain []*object.Commit, checkpointID id.CheckpointID) error {
 	oldHead := chain[len(chain)-1].Hash.String()
-	yourEmail := yourGitEmail(ctx)
+	yourEmail := strategy.CommitterEmail(ctx)
 	var keys signingProbe
 	var pairs strings.Builder
 	var unsigned []string

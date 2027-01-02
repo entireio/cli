@@ -488,7 +488,7 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 
 	// Handle amend separately: preserve or restore trailer. git reports
 	// source="commit" for a plain amend and "message" for `--amend -m`.
-	if source == "commit" || amendsHeadKeepingItsTrailer(ctx, commitMsgFile, source) {
+	if isAmend(ctx, commitMsgFile, source) {
 		return s.prepareAmendCommitMsg(ctx, commitMsgFile, strippedDeleted)
 	}
 
