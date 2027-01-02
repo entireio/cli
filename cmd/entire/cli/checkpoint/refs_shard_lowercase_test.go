@@ -124,17 +124,19 @@ func commitChain(t *testing.T, dir string, n int) []string {
 	out := make([]string, 0, n)
 	for i := range n {
 		testutil.RunGit(t, dir, "commit", "--allow-empty", "-m", "version "+string(rune('a'+i)))
-		out = append(out, testutil.RunGit(t, dir, "rev-parse", "HEAD")[:40])
+		out = append(out, strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD")))
 	}
 	return out
 }
 
 // shardRenameRepo is a repository on which git recorded a case-insensitive
 // filesystem, and its checkpoint ref listing.
-func shardRenameRepo(t *testing.T, ignoreCase string) (dir string, repo func() *git.Repository) {
+func shardRenameRepo(t *testing.T, ignoreCase string, initArgs ...string) (dir string, repo func() *git.Repository) {
 	t.Helper()
 	dir = t.TempDir()
-	testutil.InitRepo(t, dir)
+	testutil.RunGit(t, dir, append([]string{"init", "-q"}, initArgs...)...)
+	testutil.RunGit(t, dir, "config", "user.name", "Test User")
+	testutil.RunGit(t, dir, "config", "user.email", "test@example.com")
 	testutil.RunGit(t, dir, "config", "core.ignorecase", ignoreCase)
 	return dir, func() *git.Repository {
 		r, err := git.PlainOpen(dir)
@@ -158,20 +160,26 @@ func refTips(t *testing.T, dir string) map[string]string {
 
 func TestNormalizeShardSpelling_RenamesUppercaseShardRefs(t *testing.T) {
 	t.Parallel()
-	for _, packed := range []bool{false, true} {
-		name := "loose"
-		if packed {
-			name = "packed"
-		}
-		t.Run(name, func(t *testing.T) {
+	tests := []struct {
+		name         string
+		objectFormat string
+		packed       bool
+	}{
+		{"loose", "sha1", false},
+		{"packed", "sha1", true},
+		{"sha256 loose", "sha256", false},
+		{"sha256 packed", "sha256", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			dir, repo := shardRenameRepo(t, "true")
+			dir, repo := shardRenameRepo(t, "true", "--object-format="+tt.objectFormat)
 			tip := commitChain(t, dir, 1)[0]
 			// A ULID under its uppercase shard, and a legacy ID misfiled under the
 			// uppercase spelling because a ULID created the bucket first.
 			testutil.RunGit(t, dir, "update-ref", "refs/entire/checkpoints/6B/01M2DCHJCHTR9T9MZTSB7WV76B", tip)
 			testutil.RunGit(t, dir, "update-ref", "refs/entire/checkpoints/6B/a1b2c3d4e56b", tip)
-			if packed {
+			if tt.packed {
 				testutil.RunGit(t, dir, "pack-refs", "--all")
 			}
 
