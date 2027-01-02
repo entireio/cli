@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +26,9 @@ import (
 func projectAgentCommandFixture(t *testing.T, h http.HandlerFunc) (*projectAgentTarget, func(context.Context, ...string) *cobra.Command) {
 	t.Helper()
 	t.Setenv("ENTIRE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("ENTIRE_TLS_SKIP_VERIFY", "")
+	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("ENTIRE_TOKEN", makeTestJWT(t, `{"sub":"test-service-account","iss":"https://auth.example.com","aud":"https://example.com"}`))
 	t.Setenv("PATH", "")
 	server := httptest.NewServer(h)
@@ -97,7 +102,9 @@ func TestProjectAgentServeCommandPendingReplay(t *testing.T) {
 				journal.unlock()
 				args := []string{}
 				if once {
-					args = append(args, "--once")
+					// Changing harness must still replay the shared journal, even
+					// without the newly selected provider's credentials.
+					args = append(args, "--once", "--harness", "codex")
 				}
 				err = command(t.Context(), args...).Execute()
 				switch {
@@ -203,4 +210,53 @@ func TestProjectAgentServeCommandWaitsForJournalLock(t *testing.T) {
 	reopened, err := openProjectAgentJournal(ctx2, target)
 	require.NoError(t, err)
 	reopened.unlock()
+}
+
+func TestProjectAgentServeCommandHarness(t *testing.T) {
+	if runtime.GOOS == windowsGOOS {
+		t.Skip("self-hosted execution requires macOS or Linux")
+	}
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		key     string
+		wantErr string
+	}{
+		{name: "default still requires Claude even with a key", key: "sk-test-review", wantErr: "claude Code is required"},
+		{name: "unsupported", args: []string{"--harness", "auto"}, wantErr: "--harness must be"},
+		{name: "empty", args: []string{"--harness="}, wantErr: "--harness must be"},
+		{name: "no key", args: []string{"--harness", "codex"}, wantErr: "OPENAI_API_KEY"},
+		{name: "bad key", args: []string{"--harness", "codex"}, key: "bad-secret", wantErr: "OPENAI_API_KEY"},
+		{name: "codex only without local agents", args: []string{"--harness", "codex"}, key: "sk-test-review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var polls atomic.Int32
+			_, command := projectAgentCommandFixture(t, func(out http.ResponseWriter, r *http.Request) {
+				polls.Add(1)
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, agentJobsPath, r.URL.Path)
+				// A Codex worker must not claim even an already-claimed Claude job.
+				job := agentServeClaim().projectAgentJob
+				job.ProjectID, job.State = saTestProjectID, "claimed"
+				assert.NoError(t, json.NewEncoder(out).Encode(api.ProjectConfigPage[projectAgentJob]{Items: []projectAgentJob{job}}))
+			})
+			bin := t.TempDir()
+			writeExecutableScript(t, filepath.Join(bin, "git"), "#!/bin/sh\nexit 1\n")
+			t.Setenv("PATH", bin)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			t.Setenv("OPENAI_API_KEY", tc.key)
+			t.Setenv("CODEX_API_KEY", "sk-not-a-fallback")
+			cmd := command(t.Context(), append(tc.args, "--once")...)
+			require.Equal(t, activityAgentClaude, cmd.Flags().Lookup("harness").DefValue)
+			err := cmd.Execute()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "bad-secret")
+				require.Zero(t, polls.Load())
+				return
+			}
+			require.NoError(t, err)
+			require.EqualValues(t, 1, polls.Load())
+		})
+	}
 }

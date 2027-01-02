@@ -60,6 +60,8 @@ type projectAgentSubmission struct {
 }
 
 type projectAgentWorker struct {
+	// Selected by the operator before polling, never by a listed or claimed job.
+	harness     string
 	pendingPath string
 	target      *projectAgentTarget
 	out         io.Writer
@@ -69,14 +71,22 @@ type projectAgentWorker struct {
 }
 
 func newProjectAgentServeCmd() *cobra.Command {
+	var harness string
 	var once bool
 	var interval time.Duration
 	cmd := &cobra.Command{
 		Use: "serve", Short: "Execute self-hosted project Agent jobs in the foreground",
-		Long: `Poll and claim Claude jobs for this project using the service account in
-ENTIRE_TOKEN. Requires git, git-remote-entire and Claude Code with --restricted.
-Unsupported harnesses are left unclaimed. Each job uses a fresh pinned checkout;
-Claude can only Read/Grep/Glob, with no repository settings, hooks or MCP servers.
+		Long: `Poll for one harness using the service account in ENTIRE_TOKEN. Requires
+Git and git-remote-entire. Jobs for other harnesses are left unclaimed.
+
+The default, --harness claude, requires Claude Code with --restricted. Claude
+can only Read/Grep/Glob in the pinned checkout and diff directory, with no
+repository settings, hooks or MCP servers.
+
+--harness codex opts into sending the prompt, schema and pinned patch to the
+public OpenAI Responses API using OPENAI_API_KEY (separate API billing). No
+Codex CLI, local login, checkout or tools are used. Requires an explicit model
+in the claim, a strict output schema and a full UTF-8 text patch of at most 8 MiB.
 
 Use one service account per machine. Processes on this machine serialize for the
 same identity and project. Claimed runs are recovered on restart; pending results
@@ -85,6 +95,9 @@ stops execution and attempts to report failure. No daemon is installed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
+			if harness != activityAgentClaude && harness != activityAgentCodex {
+				return errors.New("--harness must be claude or codex")
+			}
 			if interval < time.Second {
 				return errors.New("--poll-interval must be at least 1s")
 			}
@@ -110,7 +123,7 @@ stops execution and attempts to report failure. No daemon is installed.`,
 				return err
 			}
 			defer journal.unlock()
-			w := projectAgentWorker{target: t, out: cmd.ErrOrStderr(), save: journal.save, pendingPath: journal.path(), wait: waitProjectAgent}
+			w := projectAgentWorker{harness: harness, target: t, out: cmd.ErrOrStderr(), save: journal.save, pendingPath: journal.path(), wait: waitProjectAgent}
 			pending, err := journal.load()
 			if err != nil {
 				return err
@@ -126,7 +139,7 @@ stops execution and attempts to report failure. No daemon is installed.`,
 			if err := journal.sweepWorkspaces(); err != nil {
 				logging.Warn(ctx, "sweep project agent workspaces", "error", err)
 			}
-			executor, err := newProjectAgentExecutor(ctx)
+			executor, err := newProjectAgentExecutor(ctx, w.harness)
 			if err != nil {
 				return err
 			}
@@ -135,6 +148,7 @@ stops execution and attempts to report failure. No daemon is installed.`,
 			return projectAgentServeExit(ctx, cmd.ErrOrStderr(), w.serve(ctx, once, interval))
 		},
 	}
+	cmd.Flags().StringVar(&harness, "harness", activityAgentClaude, "Claim only jobs for this harness: claude or codex (OpenAI Responses API)")
 	cmd.Flags().BoolVar(&once, "once", false, "Process at most one supported job; exit if none are available")
 	cmd.Flags().DurationVar(&interval, "poll-interval", 5*time.Second, "Delay between polls")
 	return cmd
@@ -221,7 +235,7 @@ func (s *projectAgentJobScan) next(ctx context.Context) (*projectAgentJob, error
 		for len(s.page) > 0 {
 			job := s.page[0]
 			s.page = s.page[1:]
-			if job.ProjectID == s.w.target.projectID && job.Harness == activityAgentClaude {
+			if job.ProjectID == s.w.target.projectID && job.Harness == s.w.harness {
 				return &job, nil
 			}
 		}
@@ -251,7 +265,7 @@ func (s *projectAgentJobScan) next(ctx context.Context) (*projectAgentJob, error
 
 func (w *projectAgentWorker) serve(ctx context.Context, once bool, interval time.Duration) error {
 	for {
-		fmt.Fprintln(w.out, "Waiting for Claude jobs...")
+		fmt.Fprintf(w.out, "Waiting for %s jobs...\n", w.harness)
 		stop, err := w.serveScan(ctx, once)
 		if err != nil || stop {
 			return err
@@ -310,7 +324,7 @@ func (w *projectAgentWorker) run(ctx context.Context, job projectAgentJob) (bool
 	}
 	var result json.RawMessage
 	var runErr error
-	if claim.Harness != activityAgentClaude || claim.DeadlineAt.IsZero() {
+	if claim.Harness != w.harness || claim.Harness != job.Harness || claim.DeadlineAt.IsZero() {
 		// We own this run, but cannot execute its contract. Persist and report
 		// failure just like an execution error rather than recovering it forever.
 		runErr = errors.New("claim has an unsupported harness or missing deadline")
@@ -322,7 +336,7 @@ func (w *projectAgentWorker) run(ctx context.Context, job projectAgentJob) (bool
 		cancel()
 	}
 	action := "complete"
-	body := any(map[string]any{"result": result, "harness": activityAgentClaude, "model": claim.Model})
+	body := any(map[string]any{"result": result, "harness": w.harness, "model": claim.Model})
 	if runErr != nil {
 		action = agentSubmitFail
 		// Do not upload subprocess output: it may contain source or credentials.

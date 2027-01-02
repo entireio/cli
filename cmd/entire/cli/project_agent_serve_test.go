@@ -32,7 +32,7 @@ func testAgentWorker(t *testing.T, h http.HandlerFunc) *projectAgentWorker {
 	t.Helper()
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return &projectAgentWorker{target: &projectAgentTarget{client: api.NewClientWithBaseURL("test", s.URL), projectID: "project"}, out: io.Discard, save: func(*projectAgentSubmission) error { return nil }, wait: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
+	return &projectAgentWorker{harness: activityAgentClaude, target: &projectAgentTarget{client: api.NewClientWithBaseURL("test", s.URL), projectID: "project"}, out: io.Discard, save: func(*projectAgentSubmission) error { return nil }, wait: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
 }
 
 func TestProjectAgentServePagination(t *testing.T) {
@@ -89,6 +89,7 @@ func TestProjectAgentServeRun(t *testing.T) {
 					assert.NotContains(t, string(body["error"]), "secret")
 				} else {
 					assert.JSONEq(t, `{"findings":[]}`, string(body["result"]))
+					assert.JSONEq(t, `"claude"`, string(body["harness"]))
 				}
 				writeAgentTestResponse(t, out, `{}`)
 			})
@@ -275,4 +276,51 @@ func TestProjectAgentRetryClassification(t *testing.T) {
 	} {
 		require.Equal(t, tc.retry, retryProjectAgent(tc.err), tc.err.Error())
 	}
+}
+
+func TestProjectAgentServeCodexJob(t *testing.T) {
+	t.Parallel()
+	claim := agentServeClaim()
+	claim.Harness, claim.Model, claim.State = activityAgentCodex, "gpt-5.3-codex", "claimed"
+	want := `{"harness":"codex","model":"gpt-5.3-codex","result":{"findings":[]}}`
+	w := testAgentWorker(t, func(out http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet:
+			if r.URL.Query().Get("cursor") == "" {
+				writeAgentTestResponse(t, out, `{"items":[{"project_id":"other","harness":"codex"},{"project_id":"project","harness":"claude"}],"next_cursor":"next"}`)
+				return
+			}
+			assert.NoError(t, json.NewEncoder(out).Encode(api.ProjectConfigPage[projectAgentJob]{Items: []projectAgentJob{claim.projectAgentJob}}))
+		case r.URL.Path == agentJobsPath+"/"+claim.RunID+"/claim":
+			assert.NoError(t, json.NewEncoder(out).Encode(claim))
+		case strings.HasSuffix(r.URL.Path, claim.RunID+"/complete"):
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			assert.JSONEq(t, want, string(body))
+			writeAgentTestResponse(t, out, `{}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			out.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	w.harness = activityAgentCodex
+	w.execute = func(ctx context.Context, c projectAgentClaim) (json.RawMessage, error) {
+		require.Equal(t, claim.projectAgentJob, c.projectAgentJob)
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.True(t, deadline.Equal(claim.DeadlineAt.Add(-agentDeadlineReserve)))
+		return json.RawMessage(`{"findings":[]}`), nil
+	}
+	var saved []string
+	w.save = func(s *projectAgentSubmission) error {
+		if s == nil {
+			saved = append(saved, "cleared")
+		} else {
+			require.JSONEq(t, want, string(s.Body))
+			saved = append(saved, s.Action)
+		}
+		return nil
+	}
+	require.NoError(t, w.serve(t.Context(), true, time.Second))
+	require.Equal(t, []string{"complete", "cleared"}, saved)
 }

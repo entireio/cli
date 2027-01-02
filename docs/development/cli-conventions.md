@@ -279,7 +279,9 @@ always runnable in every build.
   change is `trail finding`, and `trail rerun-review` starts them.
   `agent setup` explicitly confirms a service-account repository grant and managed
   self-hosted Environment binding; `agent serve` executes claimed jobs in the
-  foreground (`--once` processes at most one). These are user-owned commands,
+  foreground (`--once` processes at most one). It defaults to `--harness claude`;
+  `--harness codex` explicitly opts into patch-only OpenAI Responses API reviews
+  with `OPENAI_API_KEY`. A job cannot switch harnesses. These are user-owned commands,
   separate from local `entire agent` integrations. See
   [self-hosted project Agents](../architecture/self-hosted-project-agents.md)
   for identity, isolation and recovery contracts. Also
