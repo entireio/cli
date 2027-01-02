@@ -330,7 +330,7 @@ type crossRepoEvidence struct {
 // Claimed: when a caller-session variable is present, only the ancestor
 // pointers it names count, and they must name one session; a variable naming
 // no ancestor pointer leaves the commit unlinked. A nested agent inherits its
-// parent's variable (Claude runs OpenCode, which exports none), so the claim
+// parent's variable (Claude runs OpenCode 1, which exports none), so the claim
 // also fails when another session's owner is nearer the commit than the
 // claimed session's owner.
 //

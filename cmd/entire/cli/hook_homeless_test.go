@@ -363,15 +363,17 @@ func TestHomelessGate_WindowsNoIO(t *testing.T) {
 }
 
 // When the agent process cannot be identified, or the agent publishes no
-// session ID (OpenCode), nothing is recorded. An agent without a session ID
-// stops before its stdin is read.
+// session ID (Factory Droid), nothing is recorded. An agent without a session ID
+// stops before its stdin is read, and so does OpenCode, which publishes one but
+// whose homeless session ref write is unverified.
 func TestHomelessGate_SkipsUnidentifiable(t *testing.T) {
 	cases := map[string]struct {
 		agent     string
 		noOwner   bool
 		readStdin bool
 	}{
-		"agent without a session ID": {agent: string(agent.AgentNameOpenCode)},
+		"agent without a session ID": {agent: string(agent.AgentNameFactoryAIDroid)},
+		"opencode":                   {agent: string(agent.AgentNameOpenCode)},
 		"owner not resolvable":       {agent: string(agent.AgentNameClaudeCode), noOwner: true, readStdin: true},
 	}
 	for name, tc := range cases {

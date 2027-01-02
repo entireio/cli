@@ -589,7 +589,8 @@ store; nothing links its commits yet.
 
 - **Gate** (`recordHomelessHook`, before any other work): nothing on Windows,
   without `global_enable`, for an agent that publishes no session ID
-  (`agent.CallerSessionIdentifier`), for any hook other than session start,
+  (`agent.CallerSessionIdentifier`), for OpenCode (it publishes one, but its
+  session ref write outside a repository is unverified), for any hook other than session start,
   turn start, turn end and session end (it stops after parsing), when a
   `repos` rule turns the start directory off, under an org rule
   (`record_orgs`, or an invalid one) unless a folder rule turns the start

@@ -97,8 +97,8 @@ func TestCommitProvenance_ClaimWithoutCompleteWalkIsAgentMade(t *testing.T) {
 }
 
 // One OpenCode service hosts several sessions under one owner. When two ACTIVE
-// sessions share the committing owner, neither earns whole-commit credit; a
-// caller-session claim still identifies its session.
+// sessions share the committing owner, neither earns whole-commit credit;
+// OpenCode 2's OPENCODE_SESSION_ID still identifies its session.
 //
 // Not parallel: clears and sets caller-session environment variables.
 func TestCommitProvenance_SharedActiveOwnerIsAmbiguous(t *testing.T) {
@@ -118,9 +118,9 @@ func TestCommitProvenance_SharedActiveOwnerIsAmbiguous(t *testing.T) {
 	require.Equal(t, originAgentMade, newCommitProvenance(t.Context(), []*SessionState{states[0], states[2]}).origin("a"),
 		"an idle session sharing the owner does not make the active one ambiguous")
 
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "a")
+	t.Setenv("OPENCODE_SESSION_ID", "a")
 	provenance = newCommitProvenance(t.Context(), states)
-	require.Equal(t, originAgentMade, provenance.origin("a"), "a claim names the committer")
+	require.Equal(t, originAgentMade, provenance.origin("a"), "OpenCode's claim names the committer")
 	require.Equal(t, originAgentShared, provenance.origin("b"))
 }
 

@@ -186,7 +186,10 @@ installed. On 0.15.31 and 1.0.0 the plugin loads and its hooks fire
   captured from OpenCode 1 has no OpenCode 2 messages and cannot be imported
   into OpenCode 2.
 
+- **Caller session.** The shell tool sets `OPENCODE_SESSION_ID` to the session running the command, so an agent's `git commit` and its hooks name the session (`CallerSessionEnvVar`; see [caller-session resolution](../../../../../docs/development/caller-session-resolution.md)). OpenCode 1 sets no such variable.
+
 OpenCode 2 gaps:
 - Background subagents still running when `opencode run --standalone` exits
   are killed with it (as with 1.x `run`).
+- A subagent's commands carry its child session's `OPENCODE_SESSION_ID`, which Entire does not track. The plugin cannot rewrite it (OpenCode 2's plugin API has no shell-environment hook), so `entire session current` reports such a caller as ambiguous, and a commit it makes in another repository stays unlinked.
 - OpenCode Desktop and Windows on 2.x were not verified live.
