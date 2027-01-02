@@ -447,7 +447,8 @@ func GitOperationInProgress(ctx context.Context) string {
 //
 // The source parameter indicates how the commit was initiated:
 //   - "" or "template": normal editor flow - adds trailer with explanatory comment
-//   - "message": using -m or -F flag - prompts user interactively via /dev/tty
+//   - "message": using -m or -F flag - prompts user interactively via /dev/tty;
+//     `--amend -m` keeping the amended commit's trailer is handled as an amend
 //   - "merge": skip trailer entirely (the merged commits keep their own)
 //   - "squash": git's seeded squash message - inherits the squashed trailers, then matches as usual
 //   - "commit": amend operation - preserves existing trailer or restores from LastCheckpointID
@@ -485,8 +486,9 @@ func (s *ManualCommitStrategy) PrepareCommitMsg(ctx context.Context, commitMsgFi
 		return nil
 	}
 
-	// Handle amend (source="commit") separately: preserve or restore trailer
-	if source == "commit" {
+	// Handle amend separately: preserve or restore trailer. git reports
+	// source="commit" for a plain amend and "message" for `--amend -m`.
+	if source == "commit" || amendsHeadKeepingItsTrailer(ctx, commitMsgFile, source) {
 		return s.prepareAmendCommitMsg(ctx, commitMsgFile, strippedDeleted)
 	}
 
