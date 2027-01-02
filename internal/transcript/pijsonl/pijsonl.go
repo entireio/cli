@@ -34,7 +34,7 @@ const MaxScannerLine = 10 * 1024 * 1024
 // NewScanner returns a bufio.Scanner pre-configured with the Pi line-size limit.
 func NewScanner(data []byte) *bufio.Scanner {
 	s := bufio.NewScanner(bytes.NewReader(data))
-	s.Buffer(make([]byte, 0, MaxScannerLine), MaxScannerLine)
+	s.Buffer(make([]byte, 0, 64*1024), MaxScannerLine)
 	return s
 }
 

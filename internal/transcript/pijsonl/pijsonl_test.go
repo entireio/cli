@@ -149,6 +149,25 @@ func TestCountLines(t *testing.T) {
 	}
 }
 
+func TestNewScanner_HeaderAllocation(t *testing.T) {
+	// Run sequentially because the benchmark measures process-wide allocations.
+	result := testing.Benchmark(BenchmarkNewScanner)
+	if got := result.AllocedBytesPerOp(); got >= 1<<20 {
+		t.Errorf("scanning a Pi header allocated %d bytes, want under 1 MiB", got)
+	}
+}
+
+func BenchmarkNewScanner(b *testing.B) {
+	header := []byte(`{"type":"session","version":3,"id":"s1","cwd":"/tmp"}` + "\n")
+	b.ReportAllocs()
+	for b.Loop() {
+		scanner := NewScanner(header)
+		if !scanner.Scan() {
+			b.Fatalf("failed to scan Pi header: %v", scanner.Err())
+		}
+	}
+}
+
 func TestNewScanner_HandlesLargeLines(t *testing.T) {
 	t.Parallel()
 	// A 5MB JSONL line — well over the legacy 1MB cap, well under the new
